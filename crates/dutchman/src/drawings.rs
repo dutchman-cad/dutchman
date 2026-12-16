@@ -108,7 +108,7 @@ fn not_decoded(format: Format, input: &Path) -> Value {
         format,
         "not_decoded",
         &Plan::default(),
-        (0, 0),
+        (0, 0, 0),
         None,
         &notes,
         None,
@@ -121,7 +121,7 @@ fn section(
     format: Format,
     status: &str,
     plan: &Plan,
-    written: (usize, usize),
+    written: (usize, usize, usize),
     output: Option<&Path>,
     notes: &Report,
     model_source: Option<&str>,
@@ -143,7 +143,7 @@ fn section(
                         "detail": detail, "other": other},
         },
         "dimensions": counts(plan.dimensions_read, 0),
-        "annotations": counts(plan.annotations_read, 0),
+        "annotations": counts(plan.annotations_read, written.2),
         "model": {"source": model_source, "converted": model_converted},
         "first_stop": first_stop,
         "losses": losses,
@@ -218,7 +218,7 @@ fn fusion_section(input: &Path) -> Option<Value> {
         Format::FusionDrawing,
         "not_decoded",
         &plan,
-        (0, 0),
+        (0, 0, 0),
         None,
         &notes,
         None,
@@ -256,7 +256,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
             Format::FreeCadDocument,
             "failed",
             &plan,
-            (0, 0),
+            (0, 0, 0),
             None,
             &notes,
             source.as_deref(),
@@ -282,7 +282,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 "failed",
                 &plan,
-                (0, 0),
+                (0, 0, 0),
                 None,
                 &notes,
                 source.as_deref(),
@@ -304,7 +304,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
             Format::FreeCadDocument,
             "failed",
             &plan,
-            (0, 0),
+            (0, 0, 0),
             None,
             &notes,
             source.as_deref(),
@@ -342,10 +342,18 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                     format!("SolidCraft refused this view's own scale ({why}); it keeps its parent view's scale, so set the scale in SolidCraft if it matters"),
                 );
             }
+            for (note, _sheet, why) in &written.notes_refused {
+                notes.push_coded(
+                    Severity::Dropped,
+                    note,
+                    code::WRITE_REFUSED,
+                    format!("SolidCraft refused this note ({why}); it is left out"),
+                );
+            }
             let complete = written.sheets == plan.sheets_read
                 && written.views == plan.views_read
                 && plan.dimensions_read == 0
-                && plan.annotations_read == 0
+                && written.notes == plan.annotations_read
                 && !notes
                     .losses()
                     .iter()
@@ -354,7 +362,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 if complete { "converted" } else { "partial" },
                 &plan,
-                (written.sheets, written.views),
+                (written.sheets, written.views, written.notes),
                 Some(&design),
                 &notes,
                 source.as_deref(),
@@ -372,7 +380,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 "failed",
                 &plan,
-                (0, 0),
+                (0, 0, 0),
                 None,
                 &notes,
                 source.as_deref(),

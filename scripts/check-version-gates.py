@@ -24,8 +24,11 @@ ALLOW = "scripts/version-gates-allowed.txt"
 RULE = ('New work targets only the newest SolidCraft release plus releases published in the last '
         '14 days. Never back-port a new feature or add a version gate older than the window; '
         'flatten it with a named reason so the file still opens.')
-# Rust strings (including raw strings) are single tokens: braces/comments inside them are inert.
+# Rust strings (including raw strings) and char literals are single tokens: braces, semicolons
+# and comments inside them are inert. A char literal closes right after its one character or
+# escape, which a lifetime ('a) never does.
 LEX = re.compile(r'//[^\n]*|/\*|r(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"|'
+                 r"'(?:\\(?:u\{[0-9A-Fa-f]{1,6}\}|x[0-9A-Fa-f]{2}|.)|[^'\\\n])'|"
                  r"\b\w+\b|::|=>|>=|<=|==|!=|[^\s]", re.S)
 NAMED = re.compile(r'\bV(\d+)_(\d+)_(\d+)\b')
 ARRAY = re.compile(r'\[\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*(\d+)\s*,?)?\s*\]')

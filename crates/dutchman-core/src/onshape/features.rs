@@ -1,4 +1,4 @@
-use cadmpeg_ir::document::Model;
+use super::{History, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -50,7 +50,7 @@ pub(super) fn required_boolean(feature: &Value, key: &str) -> Mapping<bool> {
 pub(super) fn quantity(
     parameter: &Value,
     angle: bool,
-    model: &Model,
+    model: &History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<f64> {
     fn scale(unit: &str, angle: bool) -> Option<f64> {
@@ -114,7 +114,7 @@ pub(super) fn quantity(
 fn length(
     feature: &Value,
     key: &str,
-    model: &Model,
+    model: &History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<f64> {
     let n = quantity(parameter(feature, key)?, false, model, unresolved)
@@ -149,7 +149,7 @@ pub(super) fn scope_queries<'a>(feature: &'a Value, key: &str) -> Mapping<&'a [V
 pub(super) fn profile(
     feature: &Value,
     key: &str,
-    model: &Model,
+    model: &History,
     inputs: &topology::Inputs<'_>,
 ) -> Mapping<Value> {
     inputs
@@ -186,6 +186,7 @@ pub(super) fn profile(
         .get("deterministicIds")
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty())
+        && !whole_sketch_region_query(query)
     {
         return Err("deterministic sketch-region subsets are not supported yet".into());
     }
@@ -203,12 +204,12 @@ pub(super) fn profile(
         return Err("filtered inner sketch regions are not supported yet".into());
     }
     let sketch_id = id("sketch", text(query, "featureId")?);
-    if !model.sketches.iter().any(|s| s.id.as_str() == sketch_id) {
+    if !model.sketches.iter().any(|s| s.id().as_str() == sketch_id) {
         return Err("the selected sketch has no resolved geometry and plane".into());
     }
     Ok(json!({"kind": "sketch", "value": sketch_id}))
 }
-fn sketch_entities(queries: &[Value], model: &Model, entity_type: &str) -> Mapping<Value> {
+fn sketch_entities(queries: &[Value], model: &History, entity_type: &str) -> Mapping<Value> {
     let mut selected = std::collections::BTreeSet::new();
     let mut selected_sketch = None;
     for source in queries {
@@ -240,8 +241,7 @@ fn sketch_entities(queries: &[Value], model: &Model, entity_type: &str) -> Mappi
             .find(|e| e.id().as_str() == entity_id)
             .ok_or("the selected sketch entity has no solved geometry")?;
         if entity_type == "VERTEX" {
-            let wire = serde_json::to_value(entity)
-                .map_err(|_| "the selected sketch entity is unreadable")?;
+            let wire = entity;
             if wire.pointer("/geometry/kind").and_then(Value::as_str) != Some("point") {
                 return Err(
                     "hole locations on sketch curve endpoints are not supported yet".into(),
@@ -257,7 +257,7 @@ fn sketch_entities(queries: &[Value], model: &Model, entity_type: &str) -> Mappi
         json!({"kind":"sketch_entities","value":{"sketch":selected_sketch.ok_or("the sketch selection is empty")?,"entities":selected}}),
     )
 }
-fn sketch_axis(feature: &Value, model: &Model) -> Mapping<Value> {
+fn sketch_axis(feature: &Value, model: &History) -> Mapping<Value> {
     let profile = sketch_entities(queries(feature, "axis")?, model, "EDGE")?;
     let sketch_id = profile
         .pointer("/value/sketch")
@@ -277,7 +277,6 @@ fn sketch_axis(feature: &Value, model: &Model) -> Mapping<Value> {
         .iter()
         .find(|e| Some(e.id().as_str()) == entity_id.as_str())
         .ok_or("the axis line is missing")?;
-    let entity = serde_json::to_value(entity).map_err(|_| "the axis line is unreadable")?;
     if entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("line")
         || entity.get("construction").and_then(Value::as_bool) != Some(true)
     {
@@ -286,9 +285,8 @@ fn sketch_axis(feature: &Value, model: &Model) -> Mapping<Value> {
     let sketch = model
         .sketches
         .iter()
-        .find(|s| s.id.as_str() == sketch_id)
+        .find(|s| s.id().as_str() == sketch_id)
         .ok_or("the axis sketch has no resolved frame")?;
-    let sketch = serde_json::to_value(sketch).map_err(|_| "the axis sketch is unreadable")?;
     let frame = sketch
         .pointer("/placement/frame")
         .ok_or("the axis frame is missing")?;
@@ -345,7 +343,7 @@ fn owned_variable(
     key: &str,
     source_kind: &str,
     dimension: super::expression::Dimension,
-    model: &mut Model,
+    model: &mut History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<()> {
     let source = parameter(feature, key)?;
@@ -372,7 +370,7 @@ fn owned_variable(
 }
 pub(super) fn report_evaluated_variables(
     feature: &Value,
-    model: &Model,
+    model: &History,
     report: &mut Report,
 ) -> Mapping<()> {
     let native = text(feature, "featureId")?;
@@ -399,8 +397,8 @@ pub(super) fn report_evaluated_variables(
         };
         let driven = unused
             || model.parameters.iter().any(|p| {
-                p.owner.as_ref().is_some_and(|o| o.as_str() == owner)
-                    && p.id.as_str() == id("parameter", &format!("{native}/{key}"))
+                p.get("owner").and_then(Value::as_str) == Some(owner.as_str())
+                    && p.id().as_str() == id("parameter", &format!("{native}/{key}"))
             });
         if !driven {
             report.push_coded(
@@ -419,7 +417,7 @@ pub(super) fn dependencies(
     definition: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &Model,
+    model: &History,
 ) -> Mapping<Vec<String>> {
     let mut result = Vec::new();
     if definition.pointer("/value/kind").and_then(Value::as_str) == Some("native") {
@@ -441,11 +439,11 @@ pub(super) fn dependencies(
         inputs.unique_feature(native, ordinal)?;
         let feature = id("feature", native);
         if model.features.iter().any(|f| {
-            f.id.as_str() == feature
-                && f.ordinal < ordinal as u64
-                && serde_json::to_value(f).is_ok_and(|f| {
-                    f.pointer("/definition/value/kind").and_then(Value::as_str) != Some("native")
-                })
+            f.id().as_str() == feature
+                && f.get("ordinal")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n < ordinal as u64)
+                && f.pointer("/definition/value/kind").and_then(Value::as_str) != Some("native")
         }) {
             return Ok(feature);
         }
@@ -616,7 +614,7 @@ pub(super) fn map(
     feature: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &mut Model,
+    model: &mut History,
     report: &mut Report,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Value> {
@@ -690,11 +688,10 @@ pub(super) fn map(
                 return Err("measured variables are not supported yet".into());
             }
             let name = value(feature, "name").ok_or("the variable name is missing")?;
-            if model
-                .parameters
-                .iter()
-                .any(|p| p.owner.is_none() && p.name == name)
-            {
+            if model.parameters.iter().any(|p| {
+                p.get("owner").is_none_or(Value::is_null)
+                    && p.get("name").and_then(Value::as_str) == Some(name)
+            }) {
                 return Err("variable reassignment is not supported yet".into());
             }
             let (key, kind, dimension) = match value(feature, "variableType") {
@@ -713,7 +710,7 @@ pub(super) fn map(
             let ordinal = model
                 .parameters
                 .iter()
-                .filter(|p| p.owner.is_none())
+                .filter(|p| p.get("owner").is_none_or(Value::is_null))
                 .count();
             let properties = evaluated.display_unit.as_ref().map_or_else(
                 || json!({"retain_without_sketches":"true"}),
@@ -740,11 +737,9 @@ pub(super) fn map(
                 model,
                 inputs,
             )?;
-            let profile = if thin {
-                super::thin::profile(profile, model)?
-            } else {
-                profile
-            };
+            if thin {
+                return Err("thin-wall extrudes are not supported yet: the design-history profile does not state the resolved wall boundaries".into());
+            }
             if enabled(feature, "symmetric")? && value(feature, "endBound") != Some("BLIND") {
                 return Err("symmetric extrudes with this bound are not supported yet".into());
             }
@@ -913,7 +908,7 @@ fn hole(
     feature: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &mut Model,
+    model: &mut History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Value> {
     if enabled(feature, "oppositeDirection")? {
@@ -1012,7 +1007,7 @@ fn specification(
     feature: &Value,
     standard: &Value,
     tapped: bool,
-    model: &Model,
+    model: &History,
     unresolved: &BTreeSet<String>,
 ) -> Mapping<Value> {
     let name = standard
@@ -1089,4 +1084,68 @@ fn specification(
         );
     }
     Ok(threaded)
+}
+
+/// Whether a sketch-region query names every region of its own sketch: Onshape stores the
+/// resolved region ids beside `qSketchRegion(id + "<sketch>", <inner loops>)` even when the
+/// whole sketch was picked, so those ids are not a subset.
+fn whole_sketch_region_query(query: &Value) -> bool {
+    let (Some("BTMIndividualSketchRegionQuery-140"), Some(sketch), Some(string)) = (
+        query.get("btType").and_then(Value::as_str),
+        query.get("featureId").and_then(Value::as_str),
+        query.get("queryString").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let inner = match query.get("filterInnerLoops").and_then(Value::as_bool) {
+        Some(true) => "true",
+        Some(false) | None => "false",
+    };
+    let expected = format!("query=qSketchRegion(id+\"{sketch}\",{inner});");
+    let stripped: String = string.chars().filter(|c| !c.is_whitespace()).collect();
+    // The literal keeps its exact text, so ids that differ only in whitespace stay distinct.
+    string.contains(&format!("\"{sketch}\""))
+        && stripped == expected.replace(char::is_whitespace, "")
+}
+
+#[cfg(test)]
+mod whole_sketch_tests {
+    use super::whole_sketch_region_query;
+    use serde_json::json;
+
+    #[test]
+    fn a_whole_sketch_query_with_resolved_ids_is_not_a_subset() {
+        let query = |string: &str, inner: Option<bool>| {
+            let mut q = json!({"btType": "BTMIndividualSketchRegionQuery-140",
+                "featureId": "FsketchA", "queryString": string, "deterministicIds": ["JHD"]});
+            if let Some(inner) = inner {
+                q["filterInnerLoops"] = json!(inner);
+            }
+            q
+        };
+        assert!(whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchA\", false);",
+            None
+        )));
+        assert!(whole_sketch_region_query(&query(
+            "query=qSketchRegion(id+\"FsketchA\",true);",
+            Some(true)
+        )));
+        // Another sketch, the other inner-loop setting, or a narrower query is a subset.
+        assert!(!whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchB\", false);",
+            None
+        )));
+        assert!(!whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchA\", false);",
+            Some(true)
+        )));
+        assert!(!whole_sketch_region_query(&query(
+            "query = qContainsPoint(qSketchRegion(id + \"FsketchA\", false), vector(0, 0, 0) * meter);",
+            None
+        )));
+        let mut other = query("query = qSketchRegion(id + \"FsketchA\", false);", None);
+        other["btType"] = json!("BTMIndividualQuery-138");
+        assert!(!whole_sketch_region_query(&other));
+    }
 }

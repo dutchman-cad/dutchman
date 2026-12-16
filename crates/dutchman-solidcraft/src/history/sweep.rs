@@ -64,7 +64,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             return Err("sweep paths of input edges need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".to_owned());
         }
         let selection = definition.get("path").ok_or("it has no path")?;
-        let (inputs, points) = super::blend::historical(feature, selection, ctx, false)?;
+        let (inputs, points) = super::blend::historical(feature, selection, ctx)?;
         super::blend::connected(&inputs)?;
         if let Some((sketch, path)) = super::edge_path::sketch(feature, selection, &inputs, ctx)? {
             (Some(sketch), path, None)
@@ -155,7 +155,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .any(|key| extra.contains_key(*key))
         {
             return Err(
-                "sweeps combining a guide rail with orientation, twist or scale are not mapped yet"
+                "sweeps combining a guide rail with orientation, twist, or scale are not mapped yet"
                     .to_owned(),
             );
         }
@@ -171,6 +171,22 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         operation(shape.get("op"))?
     };
+    if let Some(selection) = definition.get("targets") {
+        if surface {
+            return Err("its surface sweep targets are not supported yet".into());
+        }
+        if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+            return Err("its sweep targets need SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+        }
+        extra.insert(
+            "targets".into(),
+            json!(
+                super::modify::body_names(feature, selection, ctx).map_err(|reason| {
+                    format!("its sweep target bodies could not be mapped: {reason}")
+                })?
+            ),
+        );
+    }
     let body_names = body_names(feature, ctx, operation);
 
     ctx.topological_replay_required |= topological;
@@ -196,12 +212,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 outcome: 0,
                 subject: String::new(),
                 edges: inputs,
+                named_edges: Vec::new(),
+                carriers: Vec::new(),
                 angle_chamfer: false,
+                curvature: false,
+                square_faces: false,
                 unequal: None,
                 face: None,
                 extra: None,
                 trimmed: false,
                 path: true,
+                chain: false,
             });
         } else {
             fields.insert("path_sketch".to_owned(), json!(path_sketch));
@@ -322,6 +343,26 @@ fn spatial_curves(
         .spatial
         .get(sketch)
         .ok_or_else(|| format!("its {what} sketch is not an earlier mapped 3D sketch"))?;
+    let selected = value
+        .get("curves")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("its {what} is malformed"))?;
+    let unstated = ctx
+        .row("spatial_sketches", sketch)
+        .and_then(|row| row.get("construction_stated"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let mut rows = Vec::new();
+    for entity in selected {
+        let row = entity
+            .as_str()
+            .and_then(|id| ctx.row("spatial_sketch_entities", id))
+            .ok_or_else(|| format!("its {what} uses a missing 3D sketch curve"))?;
+        rows.push(row);
+    }
+    if unstated {
+        unstated_chain(&rows, what)?;
+    }
     let mut ids = Vec::new();
     for entity in value
         .get("curves")
@@ -338,6 +379,72 @@ fn spatial_curves(
     Ok((mapped.feature, ids))
 }
 
+/// Without construction provenance, never choose a branch or omit extra curves.
+/// Multi-curve carriers other than lines need a proven traversal before admission.
+fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
+    if rows.len() <= 1 {
+        return Ok(());
+    }
+    let reason =
+        || format!("its {what} is not proven to be one chain with construction geometry unstated");
+    if rows.len() > 2048 {
+        return Err(reason());
+    }
+    let mut ends = Vec::new();
+    for row in rows {
+        let geometry = row.get("geometry").ok_or_else(reason)?;
+        if geometry.get("kind").and_then(Value::as_str) != Some("line") {
+            return Err(reason());
+        }
+        let a = geometry.get("start").ok_or_else(reason)?;
+        let b = geometry.get("end").ok_or_else(reason)?;
+        if a == b {
+            return Err(reason());
+        }
+        if ends
+            .iter()
+            .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a))
+        {
+            return Err(reason());
+        }
+        ends.push((a, b));
+    }
+    // Exact solved endpoints only; no snapping or inferred traversal.
+    for (a, b) in &ends {
+        for point in [a, b] {
+            if ends
+                .iter()
+                .filter(|(x, y)| x == point || y == point)
+                .count()
+                > 2
+            {
+                return Err(reason());
+            }
+        }
+    }
+    for reverse in [false, true] {
+        let Some((a, b)) = ends.first() else {
+            return Err(reason());
+        };
+        let mut previous = if reverse { a } else { b };
+        let mut connected = true;
+        for (a, b) in ends.iter().skip(1) {
+            if previous == a {
+                previous = b;
+            } else if previous == b {
+                previous = a;
+            } else {
+                connected = false;
+                break;
+            }
+        }
+        if connected {
+            return Ok(());
+        }
+    }
+    Err(reason())
+}
+
 /// Refuses an extent that is not the whole of a path or rail.
 fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
     let Some(extent) = extent.filter(|extent| !extent.is_null()) else {
@@ -351,4 +458,46 @@ fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod construction_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn spatial_unknown_extra_curves_cannot_choose_a_path() {
+        let line = |a, b| json!({"geometry":{"kind":"line","start":a,"end":b}});
+        let a = line(0, 1);
+        let b = line(1, 2);
+        let branch = line(1, 3);
+        let extra = line(4, 5);
+        assert!(unstated_chain(&[&a], "path").is_ok());
+        assert!(unstated_chain(&[&a, &b], "path").is_ok());
+        for rows in [vec![&a, &b, &branch], vec![&a, &b, &extra], vec![&a, &a]] {
+            assert!(unstated_chain(&rows, "path")
+                .unwrap_err()
+                .contains("one chain"));
+            assert!(unstated_chain(&rows, "guide rail").is_err());
+        }
+    }
+
+    #[test]
+    fn a_picked_construction_line_still_serves_as_a_path() {
+        for construction in [false, true] {
+            let source = json!({"spatial_sketches":[{"id":"s"}],
+                "spatial_sketch_entities":[{"id":"e","sketch":"s","construction":construction}]});
+            let mut ctx = Context::testing(&source);
+            ctx.spatial.insert(
+                "s".into(),
+                super::super::spatial::Mapped {
+                    feature: 1,
+                    wires: std::collections::BTreeMap::from([("e".into(), vec!["w1".into()])]),
+                },
+            );
+            let selection = json!({"sketch":"s","curves":["e"]});
+            let result = spatial_curves(Some(&selection), &ctx, "path");
+            assert_eq!(result.unwrap().1, vec!["w1"]);
+        }
+    }
 }

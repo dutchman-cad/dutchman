@@ -1,6 +1,7 @@
 //! The `dutchman-mcp` binary spoken to over stdio, as an MCP client would: the handshake, the
 //! tool list, and each tool called on a synthetic fixture.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -256,14 +257,16 @@ fn contents_matches_the_cli_report_without_writing_a_design() {
 #[cfg(feature = "freecad")]
 #[test]
 fn freecad_contents_matches_the_cli_report_without_writing_a_design() {
-    check_contents_matches_cli("design_history.FCStd", "needs_solidcraft_check");
+    // The old generated archive carries legacy reader history summaries.
+    // Use the public FreeCAD recipe whose history is read into typed design.
+    check_contents_matches_cli("freecad-1.1.4-A01/P01a.FCStd", "needs_solidcraft_check");
 }
 
 fn check_contents_matches_cli(fixture_name: &str, verdict: &str) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("project folder");
     std::fs::create_dir(&folder).unwrap();
-    let input = folder.join(fixture_name);
+    let input = folder.join(std::path::Path::new(fixture_name).file_name().unwrap());
     std::fs::copy(fixture(fixture_name), &input).unwrap();
 
     let mut server_command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));

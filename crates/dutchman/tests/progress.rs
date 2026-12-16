@@ -1,4 +1,6 @@
 //! Manual paired measurement of coarse progress overhead on one public fixture.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};

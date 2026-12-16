@@ -5,6 +5,13 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+#[cfg(test)]
+extern crate self as dutchman_core;
+
+pub use dutchman_launcher::{background_command, background_command_with_flags};
+
+pub mod activity;
+mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
@@ -14,6 +21,9 @@ mod companion;
 pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub use decode::read_onshape_in_tree;
 pub mod design_history;
 pub mod drawing;
 mod error;
@@ -23,14 +33,17 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
+mod joints;
 mod locate;
 mod memory;
 pub mod module;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
+pub mod openscad;
 pub mod package;
 pub mod parallel;
 mod part_positions;
@@ -89,13 +102,16 @@ pub struct Model {
     pub source_file: Option<String>,
     /// For an assembly: its parts, read from their own files, and where each is placed.
     pub assembly: Option<Assembly>,
-    /// The input file's text when it is a STEP file whose geometry is used unchanged: writers
+    /// The unchanged STEP input, or a Part Studio export retained as a source asset by the codec: writers
     /// hand it on as it is instead of restating the decoded model as STEP.
     pub source_step: Option<String>,
     /// Whether a writer puts the part's solids in one body. A circuit board's overlay is one
     /// closed solid per area, and its plating one per plated hole: each is one thing to the
     /// person, so SolidCraft holds each as one body of several pieces, not a body per piece.
     pub merge_bodies: bool,
+    /// For an OpenSCAD script: the evaluated design (parameters, solids, losses). Such a model
+    /// has no cadmpeg geometry, and a writer builds its own history from this instead.
+    pub openscad: Option<std::sync::Arc<solidcraft_scad::ir::Document>>,
     /// Resolved configuration geometry retained before selecting the saved state.
     pub configuration_geometry:
         std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
@@ -196,15 +212,19 @@ pub use report::{
 pub fn is_native_binder(kind: &str) -> bool {
     matches!(
         kind,
-        "PartDesign::SubShapeBinder" | "PartDesign::ShapeBinder"
+        "PartDesign::SubShapeBinder"
+            | "PartDesign::ShapeBinder"
+            | "fcstd:PartDesign::SubShapeBinder"
+            | "fcstd:PartDesign::ShapeBinder"
     )
 }
 
 /// Whether a source-native CADIR operation is a coordinate frame the source keeps only as
 /// construction references and expressions (a Fusion Coordinate System whose solved frame
-/// cadmpeg does not state). It builds no geometry; like a binder it is a helper.
+/// cadmpeg does not state, or a Fusion joint origin). It builds no geometry; like a binder
+/// it is a helper.
 pub fn is_native_coordinate_system(kind: &str) -> bool {
-    kind == "CoordinateSystem"
+    matches!(kind, "CoordinateSystem" | "JointOrigin")
 }
 
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
@@ -283,6 +303,7 @@ pub fn assembly_references(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -305,6 +326,23 @@ pub fn assembly_references(
     let format = Format::from_path(input).ok_or_else(|| Error::UnknownFormat {
         path: input.to_path_buf(),
     })?;
+    // The codec reads an Alibre assembly's components itself; they are listed so a diagnostic
+    // bundle carries the files the conversion read.
+    if format == Format::AlibreAssembly && format.can_convert() {
+        let model = decode_file(
+            format,
+            input,
+            &mut Report::default(),
+            None,
+            search.copper,
+            search.board_bodies,
+            search.board_mask,
+            search.board_variant.as_deref(),
+            search.models_dir.as_deref(),
+            &search.layers,
+        )?;
+        return Ok(alibre_companions::component_files(input, &model));
+    }
     if !format.is_assembly() || !format.can_convert() {
         return Ok(Vec::new());
     }
@@ -318,6 +356,7 @@ pub fn assembly_references(
         search.board_mask,
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
+        &search.layers,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -454,6 +493,7 @@ pub fn read_with_progress(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -635,7 +675,8 @@ fn local_components_with(
 }
 
 /// Occurrences whose design is a linked document the file doesn't contain: the reader states
-/// their prototype as unresolved or refers to an empty unresolved definition.
+/// their prototype as unresolved, or refers to an empty definition that is unresolved or, in a
+/// Fusion design, stored in a document that was not read. Their placement plays no part.
 fn missing_linked_components(model: &Model, inserted: &assembly::ExternalParts) -> Vec<String> {
     let (Ok(definitions), Ok(occurrences)) = (
         serde_json::to_value(&model.ir.model.product_definitions),
@@ -653,18 +694,27 @@ fn missing_linked_component_names(
 ) -> Vec<String> {
     // The placeholder is either a definition with no bodies and no children, or no definition
     // at all (readers that name the unresolved prototype without stating it).
+    let definitions: std::collections::HashMap<&str, &serde_json::Value> = definitions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
     let empty = |id: &str| {
-        definitions
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id))
-            .is_none_or(|row| {
-                ["bodies", "occurrences"].iter().all(|key| {
-                    row.get(*key)
-                        .and_then(serde_json::Value::as_array)
-                        .is_none_or(Vec::is_empty)
-                })
+        definitions.get(id).is_none_or(|row| {
+            ["bodies", "occurrences"].iter().all(|key| {
+                row.get(*key)
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            })
+        })
+    };
+    let unread = |id: &str| {
+        id.starts_with("f3d:")
+            && definitions.get(id).is_some_and(|row| {
+                row.pointer("/storage/kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("external")
             })
     };
     occurrences
@@ -692,7 +742,8 @@ fn missing_linked_component_names(
                             .and_then(serde_json::Value::as_str)
                     })
                     .is_some_and(|definition| {
-                        definition.ends_with("/unresolved") && empty(definition)
+                        (definition.ends_with("/unresolved") || unread(definition))
+                            && empty(definition)
                     });
             unresolved.then(|| {
                 row.get("name")
@@ -757,6 +808,7 @@ fn decode_file(
     mask: module::BoardMask,
     variant: Option<&str>,
     models_dir: Option<&Path>,
+    layers: &[module::LayerMapping],
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -775,7 +827,7 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_models_with(
+        let model = module::read_board_layers_with(
             &program,
             input,
             copper,
@@ -783,6 +835,7 @@ fn decode_file(
             mask,
             variant,
             models_dir,
+            layers,
             &Default::default(),
             report,
         )?;
@@ -1133,7 +1186,7 @@ mod tests {
             bodies.push(body);
             definitions.push(json!({
                 "id": format!("synthetic:test:component#block-{index}"), "kind": "part",
-                "bodies": [id], "sketches": [], "bom_properties": {},
+                "bodies": [id], "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [],
                 "instance_bodies": []
             }));
@@ -1209,7 +1262,7 @@ mod tests {
         // with no bodies, as in `missing_links_are_reported_but_embedded_components_are_complete`.
         wire["model"]["product_definitions"] = json!([{
             "id": "synthetic:assembly:component#part/unresolved", "kind": "part",
-            "bodies": [], "sketches": [], "bom_properties": {}
+            "bodies": [], "bom_properties": {}
         }]);
         let prototype =
             json!({"kind": "local", "definition": "synthetic:assembly:component#part/unresolved"});
@@ -1274,7 +1327,7 @@ mod tests {
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["product_definitions"] = json!([{
                 "id": "synthetic:assembly:component#part/unresolved", "kind": "part",
-                "bodies": bodies, "sketches": [], "bom_properties": {}
+                "bodies": bodies, "bom_properties": {}
             }]);
             wire["model"]["occurrences"] = json!([{
                 "id": "synthetic:assembly:occurrence#1", "ordinal": 1, "name": "Component",
@@ -1319,6 +1372,73 @@ mod tests {
     }
 
     #[test]
+    fn linked_designs_not_in_the_file_are_left_out_with_or_without_a_pose() {
+        let cube = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let body = cube.ir.geometry.bodies[0].id.clone();
+        let at = |x: f64| json!([[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0]]);
+        // All identities and product structure are synthetic. The second linked design has
+        // only its own transform in one run and no placement at all in the other.
+        for stated in [true, false] {
+            let mut model = cube.clone();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let linked = |key: &str| {
+                json!({"id": format!("f3d:fixture:definition#{key}"),
+                    "storage": {"kind": "external", "path": format!("{key}.f3d")},
+                    "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []})
+            };
+            wire["model"]["product_definitions"] = json!([
+                {"id": "synthetic:fixture:definition#file", "storage": {"kind": "file", "document": {}},
+                    "bom_properties": {}, "bodies": [], "instance_bodies": [],
+                    "occurrences": ["f3d:synthetic:occurrence#local",
+                        "f3d:synthetic:occurrence#posed", "f3d:synthetic:occurrence#moved"]},
+                {"id": "synthetic:fixture:definition#local", "storage": {"kind": "embedded"},
+                    "bom_properties": {}, "bodies": [body], "occurrences": [],
+                    "instance_bodies": []},
+                linked("posed"),
+                linked("moved")
+            ]);
+            let placed = |key: &str, definition: &str, name: &str, x: f64| {
+                json!({"id": format!("f3d:synthetic:occurrence#{key}"), "name": name,
+                    "prototype": definition, "transform": at(x), "overrides": []})
+            };
+            let mut moved = placed("moved", "f3d:fixture:definition#moved", "Moved", 20.0);
+            if !stated {
+                moved.as_object_mut().unwrap().remove("transform");
+            }
+            wire["model"]["occurrences"] = json!([
+                placed("local", "synthetic:fixture:definition#local", "Local", 0.0),
+                placed("posed", "f3d:fixture:definition#posed", "Posed", 10.0),
+                moved
+            ]);
+            wire["native"]["f3d"]["display_poses"] = json!([{
+                "id": "f3d:synthetic:display-pose#posed", "stream": "world", "byte_offset": 0,
+                "path": [1, 2],
+                "binding": {"state": "bound", "occurrence": "f3d:synthetic:occurrence#posed"},
+                "transform": [[1, 0, 0, 30], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+            }]);
+            model.ir = crate::test_products::read(&wire);
+            let mut report = Report::default();
+            local_components(&mut model, 1, PartPositions::LastShown, &mut report);
+            let completeness = report.completeness().unwrap();
+            assert_eq!(completeness.placed, 1, "{completeness:?}");
+            assert_eq!(completeness.left_out.len(), 1, "{completeness:?}");
+            assert_eq!(completeness.left_out_count(), 2);
+            assert_eq!(
+                Some(completeness.left_out[0].reason.as_str()),
+                report.missing_links_message()
+            );
+            let mut names = report.missing_link_names().to_vec();
+            names.sort();
+            assert_eq!(names, ["Moved", "Posed"]);
+        }
+    }
+
+    #[test]
     fn missing_links_beside_root_bodies_alone_are_still_counted() {
         // The design keeps its own bodies at the root and places only linked components it
         // doesn't contain: no local component makes an assembly. All identities are synthetic.
@@ -1359,6 +1479,21 @@ mod tests {
 mod output_checks {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        assert!(!output.exists());
+        std::fs::write(&output, b"another design").unwrap();
+        assert!(matches!(
+            write_output(&output, b"converted", false),
+            Err(Error::OutputExists { .. })
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"another design");
+        write_output(&output, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"converted");
+    }
 
     #[test]
     fn accepted_suffixes_do_not_probe_the_default_and_errors_still_name_it() {
@@ -1449,6 +1584,7 @@ mod missing_links_tests {
                 module::BoardMask::default(),
                 None,
                 None,
+                &[],
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed
@@ -1486,3 +1622,6 @@ mod missing_links_tests {
 }
 
 pub use progress::{AssemblyProgress, WorkProgress};
+
+mod english;
+pub use english::{join_list, Conjunction};

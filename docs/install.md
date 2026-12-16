@@ -2,6 +2,10 @@
 
 Dutchman installs as three programs: `dutchman` (the command line), `dutchman-mcp` (the MCP server), and `dutchman-gui` (the desktop app, Dutchman Convert). Release archives, the Windows installer, the macOS disk image, Homebrew, and Scoop install all three; `cargo install` and Docker leave out the desktop app.
 
+The downloads on this page are the Dutchman Convert app and command line. The SolidCraft plugin is a
+separate file, `dutchman-plugin.zip`, installed in SolidCraft with **Install plugin...**: see
+[Dutchman in SolidCraft](solidcraft-plugin.md#install). SolidCraft refuses the app's ZIP as a plugin.
+
 ## Circuit boards: the electronics module
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
@@ -222,7 +226,7 @@ platforms below. Each archive holds `dutchman` (the command), `dutchman-mcp` (th
 |---|---|
 | Linux, x86_64 | `dutchman-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux, ARM64 | `dutchman-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS, Apple silicon or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
+| macOS, Apple silicon, or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
 | macOS, Apple silicon (per-chip archive) | `dutchman-VERSION-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel (per-chip archive) | `dutchman-VERSION-x86_64-apple-darwin.tar.gz` |
 | Windows, x86_64 | `dutchman-VERSION-x86_64-pc-windows-msvc.zip` |
@@ -353,7 +357,7 @@ command-line tool, `solidcraft-cli`, which comes with every
 [SolidCraft release](https://github.com/tangency-labs/solidcraft/releases). Installing the
 SolidCraft app is enough: Dutchman finds the tool inside it (on macOS, the newest
 `SolidCraft*.app` in `/Applications` or `~/Applications`; on Windows, `Program Files\SolidCraft`, else the install folder the installer recorded in the
-registry). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
+registry; on Linux, a Flatpak install of SolidCraft when nothing else is found). On Windows, the MSI installer and the portable ZIP include `solidcraft-cli.exe`; the
 single-file `SolidCraft-…-windows-x64.exe` download does not.
 `--solidcraft PATH`, `SOLIDCRAFT_CLI`, or `solidcraft-cli` on your `PATH` or beside Dutchman come first. The
 desktop app says which one it checks with, and **Choose solidcraft-cli…** in its
@@ -371,9 +375,9 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.43–0.53; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.46–0.65; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
+even with `--no-verify`, else the default (currently 0.60).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.
@@ -391,9 +395,39 @@ cargo build --release
 cargo test --workspace
 ```
 
+To build the optional combined executable, select its package explicitly:
+
+```sh
+cargo build --release -p dutchman-multicall --bin dutchman
+```
+
+It writes `target/release/dutchman` (`dutchman.exe` on Windows). Run it as
+`dutchman` for the command line, or use `dutchman gui`, `dutchman mcp`, or
+`dutchman web`. The existing `dutchman sync` command keeps its command-line behavior.
+Copies or symlinks named `dutchman-gui`, `dutchman-sync`, `dutchman-mcp`, and
+`dutchman-web` select those programs directly (also with `.exe` on Windows).
+macOS app bundles can name their executable `Dutchman` or `DutchmanSync` to
+launch the desktop app or Sync respectively; these bundle names are case sensitive.
+Existing release packaging continues to use separate executables.
+
 For packagers: the std-only `dutchman-launcher` crate provides a tiny front command for
 installations that ship with Pilot alone. Install its binary as `dutchman`;
 `dutchman --version` identifies it as `dutchman launcher <version>`. Install Dutchman Convert
 for the conversion commands.
 
 Use Settings → Check for update to update the electronics module into your per-user modules folder.
+
+### If a Windows desktop update stops progressing
+
+The update window reports “Downloading the update: waiting for the server…” or
+“Checking the update and getting it ready…” with elapsed time every three seconds.
+Failure cards state what happened; their buttons provide the next step.
+For example, the release-check headline is “Could not check for updates.” with
+**Retry** and **Download page** buttons. Network failures explain
+“Could not reach GitHub. Check your internet connection and try again.”
+Standalone errors and logs keep their retry or manual-download instructions. Downloads stop after 30 seconds without bytes or 30 minutes total.
+Use **Try again** or **Download manually** after a failure; closing Dutchman cancels a download.
+Portable file locks cause an immediate replacement failure with recovery instructions.
+The MSI helper allows 15 minutes for Windows Installer, including permission prompts;
+dismiss any remaining prompt before retrying. Its log is
+`%LOCALAPPDATA%\Dutchman\diagnostics\msi-update.log`.

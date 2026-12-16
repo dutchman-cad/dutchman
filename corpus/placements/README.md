@@ -143,3 +143,28 @@ have none: both absolute and relative checks report exactly `no scene: not check
 the selected placements, 1 for translation or rotation differences, 2 for an input error, 3 for
 an absent scene, and 4 for unmatched parts or a missing mapping. A partial comparison also cannot
 pass, even when all mapped parts are within tolerance.
+
+## Stored-frame fallback evidence (#863)
+
+A stored-frame fallback is an identity occurrence synthesized for a body-owning
+component without a decoded occurrence. When its document is inserted into another
+assembly, that identity inherits the inserted document's frame. A synthetic core
+regression checks this under a translated, rotated holder, alongside a decoded
+child with a local offset, in both Smart and first-placed modes. Nested placement
+arithmetic does not prove that the synthesized occurrence matches the source.
+
+The checked-in RailCore golden pins converter output checked by eye (see above);
+it is not a body-by-body independent reference for the 300ZL and 300ZLT fallback
+components. It records occurrence origins, not the positions of each body's
+geometry. No independent per-body reference for those components is supplied in
+this checkout. Consequently neither gate allowance is reduced, and fallback
+occurrences remain unproven. Do not infer placement proof from an identity matrix,
+a successful replay, or agreement with that same converter's output.
+
+Before reducing an allowance, record an independently identified reference for
+**every body** below the named fallback occurrence, compare its written world
+position within 0.1 mm, and retain the per-body results and reference provenance.
+Include the inserted document's full ancestor transform; comparing local identity
+origins alone misses nested-frame errors. Keep mismatching or unmatched bodies
+unplaced, with a reason. Source decoding needed to expose independent reference
+poses belongs in cadmpeg.

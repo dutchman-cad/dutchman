@@ -35,7 +35,9 @@ The neighboring `<name>.link.json` identifies the source. SolidCraft sends a fre
 copy each time; Dutchman can also match the provenance digests inside that copy
 against records in remembered output folders and folders known to
 [Dutchman Sync](keep-up-to-date.md). New conversions remember their record locations
-locally in `link-locations` under Dutchman’s configuration folder. For older
+locally in `link-locations` under Dutchman’s configuration folder; the newest are read first,
+and an entry is forgotten once its output is deleted from a folder that still exists (outputs on
+a drive that is not plugged in are kept). For older
 conversions, register the output folder in Sync. A missing or ambiguous record offers only Report
 and says “This design wasn't made by Dutchman, or its link record is missing”.
 

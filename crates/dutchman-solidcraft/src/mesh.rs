@@ -9,8 +9,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
-use cadmpeg_ir::features::mesh::MeshSelection;
-use cadmpeg_ir::features::FeatureOperation;
 use cadmpeg_ir::tessellation::Meshed;
 use dutchman_core::{Error, Model, Report, Severity};
 use serde_json::{json, Value};
@@ -25,6 +23,7 @@ const NORMALS_FROM: SolidCraftVersion = SolidCraftVersion::V0_45_0;
 /// One mesh body, ready for a Mesh feature.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MeshBody {
+    pub(crate) source_id: String,
     pub(crate) name: String,
     /// x, y, z per vertex, millimetres.
     pub(crate) positions: Vec<f64>,
@@ -39,22 +38,36 @@ pub(crate) struct MeshBody {
 }
 
 /// The mesh bodies of `model`. A design with solids keeps the meshes the source stores as mesh
-/// bodies; the display meshes of its solids are not bodies. A design with no solids has only
+/// bodies; the display meshes of its solids are not bodies. A single-part design with no solids has only
 /// mesh bodies, whatever role cadmpeg gave them. A mesh of a suppressed mesh-import feature, and
 /// a mesh of a past state, is not a body.
 pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody> {
     let ir = &model.ir;
-    let only_meshes = ir.geometry.bodies.is_empty();
+    // An assembly can have no root bodies while placing solid parts. Its display
+    // meshes must not become extra bodies alongside those placed solids.
+    let only_meshes = ir.geometry.bodies.is_empty() && model.assembly.is_none();
     let mut suppressed = BTreeSet::new();
-    for feature in &ir.model.features {
-        if feature.suppressed != Some(true) {
+    for feature in &ir.design.features {
+        let Ok(row) = serde_json::to_value(feature) else {
+            continue;
+        };
+        if row.pointer("/suppressed/kind").and_then(Value::as_str) != Some("literal")
+            || row.pointer("/suppressed/value").and_then(Value::as_bool) != Some(true)
+            || row
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("stored")
+        {
             continue;
         }
-        if let FeatureOperation::MeshImport {
-            tessellations: MeshSelection::Tessellations(ids),
-        } = feature.evaluation.definition().operation()
+        for id in row
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            suppressed.extend(ids.iter().map(|id| id.as_str()));
+            suppressed.insert(id.to_owned());
         }
     }
     let mut bodies = Vec::new();
@@ -92,6 +105,7 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
             Vec::new()
         };
         bodies.push(MeshBody {
+            source_id: tessellation.id.as_str().to_owned(),
             name: name.unwrap_or_else(|| format!("Mesh {}", bodies.len() + 1)),
             positions,
             triangles,
@@ -107,7 +121,7 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
 /// positions, the triangles over them (degenerate and out-of-range ones dropped), and for each
 /// kept triangle the index it had in the source.
 fn weld(
-    vertices: &[cadmpeg_ir::features::geometry::FinitePoint3],
+    vertices: &[cadmpeg_ir::units::FinitePoint3],
     triangles: &[[u32; 3]],
 ) -> (Vec<f64>, Vec<u32>, Vec<usize>) {
     let mut index: HashMap<[u64; 3], u32> = HashMap::new();
@@ -142,7 +156,7 @@ fn weld(
 /// The shading normals of the kept triangles' corners, or none when the source states a normal
 /// for no corner, for too few, or an unusable one.
 fn normals(
-    source: &[cadmpeg_ir::features::geometry::FiniteVector3],
+    source: &[cadmpeg_ir::units::FiniteVector3],
     kept: &[usize],
     indices: usize,
 ) -> Vec<f64> {
@@ -249,6 +263,19 @@ pub(crate) fn add_to_design(
     stand_up: bool,
     report: &mut Report,
 ) -> Result<(), Error> {
+    for body in bodies {
+        if body
+            .positions
+            .iter()
+            .any(|n| !n.is_finite() || n.abs() > 1e9)
+            || body
+                .corner_normals
+                .iter()
+                .any(|n| !n.is_finite() || n.abs() > 1.0)
+        {
+            return Err(Error::Encode("cannot save the design: numeric-range guard in mesh coordinates; use finite coordinates within the supported length range".to_owned()));
+        }
+    }
     let bad =
         || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
     let fields = doc.as_object_mut().ok_or_else(bad)?;
@@ -360,7 +387,37 @@ pub(crate) fn add_to_container(
         file.read_to_end(&mut text).map_err(|e| encode(&e))?;
         serde_json::from_slice(&text).map_err(|e| encode(&e))?
     };
-    add_to_design(&mut doc, model, bodies, stand_up, report)?;
+    // Timeline imports already carry their mesh data, including during CLI replay.
+    // Only append meshes that are absent from the retained timeline.
+    let mut retained: Vec<Value> = doc
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get("meshes").and_then(Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    let remaining: Vec<MeshBody> = bodies
+        .iter()
+        .filter(|body| {
+            let found = retained.iter().position(|mesh| {
+                mesh.get("positions") == Some(&json!(body.positions))
+                    && mesh.get("triangles") == Some(&json!(body.triangles))
+            });
+            if let Some(index) = found {
+                retained.remove(index);
+                false
+            } else {
+                true
+            }
+        })
+        .cloned()
+        .collect();
+    if !remaining.is_empty() {
+        add_to_design(&mut doc, model, &remaining, stand_up, report)?;
+    }
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..source.len() {
         let file = source.by_index_raw(index).map_err(|e| encode(&e))?;
@@ -391,6 +448,7 @@ pub(crate) fn add_to_container(
             .compression_level(Some(1)),
     )
     .map_err(|e| encode(&e))?;
+    crate::container::validate_numbers(&doc, "document", "")?;
     out.write_all(&serde_json::to_vec(&doc).map_err(|e| encode(&e))?)
         .map_err(|e| encode(&e))?;
     Ok(out.finish().map_err(|e| encode(&e))?.into_inner())
@@ -430,7 +488,119 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
+    }
+
+    #[test]
+    fn mesh_import_replays_in_order_without_appending_a_duplicate() {
+        let mut model = model(vec![tetrahedron("test:model:tessellation#mesh")]);
+        use crate::testing::{design_feature, designed};
+        let mut definition = cadmpeg_ir::examples::unit_cube()
+            .unwrap()
+            .model
+            .product_definitions[0]
+            .clone();
+        definition.bodies.clear();
+        definition.occurrences.clear();
+        model.ir.model.product_definitions.push(definition);
+        let mesh = design_feature(
+            1,
+            "Base mesh",
+            json!({"kind":"stored","value":{
+            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"}}}),
+        );
+        let later = design_feature(
+            2,
+            "Later",
+            json!({"kind":"native","value":{
+            "kind":"test:tree_node", "native_options":{}, "source_settings":{}}}),
+        );
+        model = designed(model, vec![mesh.clone(), later.clone()], vec![], vec![]);
+        for version in ["0.18.2".parse().unwrap(), SolidCraftVersion::default()] {
+            let mut report = Report::default();
+            let mapping = crate::history::map(&model, &mut report, version);
+            let history = mapping.result.unwrap();
+            assert_eq!(history.mapped, 2);
+            assert!(history.stop.is_none());
+            assert_eq!(history.features[0]["type"], "mesh_import");
+            assert_eq!(
+                history.features[0]["meshes"][0]["triangles"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                12
+            );
+            let doc = json!({"features": history.features, "next_id": history.next_id});
+            let bytes = crate::container::Container::empty().finish(&doc).unwrap();
+            let bytes =
+                add_to_container(&bytes, &model, &bodies(&model, version), false, &mut report)
+                    .unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let doc: Value =
+                serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+            assert_eq!(
+                doc["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|feature| feature["type"] == "mesh_import")
+                    .count(),
+                1
+            );
+        }
+        // A history consisting entirely of the base mesh also retains one import.
+        let single = designed(model.clone(), vec![mesh.clone()], vec![], vec![]);
+        let history = crate::history::map(
+            &single,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap();
+        assert_eq!(history.mapped, 1);
+        assert!(history.stop.is_none());
+        assert_eq!(
+            history
+                .features
+                .iter()
+                .filter(|row| row["type"] == "mesh_import")
+                .count(),
+            1
+        );
+
+        let mut incomplete = mesh.clone();
+        incomplete["unstated"] = json!("members");
+        let incomplete = designed(model.clone(), vec![incomplete], vec![], vec![]);
+        let mapping = crate::history::map(
+            &incomplete,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        );
+        assert!(mapping.result.err().unwrap().contains("Base mesh"));
+
+        let mut suppressed = mesh;
+        suppressed["suppressed"] = json!({"kind":"literal","value":true});
+        model = designed(model, vec![suppressed, later], vec![], vec![]);
+        assert!(bodies(&model, SolidCraftVersion::default()).is_empty());
+    }
+
+    #[test]
+    fn numeric_mesh_guard_refuses_nan_before_serializing() {
+        let body = MeshBody {
+            source_id: String::new(),
+            name: "Synthetic mesh".to_owned(),
+            positions: vec![f64::NAN, 0.0, 0.0],
+            triangles: vec![],
+            corner_normals: vec![],
+            color: None,
+            hidden: false,
+        };
+        let mut doc = serde_json::json!({});
+        let model = crate::testing::cube();
+        let error =
+            add_to_design(&mut doc, &model, &[body], false, &mut Report::default()).unwrap_err();
+        assert!(error.to_string().contains("numeric-range guard"));
     }
 
     #[test]
@@ -531,6 +701,7 @@ mod tests {
     #[test]
     fn shading_normals_make_a_shaded_part() {
         let body = MeshBody {
+            source_id: String::new(),
             name: "n".to_owned(),
             positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             triangles: vec![0, 1, 2],

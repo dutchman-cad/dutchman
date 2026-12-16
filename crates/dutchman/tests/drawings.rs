@@ -1,6 +1,7 @@
 //! Drawing files: every one is accepted and gets a report; FreeCAD TechDraw pages become a
 //! SolidCraft drawing. Inputs are synthetic or FreeCAD fixtures made for this project.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -186,7 +187,11 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
     assert_eq!(drawing["views"]["written"], 2);
     assert_eq!(drawing["dimensions"]["read"], 1);
     assert_eq!(drawing["dimensions"]["written"], 0);
-    assert_eq!(drawing["annotations"]["read"], 1);
+    // The page's free text note is written as a SolidCraft note.
+    assert_eq!(
+        drawing["annotations"],
+        serde_json::json!({"read": 1, "written": 1})
+    );
     let codes: Vec<_> = drawing["losses"]
         .as_array()
         .unwrap()
@@ -198,7 +203,11 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
         "{codes:?}"
     );
     assert!(
-        codes.contains(&"drawing.annotation.unsupported".to_owned()),
+        !codes.contains(&"drawing.annotation.unsupported".to_owned()),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&"drawing.note.style_not_carried".to_owned()),
         "{codes:?}"
     );
     // The written drawing opens, with the sheet and view count as written.

@@ -1,5 +1,6 @@
 //! The CAD Lifeboat app: its version, availability and release notes come from its own GitHub
 //! releases. The app installs and updates its Fusion add-in itself, so Dutchman never does.
+use crate::i18n::Text;
 use crate::updates::{
     model::{newer, version, Action, Offer},
     source::{Checked, Context, Source},
@@ -67,7 +68,10 @@ fn release(bytes: &[u8]) -> Result<Release, String> {
         || r.prerelease
         || r.assets.len() > 64
     {
-        return Err("This CAD Lifeboat release is not supported yet.".into());
+        return Err(crate::updates::say(
+            Text::UpdatesLifeboatReleaseUnsupported,
+            &[],
+        ));
     }
     Ok(r)
 }
@@ -146,7 +150,7 @@ pub(crate) fn latest_offer(
     }
     let name = package.asset(&tag);
     if !release.assets.iter().any(|a| a.name == name) {
-        return Err("This CAD Lifeboat release has no installer for this computer yet.".into());
+        return Err(crate::updates::say(Text::UpdatesLifeboatNoInstaller, &[]));
     }
     let sums_url = format!("{DOWNLOADS}{}/SHA256SUMS", release.tag_name);
     let sums = c.fetch(id, &sums_url, |b| {
@@ -155,7 +159,7 @@ pub(crate) fn latest_offer(
             .map_err(|e| e.to_string())
     })?;
     let sha256 = checksum(&sums, &name)
-        .ok_or("The CAD Lifeboat checksum list does not name its installer.")?;
+        .ok_or_else(|| crate::updates::say(Text::UpdatesLifeboatChecksumMissing, &[]))?;
     let summary = release
         .body
         .as_deref()
@@ -233,7 +237,7 @@ pub(crate) fn newest_appimage(folder: &Path) -> Option<Found> {
 #[cfg(target_os = "windows")]
 fn detect() -> Option<Found> {
     let script = r#"$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; Get-ItemProperty -Path $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'CAD Lifeboat' } | Select-Object -First 1 | ForEach-Object { "$($_.DisplayVersion)|$($_.WindowsInstaller)" }"#;
-    let output = std::process::Command::new("powershell.exe")
+    let output = dutchman_core::background_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .ok()?;
@@ -267,7 +271,7 @@ fn detect() -> Option<Found> {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn detect() -> Option<Found> {
     // The .deb records its version with the package manager.
-    let output = std::process::Command::new("dpkg-query")
+    let output = dutchman_core::background_command("dpkg-query")
         .args(["-W", "-f=${Status}|${Version}", "cad-lifeboat"])
         .output()
         .ok()

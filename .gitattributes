@@ -5,4 +5,5 @@
 *.ipt binary
 *.iam binary
 *.sldprt binary
+*.AD_PRT binary
 *.png binary

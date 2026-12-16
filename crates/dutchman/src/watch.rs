@@ -168,10 +168,7 @@ fn run_prepared(command: Command, quiet: bool, stopped: &mut bool) -> Result<boo
                 .into(),
         );
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&stop);
-    ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-        .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+    let stop = crate::shutdown::graceful_shutdown()?;
     let inbox = std::fs::canonicalize(&command.inbox).map_err(|e| e.to_string())?;
     if !inbox.is_dir() {
         return Err("choose an inbox folder".into());

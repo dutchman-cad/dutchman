@@ -144,6 +144,12 @@ pub fn workers_with_memory(
 /// The least free memory kept back from parallel workers.
 const MARGIN_FLOOR: u64 = 1 << 30;
 
+/// What parallel work may share of `available` free memory, after the margin kept for the
+/// rest of the conversion (a quarter of free memory, at least 1 GiB).
+pub(crate) fn shared_memory(available: u64) -> u64 {
+    available.saturating_sub((available / 4).max(MARGIN_FLOOR))
+}
+
 fn worker_limit(
     requested: usize,
     parts: usize,
@@ -161,9 +167,7 @@ fn worker_limit(
     };
     let memory = available
         .map(|bytes| {
-            let margin = (bytes / 4).max(MARGIN_FLOOR);
-            let budget = bytes.saturating_sub(margin);
-            usize::try_from(budget / bytes_per_part.max(1)).unwrap_or(usize::MAX)
+            usize::try_from(shared_memory(bytes) / bytes_per_part.max(1)).unwrap_or(usize::MAX)
         })
         .unwrap_or(requested);
     requested.min(parts).min(memory).max(1)

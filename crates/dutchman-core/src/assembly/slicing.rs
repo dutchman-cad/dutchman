@@ -2,7 +2,7 @@
 //! a component reaches it; only structure and history need an expanded JSON view.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
@@ -25,6 +25,25 @@ pub(super) struct Packed<'a> {
 impl<'a> Packed<'a> {
     pub fn read(text: &'a str) -> Result<Self, String> {
         serde_json::from_str(text).map_err(|err| err.to_string())
+    }
+
+    pub fn sketch_profile_counts(&self) -> Result<BTreeMap<String, usize>, String> {
+        #[derive(Deserialize)]
+        struct Sketch {
+            id: String,
+            #[serde(default)]
+            profiles: Vec<serde::de::IgnoredAny>,
+        }
+        self.model
+            .get("sketches")
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let sketch: Sketch =
+                    serde_json::from_str(row.get()).map_err(|err| err.to_string())?;
+                Ok((sketch.id, sketch.profiles.len()))
+            })
+            .collect()
     }
 
     /// The assembly algorithms inspect these arenas and native placement records.
@@ -120,9 +139,6 @@ pub(super) struct Index<'a> {
     /// Reverse presentation edges, shared by all component slices. Ids are
     /// complete identities, including instance scope; suffixes are not aliases.
     pub bindings: BTreeMap<&'a str, Vec<&'a Value>>,
-    /// `body_centers` lists that features of more than one definition carry. Such a list
-    /// can't be the state of each owning component, so a component's slice leaves it out.
-    pub shared_centers: BTreeSet<&'a str>,
     /// History bodies by the feature that produces or consumes them. A slice keeping
     /// either feature carries the complete nested body with it.
     pub nests: BTreeMap<String, Vec<String>>,
@@ -154,34 +170,11 @@ impl<'a> Index<'a> {
                 bindings.entry(target).or_default().push(binding);
             }
         }
-        let mut owners: BTreeMap<&str, BTreeSet<Option<&str>>> = BTreeMap::new();
-        for feature in document
-            .pointer("/model/features")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(centers) = feature
-                .pointer("/source_properties/body_centers")
-                .and_then(Value::as_str)
-            {
-                owners
-                    .entry(centers)
-                    .or_default()
-                    .insert(feature.get("product_definition").and_then(Value::as_str));
-            }
-        }
-        let shared_centers = owners
-            .into_iter()
-            .filter(|(_, definitions)| definitions.len() > 1)
-            .map(|(centers, _)| centers)
-            .collect();
         Self {
             document,
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,
-            shared_centers,
             nests: BTreeMap::new(),
         }
     }
@@ -233,6 +226,23 @@ impl<'a> Index<'a> {
                         },
                     );
                 }
+            }
+        }
+        // Assembly preparation may restore decoded sketch selections before slicing.
+        for row in document
+            .pointer("/model/features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                index.insert(
+                    id.to_owned(),
+                    Entry {
+                        arena: "features",
+                        row: Row::Value(row),
+                    },
+                );
             }
         }
         Ok(index)

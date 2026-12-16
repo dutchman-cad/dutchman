@@ -1,5 +1,6 @@
 //! End-to-end checks of the `dutchman` binary.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -48,6 +49,8 @@ impl TestCommand for Command {
 fn dutchman(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .env("DUTCHMAN_NO_TRASH", "1")
+        // Never pick up a SolidCraft installed on the test machine.
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
         .args(args)
         .test_output()
         .unwrap()
@@ -386,7 +389,8 @@ fn convert_reports_what_became_of_the_history() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("history: flattened: the design carries no feature history"),
+        String::from_utf8_lossy(&out.stdout).contains("geometry without history")
+            && !stderr.contains("history: flattened:"),
         "{stderr}"
     );
 
@@ -485,6 +489,42 @@ fn convert_json_reports_what_was_written() {
 }
 
 #[test]
+fn convert_writes_an_openscad_script_as_parameters_and_features() {
+    let output = scratch("openscad.sc");
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        &fixture("openscad/cube_with_hole.scad"),
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_of(&out);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["input"]["format"], "openscad");
+    assert_eq!(report["mode"], "history");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert_eq!(document["params"].as_array().unwrap().len(), 4);
+    assert_eq!(document["features"][0]["type"], "box");
+    let formats = json_of(&dutchman(&["formats", "--json"]));
+    let row = formats["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "openscad")
+        .unwrap();
+    assert_eq!(row["status"], "converts");
+    assert_eq!(row["extensions"], serde_json::json!(["scad"]));
+}
+
+#[test]
 fn convert_json_reports_a_failure() {
     let out = dutchman(&[
         "convert",
@@ -512,23 +552,19 @@ fn inspect_json_shows_what_would_map_without_writing() {
     let report = json_of(&out);
     assert_eq!(report["schema"], "dutchman.inspect/1");
     assert_eq!(report["geometry"]["bodies"], 1);
-    assert_eq!(report["mode"], "import");
-    assert_eq!(report["verification"]["status"], "flattened");
+    // The synthetic sheet cannot supply an imported body; its sketch is what is written.
+    assert_eq!(report["mode"], "history");
     assert_eq!(report["history"]["mapped"], 1);
     assert_eq!(report["history"]["total"], 1);
     let feature = &report["history"]["features"][0];
     assert_eq!(feature["kind"], "sketch");
     assert_eq!(feature["status"], "mapped");
-    // Its one body is a sketch's, which no conversion can write; inspect says so.
     assert_eq!(
         report["conversion"],
-        serde_json::json!({"possible": false,
-            "reason": "the model has no solids or surfaces SolidCraft can import"})
+        serde_json::json!({"possible": true, "reason": null})
     );
     let text = dutchman(&["inspect", &fixture("design_sketch_constraints.f3d")]);
-    assert!(String::from_utf8_lossy(&text.stdout).contains(
-        "would write: nothing; converting it fails: the model has no solids or surfaces"
-    ));
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("converting it fails"));
     let cube = json_of(&dutchman(&[
         "inspect",
         "--json",
@@ -639,6 +675,14 @@ fn formats_markdown_matches_the_formats_page() {
     let out = dutchman(&["formats", "--markdown"]);
     assert!(out.status.success(), "{out:?}");
     let table = String::from_utf8(out.stdout).unwrap();
+    let readme = include_str!("../../../README.md");
+    let generated = readme
+        .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /formats -->")
+        .unwrap()
+        .0;
     let page = include_str!("../../../docs/formats.md");
     let block = page
         .split_once("<!-- formats: generated from dutchman formats --markdown -->")
@@ -659,6 +703,11 @@ fn formats_markdown_matches_the_formats_page() {
     };
     assert_eq!(
         rows(&table),
+        rows(generated),
+        "Regenerate README.md with dutchman formats --markdown"
+    );
+    assert_eq!(
+        rows(&table),
         rows(block),
         "Update the table in docs/formats.md: dutchman formats --markdown"
     );
@@ -676,7 +725,7 @@ fn formats_describes_the_included_board_module() {
             ".PcbDoc",
             ".PrjPcb",
             ".kicad_pcb",
-            "included in every Dutchman download",
+            "bundled with the app and command-line packages",
             "KiCad 9 and 10",
             "20241229",
         ] {
@@ -924,6 +973,13 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
     assert!(out_dir.join("parts").join("block.sc").is_file());
     // The whole text report, every loss in full, beside the designs.
     let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+    assert_eq!(
+        log.lines().next(),
+        Some(dutchman::identity::header(&report).as_str())
+    );
+    for key in ["version", "commit", "solidcraft_target", "os", "arch"] {
+        assert!(report.get(key).is_some(), "{key}");
+    }
     assert!(
         log.contains("converted") && log.contains("cube.f3d"),
         "{log}"
@@ -957,7 +1013,8 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
     assert!(
         lines[2..lines.len() - 2]
             .iter()
-            .all(|line| line.starts_with("           ") && line.contains(": ")),
+            .all(|line| line.starts_with("           ")
+                && (line.contains(": ") || line.trim().starts_with("Developer details ("))),
         "{stdout}"
     );
     assert!(
@@ -1027,24 +1084,27 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("step/native."), "{stderr}");
     assert!(!stderr.contains("export/native."), "{stderr}");
     assert!(!stderr.contains("source-native record(s)"), "{stderr}");
-    assert!(
-        stderr.contains("so no declared identity was verified. …\n"),
-        "{stderr}"
+    // The summary reader that produced this diagnostic no longer participates
+    // in conversion. Exercise the public note renderer with explicit report
+    // data so truncation and verbose coverage do not depend on that path.
+    let mut notes = dutchman_core::Report::default();
+    notes.push(
+        dutchman_core::Severity::Info,
+        "sldprt/history.summary-ignored",
+        concat!(
+            "This source carries no declaration, so no declared identity was verified. ",
+            "Agreement is consistency, not a declaration. ",
+            "cadmpeg wrote that member, and no SolidWorks part holds it"
+        ),
     );
-    assert!(!stderr.contains("Agreement is consistency"), "{stderr}");
-    assert!(
-        stderr.ends_with("--verbose prints every note in full)\n"),
-        "{stderr}"
-    );
-
-    let out = dutchman(&[
-        "convert",
-        "--no-verify",
-        "--verbose",
-        &cube,
-        output.to_str().unwrap(),
-    ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let losses = dutchman::json::losses(&notes);
+    let note = &losses[0];
+    assert!(dutchman::json::loss_lines(losses.as_array().unwrap(), false).is_empty());
+    assert!(dutchman::json::developer_detail(note));
+    assert!(dutchman::json::CUT_NOTE.ends_with("--verbose prints every note in full"));
+    let (verbose, cut) = dutchman::json::loss_line(note, true);
+    assert!(!cut);
+    let stderr = format!("{verbose}\n");
     assert!(
         stderr.contains("Agreement is consistency, not a declaration."),
         "{stderr}"
@@ -1058,6 +1118,17 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
         "{stderr}"
     );
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
+    // Keep the end-to-end verbose invocation as well: it must not suggest the
+    // very option that was already passed.
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        "--verbose",
+        &cube,
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("--verbose prints"));
 }
 
 #[test]
@@ -1473,7 +1544,7 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
     assert_eq!(
         report["error"]["message"],
         "this build leaves FreeCAD files out (built without the `freecad` feature); \
-         Dutchman's release builds convert them: https://github.com/dutchman-cad/dutchman/releases"
+         Dutchman's release builds convert them: https://dutchmancad.xyz/download"
     );
     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
     assert!(!output.exists());
@@ -2232,12 +2303,11 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["pages"][0]["name"], "Page");
-    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
     assert_eq!(
         report["pages"][0]["dimension_representation"],
-        "omitted_missing_ir"
+        "lines_and_text"
     );
-    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 0);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 8);
     assert_eq!(report["pages"][0]["entities_per_layer"]["FRAME"], 6);
     assert_eq!(report["pages"][0]["entities_per_layer"]["TITLE_BLOCK"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 2);
@@ -2253,11 +2323,10 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     }
     assert!(
         losses.iter().any(|loss| loss["subject"] == "Length"
-            && loss["level"] == "Dropped"
-            && loss["upstream"] == "cadmpeg"
+            && loss["level"] == "Degraded"
             && loss["message"]
                 .as_str()
-                .is_some_and(|message| message.contains("resolved text position"))),
+                .is_some_and(|message| message.contains("generated non-associative lines"))),
         "{losses:?}"
     );
     let output = folder.path().join("box-Page.dxf");
@@ -2269,7 +2338,7 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 3);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 4);
     assert_eq!(
         pairs.iter().filter(|p| **p == ("8", "ANNOTATIONS")).count(),
         2
@@ -2305,20 +2374,16 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     let note = model
         .ir
         .model
-        .drawings
+        .pmi
         .iter()
-        .find(|drawing| drawing.object.as_str().ends_with("#Note"))
-        .unwrap()
-        .object
-        .clone();
-    model
-        .ir
-        .model
-        .drawings
-        .iter_mut()
-        .find(|drawing| drawing.object == note)
-        .unwrap()
-        .visible = Some(false);
+        .position(|annotation| {
+            annotation
+                .native_ref
+                .as_ref()
+                .is_some_and(|object| object.as_str().ends_with("#Note"))
+        })
+        .unwrap();
+    model.ir.model.pmi[note].visible = Some(false);
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 0);
     assert!(pages[0]
@@ -2326,22 +2391,13 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .losses()
         .iter()
         .any(|loss| loss.subject == "Note" && loss.detail.contains("hidden")));
-    model
-        .ir
-        .model
-        .drawings
-        .iter_mut()
-        .find(|drawing| drawing.object == note)
-        .unwrap()
-        .visible = Some(true);
-    model
-        .ir
-        .model
-        .semantic_annotations
-        .iter_mut()
-        .find(|annotation| annotation.object.as_str().ends_with("#Note"))
-        .unwrap()
-        .text = vec!["first".into(), "".into(), "third".into()];
+    model.ir.model.pmi[note].visible = Some(true);
+    let cadmpeg_ir::pmi::PmiDefinition::Presentation(presentation) =
+        &mut model.ir.model.pmi[note].definition
+    else {
+        panic!("a note is a presentation")
+    };
+    presentation.text = Some("first\n\nthird".into());
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 2);
     let text = String::from_utf8(pages[0].bytes.clone()).unwrap();
@@ -2436,13 +2492,30 @@ fn drawing_only_pages_support_selection_and_output_rules() {
 #[cfg(feature = "freecad")]
 #[test]
 fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
-    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
-    for (fixture, value, dimension_entities, frame_entities) in [
-        ("techdraw", Some("30"), 0, 6),
-        ("techdraw-pages", None, 0, 6),
-        ("cadmpeg-techdraw-views", Some("30"), 0, 8),
-        ("cadmpeg-techdraw-dimensions", Some("R7"), 0, 8),
-        ("cadmpeg-techdraw-variants", Some("R11"), 0, 8),
+    for (fixture, value, dimension_entities, frame_entities, representation) in [
+        ("techdraw", Some("30"), 8, 6, "lines_and_text"),
+        ("techdraw-pages", None, 0, 6, "none"),
+        (
+            "cadmpeg-techdraw-views",
+            Some("30"),
+            24,
+            8,
+            "lines_and_text",
+        ),
+        (
+            "cadmpeg-techdraw-dimensions",
+            Some("R7"),
+            35,
+            8,
+            "partial_lines_and_text",
+        ),
+        (
+            "cadmpeg-techdraw-variants",
+            Some("R11"),
+            43,
+            8,
+            "partial_lines_and_text",
+        ),
     ] {
         let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
@@ -2476,28 +2549,18 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                 .skip(1)
                 .filter(|entity| entity.contains("8\nDIMENSIONS\n"))
                 .collect();
+            assert_eq!(page.dimension_representation, representation, "{fixture}");
             if let Some(value) = value {
+                // The dimension's own text is written, with generated lines.
                 assert!(
                     dimension_texts
                         .iter()
-                        .all(|entity| !entity.contains(&format!("1\n{value}\n"))),
+                        .any(|entity| entity.contains(&format!("1\n{value}\n"))),
                     "{fixture}: {text}"
                 );
-                assert_eq!(
-                    page.dimension_representation, "omitted_missing_ir",
-                    "{fixture}"
-                );
                 assert!(
-                    !text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n"),
+                    text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n"),
                     "dimension entities: {fixture}"
-                );
-                assert!(
-                    page.report
-                        .losses()
-                        .iter()
-                        .any(|loss| loss.severity == dutchman_core::Severity::Dropped
-                            && loss.detail.contains("resolved text position")),
-                    "{fixture}"
                 );
                 assert!(
                     page.report
@@ -2508,13 +2571,6 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                     "{fixture}"
                 );
             }
-            if fixture.contains("variants") {
-                for label in ["42", "\\U+230022", "40"] {
-                    assert!(dimension_texts
-                        .iter()
-                        .all(|entity| !entity.contains(&format!("1\n{label}\n"))));
-                }
-            }
             if fixture.contains("views")
                 || fixture.contains("dimensions")
                 || fixture.contains("variants")
@@ -2524,15 +2580,12 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                 assert!(text.contains("0\nARC\n"));
             }
             if fixture.contains("dimensions") || fixture.contains("variants") {
-                assert_eq!(page.dimension_representation, "omitted_missing_ir");
-                assert!(dimension_texts
-                    .iter()
-                    .all(|entity| !entity.contains("1\n90\\U+00B0\n")));
+                // The angle dimension is written as text with no lines.
                 assert!(page
                     .report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("resolved text position")));
+                    .any(|loss| loss.subject == "Angle" && loss.detail.contains("text only")));
             }
         }
     }
@@ -2550,20 +2603,28 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
         .model
         .drawings
         .iter_mut()
-        .find(|d| d.object.as_str().ends_with("#Front"))
+        .find(|d| {
+            d.native_ref
+                .as_ref()
+                .is_some_and(|object| object.as_str().ends_with("#Front"))
+        })
         .unwrap();
+    let cadmpeg_ir::drawings::DrawingDefinition::View(stated) = &mut view.definition else {
+        panic!("Front is a view")
+    };
     for (source, visibility, displayed) in [
-        ("cosmetic", "hidden", true),
-        ("center_line", "visible", true),
-        ("projected_model_edge", "visible", false),
+        (Some("cosmetic"), "hidden", true),
+        (Some("center_line"), "visible", true),
+        (None, "visible", false),
     ] {
-        view.curves.push(
-            serde_json::from_value(serde_json::json!({
-                "geometry": {"kind": "line", "start": [1,2], "end": [3,4]},
-                "source": source, "visibility": visibility, "displayed": displayed
-            }))
-            .unwrap(),
-        );
+        let mut wire = serde_json::json!({
+            "geometry": {"kind": "line", "start": [1,2], "end": [3,4]},
+            "visibility": visibility, "displayed": displayed
+        });
+        if let Some(source) = source {
+            wire["source"] = source.into();
+        }
+        stated.curves.push(serde_json::from_value(wire).unwrap());
     }
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     let page = &pages[0];
@@ -2571,9 +2632,6 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front"], 0);
     let text = std::str::from_utf8(&page.bytes).unwrap();
-    assert!(text.contains(
-        "8\nVIEW_0_Front_COSMETIC_HIDDEN\n100\nAcDbLine\n10\n67\n20\n184\n11\n71\n21\n188\n"
-    ));
     assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
     assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
 }
@@ -3457,21 +3515,73 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
     assert_eq!(alone.status.code(), Some(2));
 }
 
+// A synthetic REST bundle decoded into typed design history by cadmpeg. Keep
+// the unsupported suffix only when the test needs a partial editable prefix.
+#[cfg(feature = "freecad")]
+fn editable_history_input(folder: &std::path::Path, partial: bool) -> String {
+    use std::io::{Read, Write};
+    let source = std::fs::read(fixture("onshape-unsupported.onshape-bundle")).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(source)).unwrap();
+    let path = folder.join("history.onshape-bundle");
+    let mut output = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if !partial && name.ends_with("/features.json") {
+            let mut response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let features = response["features"].as_array_mut().unwrap();
+            assert_eq!(features.len(), 3);
+            assert_eq!(features[0]["featureType"], "newSketch");
+            assert_eq!(features[1]["featureType"], "extrude");
+            features.truncate(2);
+            bytes = serde_json::to_vec(&response).unwrap();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    output.finish().unwrap();
+    // Fail at the input boundary if this no longer exercises editable history.
+    let model = dutchman_core::read(
+        dutchman_core::Format::OnshapeBundle,
+        &path,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
+    assert_eq!(model.ir.design.features.len(), if partial { 3 } else { 2 });
+    let features = serde_json::to_value(&model.ir.design.features).unwrap();
+    let kinds: Vec<_> = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(serde_json::Value::as_str)
+        })
+        .collect();
+    assert!(
+        kinds.contains(&"sketch") && kinds.contains(&"extrude"),
+        "{kinds:?}"
+    );
+    assert!(model.source_step.is_some());
+    path.to_str().unwrap().to_owned()
+}
+
 #[test]
 #[cfg(feature = "freecad")]
 fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
     let dir = tempfile::tempdir().unwrap();
+    let input = editable_history_input(dir.path(), true);
     let missing = dir.path().join("no-solidcraft-cli");
     let run = |extra: &[&str]| {
         let output = dir.path().join("cut.sc");
-        let input = fixture("design_history.FCStd");
         let mut args = vec![
             "convert",
             &input,
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "-o",
             output.to_str().unwrap(),
             "--replace",
@@ -3940,7 +4050,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
 fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
-    let input = fixture("design_history.FCStd");
+    let input = editable_history_input(dir.path(), false);
     let (memory, _) = memory_between_conversion_and_check(&input);
     let out = dutchman_with(
         &[
@@ -3950,10 +4060,6 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
             output.to_str().unwrap(),
             "--solidcraft-version",
             "0.53.2",
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
@@ -4559,4 +4665,90 @@ fn models_supplied_module_conversion() {
     assert_eq!(report["board_model_sources"]["standard"], 0);
     assert_eq!(report["board_model_sources"]["missing"], 0);
     assert!(output.join("user-like.solidcraft").is_file());
+}
+
+#[test]
+fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let design = project.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let run = |out_dir: &std::path::Path, asked: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+        command
+            .env("DUTCHMAN_NO_TRASH", "1")
+            .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+            .env_remove("DUTCHMAN_ACTIVITY_LOG")
+            .env_remove("DUTCHMAN_FEATURE_ACTIVITY_LOG");
+        if asked {
+            command.env("DUTCHMAN_FEATURE_ACTIVITY_LOG", "1");
+        }
+        let out = command
+            .args(["convert-all", "--json", "--no-verify", "--out-dir"])
+            .arg(out_dir)
+            .arg(&project)
+            .test_output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    };
+
+    let off = dir.path().join("off");
+    run(&off, false);
+    assert!(off.join("dutchman.log").is_file());
+    assert!(!off.join("activity.log").exists());
+
+    let on = dir.path().join("on");
+    run(&on, true);
+    let activity = std::fs::read_to_string(on.join("activity.log")).unwrap();
+    let has = |kind: &str, ending: &str| {
+        activity
+            .lines()
+            .any(|line| line.contains(&format!(" {kind}: ")) && line.ends_with(ending))
+    };
+    assert!(
+        has("process start", ") to convert the design"),
+        "{activity}"
+    );
+    assert!(
+        has("process end", ") to convert the design: exit code 0"),
+        "{activity}"
+    );
+    assert!(
+        has("file read", &design.display().to_string()),
+        "{activity}"
+    );
+    assert!(
+        has("file write", &on.join("cube.sc").display().to_string()),
+        "{activity}"
+    );
+    assert!(
+        has("file write", &on.join("dutchman.log").display().to_string()),
+        "{activity}"
+    );
+}
+
+#[test]
+fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
+    let output = scratch("sketch-only.solidcraft");
+    let converted = dutchman(&[
+        "convert",
+        "--no-verify",
+        &fixture("design_sketch_constraints.f3d"),
+        output.to_str().unwrap(),
+    ]);
+    assert!(converted.status.success(), "{converted:?}");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sketch"));
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
 }

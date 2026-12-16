@@ -58,7 +58,7 @@ notify-rust = "=4.17.0"
 # Dutchman Sync's tray icon. Windows and macOS: tray-icon (MIT OR Apache-2.0). Linux: ksni, a
 # StatusNotifierItem over D-Bus (Unlicense), so no GTK or appindicator library is needed.
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tray-icon = { version = "0.27", default-features = false }
+tray-icon = { version = "0.28", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }

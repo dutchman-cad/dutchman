@@ -527,6 +527,7 @@ fn schema_response(name: &str, prefix: &str) -> bool {
     if matches!(
         member,
         "features.json"
+            | "featurescript.json"
             | "sketches.json"
             | "configuration.json"
             | "variables.json"

@@ -171,8 +171,9 @@ pub fn render(reports: &[Value], folder: &Path) -> (String, String) {
     }
     let count = reports.len();
     let files = if count == 1 { "file" } else { "files" };
-    let mut md = format!("# Batch report\n\n{count} {files}: {full} full history, {partial} partial, {geometry} geometry only, {failed} failed\n\n| Input path | Output path | Outcome | First reason |\n|---|---|---|---|\n");
-    let mut csv_text = String::from("Input path,Output path,Outcome,First reason\r\n");
+    let identity = crate::identity::header(&serde_json::json!({"results": reports}));
+    let mut md = format!("{identity}\n# Batch report\n\n{count} {files}: {full} full history, {partial} partial, {geometry} geometry only, {failed} failed\n\n| Input path | Output path | Outcome | First reason |\n|---|---|---|---|\n");
+    let mut csv_text = format!("{identity}\r\nInput path,Output path,Outcome,First reason\r\n");
     for row in rows {
         md.push_str(&format!(
             "| {} |\n",

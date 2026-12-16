@@ -122,7 +122,11 @@ pub(crate) fn write_for_report(
         }
     };
     let path = path_for(output);
-    let result = record(input, output, options, report, source)
+    let mut options = options.clone();
+    if let Some(layers) = options.file_layers.get(input) {
+        options.layers = layers.clone();
+    }
+    let result = record(input, output, &options, report, source)
         .and_then(|record| write_file(&path, &record).map(|()| path));
     if let Some(fields) = report.as_object_mut() {
         match result {
@@ -242,6 +246,7 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
         })),
         "project": project,
         "search": search,
+        "layers": options.layers,
     }))
 }
 
@@ -263,6 +268,10 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
         },
         ..ConvertOptions::default()
     };
+    if let Some(value) = recorded.get("layers") {
+        options.layers = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Could not read layer mappings: {e}"))?;
+    }
     if let Some(name) = text("preset") {
         options.preset = crate::choices::Preset::from_str(name, true)
             .map_err(|_| format!("unknown preset {name:?} in the record"))?;
@@ -469,5 +478,21 @@ mod tests {
             path_for(Path::new("/o/part.sc")),
             Path::new("/o/part.link.json")
         );
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    #[test]
+    fn layer_mapping_round_trip() {
+        let folder = std::path::Path::new(".");
+        let options = crate::ConvertOptions {
+            layers: vec!["purpose:CourtyardTop=silkscreen-top".parse().unwrap()],
+            ..Default::default()
+        };
+        let value = super::options_json(&options, &serde_json::json!({}), folder).unwrap();
+        let restored =
+            super::options_from_record(&serde_json::json!({"options": value}), folder).unwrap();
+        assert_eq!(restored.layers, options.layers);
     }
 }

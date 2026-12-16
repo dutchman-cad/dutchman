@@ -548,6 +548,22 @@ const COEFFICIENTS: &[Coefficients] = &[
         time_band: None,
     },
     Coefficients {
+        format: Format::AlibreAssembly,
+        model: CostModel::Legacy(LegacyCost {
+            base_bytes: 100_000_000,
+            bytes_per_byte: 30.0,
+            base_seconds: 1.0,
+            seconds_per_mib: 2.0,
+            history_factor: 3.0,
+            history_seconds_factor: 3.0,
+            startup: None,
+            check_share: 1.1,
+        }),
+        band: 1.0,
+        memory_band: 1.0,
+        time_band: None,
+    },
+    Coefficients {
         format: Format::Rhino,
         model: CostModel::Legacy(LegacyCost {
             base_bytes: 100_000_000,
@@ -615,6 +631,23 @@ const COEFFICIENTS: &[Coefficients] = &[
     },
     Coefficients {
         format: Format::Iges,
+        model: CostModel::Legacy(LegacyCost {
+            base_bytes: 100_000_000,
+            bytes_per_byte: 20.0,
+            base_seconds: 1.0,
+            seconds_per_mib: 1.0,
+            history_factor: 2.0,
+            history_seconds_factor: 2.0,
+            startup: None,
+            check_share: 1.1,
+        }),
+        band: 1.0,
+        memory_band: 1.0,
+        time_band: None,
+    },
+    // OpenSCAD scripts: provisional, from STEP's row (a script is small text; its cost is the reader's step budget).
+    Coefficients {
+        format: Format::OpenScad,
         model: CostModel::Legacy(LegacyCost {
             base_bytes: 100_000_000,
             bytes_per_byte: 20.0,

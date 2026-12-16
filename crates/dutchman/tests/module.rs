@@ -1,7 +1,8 @@
 //! A circuit board file converts through the optional electronics module, a separate program
 //! found next to `dutchman` or on PATH. The module here is a shell script that answers
 //! `info`, `detect` and `read` the way the real one does.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 #![cfg(unix)]
 
@@ -170,7 +171,10 @@ fn a_module_that_cannot_run_info_is_named() {
     assert!(!out.status.success());
     let text = text(&out);
     assert!(text.contains("installed but could not be run"), "{text}");
-    assert!(!text.contains("unknown"), "{text}");
+    // The error must name the failure; the report's build identity may say `"commit":"unknown"`
+    // in a build without a commit hash, which is not part of the error.
+    let message = text.replace("\"commit\":\"unknown\"", "");
+    assert!(!message.contains("unknown"), "{text}");
 }
 
 /// A read that lists the board and `lib.ts` (beside the project's `package.json`, one folder

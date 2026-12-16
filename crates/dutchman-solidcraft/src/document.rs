@@ -23,11 +23,8 @@ pub(crate) const REMOVE: &str = "Remove converted bodies";
 
 /// The name of the Import holding what a partial history does not convert: the source's
 /// final shape, from the first feature the timeline does not hold.
-pub(crate) fn rest_name(from: Option<&str>) -> String {
-    match from.filter(|from| !from.trim().is_empty()) {
-        Some(from) => format!("Rest of the design (from {from})"),
-        None => "Rest of the design".to_owned(),
-    }
+pub(crate) fn rest_name(_from: Option<&str>) -> String {
+    "Rest of the design".to_owned()
 }
 
 /// Whether an Import feature of that name holds the source's final shape.
@@ -66,7 +63,7 @@ pub(crate) const fn column_major(rows: &[[f64; 4]; 3]) -> [[f64; 4]; 4] {
     ]
 }
 
-/// Rotation from Fusion 360's default Y-up coordinate system to SolidCraft's default Z-up
+/// Rotation from a Y-up source coordinate system to SolidCraft's default Z-up
 /// coordinate system (+90° about +X: X -> X, Y -> Z, Z -> -Y), column-major.
 pub(crate) const STAND_UP_Y_TO_Z: [[f64; 4]; 4] =
     column_major(&dutchman_core::placement::STAND_UP_Y_TO_Z);
@@ -170,7 +167,7 @@ pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
 
 /// A reader can opt in to retaining parameters without a mapped sketch.
 fn retain_parameters(model: &Model) -> bool {
-    model.ir.model.parameters.iter().any(|parameter| {
+    crate::source_params::of(model).iter().any(|parameter| {
         parameter
             .properties
             .get("retain_without_sketches")
@@ -262,6 +259,7 @@ pub(crate) fn history_design(
         history.face_looks.clear();
     }
     let mut features = history.features.clone();
+    strip_outside_marks(&mut features);
     if hidden {
         // The visible Import is the part; the hidden copy builds no second body.
         crate::history::suppress_bodies(&mut features);
@@ -331,6 +329,17 @@ pub(crate) fn history_design(
         "next_id": next_id,
         "features": features,
     });
+    // The rollback bar of the source: SolidCraft's timeline marker counts the features kept
+    // active. Only a design whose last feature is the live one can carry it: with the original
+    // alongside (`Original`, `Partial`, `Unverified`) the features after the bar would hide
+    // the original import appended after them.
+    if let (Some(marker), true, Some(fields)) = (
+        history.timeline_marker(),
+        matches!(live, Live::History | Live::Whole),
+        doc.as_object_mut(),
+    ) {
+        fields.insert("marker".to_owned(), json!(marker));
+    }
     if let (Some(first), Some(fields)) = (history.sheet_rules.first(), doc.as_object_mut()) {
         fields.insert(
             "sheet".to_owned(),
@@ -502,7 +511,7 @@ fn report_scoped_attributes_with_seen(
 
 /// Records what an import design does not carry over from the model.
 pub(crate) fn report_unmapped(model: &Model, references: Option<&History>, report: &mut Report) {
-    let m = &model.ir.model;
+    let m = &model.ir.design;
     let sketches = if references.is_none() {
         m.sketches.len()
     } else {
@@ -601,6 +610,7 @@ mod tests {
             source_step: None,
             configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
     }
 
@@ -736,6 +746,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            native_loft_replay_required: false,
             mapped: 2,
             not_needed: 0,
             reapplied: 0,
@@ -746,6 +757,7 @@ mod history_tests {
             unconfirmed: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
+            marker: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
@@ -805,7 +817,8 @@ mod history_tests {
         for target in [
             "0.29.0", "0.30.0", "0.31.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0",
             "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.52.0",
-            "0.53.0",
+            "0.53.0", "0.54.0", "0.55.0", "0.56.0", "0.57.0", "0.58.0", "0.59.0", "0.60.0",
+            "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -817,7 +830,7 @@ mod history_tests {
             ] {
                 let doc = history_design(&model, &history(), "blobs/x.step", live, version, false);
                 assert_eq!(doc["format"], FORMAT);
-                // SolidCraft 0.53 saves format 76, but opens our format 23
+                // SolidCraft 0.65 saves format 92, but opens our format 23
                 // and the 0.30 representation without a writer change.
                 if matches!(
                     target,
@@ -835,6 +848,18 @@ mod history_tests {
                         | "0.51.0"
                         | "0.52.0"
                         | "0.53.0"
+                        | "0.54.0"
+                        | "0.55.0"
+                        | "0.56.0"
+                        | "0.57.0"
+                        | "0.58.0"
+                        | "0.59.0"
+                        | "0.60.0"
+                        | "0.61.0"
+                        | "0.62.0"
+                        | "0.63.0"
+                        | "0.64.0"
+                        | "0.65.0"
                 ) {
                     assert_eq!(
                         doc,
@@ -927,6 +952,52 @@ mod history_tests {
     }
 
     #[test]
+    fn source_frame_comparisons_keep_axes_for_import_and_history() {
+        let model = crate::testing::cube();
+        // Deliberately off-origin and asymmetric: a centred cube hides axis swaps.
+        let source_centroid = [2.0, 3.0, 7.0];
+        for stand_up in [false, true] {
+            let docs = [
+                import_design(&model, "blobs/source.step", stand_up),
+                history_design(
+                    &model,
+                    &history(),
+                    "",
+                    Live::Whole,
+                    SolidCraftVersion::default(),
+                    stand_up,
+                ),
+            ];
+            for doc in docs {
+                // Unrotated live history stays at the document root.
+                let matrix: [[f64; 4]; 4] = if doc.get("occurrences").is_some() {
+                    serde_json::from_value(doc["occurrences"][0]["transform"].clone()).unwrap()
+                } else {
+                    assert!(!stand_up);
+                    IDENTITY
+                };
+                let placed: [f64; 3] = std::array::from_fn(|row| {
+                    matrix[3][row]
+                        + source_centroid
+                            .iter()
+                            .enumerate()
+                            .map(|(col, coordinate)| matrix[col][row] * coordinate)
+                            .sum::<f64>()
+                });
+                assert_eq!(
+                    placed,
+                    if stand_up {
+                        [2.0, -7.0, 3.0]
+                    } else {
+                        source_centroid
+                    }
+                );
+                assert_eq!(matrix[3], [0.0, 0.0, 0.0, 1.0]);
+            }
+        }
+    }
+
+    #[test]
     fn stand_up_wraps_whole_history_in_rotated_occurrence() {
         let model = crate::testing::cube();
         let doc = history_design(
@@ -982,7 +1053,7 @@ mod history_tests {
         let rest = &features[3];
         assert_eq!(rest["id"], 4);
         assert_eq!(rest["type"], "import");
-        assert_eq!(rest["name"], "Rest of the design (from Hole 1)");
+        assert_eq!(rest["name"], "Rest of the design");
         assert_eq!(rest["step_blob"], "blobs/x.step");
         assert_eq!(doc["next_id"], 5);
         // Nothing is hidden and no component stands in for the history.
@@ -1032,6 +1103,28 @@ mod history_tests {
         let features = doc["features"].as_array().unwrap();
         assert_eq!(features.len(), 3);
         assert!(features.iter().all(|f| f["type"] != "remove"));
-        assert_eq!(features[2]["name"], "Rest of the design (from Hole 1)");
+        assert_eq!(features[2]["name"], "Rest of the design");
+    }
+}
+
+/// The marks an unproved outside cut carries are for the writer's own check, so no design has them.
+fn strip_outside_marks(features: &mut [Value]) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        fields.remove(crate::history::OUTSIDE_BOUNDS);
+        fields.remove(crate::history::OUTSIDE_TARGETS);
+    }
+}
+
+#[cfg(test)]
+mod outside_mark_tests {
+    #[test]
+    fn designs_carry_no_outside_marks_and_keep_linked_data() {
+        let mut features = vec![serde_json::json!({"_outside_bounds": {},
+            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+        super::strip_outside_marks(&mut features);
+        assert_eq!(
+            features,
+            vec![serde_json::json!({"_linked_design": {"hex": "00"}, "id": 1})]
+        );
     }
 }

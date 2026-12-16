@@ -9,73 +9,59 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
         return;
     };
     let mut selected = selected.as_ref().clone();
-    let Some(bodies) = selected
-        .model
+    let Some(requested_id) = selected
+        .design
         .configurations
         .iter()
-        .find(|configuration| configuration.name.as_deref() == Some(requested))
-        .and_then(|configuration| configuration.bodies.clone())
+        .find(|configuration| {
+            configuration.name.as_ref().map(|name| name.as_str()) == Some(requested)
+        })
+        .map(|configuration| configuration.id.clone())
     else {
         return;
     };
-    selected
-        .geometry
-        .bodies
-        .retain(|body| bodies.contains(&body.id));
-    for definition in &mut selected.model.product_definitions {
-        definition.bodies.retain(|id| bodies.contains(id));
-    }
     // The history writer does not accept configuration feature/parameter overrides yet.
     // Preserve saved history only when this is already the saved active state.
-    let saved = selected
-        .model
-        .configurations
-        .iter()
-        .filter(|c| c.active)
-        .count()
-        == 1
-        && selected
-            .model
-            .configurations
-            .iter()
-            .any(|c| c.active && c.name.as_deref() == Some(requested));
+    let saved = crate::decode::active_configuration(&selected)
+        .is_some_and(|configuration| configuration.id == requested_id);
     if !saved {
-        let configurations = std::mem::take(&mut selected.model.configurations);
+        let design = std::mem::take(&mut selected.design);
         crate::decode::geometry_only(&mut selected);
-        selected.model.configurations = configurations;
+        // The part keeps which configuration it holds, and nothing of the history it left out.
+        selected.design.configurations = design.configurations;
+        selected.design.scopes = design
+            .scopes
+            .into_iter()
+            .map(|mut scope| {
+                scope.roots = Vec::new();
+                scope.current = Vec::new();
+                scope.unproduced = Default::default();
+                scope.active_configuration = Some(requested_id.clone());
+                scope
+            })
+            .collect();
         report.push_at(Stage::Project, Severity::Degraded, "history", format!("configuration \"{requested}\" uses its resolved geometry without history; configuration-specific feature states and parameter values are not supported yet by the history writer"));
     }
-    for c in &mut selected.model.configurations {
-        c.active = c.name.as_deref() == Some(requested);
-    }
     if saved {
-        crate::design_history::project(&mut selected, report);
+        crate::design_history::project(&selected, report);
     }
     model.ir = selected;
     model.name = format!("{} [{requested}]", model.name);
 }
 
-/// An active flag proves identity only when exactly one configuration is active.
+/// A scope names one active configuration; that proves identity only when exactly one scope does.
 fn report_configuration_fallback(
     model: &Model,
     requested: &str,
     occurrence: Option<&str>,
     report: &mut Report,
 ) {
-    let mut active = model
-        .ir
-        .model
-        .configurations
-        .iter()
-        .filter(|config| config.active);
-    let first = active.next();
-    let unique = active.next().is_none();
-    if unique && first.is_some_and(|config| config.name.as_deref() == Some(requested)) {
+    let active = crate::decode::active_configuration(&model.ir);
+    let name = active.and_then(|configuration| configuration.name.as_ref().map(|n| n.as_str()));
+    if name == Some(requested) {
         return;
     }
-    let available = first
-        .filter(|_| unique)
-        .and_then(|config| config.name.as_deref())
+    let available = name
         .map(|name| format!("configuration \"{name}\""))
         .unwrap_or_else(|| "configuration whose identity could not be confirmed".to_owned());
     report.push_at(
@@ -230,12 +216,22 @@ pub(super) fn resolve(
         && external.values().all(Result::is_err)
         && model.ir.geometry.bodies.is_empty()
     {
-        let missing: Vec<&str> = external.keys().take(3).map(String::as_str).collect();
+        let missing_files: BTreeSet<&str> = external
+            .values()
+            .filter_map(|part| part.as_ref().err())
+            .map(|part| {
+                part.file
+                    .as_deref()
+                    .or(part.name.as_deref())
+                    .unwrap_or("unnamed part")
+            })
+            .collect();
+        let missing: Vec<&str> = missing_files.iter().copied().take(3).collect();
         return Err(Error::Assembly(format!(
             "none of the assembly's parts could be found or read ({}{}); if they are elsewhere, \
              give the project folder that holds them",
             missing.join(", "),
-            if external.len() > missing.len() {
+            if missing_files.len() > missing.len() {
                 ", ..."
             } else {
                 ""
@@ -313,52 +309,111 @@ mod tests {
         }
     }
 
+    /// Gives `part` the saved configuration `name` and, when `stored` is given, the states
+    /// the design stores for the others: `(name, the id of the one body that state holds)`.
+    fn configured(part: &mut Model, name: &str, stored: &[(&str, &str)], unresolved: &[&str]) {
+        use cadmpeg_core::text::NonBlankString;
+        use cadmpeg_ir::design::configuration::{DesignConfiguration, Overrides};
+        use cadmpeg_ir::design::evaluation::{
+            Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+        };
+        use cadmpeg_ir::design::ids::{ConfigurationId, ContainerId, EvaluationId};
+        use cadmpeg_ir::design::refs::{Evaluated, Position};
+        use cadmpeg_ir::design::scope::DesignScope;
+        let definition = part.ir.model.product_definitions[0].id.clone();
+        let id = |ordinal: usize| {
+            ConfigurationId::try_from(format!("synthetic:design:configuration#{ordinal}")).unwrap()
+        };
+        let names: Vec<&str> = std::iter::once(name)
+            .chain(stored.iter().map(|(name, _)| *name))
+            .chain(unresolved.iter().copied())
+            .collect();
+        part.ir.design.configurations = names
+            .iter()
+            .enumerate()
+            .map(|(ordinal, name)| DesignConfiguration {
+                id: id(ordinal),
+                scope: definition.clone(),
+                name: NonBlankString::new((*name).to_owned()),
+                position: u32::try_from(ordinal).ok(),
+                parent: None,
+                comment: None,
+                overrides: Overrides::default(),
+                active_arrangements: Default::default(),
+                materials: Vec::new(),
+                unstated: None,
+                native_ref: None,
+            })
+            .collect();
+        part.ir.design.scopes = vec![DesignScope {
+            definition: definition.clone(),
+            roots: Vec::new(),
+            active_configuration: Some(id(0)),
+            active_arrangements: Default::default(),
+            occurrences: Default::default(),
+            current: Vec::new(),
+            unproduced: Default::default(),
+            unstated: None,
+        }];
+        part.ir.design.evaluations = stored
+            .iter()
+            .enumerate()
+            .map(|(at, (_, body_id))| {
+                let mut body = part.ir.geometry.bodies[0].clone();
+                body.id = (*body_id).try_into().unwrap();
+                Evaluation {
+                    id: EvaluationId::try_from(format!("synthetic:design:evaluation#{at}"))
+                        .unwrap(),
+                    scope: definition.clone(),
+                    configuration: Some(id(at + 1)),
+                    of: Evaluated::State(Position::Start(
+                        ContainerId::try_from("synthetic:design:container#1").unwrap(),
+                    )),
+                    status: EvaluationStatus::Current,
+                    content: Some(StateContent {
+                        base: StateBase::Empty,
+                        delta: StateDelta {
+                            owners: std::collections::BTreeMap::from([(
+                                body.id.clone(),
+                                Some(definition.clone()),
+                            )]),
+                            records: cadmpeg_ir::document::Topology {
+                                bodies: vec![body],
+                                ..Default::default()
+                            },
+                            ..StateDelta::default()
+                        },
+                    }),
+                    native_ref: None,
+                }
+            })
+            .collect();
+    }
+
     #[test]
     fn resolved_configurations_place_distinct_bodies_and_components() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
         let mut part = cube();
-        let mut second = part.ir.geometry.bodies[0].clone();
-        second.id = "synthetic:model:body#alternate".try_into().unwrap();
-        part.ir.geometry.bodies.push(second);
-        part.ir.model.configurations.clear();
-        for (ordinal, name) in ["Short", "Tall"].iter().enumerate() {
-            part.ir.model.configurations.push(serde_json::from_value(json!({
-                "id": format!("synthetic:design:configuration#{ordinal}"), "ordinal": ordinal,
-                "name": name, "active": ordinal == 0, "bodies": [part.ir.geometry.bodies[ordinal].id],
-                "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
-            })).unwrap());
-        }
-        part.ir.model.configurations.push(serde_json::from_value(json!({
-            "id": "synthetic:design:configuration#2", "ordinal": 2,
-            "name": "Unresolved", "active": false,
-            "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}
-        })).unwrap());
-        assert!(part
-            .ir
-            .model
-            .configurations
-            .last()
-            .is_some_and(
-                |configuration| configuration.name.as_deref() == Some("Unresolved")
-                    && configuration.bodies.is_none()
-            ));
+        let first = part.ir.geometry.bodies[0].id.clone();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &["Unresolved"],
+        );
         part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
-        let expected: Vec<_> = part
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|b| b.id.clone())
-            .collect();
-        part.ir.geometry.bodies.truncate(1);
+        assert!(!part.configuration_geometry.contains_key("Unresolved"));
+        let alternate: cadmpeg_ir::ids::BodyId =
+            "synthetic:model:body#alternate".try_into().unwrap();
+        let expected = [first.clone(), alternate, first];
         let mut rows = Vec::new();
         for (i, name) in ["Short", "Tall", "Unresolved"].iter().enumerate() {
             let mut row = occurrence(i, "part.sldprt", json!({"kind":"root"}));
             row["prototype"]["object"] = json!(name);
             rows.push(row);
         }
-        let source = assembly(&part, rows);
+        let source = assembly(&cube(), rows);
         let reads = Cell::new(0);
         let decode = |_: Format, _: &Path, _: &mut Report| {
             reads.set(reads.get() + 1);
@@ -386,14 +441,7 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.detail.contains("Tall") && loss.detail.contains("without history")));
-        for (i, expected) in [
-            expected[0].clone(),
-            expected[1].clone(),
-            expected[0].clone(),
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (i, expected) in expected.iter().enumerate() {
             let model = &result.parts[result.placements[i].part];
             assert_eq!(model.ir.geometry.bodies.len(), 1);
             assert_eq!(&model.ir.geometry.bodies[0].id, expected);
@@ -409,55 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn an_assembly_whose_parts_are_all_missing_says_they_were_not_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let cube = cube();
-        let source = assembly(
-            &cube,
-            vec![
-                occurrence(1, "renamed-a.sldprt", json!({"kind":"root"})),
-                occurrence(2, r"C:\old\renamed-b.SLDPRT", json!({"kind":"root"})),
-            ],
-        );
-        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
-        let mut report = Report::default();
-        let settings = PartSearch::project(dir.path());
-        let error = resolve(
-            &source,
-            &dir.path().join("Top.SLDASM"),
-            &mut report,
-            &decode,
-            &Finder::new(&settings),
-            &mut Vec::new(),
-            &mut SolidWorksReads::new(),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("none of the assembly's parts could be found or read"),
-            "{error}"
-        );
-        // Each missing part is still reported, so the user sees which files to look for.
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .filter(|loss| loss.subject.starts_with("occurrence"))
-                .count(),
-            2
-        );
-    }
-
-    #[test]
     fn configuration_fallback_names_both_states_for_each_occurrence() {
         let mut part = cube();
-        part.ir.model.configurations = vec![serde_json::from_value(json!({
-            "id": "synthetic:part:configuration#saved", "name": "Saved", "active": true,
-            "ordinal": 0, "properties": {}, "parameter_overrides": {},
-            "parameter_values": {}, "feature_states": {}
-        }))
-        .unwrap()];
+        configured(&mut part, "Saved", &[], &[]);
         let mut report = Report::default();
         report_configuration_fallback(&part, "Saved", Some("matching"), &mut report);
         assert!(report.losses().is_empty());
@@ -470,9 +472,8 @@ mod tests {
             assert!(loss.detail.contains("configuration \"Alternate\""));
             assert!(loss.detail.contains("available configuration \"Saved\""));
         }
-        let mut other = part.ir.model.configurations[0].clone();
-        other.id = "synthetic:part:configuration#other".try_into().unwrap();
-        part.ir.model.configurations.push(other);
+        let other = part.ir.design.scopes[0].clone();
+        part.ir.design.scopes.push(other);
         report_configuration_fallback(&part, "Saved", None, &mut report);
         assert_eq!(report.losses().len(), 3);
         assert!(report.losses()[2]
@@ -508,11 +509,7 @@ mod tests {
             .unwrap()["storage"]["object"] = json!("Long");
         source.ir = crate::test_products::read(&wire);
         let mut part = cube.clone();
-        part.ir.model.configurations.clear();
-        part.ir.model.configurations.push(
-            serde_json::from_value(json!({"id": "synthetic:part:configuration#default", "name": "Default", "active": true, "ordinal": 0, "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}}))
-            .unwrap(),
-        );
+        configured(&mut part, "Default", &[], &[]);
         let reads = Cell::new(0);
         let decode = |_: Format, path: &Path, _: &mut Report| {
             reads.set(reads.get() + 1);
@@ -550,6 +547,91 @@ mod tests {
             .collect();
         assert_eq!(losses.len(), 1);
         assert!(losses[0].detail.contains("Long"));
+    }
+
+    #[test]
+    fn an_assembly_whose_parts_are_all_missing_says_they_were_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        let source = assembly(
+            &cube,
+            vec![
+                occurrence(1, "renamed-a.sldprt", json!({"kind":"root"})),
+                occurrence(2, r"C:\old\renamed-b.SLDPRT", json!({"kind":"root"})),
+            ],
+        );
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let settings = PartSearch::project(dir.path());
+        let error = resolve(
+            &source,
+            &dir.path().join("Top.SLDASM"),
+            &mut report,
+            &decode,
+            &Finder::new(&settings),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("none of the assembly's parts could be found or read"),
+            "{error}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("renamed-a.sldprt"), "{message}");
+        assert!(message.contains("renamed-b.SLDPRT"), "{message}");
+        assert!(
+            !message.contains("synthetic:assembly:occurrence"),
+            "{message}"
+        );
+        // Each missing part is still reported, so the user sees which files to look for.
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .filter(|loss| loss.subject.starts_with("occurrence"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn missing_parts_summary_counts_distinct_files_instead_of_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        for (paths, expected) in [
+            (
+                vec!["a.sldprt", "a.sldprt", "a.sldprt", "b.sldprt"],
+                "(a.sldprt, b.sldprt)",
+            ),
+            (
+                vec!["a.sldprt", "a.sldprt", "b.sldprt", "c.sldprt", "d.sldprt"],
+                "(a.sldprt, b.sldprt, c.sldprt, ...)",
+            ),
+        ] {
+            let rows = paths
+                .into_iter()
+                .enumerate()
+                .map(|(id, path)| occurrence(id, path, json!({"kind":"root"})))
+                .collect();
+            let source = assembly(&cube, rows);
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            let settings = PartSearch::project(dir.path());
+            let error = resolve(
+                &source,
+                &dir.path().join("Top.SLDASM"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&settings),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            )
+            .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains(expected), "{message}");
+        }
     }
 
     #[test]
@@ -850,7 +932,7 @@ mod tests {
                 "prototype":{"kind":"unresolved"}, "transform":IDENTITY, "scale":[1,1,1]}),
             ],
         );
-        wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}, "sketches": []}]);
+        wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}}]);
         let source = Model {
             ir: crate::test_products::read(&wire),
             ..cube.clone()

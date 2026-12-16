@@ -4,7 +4,8 @@
 //! The SolidCraft check runs when `SOLIDCRAFT_CLI` names a SolidCraft CLI. Set
 //! `DUTCHMAN_PARTS_PACKAGE` to a package folder (with its `manifest.json`) to check a package
 //! a module wrote; `DUTCHMAN_PARTS_OUT` then names where to keep the design.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

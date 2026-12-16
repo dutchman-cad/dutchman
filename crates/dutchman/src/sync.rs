@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
@@ -136,10 +135,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
         solidcraft: command.solidcraft.clone(),
     };
     if command.watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&stop);
-        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-            .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+        let stop = crate::shutdown::graceful_shutdown()?;
         let mut printer = Printer {
             command,
             folder: &folder,
@@ -493,7 +489,10 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
+        format!(
+            "Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.",
+            design.source.display()
+        ),
     )
 }
 
@@ -536,6 +535,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        checked_output: None,
         project_files: None,
         fallback: None,
         input: design.source.clone(),
@@ -620,7 +620,7 @@ fn convert_part(
             message,
         )
     };
-    let mut command = std::process::Command::new(program);
+    let mut command = dutchman_core::background_command(program);
     command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());
@@ -637,29 +637,32 @@ fn convert_part(
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let result = command.spawn().and_then(|mut child| {
-        let stderr = child.stderr.take();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                use std::io::{BufRead, Read};
-                if let Some(mut stderr) = stderr {
-                    // Bound progress records, then drain any remaining diagnostics.
-                    for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
-                        .lines()
-                        .map_while(Result::ok)
-                    {
-                        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                            if let Some(event) = crate::json::parse_progress(&value) {
-                                progress(event);
+    dutchman_core::activity::pass_on(&mut command);
+    let result = dutchman_core::activity::spawn(&mut command, "convert a synced design").and_then(
+        |mut child| {
+            let stderr = child.stderr.take();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    use std::io::{BufRead, Read};
+                    if let Some(mut stderr) = stderr {
+                        // Bound progress records, then drain any remaining diagnostics.
+                        for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
+                            .lines()
+                            .map_while(Result::ok)
+                        {
+                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                                if let Some(event) = crate::json::parse_progress(&value) {
+                                    progress(event);
+                                }
                             }
                         }
+                        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
                     }
-                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-                }
-            });
-            child.wait_with_output()
-        })
-    });
+                });
+                child.wait_with_output()
+            })
+        },
+    );
     match result {
         Ok(output) => serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             failure(&format!(
@@ -861,13 +864,9 @@ fn watch_folder(
                 state.handled = None;
                 state.held = false;
             }
-            let age = SystemTime::now()
-                .duration_since(current.modified)
-                .unwrap_or_default();
-            if current.modified > SystemTime::now()
-                || observation.1.elapsed() < settle
-                || age < settle
-            {
+            // Settle by elapsed observation time. A network or cloud file can carry a
+            // future timestamp from another clock; waiting for that date can stall forever.
+            if observation.1.elapsed() < settle {
                 continue;
             }
             let started = Instant::now();
@@ -1011,13 +1010,7 @@ impl Sink for Forward<'_> {
         self.0.requested(design)
     }
     fn event(&mut self, record: &Path, _started: Instant, outcome: &Outcome) -> Result<(), String> {
-        let design = match load(record) {
-            Ok(design) => design.output,
-            Err(_) => {
-                eprintln!("Dutchman Sync: {}", outcome.message);
-                return Ok(());
-            }
-        };
+        let design = load(record).map_or_else(|_| record.to_path_buf(), |design| design.output);
         self.0.event(Observed {
             design,
             status: match outcome.event {
@@ -1144,12 +1137,15 @@ mod windows_acceptance_tests {
     }
 
     #[test]
-    fn malformed_records_are_not_designs() {
+    fn malformed_records_reach_the_observer() {
         let dir = tempfile::tempdir().unwrap();
         let record = dir.path().join("x.link.json");
         struct Rows(usize);
         impl Observer for Rows {
-            fn event(&mut self, _: Observed) {
+            fn event(&mut self, event: Observed) {
+                assert_eq!(event.status, Status::Failed);
+                assert!(event.design.ends_with("x.link.json"));
+                assert_eq!(event.message, "Cannot read record");
                 self.0 += 1;
             }
         }
@@ -1170,7 +1166,80 @@ mod windows_acceptance_tests {
                 )
                 .unwrap();
         }
-        assert_eq!(rows.0, 0);
+        assert_eq!(rows.0, 4);
+    }
+
+    #[test]
+    fn future_source_timestamps_settle_by_observation_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("future.sldprt");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let future = SystemTime::now() + Duration::from_secs(86400);
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(future))
+            .unwrap();
+        let record = dir.path().join("future.link.json");
+        std::fs::write(
+            &record,
+            serde_json::json!({
+                "schema": link::SCHEMA,
+                "source": {"path": source},
+                "output": {"file": "future.sc"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let stop = AtomicBool::new(false);
+        struct Rows<'a> {
+            stop: &'a AtomicBool,
+            started: Instant,
+            events: usize,
+        }
+        impl Sink for Rows<'_> {
+            fn auto_update(&self) -> bool {
+                false
+            }
+            fn event(&mut self, _: &Path, _: Instant, outcome: &Outcome) -> Result<(), String> {
+                assert_eq!(outcome.event.names().0, "changed");
+                assert!(self.started.elapsed() >= Duration::from_millis(30));
+                self.events += 1;
+                self.stop.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            fn scanned(&mut self) {
+                // Bound a regression without leaving a watch thread behind. A passing run
+                // stops at its first event; the bound only has to outlast a busy machine.
+                if self.started.elapsed() > Duration::from_secs(30) {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let mut rows = Rows {
+            stop: &stop,
+            started: Instant::now(),
+            events: 0,
+        };
+        let context = Context {
+            program: None,
+            limits: worker::Limits::default(),
+            no_verify: true,
+            solidcraft: None,
+        };
+        watch_folder(
+            &Timing {
+                settle: Duration::from_millis(30),
+                interval: Duration::from_millis(5),
+            },
+            dir.path(),
+            &context,
+            &stop,
+            &mut rows,
+        )
+        .unwrap();
+        assert_eq!(rows.events, 1);
     }
 
     #[test]

@@ -1,4 +1,6 @@
 //! Discovery and process dispatch through the standalone front command.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::process::Command;
@@ -131,7 +133,9 @@ mod unix {
             );
             let output = Command::new(&launcher)
                 .arg("electronics")
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", &home)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_DATA_HOME", &home)
                 .env("PATH", "")
                 .output()
@@ -150,7 +154,9 @@ mod unix {
         );
         let output = Command::new(&launcher)
             .arg("electronics")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &home)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_DATA_HOME", &home)
             .env("PATH", &path_dir)
             .output()

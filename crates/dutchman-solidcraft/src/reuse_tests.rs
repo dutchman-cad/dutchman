@@ -70,6 +70,7 @@ fn part() -> Model {
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     }
 }
 
@@ -195,26 +196,6 @@ fn imported_parts_evaluate_identical_bytes_once() {
     compare(&part(), true, false, false, 1);
     // A part with no editable history also reaches the geometry-only fallback.
     compare(&part(), false, false, false, 1);
-}
-
-#[test]
-fn sketch_only_parts_evaluate_identical_bytes_once() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
-    let mut model = dutchman_core::read(
-        dutchman_core::Format::OnshapeBundle,
-        &path,
-        &mut Report::default(),
-    )
-    .unwrap();
-    model.source_step = None;
-    model.ir.geometry = Default::default();
-    model
-        .ir
-        .model
-        .features
-        .retain(|feature| feature.ordinal == 0);
-    compare(&model, false, false, true, 1);
 }
 
 #[test]

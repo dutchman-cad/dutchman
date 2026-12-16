@@ -110,6 +110,9 @@ impl Log {
         };
         log.record(json!({
             "type": "start", "dutchman": crate::BUILD_VERSION,
+            "header": crate::identity::header(&Value::Null),
+            "commit": crate::identity::commit(), "arch": std::env::consts::ARCH,
+            "solidcraft_target": null,
             "cadmpeg": anon::CADMPEG_VERSION,
             "os": {"family": std::env::consts::FAMILY, "name": std::env::consts::OS,
                    "version": os_version()},
@@ -668,9 +671,9 @@ fn os_version() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn command_value(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null());
-    let output = command.output().ok()?;
+    let mut command = dutchman_core::background_command(program);
+    command.args(args);
+    let output = dutchman_core::activity::output(&mut command, "read the system version").ok()?;
     output
         .status
         .success()
@@ -707,10 +710,11 @@ fn clock_ticks() -> Option<u64> {
     {
         static TICKS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
         *TICKS.get_or_init(|| {
-            let output = std::process::Command::new("getconf")
-                .arg("CLK_TCK")
-                .output()
-                .ok()?;
+            let mut getconf = dutchman_core::background_command("getconf");
+            getconf.arg("CLK_TCK");
+            let output =
+                dutchman_core::activity::output(&mut getconf, "read the processor clock rate")
+                    .ok()?;
             let hz = std::str::from_utf8(&output.stdout)
                 .ok()?
                 .trim()

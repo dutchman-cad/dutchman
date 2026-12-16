@@ -1,4 +1,6 @@
 //! Synthetic provenance and command-line tests for Send to App.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used)]
 use dutchman::{from_solidcraft::lookup, link, ConvertOptions};
 use std::path::Path;

@@ -1,0 +1,79 @@
+{
+  "version": 22,
+  "data": [
+    {
+      "description": "Contract millimeters",
+      "type": "flat end mill",
+      "unit": "millimeters",
+      "geometry": {
+        "DC": 6.35,
+        "LCF": 12.7,
+        "OAL": 38.1,
+        "SFDM": 6.35,
+        "NOF": 2
+      },
+      "holder": {
+        "unit": "millimeters",
+        "segments": [
+          {
+            "height": 10,
+            "lower-diameter": 12,
+            "upper-diameter": 16
+          }
+        ]
+      },
+      "start-values": {
+        "presets": [
+          {
+            "n": 4000,
+            "v_f": 508.0,
+            "v_f_ramp": 127.0,
+            "tool-coolant": "flood"
+          }
+        ]
+      }
+    },
+    {
+      "description": "Contract unsupported",
+      "type": "radius mill",
+      "unit": "millimeters",
+      "geometry": {
+        "DC": 10,
+        "LCF": 10,
+        "OAL": 30
+      }
+    },
+    {
+      "description": "Contract inches",
+      "type": "flat end mill",
+      "unit": "inches",
+      "geometry": {
+        "DC": 0.25,
+        "LCF": 0.5,
+        "OAL": 1.5000000000000002,
+        "SFDM": 0.25,
+        "NOF": 2
+      },
+      "holder": {
+        "unit": "millimeters",
+        "segments": [
+          {
+            "height": 10,
+            "lower-diameter": 12,
+            "upper-diameter": 16
+          }
+        ]
+      },
+      "start-values": {
+        "presets": [
+          {
+            "n": 4000,
+            "v_f": 20.0,
+            "v_f_ramp": 5.0,
+            "tool-coolant": "flood"
+          }
+        ]
+      }
+    }
+  ]
+}

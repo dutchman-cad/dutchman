@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Finds the release-candidate build (release-build.yml) whose files a release uses:
+# Finds the release build (release-build.yml) whose files a release uses:
 #
-#   REPO=owner/name scripts/find-release-run.sh <commit> <version> <rc-tag-prefix>
+#   REPO=owner/name scripts/find-release-run.sh <commit> <version> <rc-tag-prefix | vX.Y.Z>
 #
 # A release is the tag vX.Y.Z on the commit of a candidate tag vX.Y.Z-rc.N, which release-build.yml
 # built once. <rc-tag-prefix> is v<version>-rc. (v0.0.0-rc.dryrun for a dry run). Looks for a
@@ -24,12 +24,18 @@ required=(
   "dutchman-$version-aarch64-unknown-linux-gnu.tar.gz"
   "dutchman-$version-x86_64-pc-windows-msvc.zip"
   "dutchman-$version-macos"
+  "dutchman-plugin"
 )
-# The SolidCraft plugin zip is built by release.yml itself, from the tag's commit.
+# The plugin is compiled and verified in the same candidate run.
 
 # Every candidate run for the commit, newest first: "<id> <conclusion> <tag>".
+if [[ $prefix == "v$version" ]]; then
+  match="select(.head_branch == \"$prefix\")"
+else
+  match="select(.head_branch | startswith(\"$prefix\"))"
+fi
 runs=$(gh api --paginate "repos/$repo/actions/workflows/$workflow/runs?head_sha=$sha&event=push&per_page=100" \
-  --jq ".workflow_runs[] | select(.head_branch | startswith(\"$prefix\")) | [.created_at, .id, (.conclusion // .status), .head_branch] | @tsv" \
+  --jq ".workflow_runs[] | $match | [.created_at, .id, (.conclusion // .status), .head_branch] | @tsv" \
   | sort -r | cut -f2-)
 
 while read -r id state tag; do

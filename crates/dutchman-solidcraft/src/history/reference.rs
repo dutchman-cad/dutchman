@@ -43,6 +43,7 @@ pub(super) fn map(
         ),
         configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
         name: reference
             .get("name")
             .and_then(Value::as_str)
@@ -79,7 +80,7 @@ pub(super) fn map(
     let wire = dutchman_core::ir_wire::to_value(&source.ir).map_err(|e| e.to_string())?;
     let mut source_ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
-    source_ctx.source = Some(&source);
+    source_ctx.set_source(&source);
     let source_ids: Vec<_> = source
         .ir
         .geometry

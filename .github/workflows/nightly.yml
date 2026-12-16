@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: false
 
 env:
@@ -41,12 +41,29 @@ env:
 
 jobs:
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
     outputs:
+      mac: ${{ steps.runners.outputs.mac }}
       build: ${{ steps.compare.outputs.build }}
       dutchman: ${{ steps.compare.outputs.dutchman }}
       cadmpeg: ${{ steps.compare.outputs.cadmpeg }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pick-runners.sh
+          sparse-checkout-cone-mode: false
+      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+        run: bash scripts/pick-runners.sh
       - id: compare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,6 +146,41 @@ jobs:
         if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - run: cargo test --workspace
+
+  plugin-size:
+    needs: [changes, probe]
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.changes.outputs.dutchman }}
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - if: needs.probe.outputs.mode == 'main'
+        run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
 
   roundtrip:
     needs: [changes, probe]
@@ -214,7 +266,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
@@ -243,15 +295,18 @@ jobs:
             dist/${{ env.ARCHIVE }}.sha256
           retention-days: 7
 
-  # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled.
+  # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled. The Intel
+  # build runs on a GitHub-hosted runner so the two targets never wait on one machine.
   macos-build:
+    env:
+      CARGO_BUILD_JOBS: 3
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
+    runs-on: ${{ (matrix.target == 'x86_64-apple-darwin' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -260,7 +315,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
@@ -324,7 +379,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [changes, probe, test, roundtrip, build, macos]
+    needs: [changes, probe, test, roundtrip, plugin-size, build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -425,7 +480,7 @@ jobs:
   # pinned cadmpeg or could not be published, closed when a nightly on cadmpeg's main succeeds.
   report:
     needs: [changes, probe, publish]
-    if: always() && needs.changes.result != 'skipped'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && needs.changes.result != 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -447,7 +502,7 @@ jobs:
           echo "Issue action: $action"
           [ "$action" != none ] || exit 0
           number=$(gh issue list --label nightly --state open --json number -q '.[0].number')
-          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" > body.md
+          python3 -I scripts/nightly-cadmpeg.py issue-body "$action" "$MODE" "$RUN_URL" "$CADMPEG_ERROR" "$PUBLISH_RESULT" > body.md
           if [ "$action" = close ]; then
             if [ -n "$number" ]; then
               gh issue close "$number" --comment "$(cat body.md)"

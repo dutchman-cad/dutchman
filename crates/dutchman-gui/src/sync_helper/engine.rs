@@ -63,21 +63,24 @@ impl Observer for Forward<'_> {
         self.auto_update.load(Ordering::Relaxed)
     }
     fn updating(&mut self, design: &Path, percent: u8) {
-        let _ = sync_state::update(|state| {
-            if let Some(folder) = state.folder_mut(self.folder) {
-                if let Some(d) = folder.designs.iter_mut().find(|d| d.design == design) {
-                    d.status = "updating".to_owned();
-                    d.percent = percent;
-                } else {
-                    folder.designs.push(dutchman::sync_state::DesignStatus {
-                        design: design.to_path_buf(),
-                        status: "updating".to_owned(),
-                        percent,
-                        ..Default::default()
-                    });
+        sync_state::log_if_failed(
+            sync_state::update(|state| {
+                if let Some(folder) = state.folder_mut(self.folder) {
+                    if let Some(d) = folder.designs.iter_mut().find(|d| d.design == design) {
+                        d.status = "updating".to_owned();
+                        d.percent = percent;
+                    } else {
+                        folder.designs.push(dutchman::sync_state::DesignStatus {
+                            design: design.to_path_buf(),
+                            status: "updating".to_owned(),
+                            percent,
+                            ..Default::default()
+                        });
+                    }
                 }
-            }
-        });
+            }),
+            "a design's progress",
+        );
     }
     fn requested(&self, design: &Path) -> bool {
         sync_state::read()
@@ -128,15 +131,20 @@ impl Engine for RealEngine {
                     return;
                 }
             }
-            let mut child = match std::process::Command::new(&self.settings.program)
+            let mut command = dutchman_core::background_command(&self.settings.program);
+            command
                 .arg("convert")
                 .arg(&job.input)
                 .arg(&job.output)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
+                .stderr(std::process::Stdio::null());
+            dutchman_core::activity::pass_on(&mut command);
+            let mut child = match dutchman_core::activity::Process::from_spawn(
+                command.spawn(),
+                &self.settings.program,
+                "convert a design for Sync",
+            ) {
                 Ok(child) => child,
                 Err(e) => {
                     events(Event::Broken(format!("cannot start the converter: {e}")));
@@ -524,20 +532,26 @@ fn record_checked(
     }
     *last = Some(Instant::now());
     let entries = dutchman::sync::scan(output);
-    let _ = sync_state::update_at(path, |state| {
-        if let Some(folder) = state.folder_mut(output) {
-            folder.designs.retain(|design| {
-                entries.iter().any(|entry| {
-                    !entry.source.as_os_str().is_empty() && entry.output == design.design
-                })
-            });
-        }
-    });
-    let _ = sync_state::update_at(path, |state| {
-        if let Some(folder) = state.folder_mut(output) {
-            folder.last_checked = Some(rfc3339(SystemTime::now()));
-        }
-    });
+    sync_state::log_if_failed(
+        sync_state::update_at(path, |state| {
+            if let Some(folder) = state.folder_mut(output) {
+                folder.designs.retain(|design| {
+                    entries.iter().any(|entry| {
+                        !entry.source.as_os_str().is_empty() && entry.output == design.design
+                    })
+                });
+            }
+        }),
+        "the folder's designs",
+    );
+    sync_state::log_if_failed(
+        sync_state::update_at(path, |state| {
+            if let Some(folder) = state.folder_mut(output) {
+                folder.last_checked = Some(rfc3339(SystemTime::now()));
+            }
+        }),
+        "the folder's last check time",
+    );
 }
 
 #[cfg(test)]

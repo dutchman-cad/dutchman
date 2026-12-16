@@ -16,11 +16,15 @@ pub enum Format {
     NxPart,
     CreoView,
     AlibrePart,
+    /// An Alibre Design assembly (.AD_ASM); the codec composes it and its component files.
+    AlibreAssembly,
     Rhino,
     Acis,
     Step,
     OnshapeBundle,
     Iges,
+    /// An OpenSCAD script (.scad), read by the clean-room `solidcraft-scad` reader.
+    OpenScad,
     /// A circuit board file, read by the included electronics module.
     ModuleBoard,
     /// A shared part suffix whose contents do not identify Creo or NX.
@@ -47,7 +51,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognised format.
-    pub const ALL: [Format; 28] = [
+    pub const ALL: [Format; 30] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -60,11 +64,13 @@ impl Format {
         Self::NxPart,
         Self::CreoView,
         Self::AlibrePart,
+        Self::AlibreAssembly,
         Self::Rhino,
         Self::Acis,
         Self::Step,
         Self::OnshapeBundle,
         Self::Iges,
+        Self::OpenScad,
         Self::ModuleBoard,
         Self::UnclassifiedPart,
         Self::InventorDrawing,
@@ -122,6 +128,12 @@ impl Format {
                 "Alibre Design part (.AD_PRT, .AD_SMP)",
                 "Alibre Design",
             ),
+            Self::AlibreAssembly => (
+                "alibre_assembly",
+                "AD_ASM",
+                "Alibre Design assembly (.AD_ASM)",
+                "Alibre Design",
+            ),
             Self::Rhino => ("rhino", "3dm", "Rhino (.3dm)", "Rhino"),
             Self::Acis => ("acis", "sat", "ACIS (.sat, .sab, .smt, .smb)", "ACIS"),
             Self::Step => ("step", "step", "STEP (.step, .stp)", "STEP"),
@@ -132,6 +144,7 @@ impl Format {
                 "Onshape",
             ),
             Self::Iges => ("iges", "iges", "IGES (.igs, .iges)", "IGES"),
+            Self::OpenScad => ("openscad", "scad", "OpenSCAD script (.scad)", "OpenSCAD"),
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
@@ -214,11 +227,13 @@ impl Format {
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
             Self::AlibrePart => &["AD_PRT", "AD_SMP"],
+            Self::AlibreAssembly => &["AD_ASM"],
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
             Self::Step => &["step", "stp"],
             Self::OnshapeBundle => &["onshape-bundle"],
             Self::Iges => &["igs", "iges"],
+            Self::OpenScad => &["scad"],
             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
             Self::ModuleBoard => crate::module::FALLBACK_EXTENSIONS,
             Self::InventorDrawing => &["idw"],
@@ -246,7 +261,7 @@ impl Format {
             Self::FusionArchive | Self::FusionMultiDocument => Some("f3d"),
             Self::InventorPart | Self::InventorAssembly => Some("inventor"),
             Self::SolidWorksPart | Self::SolidWorksAssembly => Some("sldprt"),
-            Self::UnclassifiedPart | Self::ModuleBoard => None,
+            Self::UnclassifiedPart | Self::ModuleBoard | Self::OpenScad => None,
             Self::InventorDrawing
             | Self::SolidWorksDrawing
             | Self::FusionDrawing
@@ -261,17 +276,21 @@ impl Format {
             Self::CreoPart => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
-            Self::AlibrePart => Some("alibre"),
+            Self::AlibrePart | Self::AlibreAssembly => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
             Self::Step => Some("step"),
-            Self::OnshapeBundle => Some("onshape-bundle"),
+            Self::OnshapeBundle => Some("onshape"),
             Self::Iges => Some("iges"),
         }
     }
 
     /// Codec available in this build.
     pub fn codec_id(self) -> Option<&'static str> {
+        // Read by Dutchman's own reader crate, not a cadmpeg codec.
+        if self == Self::OpenScad {
+            return Some("openscad");
+        }
         if self == Self::OnshapeBundle && !cfg!(feature = "onshape") {
             return None;
         }
@@ -385,7 +404,10 @@ impl Format {
 
     /// Whether the geometry lives in separate part files.
     pub fn is_assembly(self) -> bool {
-        matches!(self, Self::InventorAssembly | Self::SolidWorksAssembly)
+        matches!(
+            self,
+            Self::InventorAssembly | Self::SolidWorksAssembly | Self::SolidEdgeAssembly
+        )
     }
 
     /// Format named by a registry codec.
@@ -402,10 +424,7 @@ impl Format {
             .filter(|f| f.can_convert())
             .map(Self::name)
             .collect();
-        let list = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            _ => names.concat(),
-        };
+        let list = crate::join_list(&names, crate::Conjunction::And);
         format!("{list} files")
     }
 

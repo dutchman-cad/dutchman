@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use crate::updates::{
     model::{Action, Offer},
     source::{Checked, Context, Source},
@@ -68,7 +69,7 @@ impl Source for SolidCraft {
             item: self.id().into(),
             installed: label(installed),
             version: label(target),
-            summary: "A newer supported SolidCraft release is available.".into(),
+            summary: crate::updates::say(Text::UpdatesSolidCraftNewer, &[]),
             action: Action::Releases("https://github.com/tangency-labs/solidcraft/releases".into()),
         }))
     }
@@ -93,6 +94,15 @@ mod tests {
         let newest = [0, 53];
         assert_eq!(standing([0, 53], newest, newest), Standing::Current);
         assert_eq!(standing([0, 52], newest, newest), Standing::Offer([0, 53]));
+    }
+
+    #[test]
+    fn current_default_is_recommended_and_offered_to_older_installations() {
+        let default = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let newest = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        assert_eq!(standing([0, 60], default, newest), Standing::Recommended);
+        assert_eq!(standing([0, 52], default, newest), Standing::Offer([0, 60]));
+        assert_eq!(standing(newest, default, newest), Standing::Current);
     }
 
     #[test]

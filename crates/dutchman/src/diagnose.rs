@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -606,7 +606,7 @@ impl State {
         skip: &[usize],
         on_event: &(dyn Fn(Event) + Sync),
     ) -> Result<Ended, String> {
-        let mut command = Command::new(program);
+        let mut command = dutchman_core::background_command(program);
         command.arg(WORKER_ARG).arg(&self.input);
         if !skip.is_empty() {
             command.arg("--skip").arg(
@@ -634,8 +634,13 @@ impl State {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = worker::spawn_retrying(&mut command)
-            .map_err(|err| format!("cannot start the converter: {err}"))?;
+        dutchman_core::activity::pass_on(&mut command);
+        let mut child = dutchman_core::activity::Process::from_spawn(
+            worker::spawn_retrying(&mut command),
+            program,
+            "check the design",
+        )
+        .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = child.stderr.take();
         let (send, receive) = mpsc::channel::<Message>();
         let reader = std::thread::spawn(move || {
@@ -923,6 +928,7 @@ impl State {
             "placement_checks": self.placement_checks,
             "geometry_checks": self.geometry_checks,
         });
+        crate::identity::add(&mut report);
         let advice = advice(&report);
         if let Some(fields) = report.as_object_mut() {
             fields.insert("advice".into(), Value::Array(advice));
@@ -1112,9 +1118,10 @@ fn megabytes(mb: u64) -> String {
 /// `report.txt`: the ranked summary, with part numbers only.
 pub fn text(report: &Value) -> String {
     let mut out = String::from(
-        "Dutchman diagnose report. Safe to share: it has part numbers, outcomes and sizes, and no\n\
-         names, paths or geometry. Do not share local-key.json or the design itself.\n\n",
+        "Dutchman diagnose report. Safe to share: it has part numbers, outcomes, and sizes and no\n\
+         names, paths, or geometry. Do not share local-key.json or the design itself.\n\n",
     );
+    out.insert_str(0, &format!("{}\n", crate::identity::header(report)));
     if let Some(note) = report.pointer("/bundle/summary").and_then(Value::as_str) {
         out.push_str(note);
         out.push_str("\n\n");
@@ -1528,7 +1535,7 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let value: f64 = number
         .trim()
         .parse()
-        .map_err(|_| format!("`{text}` is not a time: use seconds, or a number with s, m or h"))?;
+        .map_err(|_| format!("`{text}` is not a time: use seconds or a number with s, m, or h"))?;
     if !value.is_finite() || value <= 0.0 {
         return Err(format!("`{text}` is not a time above zero"));
     }

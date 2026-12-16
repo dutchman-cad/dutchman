@@ -12,7 +12,26 @@ pub const MAX_BYTES: u64 = 256 * 1024;
 pub fn release_build() -> bool {
     !cfg!(debug_assertions) && option_env!("DUTCHMAN_RELEASE_BUILD") == Some("1")
 }
+/// Points every per-user folder Dutchman keeps (configuration, caches, state, logs, modules) under
+/// one folder, for tests and scripts that must not read or write the machine's own.
+pub const USER_DIR_ENV: &str = "DUTCHMAN_USER_DIR";
+
+/// `<DUTCHMAN_USER_DIR>/<kind>` when the switch is set to an absolute folder.
+pub fn isolated_dir(kind: &str) -> Option<PathBuf> {
+    isolated_in(std::env::var_os(USER_DIR_ENV), kind)
+}
+
+fn isolated_in(value: Option<std::ffi::OsString>, kind: &str) -> Option<PathBuf> {
+    value
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(kind))
+}
+
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = isolated_dir("config") {
+        return Some(dir);
+    }
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -732,6 +751,7 @@ fn normalize_format(format: &str) -> &str {
 }
 pub const FORMATS: &[&str] = &[
     "acis",
+    "alibre_assembly",
     "alibre_part",
     "catia_part",
     "creo_part",
@@ -750,6 +770,7 @@ pub const FORMATS: &[&str] = &[
     "nx_part",
     "onshape",
     "onshape_bundle",
+    "openscad",
     "rhino",
     "solid_edge_assembly",
     "solid_edge_drawing",
@@ -837,6 +858,16 @@ pub fn outcome(report: &serde_json::Value) -> Outcome {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_user_dir_switch_takes_only_an_absolute_folder() {
+        let root = std::env::temp_dir();
+        assert_eq!(
+            isolated_in(Some(root.clone().into_os_string()), "config"),
+            Some(root.join("config"))
+        );
+        assert_eq!(isolated_in(Some("relative".into()), "config"), None);
+        assert_eq!(isolated_in(None, "config"), None);
+    }
     fn env(dir: &Path) -> TelemetryEnv {
         TelemetryEnv {
             enabled_build: true,
@@ -1182,7 +1213,7 @@ mod storage_tests {
         let mut children = Vec::new();
         for _ in 0..4 {
             children.push(
-                std::process::Command::new(std::env::current_exe().unwrap())
+                dutchman_launcher::background_command(std::env::current_exe().unwrap())
                     .args(["--exact", "storage_tests::process_child"])
                     .env("DUTCHMAN_TELEMETRY_TEST_DIR", dir.path())
                     .spawn()
@@ -1263,8 +1294,8 @@ fn private_file(_path: &Path) -> io::Result<()> {
 }
 #[cfg(windows)]
 fn private_file(path: &Path) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-    let user = Command::new("whoami")
+    use std::process::Stdio;
+    let user = dutchman_launcher::background_command("whoami")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()?;
     if !user.status.success() {
@@ -1275,7 +1306,7 @@ fn private_file(path: &Path) -> io::Result<()> {
     let sid = owner_sid(&user.stdout).ok_or_else(|| {
         io::Error::other("Could not determine the owner for private usage statistics.")
     })?;
-    let status = Command::new("icacls")
+    let status = dutchman_launcher::background_command("icacls")
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(F)")])
         .stdout(Stdio::null())

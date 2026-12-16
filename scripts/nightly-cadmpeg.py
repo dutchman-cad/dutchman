@@ -9,7 +9,7 @@ testers still get a current build, and a tracking issue says so.
   nightly-cadmpeg.py pinned-rev <Cargo.toml>
   nightly-cadmpeg.py notes <main|pinned> <dutchman sha> <cadmpeg main sha> <pinned rev> <date> <error>
   nightly-cadmpeg.py issue <changes result> <build> <mode> <publish result>
-  nightly-cadmpeg.py issue-body <open|close> <mode> <run url> <error>
+  nightly-cadmpeg.py issue-body <open|close> <mode> <run url> <error> <publish result>
 
 Each command prints its answer on stdout; `decide` and `issue` print key=value lines for
 $GITHUB_OUTPUT.
@@ -18,11 +18,13 @@ import re
 import sys
 
 MAX_ERROR = 300
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PINNED = re.compile(r'git = "https://github\.com/[A-Za-z0-9_.-]+/cadmpeg", rev = "([0-9a-f]+)"')
 
 
 def first_error(log):
     """The first line that says what went wrong, on one line and not too long."""
+    log = ANSI.sub("", log)
     lines = [line.strip() for line in log.splitlines() if line.strip()]
     for line in lines:
         if re.match(r"error(\[E\d+\])?:", line):
@@ -83,17 +85,19 @@ def issue(changes_result, build, mode, publish_result):
     return "close" if mode == "main" else "open"
 
 
-def issue_body(action, mode, run_url, error):
+def issue_body(action, mode, run_url, error, publish_result):
     if action == "close":
         return f"The nightly built on cadmpeg main again: {run_url}\n"
-    if mode == "pinned":
+    if mode == "pinned" and publish_result == "success":
         return (
             "The nightly was built on the cadmpeg commit Dutchman pins, because cadmpeg main "
             f"doesn't build with Dutchman main yet.\n\nRun: {run_url}\nFirst error: {error}\n"
         )
     return (
         "No nightly could be published.\n\n"
-        f"Run: {run_url}\n"
+        + ("cadmpeg main failed the compatibility probe; the workflow selected the pinned commit.\n\n"
+           if mode == "pinned" else "")
+        + f"Run: {run_url}\n"
         + (f"First error: {error}\n" if error else "See the run for the failing job.\n")
     )
 
@@ -115,7 +119,7 @@ def main(argv):
         print(notes(*args), end="")
     elif cmd == "issue" and len(args) == 4:
         print(f"action={issue(*args)}")
-    elif cmd == "issue-body" and len(args) == 4:
+    elif cmd == "issue-body" and len(args) == 5:
         print(issue_body(*args), end="")
     else:
         print(__doc__, file=sys.stderr)

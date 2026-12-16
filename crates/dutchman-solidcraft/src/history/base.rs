@@ -20,6 +20,9 @@ use super::{describe, name, Context, History};
 use crate::container::Container;
 use crate::step;
 
+/// A body only a stored state of the source's history holds.
+type StoredBody = dutchman_core::design_history::states::StateBody;
+
 /// Stored solids have no construction recipe to lose.
 pub(crate) const STORED_SOLID: &str =
     "This part holds an imported solid; there is no feature history to bring over";
@@ -48,7 +51,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         // A body stored only earlier in the timeline has no body in the final model for the
         // selection to resolve to; the source still keeps it as this feature's history body.
         if let Some(nest) = produced(feature, ctx) {
-            return import_produced(feature, nest, ctx);
+            return import_produced(feature, &nest, ctx);
         }
         return Err(super::unsupported_selection("body", found));
     }
@@ -58,7 +61,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, nest, ctx);
+        return import_history_body(feature, body, &nest, ctx);
     }
     place(feature, &ids, ctx)
 }
@@ -89,7 +92,8 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it",
+             changes it; we need a unique stored body from the end of this base feature \
+             to replay it, which is not supported yet for this file",
             name(twice).unwrap_or("?")
         ));
     }
@@ -104,6 +108,54 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// The reason an extrude cannot be written when the source keeps its wall thickness outside
+/// CADIR: the decoder's loss names this exact feature. Written as a solid it would fill the wall.
+pub(super) fn undecoded_wall(feature: &Value, losses: &[dutchman_core::Loss]) -> Option<String> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    named_loss(feature, losses, "/feature.extrude-wall-thickness-native").then(|| {
+        "its wall thickness is not decoded yet, so this thin extrude is not supported yet"
+            .to_owned()
+    })
+}
+
+/// The reason a fillet cannot be written when the decoder bound one of its edges by ranking
+/// several possible edges of the body before it: its loss names this exact feature. The edge it
+/// ranked first can be a mirror image of the rounded one, which rounds to the same volume, area
+/// and bounds, so the final comparison cannot always tell them apart.
+pub(super) fn ambiguous_fillet_edge(
+    feature: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    if super::operation_kind(feature) != Some("fillet") {
+        return None;
+    }
+    named_loss(feature, losses, "/history.fillet-edge-ambiguous")
+        .then(|| FILLET_EDGE_AMBIGUOUS.to_owned())
+}
+
+/// The refusal [`ambiguous_fillet_edge`] gives.
+pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
+
+/// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
+/// subject or as a word of its detail.
+fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    losses.iter().any(|loss| {
+        loss.code
+            .as_deref()
+            .is_some_and(|code| code.ends_with(suffix))
+            && (loss.subject == id
+                || loss
+                    .detail
+                    .split_whitespace()
+                    .any(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id))
+    })
 }
 
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
@@ -260,15 +312,12 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         return Err("its output already has body history".to_owned());
     }
     if let Some(nest) = history_body(feature, &ids, ctx) {
-        return import_history_body(feature, body, nest, ctx);
+        return import_history_body(feature, body, &nest, ctx);
     }
     // Ambiguous history bodies cannot establish which result belongs here.
-    if ctx.source.is_some_and(|model| {
-        model.ir.model.history_bodies.iter().any(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|by| Some(by.as_str()) == feature.get("id").and_then(Value::as_str))
-        })
+    if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
+        ctx.states()
+            .is_some_and(|states| !states.made_by(id).is_empty())
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -285,31 +334,22 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
+/// The history bodies of the source that `feature` made, from the stored states of its design
+/// layer.
 /// The body a base feature of one body made, as it stood when the base feature ended: the
-/// history body the source keeps for it, nested with its own topology. cadmpeg keeps one
-/// only when a later feature changes the body. None for a base feature of several bodies,
-/// or when the source keeps none or more than one.
-fn history_body<'a>(
-    feature: &Value,
-    ids: &[&str],
-    ctx: &Context<'a>,
-) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
+/// history body the source keeps for it, from the stored state after the feature. The design
+/// layer keeps one only when a later feature changes the body. None for a base feature of
+/// several bodies, or when the source keeps none or more than one.
+fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
     let [_] = ids else {
         return None;
     };
     produced(feature, ctx)
 }
 
-fn produced<'a>(
-    feature: &Value,
-    ctx: &Context<'a>,
-) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
+fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = ctx.source?.ir.model.history_bodies.iter().filter(|nest| {
-        nest.produced_by
-            .as_ref()
-            .is_some_and(|by| by.as_str() == id)
-    });
+    let mut nests = ctx.states()?.made_by(id).into_iter();
     match (nests.next(), nests.next()) {
         (Some(nest), None) => Some(nest),
         _ => None,
@@ -323,7 +363,7 @@ fn produced<'a>(
 fn import_history_body(
     feature: &Value,
     body: &str,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
+    nest: &StoredBody,
     ctx: &mut Context,
 ) -> Result<Value, String> {
     let id = ctx.id();
@@ -332,17 +372,20 @@ fn import_history_body(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, &name);
-    let part = dutchman_core::with_bodies(&part, &[nest.topology.body.id.as_str()], name.clone())
+    let part = nested_model(model, nest, &name, ctx)?;
+    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
     if let [name] = names.as_slice() {
-        // The nest's id is a second id for the body `import_names` just named.
-        let alias = nest.topology.body.id.as_str().to_owned();
-        ctx.body_aliases.insert(alias.clone());
-        ctx.named_bodies.push((alias, name.clone()));
+        // The nest's id is a second id for the body `import_names` just named, unless the
+        // stored state names the body by the id the final model does.
+        if nest.id != body {
+            let alias = nest.id.clone();
+            ctx.body_aliases.insert(alias.clone());
+            ctx.named_bodies.push((alias, name.clone()));
+        }
     }
     let mut mapped = json!({
         "id": id,
@@ -359,14 +402,23 @@ fn import_history_body(
     Ok(mapped)
 }
 
-/// A model holding only the body of the history body `nest`, with `model`'s source and
-/// tolerances. The nest's references resolve among its own records.
-fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, name: &str) -> Model {
+/// A model holding only the records of the stored state that holds `nest`, with `model`'s source
+/// and tolerances. The state's references resolve among its own records.
+fn nested_model(
+    model: &Model,
+    nest: &StoredBody,
+    name: &str,
+    ctx: &Context,
+) -> Result<Model, String> {
+    let records = ctx
+        .states()
+        .and_then(|states| states.topology(nest))
+        .ok_or("its stored state does not resolve")?;
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);
-    ir.geometry = nest.topology.to_topology();
-    Model {
+    ir.geometry = records;
+    Ok(Model {
         ir,
         fidelity: None,
         name: name.to_owned(),
@@ -375,22 +427,14 @@ fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, nam
         source_step: None,
         configuration_geometry: Default::default(),
         merge_bodies: false,
-    }
+        openscad: None,
+    })
 }
 
-fn import_produced(
-    feature: &Value,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
-    ctx: &mut Context,
-) -> Result<Value, String> {
-    let id = ctx.id();
-    let name = name(feature)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Base Feature{id}"));
-    let text = nest_step("base feature", &name, nest, ctx)?;
+/// The name a history body is imported under: its own, or `Body`, made unique among the bodies
+/// already named.
+fn unique_name(nest: &StoredBody, ctx: &Context) -> String {
     let base = nest
-        .topology
-        .body
         .name
         .as_deref()
         .filter(|body| !body.trim().is_empty())
@@ -402,8 +446,17 @@ fn import_produced(
         body = format!("{base} ({n})");
         n += 1;
     }
-    ctx.named_bodies
-        .push((nest.topology.body.id.as_str().to_owned(), body.clone()));
+    body
+}
+
+fn import_produced(feature: &Value, nest: &StoredBody, ctx: &mut Context) -> Result<Value, String> {
+    let id = ctx.id();
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    let text = nest_step("base feature", &name, nest, ctx)?;
+    let body = unique_name(nest, ctx);
+    ctx.named_bodies.push((nest.id.clone(), body.clone()));
     ctx.builds = true;
     Ok(json!({
         "id": id,
@@ -428,17 +481,11 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 }
 
 /// The STEP text of the body of a history body `nest`, as `label` feature `name` imports it.
-fn nest_step(
-    label: &str,
-    name: &str,
-    nest: &cadmpeg_ir::history_body::HistoryBody,
-    ctx: &Context,
-) -> Result<String, String> {
+fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, name);
-    let nest_body = nest.topology.body.id.as_str();
-    let part = dutchman_core::with_bodies(&part, &[nest_body], name.to_owned())
+    let part = nested_model(model, nest, name, ctx)?;
+    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("{label} \"{name}\": {err}"))?;
@@ -451,20 +498,20 @@ fn nest_step(
 }
 
 /// Imports the body a split feature works on, when it exists only earlier in the timeline:
-/// the history body the source keeps as consumed by `feature`, as it stood before the split.
-/// The import goes in just before the split, and `target`, the body the split selects,
-/// is named by it. None when the source keeps no such body; several are refused.
+/// the body the source's stored state before `feature` holds and the one after it does not, as
+/// it stood before the split. The import goes in just before the split, and `target`, the body
+/// the split selects, is named by it. None when the source keeps no such body; several are
+/// refused.
 pub(super) fn import_consumed(
     feature: &Value,
     target: &str,
     ctx: &mut Context,
 ) -> Result<Option<String>, String> {
     let id = feature.get("id").and_then(Value::as_str);
-    let mut nests = ctx
-        .source
-        .into_iter()
-        .flat_map(|model| &model.ir.model.history_bodies)
-        .filter(|nest| id.is_some() && nest.consumed_by.as_ref().map(|by| by.as_str()) == id);
+    let mut nests = id
+        .and_then(|id| ctx.states().map(|states| states.consumed_by(id)))
+        .unwrap_or_default()
+        .into_iter();
     let nest = match (nests.next(), nests.next()) {
         (Some(nest), None) => nest,
         (None, _) => return Ok(None),
@@ -477,36 +524,21 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    if nest.produced_by.is_some() {
-        let made = ctx
-            .named_bodies
-            .iter()
-            .find(|(known, _)| known == nest.topology.body.id.as_str())
-            .map(|(_, body)| body.clone());
-        if let Some(body) = made {
-            if !target.is_empty() {
-                ctx.named_bodies.push((target.to_owned(), body.clone()));
-            }
-            return Ok(Some(body));
+    let made = ctx
+        .named_bodies
+        .iter()
+        .find(|(known, _)| *known == nest.id)
+        .map(|(_, body)| body.clone());
+    if let Some(body) = made {
+        if !target.is_empty() {
+            ctx.named_bodies.push((target.to_owned(), body.clone()));
         }
+        return Ok(Some(body));
     }
     let feature_id = ctx.id();
     let label = format!("{} import", name(feature).unwrap_or("Split"));
-    let text = nest_step("split", &label, nest, ctx)?;
-    let base = nest
-        .topology
-        .body
-        .name
-        .as_deref()
-        .filter(|body| !body.trim().is_empty())
-        .unwrap_or("Body")
-        .to_owned();
-    let mut body = base.clone();
-    let mut n = 2;
-    while ctx.named_bodies.iter().any(|(_, known)| *known == body) {
-        body = format!("{base} ({n})");
-        n += 1;
-    }
+    let text = nest_step("split", &label, &nest, ctx)?;
+    let body = unique_name(&nest, ctx);
     ctx.builds = true;
     ctx.extra.push(json!({
         "id": feature_id,
@@ -547,7 +579,13 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
     let mut rows: Vec<&'a Value> = ctx
         .arena("features")
         .iter()
+        .filter(|row| !matches!(super::growth_of(row), super::Growth::Inert))
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+        // An explicitly empty base may share a retained state's body identities,
+        // but it cannot change any of those bodies.
+        .filter(|row| {
+            super::operation_kind(row) != Some("base_feature") || !holds_none(super::operation(row))
+        })
         .filter(|row| {
             row.get("ordinal")
                 .and_then(Value::as_u64)
@@ -715,6 +753,101 @@ mod tests {
     }
 
     #[test]
+    fn an_extrude_whose_wall_stays_native_is_refused_only_by_its_own_loss() {
+        let extrude = |id: &str| {
+            json!({"id": id, "name": "Wall", "definition": {"kind": "operation", "value": {
+                "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
+                    "kind": "native", "value": "synthetic:profile#1"}}}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "Extrude synthetic:feature#5 retains its wall-thickness inputs in the native scope.",
+        );
+        assert!(
+            undecoded_wall(&extrude("synthetic:feature#5"), report.losses())
+                .is_some_and(|reason| reason.contains("thin extrude is not supported yet"))
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(undecoded_wall(&extrude("synthetic:feature#5x"), report.losses()).is_none());
+        assert!(undecoded_wall(&extrude("synthetic:feature#6"), report.losses()).is_none());
+        // The detail may close the sentence right after the id.
+        let mut closed = Report::default();
+        closed.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "The wall of Extrude synthetic:feature#7.",
+        );
+        assert!(undecoded_wall(&extrude("synthetic:feature#7"), closed.losses()).is_some());
+        let mut revolve = extrude("synthetic:feature#5");
+        revolve["definition"]["value"]["kind"] = json!("revolve");
+        assert!(undecoded_wall(&revolve, report.losses()).is_none());
+    }
+
+    #[test]
+    fn a_fillet_whose_edge_was_ranked_among_several_is_refused_only_by_its_own_loss() {
+        let fillet = |id: &str, kind: &str| {
+            json!({"id": id, "name": "Fillet 1", "definition": {"kind": "operation",
+                "value": {"kind": kind, "value": {}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/history.fillet-edge-ambiguous",
+            "Fillet group 0 of feature synthetic:feature#5: the edge at slot 3 of history state 2 is the best-ranked deleted candidate of 2 candidates.",
+        );
+        let reason =
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5", "fillet"), report.losses());
+        assert_eq!(reason.as_deref(), Some(FILLET_EDGE_AMBIGUOUS));
+        // The refusal carries its own named loss when it stops the history.
+        let mut notes = Report::default();
+        super::super::refusal::report(
+            &fillet("synthetic:feature#5", "fillet"),
+            FILLET_EDGE_AMBIGUOUS,
+            &mut notes,
+        );
+        assert_eq!(
+            notes.losses().first().and_then(|loss| loss.code.as_deref()),
+            Some("history/fillet-edge-ambiguous")
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5x", "fillet"), report.losses())
+                .is_none()
+        );
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#6", "fillet"), report.losses())
+                .is_none()
+        );
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5", "chamfer"), report.losses())
+                .is_none()
+        );
+        // An edge inferred from the only candidate, or taken from the shared edges, still maps.
+        for code in [
+            "f3d/history.fillet-edge-inferred",
+            "f3d/history.fillet-edge-covering",
+        ] {
+            let mut single = Report::default();
+            single.push_coded(
+                Severity::Degraded,
+                "source",
+                code,
+                "Fillet group 0 of feature synthetic:feature#5: the edge at slot 3 of history state 2 is inferred.",
+            );
+            assert!(ambiguous_fillet_edge(
+                &fillet("synthetic:feature#5", "fillet"),
+                single.losses()
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
     fn an_unnamed_absence_loss_requires_a_single_possible_feature() {
         let feature = json!({"name": "Block", "definition": {"kind": "operation", "value": {
             "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
@@ -851,9 +984,35 @@ mod tests {
         let err = map(&base(1), &definition, &mut ctx).unwrap_err();
         assert_eq!(
             err,
-            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
+            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn a_sketch_retaining_a_body_is_not_a_later_body_change() {
+        let model = json!({"features":[base(1), {
+            "id":"s", "ordinal":2, "kind":"sketch",
+            "definition":{"kind":"operation","value":{"kind":"sketch","value":{}}},
+            "outputs":["body#1"]
+        }]});
+        let ctx = Context::testing(&model);
+        assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+    }
+
+    #[test]
+    fn an_empty_base_does_not_change_bodies_retained_in_its_state() {
+        for empty in [true, false] {
+            let bodies = if empty { json!([]) } else { json!(["body#1"]) };
+            let model = json!({"features":[base(1),{
+                "id":"empty","name":"Base Feature 2","ordinal":2,
+                "definition":{"kind":"operation","value":{"kind":"base_feature",
+                    "value":{"bodies":{"kind":"resolved","value":{"bodies":bodies}}}}},
+                "outputs":["body#1"],"dependencies":[],"source_properties":{},"source_content":[]
+            }]});
+            let ctx = Context::testing(&model);
+            assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
+        }
     }
 
     #[test]

@@ -1,28 +1,53 @@
 # Dutchman in SolidCraft
 
-The Dutchman plugin lets SolidCraft open Fusion (`.f3d`, `.f3z`), Inventor (`.ipt`, `.iam`),
-SolidWorks (`.sldprt`, `.sldasm`), and FreeCAD (`.FCStd`) files directly, and downloaded
-[Onshape bundles](onshape.md) (`.onshape-bundle`). File > Open converts
-the file with the same code as the `dutchman` command and opens the result as a new, unsaved
-design with its editable history. SolidCraft shows what could not be carried over in its
-Import report window, one line per kind of loss.
+## What the plugin does
 
-An Onshape bundle opens offline, like any other file: the plugin cannot reach Onshape. Make the
-bundle first with `dutchman onshape fetch` or the Dutchman app, then open the
-`.onshape-bundle` in SolidCraft: SolidCraft's extension list allows no hyphen, so rename the file to
-`.onshapebundle` first.
+The Dutchman plugin adds these to SolidCraft's **File > Open**:
+
+- Fusion files (`.f3d`, `.f3z`), Inventor files (`.ipt`, `.iam`), SolidWorks files (`.sldprt`,
+  `.sldasm`), Solid Edge files (`.par`, `.psm`, `.asm`) and FreeCAD files (`.FCStd`).
+- Designs exported from Onshape. An Onshape export is a single file ending in `.onshape-bundle`
+  that holds the design and its parts. Make it with the Dutchman Convert app or CAD Lifeboat,
+  then open it here. SolidCraft's file list allows no hyphen, so rename the file to
+  `.onshapebundle` first.
+
+The file opens as a new, unsaved design with its editable history where possible. SolidCraft
+shows what could not be carried over in its Import report window, one line per kind of loss.
+The plugin works on your computer only. It has no network access, so it cannot reach Onshape.
+
+Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else,
+just in case.
+
+## Plugin or desktop app?
+
+The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://dutchmancad.xyz/download
+
+| What you want | Plugin | Dutchman app |
+|---|---|---|
+| Open one Fusion, Inventor, SolidWorks, Solid Edge, or FreeCAD file | Yes | Yes |
+| Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
+| Download an Onshape document from its link, with an Onshape API key | No | Yes |
+| Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |
+| Open a Fusion or Google Drive share link | No | Yes |
+| Open a folder, a zip, or a batch of files at once | No (one file at a time) | Yes |
+| Keep converted designs up to date when the source changes (Sync) | No | Yes |
+| Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
+| Other formats (STEP, CATIA, Creo, NX, Rhino, drawings) | No | Yes |
+| An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
+| A very large assembly or long history | Up to what SolidCraft allows a plugin (see below) | Yes |
+| A full failure report file and the problem-report steps | Report text in the message | Yes |
 
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's
-browser version does not run plugins yet. This plugin needs SolidCraft 0.52.0 or newer, which can tell the plugin how much fuel, time and memory it has. SolidCraft 0.51.2 and older refuse to install it and
+browser version does not run plugins yet. This plugin needs SolidCraft 0.52.0 or newer, which can tell the plugin how much fuel, time, and memory it has. SolidCraft 0.51.2 and older refuse to install it and
 say which capability or field they lack (0.49.1 says it needs `folders 0.1`): the plugin asks for
 folder access and per-user settings, which they do not have. Update SolidCraft to 0.52.0 or newer,
 or keep the plugin from an earlier Dutchman release, which those versions install.
 
 ## Install
 
-1. Download `dutchman-plugin-X.Y.Z.zip` from the
-   [latest release](https://github.com/dutchman-cad/dutchman/releases/latest). The release also
+1. Download the plugin from <https://dutchmancad.xyz/plugin> (the latest release's
+   `dutchman-plugin.zip`). The release also has `dutchman-plugin-X.Y.Z.zip`, the same file, and
    lists `dutchman-plugin-X.Y.Z.zip.sha256`; `dutchman-plugin.zip` is the same file under a name
    that does not change.
 2. In SolidCraft, choose **Install plugin...**, then pick the zip. No change to **Max plugin
@@ -39,7 +64,9 @@ or keep the plugin from an earlier Dutchman release, which those versions instal
 Installing never runs the plugin. After that, **File > Open** offers the Dutchman file types, and
 Dutchman is listed in the Plugins menu. The dialog asks for the file first and then shows the
 options, so the options are the ones for that file; **File > Open** and drag-and-drop already have
-the file and go straight to the options. **Change file...** keeps the options open. To update, install the newer zip over the old one; to remove it, use **Remove** on its card
+the file and go straight to the options. **Change file...** keeps the options open. Updates now appear inside SolidCraft. Plugins from 0.5.2 and earlier (including 0.5.1)
+need one manual reinstall of the newer zip because their installed manifest names no update
+repository. After that, SolidCraft offers future updates. To remove the plugin, use **Remove** on its card
 in **Preferences > Plugins**. Designs you made with it stay as they are.
 
 The package includes a small Dutchman ship icon in SolidCraft's vector icon format,
@@ -104,6 +131,19 @@ Designs above its conservative conversion budget are directed to the Dutchman ap
 can save a `.sc` to open in SolidCraft. See [the preflight limits](plugin.md) for the formula
 and its calibration.
 
+## When the plugin says to use the app
+
+Each of these ends with one line: what the plugin cannot do here, then **Use the Dutchman app**
+with the download link.
+
+- An Onshape download is opened: the plugin cannot download from Onshape or open an Onshape link;
+  the app fetches your Onshape documents, with or without an Onshape API key (CAD Lifeboat, no keys needed).
+- The import report is "Incomplete" because linked or missing parts are not in the folder.
+- A file is not one the plugin opens (a link file, a zip, a circuit board, STEP, ...).
+- A file, or the design made from it, is over the plugin's size, or an assembly reads more than 4096 files.
+- SolidCraft has not allowed the plugin to read the folder.
+- The design is too large for the plugin's time, work, or memory (the existing size line).
+
 ## When a file does not convert
 
 The message SolidCraft shows says why, in the app's plain words, and then carries the full
@@ -121,24 +161,38 @@ what the design needs, what the plugin has, and sends you to the Dutchman app.
 
 ## Options
 
-The dialog shows three options, and a folder field:
+The dialog shows three options, and a folder field. Its titles, help text, and axis
+choices use German when SolidCraft supplies a German dialog locale, and English for
+an English locale. Hosts that supply no locale keep English. See
+[Translations](translations.md) for the catalogs.
+
+The options are:
 
 - **Keep editable history** (on): keep the features Dutchman could map next to the original
   geometry. Turn it off for geometry only.
 - **Up axis**: **As in the file** keeps the file's coordinates. **Stand up (Y-up to Z-up)**
   turns a Y-up design to Z-up.
 - **Include hidden bodies** (off): also bring in hidden or consumed bodies.
-- **Folder with the parts** (empty, optional): for an assembly whose parts are not beside it, pick
+- **Folder with the parts** (empty, optional; shown only for files that can have parts:
+  `.iam`, `.sldasm`, `.f3d` and `.f3z`): for an assembly whose parts are not beside it, pick
   the folder that holds them with **Browse...**. Pick the export folder itself, with the parts
   where the assembly expects them. Leave it empty to use the folder that holds the file. A
   folder you type or paste counts as picked; a folder SolidCraft remembered from earlier does
   not, so you choose it each time. Scripts and the command line cannot grant it and use the
   install approval for the file's own folder.
 
-Dutchman remembers your last three options in your SolidCraft user settings, saved when
-SolidCraft accepts an import, and offers them as the defaults for the next file. A conversion
+Dutchman remembers your last three options for each format (Fusion, Inventor, SolidWorks,
+FreeCAD and Onshape downloads) in your SolidCraft user settings, saved when SolidCraft accepts an import. When you pick
+a file, the dialog offers the choices you made for that file's format as its defaults. A format
+you have not imported yet gets your latest choices. A conversion
 that fails or is canceled saves nothing. The parts folder is never remembered. Removing the
 plugin asks whether to keep these settings (it keeps them by default).
+
+While a file imports, the plugin reports its stage (reading, decoding the design) and, for
+the history, which feature it is on and how many there are ("Mapping feature 12 of 80",
+"Checking feature 12 of 80"). It is shown where SolidCraft displays plugin progress, so a slow
+part does not look stuck.
+
 ## Limits
 
 - A SolidCraft release with plugin importer support, desktop only for now.
@@ -151,3 +205,8 @@ plugin asks whether to keep these settings (it keeps them by default).
   use the plugin.
 
 For how the plugin is built and tested, see [the plugin notes](plugin.md).
+
+The dialog's about line uses the plugin manifest version. Packaging stamps that
+version from the workspace's Cargo version by default (or the explicit release
+version passed to `scripts/package-plugin.sh`); source tests also check that the
+checked-in manifest matches the plugin crate version.

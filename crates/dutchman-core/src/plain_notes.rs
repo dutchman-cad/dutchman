@@ -75,6 +75,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/curved-end-imported",
+        "A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+        Shown::Yes,
+    ),
+    coded(
         "history/body-mismatch",
         "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
         Shown::Yes,

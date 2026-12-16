@@ -444,7 +444,7 @@ fn a_part_converts_as_geometry_and_the_report_says_the_history_is_not_read() {
         let model = read_bytes(format, &path, &bytes, &mut report).unwrap();
         assert_eq!(model.ir.geometry.bodies.len(), 1, "{file}");
         assert_eq!(model.ir.geometry.faces.len(), 6, "{file}");
-        assert!(model.ir.model.features.is_empty(), "{file}");
+        assert!(model.ir.design.features.is_empty(), "{file}");
         let note = report
             .losses()
             .iter()
@@ -502,6 +502,28 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("feature history"), "{err}");
+}
+
+#[test]
+fn a_part_missing_its_primary_partition_is_not_reported_as_empty() {
+    let bytes = document(PART_CLASS, &[]);
+    let path = scratch("missing-partition.par", &bytes);
+    let mut report = Report::default();
+    let error = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut report).unwrap_err();
+    assert!(error.to_string().contains("no geometry could be read"));
+}
+
+#[test]
+fn a_part_with_undecoded_partition_content_is_refused() {
+    let bytes = document(PART_CLASS, &[b"synthetic unsupported partition".to_vec()]);
+    let error = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("undecoded.par"),
+        &bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    assert!(!error.to_string().is_empty());
 }
 
 #[test]

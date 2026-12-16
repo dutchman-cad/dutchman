@@ -105,6 +105,16 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
+The optional `dutchman-multicall` package combines the CLI, MCP server, desktop app,
+Sync helper, and web server. Build it with
+`cargo build --release -p dutchman-multicall --bin dutchman`; the output shares the
+CLI binary's name, so build packages separately when collecting artifacts.
+Use `cargo build --release -p dutchman` for the standalone CLI and MCP server.
+The combined build needs the desktop app's platform dependencies. Its
+`--no-default-features` build includes only the CLI and MCP entry points.
+See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
+Keep argument parsing in the library entry points so both kinds of executable behave alike.
+
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
@@ -120,15 +130,18 @@ cargo test --workspace --locked
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
 the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
-Pull requests also run Windows and macOS tests when they change tests, platform conditions,
-Cargo manifests or locks, filesystem, process or network code, or the Onshape, sharing,
-report submission or platform modules. History replay tests and writer version gates also
-select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
+Pull requests run Windows when added or removed lines touch platform conditions, process
+spawning, or Windows-relevant path or file handling, when listed platform modules or Windows
+installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
+changes do not select Windows on their own. Cargo manifests and locks select it only for
+platform-specific dependency changes. Unreadable diffs select Windows conservatively.
+Every code change runs the
+SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
-Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
+Windows, macOS, ARM64, Rust 1.88, WebAssembly,
+Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
@@ -205,6 +218,32 @@ target/debug/dutchman convert path/to/design.f3d --no-verify
 ```
 
 Use `--release` for timings and for anything you report as a speed.
+
+### GUI screenshots from CI
+
+A pull request that changes how the desktop app looks needs screenshots, and they come from
+GitHub CI, not from your machine. Add the `needs-screenshots` label to the pull request (the
+GUI screenshots workflow then runs on every push while the label stays), or start it by hand
+with `gh workflow run screenshots.yml --ref <branch>`; `-f filter=<test name>` renders one test.
+When the run finishes, download its `screenshots-<number or ref>` artifact from the run's page
+(or `gh run download <run id>`), then attach the images to the pull request yourself. The
+workflow posts nothing.
+
+`solidcraft_target_default_screenshots` captures the 0.60 target choices and installation
+warning at 1280×800 in both themes and English/German locale settings. Its
+`solidcraft-target.md` artifact compares the locales side by side; the SolidCraft controls
+currently use English text in both locales. The target selector exposes its full displayed
+label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
+release case; the 0.50 window capture checks the warning about losing feature history.
+
+### Flaky and known-failing tests
+
+CI runs the workspace tests with cargo-nextest and retries a failed test once. A test that
+passed only on the retry does not fail the run, but it is listed in the job summary under
+"Flaky (passed on retry)" and in the `flaky-tests-<job>` artifact, and it must be fixed that
+week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
+per line, with the reason in a comment); they do not eject a pull request from the merge queue,
+though pull request runs still fail on them. Remove the line when the test is fixed.
 
 ### Use CI-built binaries instead of building locally
 

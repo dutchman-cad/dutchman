@@ -22,13 +22,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: doc-links-${{ github.ref }}
+  group: doc-links-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: true
 
 jobs:
   links:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - name: Name the cache week
         id: week
@@ -48,13 +54,15 @@ jobs:
   # closed when a weekly run passes.
   report:
     needs: links
-    if: always() && github.event_name == 'schedule'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'schedule')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
+      # No checkout in this job, so gh needs the repository named.
+      GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULT: ${{ needs.links.result }}
     steps:

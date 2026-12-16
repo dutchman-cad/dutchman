@@ -1040,7 +1040,7 @@ struct Children<'a> {
 
 /// A child that has read the design and takes trials.
 struct Child {
-    process: std::process::Child,
+    process: dutchman_core::activity::Process,
     stdin: std::process::ChildStdin,
     messages: mpsc::Receiver<Value>,
 }
@@ -1087,7 +1087,8 @@ impl<'a> Children<'a> {
 
     fn start(&self, memory: Option<u64>) -> Result<Child, String> {
         let options = &self.settings.rank.options;
-        let mut process = Command::new(&self.program)
+        let mut command = dutchman_core::background_command(&self.program);
+        command
             .arg(WORKER_ARG)
             .arg(self.input)
             .arg("--serve")
@@ -1095,9 +1096,13 @@ impl<'a> Children<'a> {
             .args(worker::search_args(&options.part_search()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| format!("cannot start the converter: {err}"))?;
+            .stderr(Stdio::piped());
+        dutchman_core::activity::pass_on(&mut command);
+        let mut process = dutchman_core::activity::spawn(
+            &mut command,
+            "narrow down where the design stops converting",
+        )
+        .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = process.stderr.take();
         let stdin = process.stdin.take().ok_or("cannot talk to the converter")?;
         let (send, messages) = mpsc::channel::<Value>();
@@ -1378,17 +1383,22 @@ fn describe_feature(
     let Ok(part) = parts::select(model, part, false) else {
         return (None, None);
     };
-    let Some(row) = parts::feature_position(&part, feature)
-        .and_then(|position| part.ir.model.features.get(position))
+    let Ok(wire) = dutchman_core::ir_wire::to_value(&part.ir) else {
+        return (None, None);
+    };
+    let wire = wire.get("model").unwrap_or(&Value::Null);
+    let mut rows: Vec<&Value> = wire["features"].as_array().into_iter().flatten().collect();
+    rows.sort_by_key(|row| row["ordinal"].as_u64());
+    // Features are numbered from 1 in the history, as `--stop-at-feature` counts them.
+    let Some(row) = feature
+        .checked_sub(1)
+        .and_then(|position| rows.get(position))
+        .copied()
     else {
         return (None, None);
     };
-    let name = row.name.clone();
-    let id = row.id.as_str().to_owned();
-    let Ok(wire) = dutchman_core::ir_wire::to_value(&part.ir) else {
-        return (None, name);
-    };
-    let wire = wire.get("model").unwrap_or(&Value::Null);
+    let name = row["name"].as_str().map(str::to_owned);
+    let id = row["id"].as_str().unwrap_or_default().to_owned();
     let shape = wire["features"]
         .as_array()
         .into_iter()

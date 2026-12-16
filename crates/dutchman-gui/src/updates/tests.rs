@@ -427,3 +427,209 @@ fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
     preferences.bind_legacy_app_reminder("v0.4.5");
     assert!(preferences.eligible("app", "v0.4.5", 199));
 }
+
+#[test]
+fn update_messages_keep_their_english_in_every_locale() {
+    use crate::i18n::{self, Locale, Text};
+    const PLAIN: &[(Text, &str)] = &[
+        (
+            Text::UpdatesCheckTimedOut,
+            "The update check timed out. Try again later.",
+        ),
+        (Text::UpdatesCacheBusy, "Update cache is busy. Try again."),
+        (
+            Text::UpdatesStateFileUnsupported,
+            "This update state file is not supported yet.",
+        ),
+        (
+            Text::UpdatesCacheFolderUnavailable,
+            "The update cache folder is unavailable.",
+        ),
+        (
+            Text::UpdatesCacheFolderChoose,
+            "Choose the app's update cache folder.",
+        ),
+        (
+            Text::UpdatesLifeboatReleaseUnsupported,
+            "This CAD Lifeboat release is not supported yet.",
+        ),
+        (
+            Text::UpdatesLifeboatDownloadUnsupported,
+            "This CAD Lifeboat download is not supported yet. Open its release page.",
+        ),
+        (
+            Text::UpdatesLifeboatUnfinished,
+            "The CAD Lifeboat installer did not finish. Open its release page to update by hand.",
+        ),
+        (
+            Text::UpdatesLifeboatAppImageMissing,
+            "The installed CAD Lifeboat AppImage was not found. Open its release page.",
+        ),
+        (
+            Text::UpdatesLifeboatAppImageNoFolder,
+            "The installed CAD Lifeboat AppImage has no folder.",
+        ),
+        (
+            Text::UpdatesAppReleaseUnread,
+            "Release details could not be read. Try again later.",
+        ),
+        (
+            Text::UpdatesElectronicsPlatformUnsupported,
+            "Electronics updates are not supported yet on this platform.",
+        ),
+        (
+            Text::UpdatesLifeboatNoInstaller,
+            "This CAD Lifeboat release has no installer for this computer yet.",
+        ),
+        (
+            Text::UpdatesLifeboatChecksumMissing,
+            "The CAD Lifeboat checksum list does not name its installer.",
+        ),
+        (
+            Text::UpdatesSolidCraftNewer,
+            "A newer supported SolidCraft release is available.",
+        ),
+    ];
+    let reason = "permission denied";
+    let formatted: &[(Text, String)] = &[
+        (
+            Text::UpdatesCheckFailed,
+            format!("The update check could not finish: {reason} Try again later."),
+        ),
+        (
+            Text::UpdatesLifeboatOpenFailed,
+            format!("Could not open the CAD Lifeboat installer: {reason}. Open its release page."),
+        ),
+        (
+            Text::UpdatesLifeboatStartFailed,
+            format!("Could not start the CAD Lifeboat installer: {reason}. Open its release page."),
+        ),
+        (
+            Text::UpdatesLifeboatWriteFailed,
+            format!("Could not write the new CAD Lifeboat: {reason}"),
+        ),
+    ];
+    for locale in [Locale::En, Locale::De] {
+        for (text, english) in PLAIN {
+            assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+        }
+        for (text, english) in formatted {
+            assert_eq!(
+                i18n::format(locale, *text, &[("reason", reason)]),
+                *english,
+                "{text:?}"
+            );
+        }
+    }
+    for (text, english) in PLAIN {
+        assert_eq!(super::say(*text, &[]), *english, "{text:?}");
+    }
+}
+
+#[test]
+fn failed_and_timed_out_checks_keep_their_english_reasons() {
+    let mut scheduler = Scheduler::new(
+        context(),
+        vec![Arc::new(Fake("broken", true))],
+        Preferences::default(),
+        std::time::Duration::from_secs(1),
+    );
+    scheduler.tick(true, true);
+    for _ in 0..1000 {
+        if scheduler.snapshot.generation > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        scheduler.tick(true, true);
+    }
+    assert_eq!(
+        scheduler.snapshot.errors.get("broken").map(String::as_str),
+        Some("The update check could not finish: Try again later. Try again later.")
+    );
+
+    struct Stuck(Mutex<std::sync::mpsc::Receiver<()>>);
+    impl Source for Stuck {
+        fn id(&self) -> &'static str {
+            "stuck"
+        }
+        fn check(&self, _: &Context) -> Result<Checked, String> {
+            let _ = self.0.lock().unwrap().recv();
+            Ok(Checked::Current)
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut scheduler = Scheduler::new(
+        context(),
+        vec![Arc::new(Stuck(Mutex::new(rx)))],
+        Preferences::default(),
+        std::time::Duration::ZERO,
+    );
+    scheduler.tick(true, true);
+    assert_eq!(
+        scheduler.snapshot.errors.get("stuck").map(String::as_str),
+        Some("The update check timed out. Try again later.")
+    );
+    tx.send(()).unwrap();
+}
+
+#[test]
+fn update_sources_keep_their_english_reasons_and_summary() {
+    struct Release(serde_json::Value, String);
+    impl Transport for Release {
+        fn get(&self, endpoint: &str, _: Option<&str>) -> Result<Response, String> {
+            let bytes = if endpoint.ends_with("/SHA256SUMS") {
+                self.1.as_bytes().to_vec()
+            } else {
+                serde_json::to_vec(&self.0).unwrap()
+            };
+            Ok(Response::Body { bytes, etag: None })
+        }
+    }
+    let installer = "CAD.Lifeboat_2.0.0_amd64.deb";
+    let sums = format!("{}  {installer}\n", "a".repeat(64));
+    let offer = |release: serde_json::Value, sums: &str| {
+        let mut c = context();
+        c.transport = Arc::new(Release(release, sums.to_owned()));
+        lifeboat::latest_offer(&c, "1.0.0", &lifeboat::Package::Deb, true).map(|_| ())
+    };
+    let assets = serde_json::json!([{ "name": installer }]);
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": assets}),
+            &sums
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "prerelease": true, "assets": assets}),
+            &sums
+        ),
+        Err("This CAD Lifeboat release is not supported yet.".into())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": [{"name": "other.zip"}]}),
+            &sums
+        ),
+        Err("This CAD Lifeboat release has no installer for this computer yet.".into())
+    );
+    assert_eq!(
+        offer(
+            serde_json::json!({"tag_name": "v2.0.0", "assets": assets}),
+            "no installer named here\n"
+        ),
+        Err("The CAD Lifeboat checksum list does not name its installer.".into())
+    );
+
+    let solidcraft = solidcraft::SolidCraft {
+        installed: Some([0, 18]),
+    };
+    let Checked::Offer(offer) = solidcraft.check(&context()).unwrap() else {
+        panic!("an old SolidCraft gets an offer")
+    };
+    assert_eq!(
+        offer.summary,
+        "A newer supported SolidCraft release is available."
+    );
+}

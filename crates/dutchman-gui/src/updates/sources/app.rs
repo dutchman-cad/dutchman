@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use crate::updates::{
     model::{newer, version, Action, AppMethod, Offer},
     source::{Checked, Context, Source},
@@ -52,7 +53,7 @@ impl Source for App {
         }
         let tag = tag.or_else(|| release.as_ref().map(|r| r.tag.clone()));
         let Some(tag) = tag else {
-            return Err("Release details could not be read. Try again later.".into());
+            return Err(crate::updates::say(Text::UpdatesAppReleaseUnread, &[]));
         };
         if !newer(&tag, &self.installed) {
             return Ok(Checked::Current);

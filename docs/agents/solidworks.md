@@ -1,7 +1,7 @@
 # Working a SolidWorks issue with an AI agent
 
 For the SolidWorks sub-issues of [#866](https://github.com/dutchman-cad/dutchman/issues/866).
-Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks and the pull-request rules.
+Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks, and the pull-request rules.
 This page adds what is specific to SolidWorks.
 
 ## Where the work splits
@@ -13,7 +13,7 @@ cadmpeg reads the file; Dutchman maps what cadmpeg read onto SolidCraft. Dutchma
 converts SolidWorks parts and assemblies: the geometry and placed parts come through, and the
 history stays editable up to the first feature it can't map ([docs/sldprt.md](../sldprt.md)).
 Almost every remaining gap starts in cadmpeg, where a feature's inputs (its profile, face,
-edges, seeds, sections or path) aren't bound yet. Never read SolidWorks bytes in Dutchman: that
+edges, seeds, sections, or path) aren't bound yet. Never read SolidWorks bytes in Dutchman: that
 belongs in cadmpeg's `cadmpeg-codec-sldprt` (its spec is
 [`docs/formats/sldprt.md`](https://github.com/cadmpeg/cadmpeg/blob/main/docs/formats/sldprt.md),
 open questions in
@@ -36,7 +36,7 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 
 ## Steps
 
-1. **Read the issue.** Its **Known**, **Unknown** and **How to verify** sections are the brief.
+1. **Read the issue.** Its **Known**, **Unknown**, and **How to verify** sections are the brief.
    Read the cadmpeg issue it depends on; its first lines give the public file, the feature and
    what `cadmpeg query item` shows for it.
 2. **Get the public repro.** The public SolidWorks fixture set is CC0 and listed at
@@ -47,7 +47,7 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
    part files into the same folder.
 3. **See what cadmpeg gives you.** Convert the repro with
    `dutchman convert <file> -o out.sc --json` and read the `history.features` rows: each has a
-   `kind`, a `status` and a `reason`. The first `blocked` row is the target. A reason that names
+   `kind`, a `status`, and a `reason`. The first `blocked` row is the target. A reason that names
    cadmpeg, or an unresolved or native reference, is cadmpeg's; anything else is Dutchman's.
 4. **Find the mapping.** Feature history mapping is in
    `crates/dutchman-solidcraft/src/history/`, one file per operation (`extrude.rs`,
@@ -82,3 +82,28 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 Work on <URL>
 Read AGENTS.md and docs/agents/solidworks.md, then follow the issue brief.
 ```
+
+Synthetic history fixtures that edit the legacy model view must translate captured input
+states into design evaluations after generating output snapshots. Generated fixture snapshots
+may be rebuilt after edits; explicitly captured design evaluations remain authoritative.
+
+The cadmpeg pin is `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`: cadmpeg 0.7.8 with fixes from our fork.
+Typed attached plates and their joining bends project to the existing edge-flange
+mapper, preserving the explicit `plate` reference and named input-edge selections.
+The mapper still requires a rectangular plate and a proven base edge; unsupported
+profiles retain geometry with a named reason. Unchanged corners remain unsupported.
+
+When constructing synthetic lofts, declare every section's sketch geometry before
+projecting the fixture. Translate explicit regions into design boundary picks;
+a whole-sketch pick does not preserve a selected region. Historical attached-plate
+edges use resolved entity picks. Sheet rules keep typed thickness operands even
+for centered thickness, and face-pattern seeds carry their selection directly.
+
+The same construction order applies to synthetic split-face histories: install
+all datum or tool-face records and captured input samples before the first design
+projection. A temporary native tool can stop projection and leave no editable
+input topology in the model view for later fixture edits.
+
+Synthetic coordinate-system helpers use the design datum `frame` element, retaining
+the resolved origin and all three axes. Both legacy coordinate-system names and
+projected datum-frame names must translate to that element.

@@ -1,5 +1,22 @@
 # Getting started
 
+When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
+or opaque edge pick, the conversion report names the missing construction or geometry.
+The original geometry remains available when that history cannot be replayed.
+
+Large-design conversion avoids temporary copies of STEP text and streams container
+JSON while writing. Decoder memory limits still apply; output is unchanged.
+
+Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
+`product-<n>` ids in file order), keeping product names unchanged. Partial history
+imports are labeled **Rest of the design**. Source names and hashes in
+`dutchman.json`, and parameter names, remain unchanged.
+
+
+With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+the design in SolidCraft to create the picture.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -13,7 +30,7 @@ time estimates; hover over the summary for each file’s sentence. Folder paths 
 the full path on hover. The path and estimate share one paragraph that wraps as needed,
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. The version number sits on the same line as the app name,
-in smaller muted type on the same baseline. Estimate values in commands, tools and JSON reports are unchanged.
+in smaller muted type on the same baseline. Estimate values in commands, tools, and JSON reports are unchanged.
 
 Onshape Derived inserts from captured, pinned Part Studios become linked Insert Design
 components when targeting SolidCraft 0.44 or newer, with supported body booleans kept editable.
@@ -24,7 +41,7 @@ finds an edited companion, choose another output folder; that companion is kept 
 when overwriting is enabled. Parallel conversions safely share identical companions.
 Earlier targets
 report `design/reference.frozen` and keep frozen derived bodies. Missing references,
-part subsets, configurations or transformed inserts name the reason under
+part subsets, configurations, or transformed inserts name the reason under
 `onshape/history.not-supported`; fetch a new bundle for missing references.
 
 Derived Boolean conversion requires an explicit stored `keepTools` boolean. Missing or
@@ -35,11 +52,11 @@ of the root studio. Fetch a new bundle when the reported reference evidence is m
 See [Onshape bundles](onshape.md) for the supported reference forms.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
-body, face and edge selections need a unique earlier producer proved by rollback
+body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
 A created-by query may name the proved creator of an entity that later features
 modified; its dependency still follows the latest modification. Missing creation
-proof, unrelated producers and IDs reused after disappearance remain refused.
+proof, unrelated producers, and IDs reused after disappearance remain refused.
 Every present scope query list is validated, while an empty list keeps implicit scope.
 Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
 A record the reader cannot convert becomes a named loss and the remaining records continue.
@@ -62,6 +79,12 @@ these to find the constraints to add again in SolidCraft.
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
+
+The desktop drop zone lists CAD programs on its first format line and circuit board
+programs on a second line. The board list comes from the installed Electronics module,
+so new readers appear automatically after a module update and app restart. If the module
+cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
+
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
@@ -74,13 +97,37 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
+Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
+and sketch-line axis references. Ellipse arcs, bounded parabolas, and bounded
+hyperbolas use exact conics in planar sketches. Offset and projected entities use their
+stored solved curve (including NURBS); a defining form without a solved curve supplies
+no geometry. Text and block-instance forms still stop history rather than substitute a
+single solved curve for their layout or contents. A text outline supplied as ordinary
+solved curves follows those curves' individual kinds.
+
+Non-planar results in a planar sketch still stop history and name their spatial carrier.
+Spatial sketch paths retain points, lines, circular arcs, circles, and whole NURBS;
+bounded NURBS intervals and spatial ellipse, parabola, and hyperbola carriers are not
+supported yet. These refusals name the carrier kind and whether an interval is bounded.
+
+Grouped extrusion-limit face identities reach the mapper together, so unsupported multiple-face targets keep their specific reason.
+A sweep's captured wire can resolve to its earlier sketch when the edge picks name
+that sketch as their producer and every selected edge matches an entire sketch curve.
+An unrelated coincident sketch is not used as a substitute.
+Drafts without output identities select their target from face ownership in their
+captured input state; ambiguous ownership still stops history.
+Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
+
+When the Onshape codec retains a single root Part Studio STEP export as an embedded
+source asset, conversion keeps that exact export as the geometry reference. Captured
+Derived-studio exports are not substituted for the root export.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 one Part Studio, including sketch-only bundles without STEP. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
-counterbore/countersink holes, midpoint relations, assigned variables and symmetric
+counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
 extrude depths and revolve angles driven. Up-to-next extents map when exact intersections with stored input faces prove coverage
 and the first termination over the complete closed profile. Face/cap sketch attachments
@@ -93,9 +140,14 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 0.52 or newer. Fusion also supports starts at those planar faces and resolved
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
+Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+
+Fusion body-state changes without a resolved timeline position stop history with a
+named reason. They retain the imported final shape until cadmpeg associates those
+states with an owning feature; they are not skipped as geometry-neutral records.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
-Thin walls map from stored thicknesses, side and direction controls, and a proved
+Thin walls map from stored thicknesses, side, and direction controls, and a proved
 sole input-body selection for modifying operations. Missing or contradictory controls
 retain the final STEP geometry with `onshape/extrude.thin-not-supported`.
 Repeated ellipse carriers use solved chord endpoints and intersection records to retain distinct trimmed regions.
@@ -110,6 +162,9 @@ Through-all holes omit the drill-point angle because no bottom forms, for every 
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
+
+On SolidCraft 0.54 and newer, a directed through-all hole that provably points away
+from the preceding body retains its open side and is reported as changing nothing.
 
 Holes ending at a proven earlier planar cap can retain both an entry countersink and
 a drill point. For Fusion Extents To, the cylindrical shoulder reaches the face and
@@ -165,10 +220,10 @@ Dutchman asks you to download the design yourself and drop the file into the app
 Private and expired links get the same plain explanation.
 
 Downloads use HTTPS, a 200 MB cap matching the web app's default upload limit, a two-minute
-total timeout across DNS, connection, TLS and response streaming, and at most twelve
+total timeout across DNS, connection, TLS, and response streaming, and at most twelve
 requests. Every redirect and confirmation action is checked before contacting its host.
 Resolved addresses must be public unicast: local, private,
-link-local, CGNAT, reserved and cloud metadata destinations are refused, including
+link-local, CGNAT, reserved, and cloud metadata destinations are refused, including
 IPv4-mapped IPv6 forms. Each connection uses the screened DNS answer without a second
 lookup. Drive downloads stay on `drive.google.com`,
 `drive.usercontent.google.com`, or `googleusercontent.com` and its subdomains; Fusion
@@ -195,10 +250,15 @@ not require a server connection and asks before sending anything. See [desktop u
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
+
+When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
+we send it directly to that module in the desktop app and CLI. We keep the project
+archive route for every other ZIP, including when the module is missing, does not
+support ZIP detection yet, or cannot answer within its query limit.
 
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
@@ -210,29 +270,42 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-What changed in each release: the [0.2.6 release notes](../release-notes/0.2.6.md) and the
+The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
+
+SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
+If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
 
 - **Mac:** `brew install --cask dutchman-cad/tap/dutchman-convert` for the app, or
   `brew install dutchman-cad/tap/dutchman` for the commands.
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
-  and the commands to your user PATH without administrator rights. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
+  and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
+- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
+- **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
 
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. The supported SolidCraft window is currently 0.43–0.53.
+converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+
+The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.65 is in development and not part of v0.5.1.
 
 ## Your first conversion
 
-You need a native CAD file. Dutchman has no public sample designs yet, but its tests use
+You need a native CAD file: your own, or one of the small test files below. To see converted
+designs first, open the [browser demo](https://dutchmancad.xyz/demo/). It also has a robot arm, the MIT-licensed [fusion2URDF example](https://github.com/Adriaeik/fusion2URDF) (`examples/Assem1_description/Assem1.f3z`): 41 parts and 36 joints you can drive in SolidCraft. Its parts are geometry only, without part history or constraints yet. Dutchman's tests use
 small synthetic files that are fine to try: they are in
 [`crates/dutchman-core/tests/fixtures/`](../crates/dutchman-core/tests/fixtures/), with
 where each came from in that folder's README. None is a real design. `solidworks_cube.sldprt`
@@ -275,6 +348,10 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+The design-history path maps attached plates and their paired bends when cadmpeg states
+the plate profile, thickness side, attachment edges, and the bend’s explicit plate reference.
+Native features without these operands retain geometry with a named history reason.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
@@ -312,6 +389,7 @@ SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep p
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
 are reported and left out; unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
+If no referenced part can be read, the stop message names up to three distinct part files to find.
 
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
@@ -319,6 +397,12 @@ end face survives in the stored model, the area of the region the extrude sweeps
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When an inferred sketch region fails the source body comparison, the refusal includes
+its measured difference (such as area, volume, or face count) when available. If no
+candidate matches, the report gives the closest candidate's failure: the one that passed
+the most checks (body count, position, box, volume, area, then surface). This is
+diagnostic evidence, not proof that the other candidates failed the same check.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. A chain of face extrudes on one imported body is judged by the last
@@ -342,6 +426,15 @@ for detailed parts or large retained preparations. See [presets](presets.md).
 
 The desktop shows the same estimate in the file row and starts converting when you press
 Convert; see [the desktop guide](desktop.md).
+
+## OpenSCAD scripts
+
+`dutchman convert part.scad part.sc` reads an OpenSCAD script and writes its variables as
+design parameters and its solids as editable features, with circles kept exact. Changing a
+parameter in SolidCraft rebuilds the features whose dimensions, positions, polygon points or
+loop counts depend on it. Constructs with no
+SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
+loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
 
 ## Reading the loss report
 
@@ -377,12 +470,21 @@ A design that places linked components it doesn't contain (a Fusion `.f3d` expor
 without its linked designs) is Incomplete too, even when only its own bodies convert: the
 card, the report and the batch line say how many are missing and to export the design
 from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
+Nested assembly joints retain the selected child’s connector frame through rotated parent components.
+An omitted suppression field on a placement keeps the default active state when reading assembly joints.
+A rigid group is written as fixed joints that hold its members where their occurrences place
+them. A sub-assembly whose own bodies are only saved edges keeps their sketches and no features
+that would build a solid.
 Designs with only linked components still convert as assemblies: components embedded in
 the archive supply their geometry. When the design has no geometry of its own, unavailable
 designs remain empty occurrences with a loss explaining how to include them. Designs that
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+An Inventor, SolidWorks, or Solid Edge assembly that ends with no placed component, no body and no
+feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
+refused with that reason rather than written as an empty design; the conversion fails like any
+other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
 Doctor includes these findings and the assembly's placement counts.
@@ -439,6 +541,22 @@ Appearance or attribute bindings for one placed instance or an evaluation state 
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
+We retain resolved body and face base colors, alpha opacity, and appearance names as
+copied look labels. We carry an opaque PBR response only when the decoded appearance
+states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
+Native shader properties, textures, library identities, and physical material tokens
+have no exact mapping yet; the appearance loss names the omitted fields. A library
+name is a label, not a request to substitute a similarly named SolidCraft recipe.
+We cannot create a physical material from an appearance without a stated density.
+The STEP loss describes the embedded geometry payload; resolved looks stored beside
+that payload can preserve more than STEP's base color.
+
+We retry unresolved face appearance points with a finer bounded surface-parameter grid,
+including thin rims around holes. We keep points on the exact surface and check them
+against the trim loops and boundary clearance; unresolved faces still report a loss.
+
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
 model but has no placed component geometry” means the target was decoded but is not placed.
@@ -472,7 +590,8 @@ with the solved sketch. A disagreement keeps the measured literal and adds an in
 note naming the parameter and both values.
 
 Sketch dimensions keep parameter expressions when their operands map, including
-point-to-line distances and parallel-line spacing. A loss saying a historical thread face
+point-to-line distances and parallel-line spacing. An equation that names a variable in
+double quotes, as SolidWorks writes `"Port1 C"`, keeps that reference. A loss saying a historical thread face
 has no input surface geometry means the thread annotation could not be placed safely;
 see [Feature history](history.md#feature-by-feature). Check size edits on the editable body
 when the result also contains the original imported shape.
@@ -493,6 +612,10 @@ the target body. Curved or noncoplanar tools, incomplete input selections, and f
 face selections receive specific refusal reasons; conversion keeps the original geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
+Design-history splits with nonempty native options remain refused: the split mapper does
+not verify the rebuilt result or which side is kept. Stored vertices name the two output
+pieces but do not prove the meaning of opaque options. An explicit kept-piece selection
+also remains refused; the original geometry is retained.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
@@ -541,10 +664,10 @@ Single-lump and multiple-source-body comparisons retain their existing checks. S
 [How a history is checked](history.md#how-a-history-is-checked).
 
 Conversion JSON includes `verification_checks` when a final history comparison is attempted.
-It records each body's measurements, counts, closure and center of mass against source
+It records each body's measurements, counts, closure, and center of mass against source
 geometry, plus source parameter values and quantity kinds after replay. Geometric, closure
-and parameter checks say `pass`, `fail` or `not_checked` with evidence or a reason. A failed check can cause conversion to retain the
-original geometry. Raw kernel face, edge and shell counts are informational: `info` when equal and
+and parameter checks say `pass`, `fail`, or `not_checked` with evidence or a reason. A failed check can cause conversion to retain the
+original geometry. Raw kernel face, edge, and shell counts are informational: `info` when equal and
 `differs` when unequal. These raw count differences alone never reject a history. Omitted or renamed parameters are `not_checked`. Manifoldness remains explicitly unchecked because
 there is no evaluator result proving it. See [JSON reports](json.md#source-comparison-evidence).
 
@@ -555,7 +678,7 @@ edges differently across SolidCraft releases while preserving the faces and shap
 Face counts merge adjacent pieces of one surface and periodic seams. Bodies with
 free-form or mesh surfaces skip merged totals, since equivalent pieces can have different
 surface records. Available analytic surface-kind counts (`analytic_faces`) must still
-match for planes, cylinders, cones and spheres. For sources with free-form faces,
+match for planes, cylinders, cones, and spheres. For sources with free-form faces,
 explicit analytic counts are minimums, allowing source B-splines to replay as analytic
 surfaces. Mesh bodies skip that check too. A mismatch
 retains the imported final shape, even when volume and area pass. Raw kernel counts remain
@@ -698,8 +821,9 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 ### Feature history and the SolidCraft check
 
-Body moves require SolidCraft 0.45 or newer. This requirement applies only to designs
-with a body move; it does not trigger a general history-loss notice for older targets.
+Body moves require SolidCraft 0.45 or newer, and fixed-plane drafts 0.46.1 or newer. These
+requirements apply only to designs with a body move or a draft; it does not trigger a general history-loss notice
+for older targets.
 Dutchman keeps resolved translations
 and axis-angle rotations, including explicit pivots, when every selected body has
 a proven earlier name. CADIR supplies millimeters and radians; the writer never
@@ -721,8 +845,8 @@ SolidCraft 0.50 and newer; earlier targets report it. See
 
 Separate modeled Thread features keep their helical shape in the imported final geometry
 and stop editable history. When reached in the timeline, a Degraded `history/modeled-thread-retained` loss
-preserves the designation when available and explains that CADIR does not resolve hand, tolerance class or the exact
-groove profile. SolidCraft 0.45's modeled option does not recover those missing facts.
+preserves the designation when available and explains that an exact groove profile with tolerance allowances cannot be reproduced by
+the target modeled thread. Resolved hand, class and diameters alone do not establish an exact mapping.
 The designation remains in the report; no cosmetic face selection is guessed on the
 threaded final body. See [thread history](history.md).
 
@@ -737,7 +861,10 @@ sweep along the sketch normal, and material on one side. Their thickness, bend r
 supplied K-factor become a sheet rule. Unsupported contour forms keep the original geometry
 and report the reason; see [sheet-metal history](history.md#sheet-metal).
 
-A trimmed profile region, including a revolve's, is selected by a point inside its boundary. When a
+A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
+region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
+side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
+newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
 `history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
@@ -752,12 +879,22 @@ New measured regions are tried only at the last body-building feature, against t
 solid with both face counts. Every source and replayed body must have finite volume, area,
 complete bounds and derived placement; missing measurements keep the refusal. Regions reported
 only by centroids are refused because a centroid may lie outside its own region. One 120 s
-feature budget covers region discovery (including `sketch.inspect`), mapping and all candidate
+feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
+
+Native fillet and chamfer picks can also resolve through an exact codec-tagged name
+stored on exactly one edge of the feature's input body. Ambiguous names and names
+without an input-edge association retain their refusal; opaque text is never interpreted
+as a feature or sketch entity.
+
+Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
+for both legacy blend groups and typed blend sets, including corner styles stated
+on blend controls, individual sets, or fillet sections.
+Setback and native corner styles remain refused with a named reason.
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
-circle that the feature's input topology stores beside the edge, with center, axis, radius and a
+circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
 full-turn parameter range. Its input topology must hold a single body that is one earlier named
 body; only that body supplies replay candidates, even when another body has a coincident rim.
 A missing carrier or owner, and ellipses, remain refused. The rebuilt rim may be split into an edge path or have a different seam. SolidCraft must also confirm the circular carrier's center, axis, radius,
@@ -777,9 +914,9 @@ Straight edges need a retained planar chamfer face; closed circles need a plane 
 coaxial cylinder in the replay and both resulting circles in the source. Each body's
 chamfer is replayed in both face orders when needed and kept only where its cut matches.
 Missing evidence keeps the original geometry with a specific history reason. Existing
-history statuses, counts and report fields are unchanged.
+history statuses, counts, and report fields are unchanged.
 
-For SolidCraft 0.44 and newer, extrude joins, cuts and intersections can keep a
+For SolidCraft 0.44 and newer, extrude joins, cuts, and intersections can keep a
 selected body scope at the final body-building feature when the reader names
 modified bodies and replay matches the final source geometry. The Info note `history/body-scope-confirmed`
 records this confirmation. Intermediate body centers cannot confirm body scope,
@@ -823,26 +960,40 @@ Offset faces targeting SolidCraft 0.45 or newer bind their historical face point
 unique earlier named body in the part's history. Multiple source names for that same body
 count as one body. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+when a stored input holds several bodies, every selected face must have the same
+proven owner, and that owner must name an earlier written body. Otherwise the original
+geometry is kept.
 Older targets keep the previous point-only representation.
 
+Extrusions whose design span states through-all at both ends keep a symmetric
+through-all extent. A span unbounded at only one end keeps its stated direction.
+
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward, outward, or both-sided direction, and one earlier named body.
+The decoded `outward` flag states a one-sided direction; `mode: both_sides` states
+a symmetric wall whose total thickness is split across the original boundary.
+When neither field states a direction, the original geometry is kept. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. A through-all cut with no earlier named body (no earlier
-new-body feature mapped) is `blocked` before replay, with a reason asking for its
+body makes that first body. An unread join can also use adjacent recorded body states
+when exactly one existing body gains faces and retains an earlier face, while the
+other bodies keep their face inventories. Missing states or changes to two bodies
+keep the refusal. On SolidCraft 0.50 or newer, a through-all cut can also use
+an earlier body named by its unique captured feature result, even without a final-model
+output ID. Missing or ambiguous captured identities do not supply a name. A through-all
+cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,
+with a reason asking for its
 body-producing feature to resolve first. Source storage order does not
 change replay order: the neutral ordinal controls it.
 
 ### Diagnostic logs for unfinished runs
 
 [Diagnostic logs for unfinished runs](troubleshooting.md#diagnostic-logs-for-unfinished-runs)
-include UTC time, Dutchman version and result in automatic filenames. Explicit
+include UTC time, Dutchman version, and result in automatic filenames. Explicit
 `--diagnostics PATH` files keep their chosen path. Reusing a log from another version shows
 a notice and still converts. Desktop result cards show or copy their own run's log.
 
@@ -867,7 +1018,7 @@ failure stage and error category. Model check failures add check-code counts and
 referenced curve-kind counts. A geometry-only recovery rechecks the decoded model in memory
 only when failing checks involve history, sketches, or parameters; geometry failures stop
 without repeating the decode. Fusion archives also record anonymous `member_classified`
-timings for nested scanning, layer classification and reference metadata extraction before
+timings for nested scanning, layer classification, and reference metadata extraction before
 the first member decode starts. See [diagnostic fields](json.md#dutchmandiagnostics1).
 
 ## Make a minimum reproduction
@@ -880,7 +1031,7 @@ dutchman repro part.f3d --out reproduction
 
 Use a fresh output folder each time. This runs the default SolidCraft conversion with
 local diagnostics and writes `reproduction/kit/anonymous.json`, `local-key.json` and
-`next-steps.md`. `--json` returns the summary, kit paths and anonymous content. Exit 0
+`next-steps.md`. `--json` returns the summary, kit paths, and anonymous content. Exit 0
 means the kit was written, including when conversion failed; exit 1 means kit creation
 failed. A successful conversion says **no failure to reproduce**.
 
@@ -895,7 +1046,7 @@ The [kit schema](json.md#dutchmanrepro1) describes these limits.
 ## Rebuild a small failing example
 
 `dutchman diagnose --narrow FILE --out RESULTS` now includes a numbered rebuild recipe for
-Fusion, Inventor, SolidWorks and FreeCAD in `RESULTS/diagnose/kit/next-steps.md`. Recipes
+Fusion, Inventor, SolidWorks, and FreeCAD in `RESULTS/diagnose/kit/next-steps.md`. Recipes
 use round starting sizes and the signature's options and profile counts. Unknown feature
 classes get a generic recipe. An exact match in the release's known-problem list gives a
 workaround or next-version fix advice before further narrowing when enough fields are known.
@@ -913,7 +1064,7 @@ their referenced parts, and unused parts. It converts in isolated workers, then 
 part diagnosis. `--memory-mb` is the total converter budget, divided across concurrent
 designs; CPU availability caps `--jobs`. `--time-limit 5m` limits each diagnose part.
 Run the same command again to resume. Completed checks are reused when the project
-inventory, choices, budgets and matching STEP metadata agree. Keep the output outside
+inventory, choices, budgets, and matching STEP metadata agree. Keep the output outside
 the input folder. Default output is a stable sibling named `designs (Doctor)`.
 
 Only `checked/report.json` is anonymous. Converted designs, `local-key.json` and
@@ -957,7 +1108,7 @@ independent sketches remain available. Where supported, SolidCraft writes privat
 whole-design snapshot pairs for flagged comparisons under `diagnose/preview/`. Their PNGs and staged designs carry
 geometry. Review them locally; they are excluded from anonymous tool results.
 
-Memory supervision includes kernel subprocesses on Linux, macOS and Windows; a stopped
+Memory supervision includes kernel subprocesses on Linux, macOS, and Windows; a stopped
 worker stops its process group/tree too. These are sampled resident-memory limits,
 not an operating-system reservation. The folder planner runs before worker supervision.
 Resume fingerprints include resolved external assembly references (up to 10,000 files);
@@ -997,7 +1148,7 @@ only the anonymous summary is offered and selected: version, OS, format, source 
 problem signature only. Converted results use `converted-with-problem` and never
 reuse a prior failure bundle. The review displays the exact metadata and sharing choices.
 Descriptions are not supported in the anonymous envelope; describe the problem privately
-or in the GitHub form without private names or paths. Whole files go privately to Dutchy on Discord. A separate box,
+or in the GitHub form without private names or paths. Whole files go privately to Dutchy on [Discord](https://discord.gg/yTcseBEdeu). For files larger than 10 MB, type `/upload` there to receive your own private upload link by DM, for files up to 500 MB. A separate box,
 **You may use this report in a public test case**, starts unticked.
 Nothing is sent before clicking Send. A report is sent only when a matching receipt
 arrives. A temporary failure gets one short retry, then keeps the report locally;
@@ -1073,7 +1224,7 @@ Last-shown accepts available current poses without those checks. First-placed ig
 moves and restores the old placement choice. Joints work from the selected placements.
 
 Parts whose archive positions could not be read appear under `completeness.unplaced`
-in the JSON report and do not count as placed. The CLI, app and plugin say
+in the JSON report and do not count as placed. The CLI, app, and plugin say
 “N parts couldn't be placed (their position in the archive couldn't be read).”
 The result is incomplete, with `verification.status` set to `partial`. Output is
 still written; JSON `ok` is `false` and the CLI returns exit status 1
@@ -1106,7 +1257,7 @@ its stage and step visible below the completed count, with the number of other a
 [progress during conversion](command-line.md#progress-during-conversion). MCP final reports
 are unchanged; running names are excluded from anonymous diagnostic logs.
 
-A Fusion mesh body (an imported STL, OBJ or 3MF, or a scan) is kept as a SolidCraft mesh
+A Fusion mesh body (an imported STL, OBJ, or 3MF, or a scan) is kept as a SolidCraft mesh
 body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
 design's placement already applied, in a component of its own that is stood up like the solids
 (Fusion designs are Y-up), and the report says
@@ -1129,9 +1280,16 @@ decode.
 
 ## Fetch your own Onshape document
 
+To open an ordinary Onshape link without API keys, install the CAD Lifeboat app, paste the link
+in Dutchman's Onshape panel and choose **Open with CAD Lifeboat (no API key)**: CAD Lifeboat
+exports the document on your computer and Dutchman opens the saved bundle (see
+[Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat)). A saved
+`.onshape-bundle` converts offline with `dutchman convert`. With your own Onshape API keys,
+the command line fetches the document directly:
+
 `dutchman onshape fetch <document-url> --out snapshot.onshape-bundle`
 uses the keys saved by `dutchman onshape login` (or Connect Onshape in the app), or `ONSHAPE_ACCESS_KEY`/`ONSHAPE_SECRET_KEY` for scripts, and prints the HTTP
-attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--version VERSION_ID` selects an immutable version; `--json` prints
+attempt count. It first estimates the calls the fetch needs and prints the estimate; above 50 (Onshape's Free plan allows 2,500 a year) it asks `y/N` on a terminal, and elsewhere stops unless you pass `--yes` or an explicit `--max-calls N`, which is a hard ceiling. In the app, a fetch above 50 estimated calls asks Continue or Cancel first. `--min-interval SECONDS` spaces the calls apart to stay under Onshape's rate limit; `--version VERSION_ID` selects an immutable version; `--json` prints
 `dutchman.onshape-fetch/1`. This fetcher saves API responses without converting CAD.
 To use OAuth instead, pass `--bearer-token-file PATH` (a private UTF-8 file, mode 600 on
 Unix), or set `DUTCHMAN_ONSHAPE_BEARER_TOKEN` in the process environment. The file wins
@@ -1168,6 +1326,8 @@ the source body check confirms it. A message saying its planar 3D sketch profile
 has not been confirmed means the original shape is retained. Earlier targets
 keep their existing output. See [Fusion conversion](fusion.md) for the
 remaining spatial constraints and profile limits.
+Design-layer spatial length and point-distance dimensions retain their decoded parameter
+references; directed or doubled distance dimensions remain unsupported.
 
 A planar 3D sketch profile copy carries at most 400,000 constraints, including
 repeated line occurrences across all relations. If it exceeds that copy limit,
@@ -1187,7 +1347,7 @@ The plugin aborts on host input failures before writing output. Its bounded loss
 prioritizes dropped and degraded losses and includes an explicit truncation notice and
 `details.truncation` counts when shortened; see [the plugin contract](plugin.md).
 
-A new-body extrude, revolve, sweep or loft can still be reported as `mapped`
+A new-body extrude, revolve, sweep, or loft can still be reported as `mapped`
 when its required profile or path is absent from the source and its stored result
 is written as a named Import so later features can continue. This fallback runs only
 after ordinary mapping and measured inference fail. An unresolved selection in an
@@ -1196,10 +1356,21 @@ usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
 
+A new-body extrude that ends on a curved face Dutchman cannot rebuild for the target (a
+surface kind other than a cylinder, cone, sphere, or torus, a target older than SolidCraft
+0.52, or a face it cannot pin down) is also written as its stored result: the source's
+history body for that feature, or its final body when no later feature changes it. The
+Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
+continue. Joins, cuts, and extrudes with no stored result still stop there.
+
 A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
 face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
+This also applies to planar sketch records with unresolved attachments. With reference sketches
+kept on SolidCraft 0.44 and newer, supported spatial curves survive even when their planar
+record has no usable plane. Coordinates are kept as supplied by cadmpeg; Dutchman does not
+guess a projection plane or recover geometry absent from the decoded source.
 
 Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
@@ -1212,7 +1383,7 @@ See [the JSON report reference](json.md) for the matching values.
 Use `--report-counts --report-anon FILE` with `convert` or `convert-all` to write
 `dutchman.report-counts/1`. For MCP `convert_all`, set `report_counts: true` and
 `report_anon` to the destination. This opt-in profile holds counts and fixed categories;
-it has no messages, file IDs, names, paths, dimensions or geometry. It cannot use
+it has no messages, file IDs, names, paths, dimensions, or geometry. It cannot use
 `report_salt` or `report_key`. Source version bands remain `unknown` when unavailable.
 Review the exact file before sharing. This option writes locally and does not authorize
 sending; retain the existing user confirmation before sharing a report.
@@ -1235,6 +1406,9 @@ Library planning outcomes used by preflight keep empty output ids with
 `not_written`; preflight saves no design.
 
 ## Orient a Y-up design
+
+For SolidWorks versus STEP placement comparisons, see
+[Compare placement with STEP](sldprt.md#compare-placement-with-step).
 
 A design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) by default when
 its source states that it is Y-up, as a Fusion export's manifest does; Z-up designs and
@@ -1283,12 +1457,19 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+The final opening check also reports SolidCraft warnings that say an imported solid was
+not imported, had faces left out, or was imported as surfaces, even when every timeline
+feature reports success. These geometry losses name the import feature and preserve
+SolidCraft's warning. Compare the result with a matching STEP export before using it.
+Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
+
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the
@@ -1368,7 +1549,7 @@ problem privately. It starts the desktop app or hands the file to the running ap
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
 record lookup rules.
 
-Dutchman Sync follows the app's Day, Night or System appearance. An explicit app
+Dutchman Sync follows the app's Day, Night, or System appearance. An explicit app
 appearance choice stays selected until the shared appearance changes; folder
 status updates do not reset it. Quitting Sync
 also closes its folder window. The app refreshes its changed designs list when
@@ -1383,7 +1564,7 @@ On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
 `~/Applications`, as well as `/Applications` and the command's own app bundle.
 Sync's **Open Sync** restores and focuses its existing window. Progress refreshes
 throughout an update; notification delivery runs separately from scanning.
-Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file`.
+Circuit boards offer **Part bodies** under **Advanced › Circuit boards**: **From file** (default) keeps the board’s own models and fills only missing models with stand-in bodies, per part. **Standard (realistic part bodies)** selects Dutchman’s packages. Explicit saved Standard choices are preserved. The CLI equivalent is `--board-bodies standard|file|none`.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -1402,20 +1583,17 @@ for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
 
-Circuit board conversions accept `--models-dir DIR` (or `DUTCHMAN_MODELS_DIR`). In the desktop app, choose **Advanced > Circuit boards > 3D models folder**; the choice is remembered. Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR). Recent electronics modules report model sources and missing references; older modules keep the existing result card.
+Circuit board conversions accept `--models-dir DIR` (or `DUTCHMAN_MODELS_DIR`). In the desktop app, choose **Advanced > Circuit boards > 3D models folder**; the choice is remembered. Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR). Recent electronics modules report model sources and missing references; older modules keep the existing result card.
 
-Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the number of parts that have 3D models and their nonzero sources, in order: KiCad library, project, board file, models folder, then bodies drawn from the board. Stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because a model was not found, with their reference, footprint and expected model path. Each list shows at most five parts and the number remaining; the JSON report keeps the full lists. The library-copy hint and folder chooser appear only when no part used a KiCad install model and at least one part was left out.
+Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the number of parts that have 3D models and their nonzero sources, in order: KiCad library, project, board file, models folder, then bodies drawn from the board. Stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because a model was not found, with their reference, footprint, and expected model path. Each list shows at most five parts and the number remaining; the JSON report keeps the full lists. The library-copy hint and folder chooser appear only when no part used a KiCad install model and at least one part was left out.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
 
 For an assembly link, `dutchman onshape fetch URL --assembly-step` also requests a
 single placed assembly STEP. It is opt-in and costs 2 to 22 more API calls:
-submission, status polling and download (longer translations need more polls).
+submission, status polling, and download (longer translations need more polls).
 The STEP is saved beside the bundle and is not converted. A failed optional STEP
 export leaves the bundle conversion available.
-
-Onshape documents can also be opened without API keys through the local CAD Lifeboat app;
-see [Without an API key: CAD Lifeboat](onshape.md#without-an-api-key-cad-lifeboat).
 
 Designs containing only sketches can be converted to SolidCraft with editable sketches
 and parameters even when the source has no sketch timeline rows. Keep sketches and
@@ -1423,6 +1601,14 @@ editable history enabled. These designs have no bodies; when SolidCraft is avail
 Dutchman checks that they open and replay without creating a body.
 Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
+
+A part that holds only sketches, or only the wire bodies of its sketches (edges, no faces),
+is written the same way, and the report says: "This part has only sketches; Dutchman wrote
+them as sketches." A part that holds no bodies, features, or sketches is empty, not a failure:
+Dutchman writes no design for it and reports "This part is empty: it holds no bodies,
+features or sketches." In a folder run it counts as converted, and the desktop app shows the
+note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
+`.psm`).
 
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
@@ -1433,3 +1619,347 @@ closed-profile selections as surface extrudes. Selected open-curve profiles and
 sheet boolean operations are not supported yet; the history reason names the
 limit and the original geometry is retained. Older targets retain the original
 geometry with a reason asking for SolidCraft 0.52 or newer.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers, intervening body operations, and stored result bodies
+that do not resolve to one body retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. When the decoder
+retains sketch loops alongside a fallback face selection, component extraction
+carries the sketch into the part without treating those loops as a resolved region.
+If the face replay differs or cannot be mapped, Dutchman can try up to seven subsets of one retained
+loop list (at most three loops). Only a unique complete-shape match replaces the
+face fallback; subsets that cannot be mapped are discarded. Ties, unavailable
+measurements, offset planes, and a 120-second retry limit keep the previous result. A confirmed choice reports
+`history/profile-selection-confirmed`. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
+
+Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
+edges on one body, including source edges split across rebuilt faces. Fillets,
+equal-distance chamfers and distance-and-angle chamfers at proven right-angle corners
+can use these partitions. Open circular arcs may also match by both ends, measured
+circular carrier and analytic length when display midpoint samples differ. A 45-degree
+distance-and-angle chamfer may also run along open circular arcs and the lines beside
+them, or along only those lines, when SolidCraft's replay shows each edge's faces meeting
+square, and those of every edge SolidCraft carries the chamfer on to along a smooth run
+(SolidCraft 0.46.1 or newer; older targets say so). Missing
+measurements, gaps, overlaps, edges merged beyond the source endpoints and ambiguous
+picks retain the original geometry with a named history loss. Position checks use the
+existing millimeter tolerance; they do not grow with model coordinates.
+
+Historical blend edges may match a complete, non-overlapping chain of straight rebuilt
+edges on one body. Open circular arcs may also match by both ends, measured circular
+carrier and analytic length when display midpoint samples differ. Missing measurements,
+gaps, overlaps, and ambiguous body matches retain a named history loss. Position checks
+use the existing millimeter tolerance; they do not grow with model coordinates.
+
+In the desktop app, **Replace existing files (you choose per file before it starts)**
+sets the default choice for existing outputs. Pressing Start lists every existing planned
+output, its Dutchman provenance, and a Replace / Keep both choice. Untouched outputs made
+from the same input default to Replace; all other defaults follow the checkbox. Start
+accepts the choices, and Cancel leaves the batch unstarted. No collision questions appear
+while conversion runs.
+
+After conversion, a numbered result offers **Replace the original** (with a confirmation
+naming the original) and **Rename…** (choose a free destination name). These actions move
+the converted design; existing reports keep their original names. The CLI retains its
+existing behavior: explicit `--replace` permits replacing any existing output.
+
+A located replay difference names the first step whose recorded state differs. If no step
+can be identified, the report describes a difference in the whole history. This wording
+does not change which features are retained.
+
+When locating a history mismatch, Dutchman can measure several source checkpoints in one
+SolidCraft process. It keeps the same body comparisons and stops at the first unproven
+checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual
+prefix evaluations instead. This reduces process launches without changing conversion choices.
+
+On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
+diagnostics through a measured document inspection. Incomplete answers use the full
+evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation so that sketch failures remain visible. Older and unidentified releases retain
+the existing evaluation path.
+
+Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
+
+For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
+
+### Choose board artwork layers
+
+We keep each board's default layer drawing unless you supply a mapping. Run
+`dutchman layers board.PcbDoc` (or a KiCad board) to list source names, types,
+and default drawing roles in an aligned table, followed by a mapping example.
+Gerber sets show where each role came from instead of a layer type, and list a
+drill file that does not say whether its holes are plated as a Drill file: map it
+with `--layer "NAME=plated-holes"` or `"NAME=unplated-holes"`. Use
+`dutchman layers board.PcbDoc --json` for the complete, pretty-printed module
+JSON, including purposes and counts, for scripts. For an Altium project,
+`--board NAME` chooses its board.
+
+Use repeatable conversion options such as
+`--layer "Mechanical 10=silkscreen-top"` or
+`--layer "purpose:CourtyardTop=none"`. We accept `silkscreen-top`,
+`silkscreen-bottom`, `mask-top`, `mask-bottom`, `paste-top`, `paste-bottom`,
+`mechanical`, `none`, and `copper-N` or `copper-NAME`. Copper numbering starts
+at 1 on top. A source name wins over a purpose mapping; the last mapping of
+the same source wins. Link records retain these choices for `dutchman sync`.
+
+The desktop's **Advanced › Circuit boards › Layers…** table offers the same
+drawing choices. Under each layer name we show what it holds (lines, arcs, areas,
+texts, and pads, or holes for drill files, and vias and 3D bodies when the module counts them), as
+the electronics module counts them. A layer with nothing counted shows no contents: the
+counts leave out the mask openings Altium makes from pads, and electronics modules up to
+0.3.0 don't count vias or 3D bodies. A layer whose bodies are its only contents says **Via Part
+bodies** as its default drawing: its bodies become part bodies, set by **Part bodies**,
+rather than layer artwork. The command line table shows these counts in its **Holds**
+column.
+For a Gerber set it lists each artwork file, and a drill file
+that does not say whether its holes are plated offers only Plated holes and
+Unplated holes. Tscircuit boards take no mapping.
+An older electronics module must be updated before we can offer these choices.
+
+Before you convert in the desktop app, a short note below **Convert** explains what
+to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
+linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
+time and does not convert Onshape assemblies yet. Each note links to the export
+guide.
+
+### Missing linked components
+
+The result card puts missing linked components first, with the Fusion export fix. It lists
+up to 10 known names on a separate "Missing:" line, followed by "… and N more"; when names
+are unknown, it shows only the count. The command line shows the same warning before the other result details.
+The linked-components loss remains in the detailed report.
+
+If another file appears at an output name during desktop conversion, Dutchman asks
+whether to replace it or keep both. Keeping both saves the conversion under a
+numbered name. Inputs in the same batch always get separate output names.
+
+Matching STEP recovery replaces an unchanged partial native design automatically.
+A design you edited or put in its place still requires your replacement choice.
+Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
+
+Resolved bounded parabolic and hyperbolic sketch curves retain their axes, dimensions,
+and parameter ranges when projected from design history. Missing curve operands stop
+projection with a named reason.
+
+When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
+what the design writer supports. Check the source dimensions and placement, then retry.
+The writer refuses excessive measurements rather than saving a design that cannot open;
+sketch planes whose origin is outside the length range (including negative and non-finite
+coordinates) are omitted with a history loss reason.
+
+A hole on an earlier extrusion cap can remain editable when the source names a
+whole sketch without storing its profile regions. The cap is accepted only when
+all of that sketch's boundary lines match distinct edges of the earlier face.
+
+### Design sheet and helix history
+
+Design-history projection keeps helix law parameter bindings and represents a
+negative contour span by reversing its travel axis. Attached plates supplied only
+as a native kind are refused with the missing attachment and paired-bend operands
+named; a neutral sheet bend does not establish that correspondence.
+
+A helical sweep whose source states a native option map converts with the options left
+unread: the Info loss `design-history/native-options-unread` names the option keys, and
+the written history is checked against the source geometry. A rebuild that differs is not
+kept. Source settings on a helical sweep are still refused.
+
+Explicit loft section profile selections retain their named sketch boundaries during
+history conversion. Sections that mix sketches, or regions with holes, are not supported yet.
+
+Inferred partial-history profiles are checked against face counts in the stored design
+evaluation after their feature, when a unique stored body matches the source body id.
+A different face count keeps the original geometry with a named refusal reason.
+
+Sweep and loft input paths can resolve whole generated edges against the stored state
+before the consuming feature, including wire edges without adjacent faces. Missing or
+ambiguous edge resolutions retain a named refusal.
+Design history retains whole-loop profile selections, native picks of nested circles, and
+through-next extrusion limits. Through-next still requires stored input face geometry,
+a supported target release, and successful result replay before it is kept editable.
+
+### Design history body and path identities
+
+Design history keeps stored result body identities for later through-all cuts and shells.
+A path pattern keeps its selected sketch curves, and FreeCAD revolve construction settings
+retain the face-maker checks used by the history writer. Unsupported construction options
+keep the original geometry with a named reason.
+
+Sweep sections selected from sketch regions retain their selected boundaries when
+read through the design layer. Resolved coordinate frames remain construction
+helpers; datum construction dependencies remain available to helper checks.
+
+Generated body operands retain their producing feature during design-history projection.
+A pinned selection must refer to an earlier producer; ambiguous result inventories remain
+unsupported. Body patterns can also use the sole body of their stored input state.
+
+Design sketch region fragments on lines, arcs, and circles are reconstructed only
+when intersections prove the stated fragment count and the boundary closes uniquely.
+Unsupported intersection geometry or ambiguous cuts retain a named refusal. Trimmed
+boundaries then use the history writer's existing interior-point checks.
+
+Fragment-based sketch region recovery ignores standalone sketch points when computing
+carrier intersections and excludes construction entities from the profile arrangement.
+Points cannot divide a curve; a boundary that names a point
+still stays unsupported. Recovered boundaries retain the closure and interior-point
+checks before they can supply an editable profile.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.65 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+
+### Reading body conversion notes
+
+In the desktop report, browser HTML report, saved text report, and command-line summary,
+missing or open bodies come first in each body's component section, with the reason each
+could not be carried over as a solid. Changes naming a body or feature remain visible.
+Changed notes naming only internal face, edge, or decoder identities are collected at the end
+as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+text reports and CLI summaries show one count line. Expand the group for the individual
+notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry, missing placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Design history retains JointOrigin and As-built joint source identities, including when
+users rename them. These assembly helpers do not stop independent part feature history.
+
+A full circle in a 3D sketch keeps its source reference direction. Unread native curves
+remain named omissions alongside the solved curves; a sweep that selects an omitted curve
+stops at that curve. An explicitly empty base feature does not change earlier bodies.
+
+Selected sketch boundaries keep their winding and hole selections. Curves belonging only
+to unused loops remain construction geometry. A loft section that takes several separate
+loops is refused rather than choosing one of them.
+
+Curve identities recovered as candidates for an unresolved native profile still require
+confirmation against the stored body; they do not by themselves prove an exact selection.
+
+A sheet-metal corner explicitly recorded as leaving geometry and topology unchanged needs
+no replay feature and does not stop the remaining history.
+
+For a native profile pick with no stored loop table, separate closed rings of straight
+lines can supply candidates for body comparison. Ring discovery requires exact shared
+endpoints, consistent direction, and no branches. Touching or intersecting rings remain
+refused; a candidate is kept only after the existing shape and uniqueness checks pass.
+
+A profile selected from a feature result retains its producer identity. Editable history
+requires that producer to be an earlier, active, resolved planar sketch; missing,
+suppressed, later, self-referencing, and non-sketch producers retain named refusals.
+
+An inferred profile earlier in the timeline can be checked against a complete, current
+body snapshot stored immediately after that feature. A cache that only aliases the final
+geometry is insufficient. Saved face counts remain part of the checkpoint comparison.
+
+A document group beside a part's feature timeline may retain independent sketches and
+explicit structural tree nodes, including parameter-owning nodes. These groups do not stop
+body history or discard parameter expressions. Unordered body-producing or unknown group
+members still need an established feature order.
+
+Solver-only scalar equalities and angle differences remain counted as unsupported sketch
+relations when retained as native design records. Their report explains that scalar
+identities have no sketch-entity binding; solved sketch geometry remains exact.
+
+Planar sketch constraints retain literal activity from the design: inactive relations do not
+change the sketch or count as lost constraints. If activity depends on an unresolved
+parameter, the relation is reported as not carried rather than applied as active.
+
+Native circle-center alignments can be retained when the design supplies a complete pair
+of resolved sketch entities, no dimension values, and the point is the solved center of
+the circle or arc. Unresolved operands and off-center points remain reported as not carried.
+
+Sheet attachment and flange selections can name distinct generated edges when each pick
+resolves to one edge in that feature's own historical input state. Final-state or repeated
+edges remain refused.
+
+A whole-sketch loft section still refuses several closed loops when other consumers only
+name part of the sketch's boundaries. A bounded proof of closed line rings supplies the
+missing count; selecting one explicit region keeps its existing behavior.
+
+An unsupported native feature keeps its plain-language reason under the feature's name,
+without an internal kind-tag prefix. A sweep selected by native records asks for resolved
+sketch curves rather than reporting a missing neutral target.
+
+Resolved point-to-point coincidences from planar design history remain carried, including
+points whose coincidence already holds in the solved geometry. Unresolved operands and
+unsupported contact specifications still receive a refusal.
+
+A native profile pick can keep a sketch with no legacy loop table when all its solid
+curves prove exactly one simple closed line region and the source body check confirms
+that inferred selection. A closed boundary alone does not confirm a native pick.
+Several regions or incomplete
+geometry still require the existing source-body confirmation.
+
+Native body operand limits and diagnostic scripts are described in
+[native body operands](native-body-reference.md).
+
+Design-layer extrudes retain editable history when outside is explicitly false
+or both draft angles are explicitly zero. Extrudes and revolutions also accept
+profile fits with both inner and outer offsets explicitly zero. The report
+names each ignored option and explains that it has no effect on geometry.
+Parameter bindings and geometry-changing options retain their named refusals.
+
+Replace-face history can use the recorded input state after the preceding feature
+for both its replaced faces and replacement faces. Missing or ambiguous recorded
+states still stop editable history with the named reason.
+
+Sweeps can join, cut, or intersect explicitly selected input bodies when those bodies have
+unique names from earlier mapped features. Selections of all bodies also map. Unresolved
+selections keep the original geometry with a named reason.
+
+When a fillet or chamfer input sample is missing or incomplete, Dutchman can use
+an earlier stored input state of the same unchanged body. The body and its last
+writer must agree. Exact edge identity takes precedence; otherwise exactly one
+edge must match both endpoints (in either order) or the two retained faces. Ambiguous matches keep
+the existing geometry fallback; final-body edges are never used for this recovery.
+
+Lofts with native-option maps can rebuild from their decoded sections and shape controls.
+The report lists the option keys as notes; Dutchman does not interpret those options.
+The rebuilt geometry must match the original in SolidCraft before it replaces the original.
+If verification is unavailable or disabled, the editable history stays hidden beside the
+visible original. Unsupported source settings and ambiguous loft controls still keep their
+named refusal.
+
+Sheet walls, contour flanges, and edge flanges can retain history with opaque
+source settings only after the rebuilt geometry matches the original. The Info
+loss `design-history/native-options-unread` reports the unread key count without
+values. Typed shape operands still require supported, unambiguous meanings.
+
+
+When a source explicitly targets all bodies for a join, cut or sweep, we keep
+that operation editable using every body in its part before the feature.
+An explicit sweep body list still needs SolidCraft 0.60 or newer; unsupported
+target forms keep the original geometry with a named reason.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::features::parameters::{DesignParameter, ParameterValue};
+use crate::source_params::{DesignParameter, ParameterValue};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -35,21 +35,14 @@ pub(crate) fn map(
     model: &dutchman_core::Model,
     report: &mut Report,
 ) -> (Vec<Value>, BTreeMap<String, String>) {
-    let parameters = &model.ir.model.parameters;
-    let owners: BTreeMap<&str, &str> = model
-        .ir
-        .model
-        .features
+    let parameters = crate::source_params::of(model);
+    let owners: BTreeMap<&str, &str> = parameters
         .iter()
-        .filter_map(|feature| Some((feature.id.as_str(), feature.name.as_deref()?)))
+        .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
         .collect();
-    let cells: BTreeMap<&str, String> = model
-        .ir
-        .model
-        .spreadsheets
+    let cells: BTreeMap<&str, String> = parameters
         .iter()
-        .flat_map(|sheet| sheet.cells())
-        .map(|cell| (cell.parameter.as_str(), cell.address.a1()))
+        .filter_map(|p| Some((p.id.as_str(), p.cell.clone()?)))
         .collect();
     let mut ordered: Vec<&DesignParameter> = parameters.iter().collect();
     ordered.sort_by_key(|p| (p.owner.is_some(), p.ordinal));
@@ -108,6 +101,13 @@ pub(crate) fn map(
     let references: Vec<BTreeSet<String>> =
         ordered.iter().map(|p| bindings.references(p)).collect();
     let used: BTreeSet<&str> = references.iter().flatten().map(String::as_str).collect();
+    // Inspect feature strings conservatively, including decoded parameter-id bindings.
+    // Keeping a possible reference preserves the numeric guard's refusal.
+    let feature_data = serde_json::to_value(&model.ir.design.features).ok();
+    let mut feature_names = BTreeSet::new();
+    if let Some(value) = &feature_data {
+        reference_words(value, &mut feature_names);
+    }
     let units = settle(&ordered, &renamed, &references, &mut expressions);
     let mut out = Vec::with_capacity(ordered.len());
     let mut written = BTreeMap::new();
@@ -162,6 +162,25 @@ pub(crate) fn map(
             }
             None => expr,
         };
+        let source_expr = Value::String(parameter.expression.clone());
+        let outside_range =
+            crate::container::validate_numbers(&source_expr, "parameter", "expr").is_err();
+        let referenced = ordered.iter().zip(&references).any(|(other, refs)| {
+            other.id != parameter.id
+                && (refs.contains(parameter.id.as_str())
+                    || other.dependencies.iter().any(|id| id == &parameter.id))
+        }) || feature_data.is_none()
+            || feature_names.contains(parameter.name.as_str())
+            || feature_names.contains(name.as_str())
+            || feature_names.contains(parameter.id.as_str());
+        if outside_range && !referenced {
+            report.push(
+                Severity::Dropped,
+                format!("parameter {name}"),
+                "was left out: its value is outside the range SolidCraft stores",
+            );
+            continue;
+        }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
         out.push(json!({"name": name, "expr": expr,
             "unit": unit,
@@ -170,6 +189,27 @@ pub(crate) fn map(
         }));
     }
     (out, written)
+}
+
+/// Collect whole names rather than substrings (for example, `width2` is not `width`).
+fn reference_words(value: &Value, names: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            names.insert(text.clone());
+            names.extend(words(text).into_iter().map(|(_, _, word)| word.to_owned()));
+        }
+        Value::Array(items) => {
+            for item in items {
+                reference_words(item, names);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values() {
+                reference_words(item, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The parameter's value as an expression when its expression is only a bare number that does
@@ -223,6 +263,11 @@ fn display_unit(parameter: &DesignParameter) -> Option<&str> {
 /// Axis dimensions in SolidCraft measure magnitudes. Keep a signed source parameter
 /// unchanged for its other uses, and drive the magnitude with its negation on the
 /// negative branch. The solved points retain which side of the axis they occupy.
+///
+/// A distance marked `half_of` a source parameter (an Inventor dimension measured to an axis
+/// line, whose parameter is twice the distance) is driven the same way, by a parameter that
+/// holds half the source. The marker is always removed; a source that is not one of the
+/// design's parameters leaves the distance at its measured value.
 pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Context<'_>) {
     let negative: BTreeSet<&str> = ctx
         .arena("parameters")
@@ -244,6 +289,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
         .map(str::to_owned)
         .collect();
     let mut magnitudes = BTreeMap::new();
+    let mut halves = BTreeMap::new();
     for feature in &mut history.features {
         let Some(constraints) = feature
             .pointer_mut("/sketch/constraints")
@@ -252,6 +298,29 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             continue;
         };
         for constraint in constraints {
+            let half_of = constraint
+                .as_object_mut()
+                .and_then(|fields| fields.remove("half_of"));
+            if let Some(source) = half_of.as_ref().and_then(Value::as_str) {
+                if !names.contains(source) {
+                    continue;
+                }
+                let half = halves.entry(source.to_owned()).or_insert_with(|| {
+                    let name = usable_name(&format!("{source}_half"), &names);
+                    names.insert(name.clone());
+                    history.params.push(json!({
+                        "name": name,
+                        "expr": format!("({source}) / 2"),
+                        "unit": "mm",
+                        "model": true,
+                    }));
+                    name
+                });
+                if let Some(fields) = constraint.as_object_mut() {
+                    fields.insert("param".to_owned(), json!(half));
+                }
+                continue;
+            }
             if !matches!(
                 constraint.get("type").and_then(Value::as_str),
                 Some("distance_x" | "distance_y")
@@ -520,16 +589,18 @@ impl<'a> Bindings<'a> {
     fn references(&self, p: &DesignParameter) -> BTreeSet<String> {
         words(&p.expression)
             .into_iter()
-            .filter(|(_, stop, word)| {
-                !p.expression
-                    .get(*stop..)
-                    .is_some_and(|rest| rest.trim_start().starts_with('('))
-                    && (!reserved(word)
-                        || p.dependencies.iter().any(|id| {
-                            self.parameters
-                                .get(id.as_str())
-                                .is_some_and(|(dependency, _)| dependency.name == *word)
-                        }))
+            .filter(|(start, stop, word)| {
+                quoted_at(&p.expression, *start)
+                    || !p
+                        .expression
+                        .get(*stop..)
+                        .is_some_and(|rest| rest.trim_start().starts_with('('))
+                        && (!reserved(word)
+                            || p.dependencies.iter().any(|id| {
+                                self.parameters
+                                    .get(id.as_str())
+                                    .is_some_and(|(dependency, _)| dependency.name == *word)
+                            }))
             })
             .filter_map(|(_, _, word)| self.resolve(p, word).ok().map(|(id, _)| id.to_owned()))
             .collect()
@@ -555,6 +626,16 @@ impl<'a> Bindings<'a> {
         let mut end = 0;
         for (start, stop, word) in words(expression) {
             append(&mut out, expression.get(end..start).unwrap_or_default())?;
+            if quoted_at(expression, start) {
+                // A quoted name is always a reference, whatever the text inside says.
+                let name = self.resolve(p, word).map_err(|e| {
+                    let shown = expression.get(start..stop).unwrap_or(word);
+                    e.replace(word, shown)
+                })?;
+                append(&mut out, name.1)?;
+                end = stop;
+                continue;
+            }
             let call = expression
                 .get(stop..)
                 .is_some_and(|rest| rest.trim_start().starts_with('('));
@@ -612,6 +693,13 @@ fn names_dependency(bindings: &Bindings<'_>, p: &DesignParameter, word: &str) ->
     })
 }
 
+/// Whether the word at `start` is a quoted reference.
+fn quoted_at(expression: &str, start: usize) -> bool {
+    expression
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with(['"', '\u{201c}']))
+}
+
 /// Whole identifiers, including qualified properties and label references. Numeric
 /// exponents are consumed with their number, so `1e-3` never names a parameter `e`.
 fn words(expression: &str) -> Vec<(usize, usize, &str)> {
@@ -632,6 +720,31 @@ fn words(expression: &str) -> Vec<(usize, usize, &str)> {
                 }
                 while chars.peek().is_some_and(|(_, c)| c.is_ascii_digit()) {
                     chars.next();
+                }
+            }
+            continue;
+        }
+        if c == '"' || c == '\u{201c}' {
+            // A quoted reference, as SolidWorks equations write them: `"Port1 C"`, `"D1@Sketch1"`.
+            let close = |q: char| if c == '"' { q == '"' } else { q == '\u{201d}' };
+            let mut stop = None;
+            for (i, q) in chars.by_ref() {
+                if close(q) {
+                    stop = Some(i + q.len_utf8());
+                    break;
+                }
+            }
+            if let Some(stop) = stop {
+                let inner_start = start + c.len_utf8();
+                let inner_stop = stop
+                    - expression[..stop]
+                        .chars()
+                        .next_back()
+                        .map_or(1, char::len_utf8);
+                if let Some(word) = expression.get(inner_start..inner_stop) {
+                    if !word.trim().is_empty() {
+                        out.push((start, stop, word));
+                    }
                 }
             }
             continue;
@@ -744,10 +857,7 @@ fn unit(value: Option<&ParameterValue>) -> &'static str {
 /// `"90 deg"`, a plain number): for a writer whose target cannot evaluate the expressions.
 pub(crate) fn values(model: &dutchman_core::Model) -> BTreeMap<String, String> {
     let (_, written) = map(model, &mut Report::default());
-    model
-        .ir
-        .model
-        .parameters
+    crate::source_params::of(model)
         .iter()
         .filter_map(|parameter| {
             let name = written.get(parameter.id.as_str())?;
@@ -897,7 +1007,7 @@ mod map_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, with};
+    use crate::testing::{cube, design_parameter, with, Amount};
 
     fn parameter(key: u32, name: &str, expression: &str, value: Value, owned: bool) -> Value {
         let mut row = json!({"id": format!("f3d:model:parameter#{key}"), "ordinal": key, "name": name, "expression": expression, "value": value, "dependencies": [], "properties": {}});
@@ -908,6 +1018,101 @@ mod map_tests {
             row["owner"] = json!("f3d:model:feature#1");
         }
         row
+    }
+
+    #[test]
+    fn unused_unbounded_parameter_is_reported_and_design_saves() {
+        for expr in ["1.7976931348623157e308", "9.999999999999999e308"] {
+            let model = with(
+                cube(),
+                json!([]),
+                json!([parameter(
+                    1,
+                    "unbounded",
+                    expr,
+                    json!({"kind": "real", "value": 1.7976931348623157e308}),
+                    false
+                )]),
+            );
+            let mut report = Report::default();
+            let (params, names) = map(&model, &mut report);
+            assert!(params.is_empty());
+            assert!(names.is_empty());
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "parameter unbounded"
+                    && loss.detail
+                        == "was left out: its value is outside the range SolidCraft stores"));
+            let doc = crate::document::parameters_design(&model, &params);
+            assert!(crate::container::Container::empty().finish(&doc).is_ok());
+        }
+    }
+
+    #[test]
+    fn referenced_unbounded_parameter_still_refuses_to_save() {
+        for feature_reference in [false, true] {
+            let mut parameters = vec![parameter(
+                1,
+                "unbounded",
+                "1.7976931348623157e308",
+                json!({"kind": "real", "value": 1.7976931348623157e308}),
+                false,
+            )];
+            let features = if feature_reference {
+                let feature = crate::testing::feature(
+                    1,
+                    0,
+                    "Plane",
+                    json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
+                );
+                json!([feature])
+            } else {
+                parameters.push(parameter(
+                    2,
+                    "half",
+                    "unbounded / 2",
+                    json!({"kind": "real", "value": 1.0}),
+                    false,
+                ));
+                json!([])
+            };
+            let mut model = with(cube(), features, json!(parameters));
+            if feature_reference {
+                // State the reference in the design layer: `with` intentionally drops
+                // legacy source properties when constructing its native feature.
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                wire["design"]["features"][0]["definition"]["operation"]["value"]
+                    ["native_options"] = json!({"test:reference": {"kind": "integer", "value": {"kind": "parameter", "value": "f3d:model:parameter#1"}}});
+                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            }
+            let (params, _) = map(&model, &mut Report::default());
+            assert!(params.iter().any(|p| p["name"] == "unbounded"));
+            let doc = crate::document::parameters_design(&model, &params);
+            let error = crate::container::Container::empty()
+                .finish(&doc)
+                .unwrap_err();
+            assert!(error.to_string().contains("numeric-range guard"));
+        }
+    }
+
+    #[test]
+    fn extreme_decoded_parameter_cannot_be_saved() {
+        let model = with(
+            cube(),
+            json!([]),
+            json!([parameter(
+                1,
+                "width",
+                "",
+                json!({"kind": "length", "value": 1e170}),
+                false
+            )]),
+        );
+        let (params, _) = map(&model, &mut Report::default());
+        assert!(!params.is_empty());
+        let doc = crate::document::parameters_design(&model, &params);
+        assert!(crate::container::Container::empty().finish(&doc).is_err());
     }
 
     #[test]
@@ -1207,65 +1412,54 @@ mod map_tests {
             "renamed to p_pi: SolidCraft cannot use that name"
         );
     }
-    fn sheets(parameters: Value) -> dutchman_core::Model {
-        let features = json!([
-            crate::testing::feature(
-                1,
-                0,
-                "Sheet",
-                json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-            ),
-            crate::testing::feature(
-                2,
-                1,
-                "Pad",
-                json!({"kind": "datum_principal_plane", "value": {"plane": "top"}})
-            ),
-        ]);
-        let model = with(cube(), features, parameters);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let cells: Vec<_> = model
-            .ir
-            .model
-            .parameters
+
+    /// The cube with a design whose first feature is a spreadsheet: every parameter owned by
+    /// it is a cell, in the order given, from `A1`, and a second feature, `Pad`, follows.
+    fn sheets(parameters: Vec<Value>) -> dutchman_core::Model {
+        use crate::testing::{
+            design_feature, design_sheet, designed, native_operation, sheet_operation,
+        };
+        let owned = json!({"kind": "feature", "value": "test:design:feature#1"});
+        let cells: Vec<(String, u32)> = parameters
             .iter()
-            .filter(|p| p.owner.as_ref().map(|id| id.as_str()) == Some("f3d:model:feature#1"))
+            .filter(|p| p["owner"] == owned)
             .enumerate()
-            .map(|(i, p)| json!({"address": format!("A{}", i+1), "parameter": p.id}))
+            .map(|(i, p)| {
+                let key = p["id"].as_str().unwrap().rsplit('#').next().unwrap();
+                (format!("A{}", i + 1), key.parse().unwrap())
+            })
             .collect();
-        wire["model"]["spreadsheets"] = json!([{
-            "id": "f3d:model:spreadsheet#1", "feature": "f3d:model:feature#1", "cells": cells,
-            "column_widths": [], "row_heights": [], "merged_ranges": [],
-        }]);
-        dutchman_core::Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
-            ..model
-        }
+        let cells: Vec<(&str, u32)> = cells.iter().map(|(a, k)| (a.as_str(), *k)).collect();
+        designed(
+            cube(),
+            vec![
+                design_feature(1, "Sheet", sheet_operation(1)),
+                design_feature(2, "Pad", native_operation()),
+            ],
+            parameters,
+            vec![design_sheet(1, &cells)],
+        )
+    }
+
+    fn cell(key: u32, name: &str, expression: &str, amount: Amount) -> Value {
+        design_parameter(key, Some(name), expression, amount, Some(1))
     }
 
     #[test]
     fn qualified_sheet_references_keep_aliases_and_formula_only_cells_live() {
-        let length = |v: f64| json!({"kind": "length", "value": v});
-        let mut depth = parameter(
+        let depth = design_parameter(
             4,
-            "Length",
+            Some("Length"),
             "Sheet.width / 2 + Sheet.A2",
-            length(20.0),
-            true,
+            Amount::Length(20.0),
+            Some(2),
         );
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            parameter(1, "width", "=20 mm", length(20.0), true),
-            parameter(2, "A2", "=width / 2", Value::Null, true),
-            parameter(
-                3,
-                "label",
-                "'Width",
-                json!({"kind": "string", "value": "Width"}),
-                true
-            ),
+        let model = sheets(vec![
+            cell(1, "width", "=20 mm", Amount::Length(20.0)),
+            cell(2, "A2", "=width / 2", Amount::None),
+            cell(3, "label", "'Width", Amount::Text("Width".into())),
             depth,
-        ]));
+        ]);
         let mut report = Report::default();
         let (params, names) = map(&model, &mut report);
         assert_eq!(
@@ -1282,7 +1476,7 @@ mod map_tests {
         assert_eq!(params[0]["model"], false);
         assert_eq!(params[1]["unit"], "mm");
         assert!(report.names().contains("Sheet_A2"));
-        assert!(!names.contains_key("f3d:model:parameter#3"));
+        assert!(!names.contains_key("test:design:parameter#3"));
         assert!(
             report
                 .losses()
@@ -1294,18 +1488,99 @@ mod map_tests {
     }
 
     #[test]
+    fn a_cell_with_no_alias_is_named_by_its_address_and_its_sheet() {
+        let unnamed = design_parameter(1, None, "=20 mm", Amount::Length(20.0), Some(1));
+        let model = sheets(vec![unnamed]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(params.len(), 1, "{:?}", report.losses());
+        assert_eq!(params[0]["name"], "Sheet_A1");
+        assert_eq!(params[0]["expr"], "20 mm");
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("renamed to Sheet_A1: spreadsheet cell name includes its sheet")));
+    }
+
+    #[test]
     fn qualified_properties_do_not_bind_to_an_unrelated_global_name() {
-        let length = json!({"kind": "length", "value": 10.0});
-        let model = sheets(json!([
-            parameter(1, "width", "=10 mm", length.clone(), true),
-            parameter(2, "result", "Other.width / 2", length, true),
-        ]));
+        let model = sheets(vec![
+            cell(1, "width", "=10 mm", Amount::Length(10.0)),
+            cell(2, "result", "Other.width / 2", Amount::Length(10.0)),
+        ]);
         let mut report = Report::default();
         let (params, _) = map(&model, &mut report);
         assert_eq!(params[1]["expr"], "10 mm");
         assert!(report.losses().iter().any(|loss| loss
             .detail
             .contains("reference to object Other not converted")));
+    }
+
+    #[test]
+    fn unavailable_formula_only_dependencies_are_not_written_as_dangling_references() {
+        let model = sheets(vec![
+            cell(1, "a", "=cbrt(8)", Amount::None),
+            cell(2, "b", "=a * 2", Amount::None),
+            cell(3, "c", "=b * 2", Amount::Real(8.0)),
+        ]);
+        let mut report = Report::default();
+        let (params, names) = map(&model, &mut report);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0]["expr"], "8");
+        assert_eq!(names.len(), 1);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .filter(|l| l.severity == Severity::Dropped)
+                .count(),
+            2
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|l| l.detail.ends_with("reference to parameter b not converted")));
+    }
+
+    #[test]
+    fn text_and_empty_cells_are_silent() {
+        let model = sheets(vec![
+            cell(1, "caption", "'Width", Amount::Text("Width".into())),
+            cell(2, "other", "Height", Amount::None),
+            cell(3, "text_formula", "='caption'", Amount::None),
+            cell(4, "empty", "", Amount::None),
+        ]);
+        let mut report = Report::default();
+        let (params, names) = map(&model, &mut report);
+        assert!(params.is_empty());
+        assert!(names.is_empty());
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn feature_property_references_keep_their_owner_identity() {
+        let depth = design_parameter(
+            2,
+            Some("Length"),
+            "Sheet.width / 2",
+            Amount::Length(10.0),
+            Some(2),
+        );
+        let model = sheets(vec![
+            cell(1, "width", "=20 mm", Amount::Length(10.0)),
+            depth,
+            cell(3, "result", "Pad.Length * 2", Amount::Length(10.0)),
+        ]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        let expr = |name: &str| {
+            params
+                .iter()
+                .find(|p| p["name"] == name)
+                .map(|p| p["expr"].clone())
+        };
+        assert_eq!(expr("Length"), Some(json!("width / 2")));
+        assert_eq!(expr("result"), Some(json!("Length * 2")));
+        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
     }
 
     #[test]
@@ -1354,38 +1629,6 @@ mod map_tests {
     }
 
     #[test]
-    fn unavailable_formula_only_dependencies_are_not_written_as_dangling_references() {
-        let model = sheets(json!([
-            parameter(1, "a", "=cbrt(8)", Value::Null, true),
-            parameter(2, "b", "=a * 2", Value::Null, true),
-            parameter(
-                3,
-                "c",
-                "=b * 2",
-                json!({"kind": "real", "value": 8.0}),
-                true
-            ),
-        ]));
-        let mut report = Report::default();
-        let (params, names) = map(&model, &mut report);
-        assert_eq!(params.len(), 1);
-        assert_eq!(params[0]["expr"], "8");
-        assert_eq!(names.len(), 1);
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .filter(|l| l.severity == Severity::Dropped)
-                .count(),
-            2
-        );
-        assert!(report
-            .losses()
-            .iter()
-            .any(|l| l.detail.ends_with("reference to parameter b not converted")));
-    }
-
-    #[test]
     fn cyclic_formulas_use_values_without_leaving_a_live_cycle() {
         let value = json!({"kind": "real", "value": 1.0});
         let model = with(
@@ -1404,86 +1647,7 @@ mod map_tests {
             .iter()
             .all(|l| l.detail.contains("cyclic parameter dependency")));
     }
-    #[test]
-    fn label_references_require_explicit_label_identity() {
-        let value = json!({"kind": "length", "value": 12.0});
-        let mut width = parameter(1, "width", "=12 mm", value.clone(), true);
-        width["properties"] = json!({"owner_label": "Plate dimensions"});
-        let mut depth = parameter(
-            2,
-            "Length",
-            "<<Plate dimensions>>.width / 2",
-            value.clone(),
-            true,
-        );
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            width,
-            depth,
-            parameter(3, "unresolved", "<<Sheet>>.width", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "width / 2");
-        assert_eq!(params[2]["expr"], "12 mm");
-        assert!(report.losses().iter().any(|l| l
-            .detail
-            .contains("reference to object <<Sheet>> not converted")));
-    }
 
-    #[test]
-    fn property_paths_resolve_only_in_their_decoded_owner_scope() {
-        let value = json!({"kind": "length", "value": 12.0});
-        let mut width = parameter(1, "Constraint10", "12 mm", value.clone(), true);
-        width["properties"] =
-            json!({"reference_name": "Constraints.width", "source_name": "width"});
-        let model = sheets(json!([
-            width,
-            parameter(2, "offset", "-.Constraints.width / 2", value.clone(), true),
-            parameter(3, "cross", "Sheet.Constraints.width / 2", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "-Constraint10 / 2");
-        assert_eq!(params[2]["expr"], "Constraint10 / 2");
-        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
-    }
-    #[test]
-    fn text_and_empty_cells_are_silent() {
-        let model = sheets(json!([
-            parameter(
-                1,
-                "caption",
-                "'Width",
-                json!({"kind": "string", "value": "Width"}),
-                true
-            ),
-            parameter(2, "other", "Height", Value::Null, true),
-            parameter(3, "text_formula", "='caption'", Value::Null, true),
-            parameter(4, "empty", "", Value::Null, true),
-        ]));
-        let mut report = Report::default();
-        let (params, names) = map(&model, &mut report);
-        assert!(params.is_empty());
-        assert!(names.is_empty());
-        assert!(report.losses().is_empty());
-    }
-    #[test]
-    fn feature_property_references_keep_their_owner_identity() {
-        let value = json!({"kind": "length", "value": 10.0});
-        let mut depth = parameter(2, "Length", "Sheet.width / 2", value.clone(), true);
-        depth["owner"] = json!("f3d:model:feature#2");
-        let model = sheets(json!([
-            parameter(1, "width", "=20 mm", value.clone(), true),
-            depth,
-            parameter(3, "result", "Pad.Length * 2", value, true),
-        ]));
-        let mut report = Report::default();
-        let (params, _) = map(&model, &mut report);
-        assert_eq!(params[1]["expr"], "width / 2");
-        assert_eq!(params[2]["expr"], "Length * 2");
-        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
-    }
     #[test]
     fn explicit_dependencies_take_precedence_over_a_shadowing_local_name() {
         let value = json!({"kind": "length", "value": 10.0});
@@ -1548,5 +1712,113 @@ mod map_tests {
         assert_eq!(kept.len(), 3);
         assert_eq!(kept[0]["name"], "offset");
         assert_eq!(kept[1]["name"], "width");
+    }
+
+    #[test]
+    fn axis_distances_share_a_half_parameter_and_drop_the_marker() {
+        let wire = json!({"parameters": []});
+        let ctx = super::super::Context::testing(&wire);
+        let mut history = super::super::History {
+            params: vec![
+                json!({"name": "diameter", "expr": "2 * radius", "unit": "mm", "model": true}),
+                json!({"name": "radius", "expr": "10 mm", "unit": "mm", "model": false}),
+                json!({"name": "diameter_half", "expr": "7 mm", "unit": "mm", "model": false}),
+            ],
+            features: vec![json!({"sketch": {"constraints": [
+                {"type": "point_line_distance", "p": 1, "l": 0, "value": 10.0, "half_of": "diameter"},
+                {"type": "point_line_distance", "p": 2, "l": 0, "value": 10.0, "half_of": "diameter", "driven": true},
+                {"type": "point_line_distance", "p": 3, "l": 0, "value": 4.0, "half_of": "missing"},
+                {"type": "length", "l": 0, "value": 20.0, "param": "diameter"}
+            ]}})],
+            ..Default::default()
+        };
+        unsigned_dimensions(&mut history, &ctx);
+        assert_eq!(history.params.len(), 4);
+        assert_eq!(history.params[3]["name"], "diameter_half_2");
+        assert_eq!(history.params[3]["expr"], "(diameter) / 2");
+        assert_eq!(history.params[3]["unit"], "mm");
+        let constraints = &history.features[0]["sketch"]["constraints"];
+        assert_eq!(constraints[0]["param"], "diameter_half_2");
+        assert_eq!(constraints[1]["param"], "diameter_half_2");
+        assert_eq!(constraints[1]["driven"], true);
+        // A source the design doesn't have leaves the measured value, with no marker.
+        assert!(constraints[2].get("param").is_none());
+        assert_eq!(constraints[3]["param"], "diameter");
+        for constraint in constraints.as_array().unwrap() {
+            assert!(constraint.get("half_of").is_none(), "{constraint}");
+        }
+        // Running it again changes nothing.
+        let before = history.features.clone();
+        unsigned_dimensions(&mut history, &ctx);
+        assert_eq!(history.features, before);
+        assert_eq!(history.params.len(), 4);
+        let kept = needed(
+            history.params,
+            BTreeSet::from(["diameter_half_2".to_owned()]),
+        );
+        let names: Vec<&str> = kept.iter().filter_map(|p| p["name"].as_str()).collect();
+        assert_eq!(names, ["diameter", "radius", "diameter_half_2"]);
+    }
+
+    fn quoted_run(rows: Vec<Value>) -> (Vec<Value>, Report) {
+        let model = with(cube(), json!([]), Value::Array(rows));
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        (params, report)
+    }
+
+    fn real(v: f64) -> Value {
+        json!({"kind": "real", "value": v})
+    }
+
+    #[test]
+    fn quoted_names_are_references() {
+        let (params, report) = quoted_run(vec![
+            parameter(1, "Port1 C", "3", real(3.0), false),
+            parameter(2, "Lg (E)", "4", real(4.0), false),
+            parameter(3, "sin angle", "5", real(5.0), false),
+            parameter(4, "A", "6", real(6.0), false),
+            parameter(5, "r1", "\"Port1 C\"", real(3.0), false),
+            parameter(6, "r2", "\"Port1 C\" * 2", real(6.0), false),
+            parameter(7, "r3", "\"Lg (E)\" + 1", real(5.0), false),
+            parameter(8, "r4", "\"sin angle\" + 1", real(6.0), false),
+            parameter(9, "r5", "\"A\" + 15\u{b0}", real(6.0), false),
+            parameter(
+                10,
+                "r6",
+                "\u{201c}Port1 C\u{201d} * 2 + \"Lg (E)\"",
+                real(10.0),
+                false,
+            ),
+            parameter(11, "r7", "Port1 + 1", real(1.0), false),
+        ]);
+        // Only the bare `Port1` (r7) is refused; the renames are reported as renames.
+        let refused: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|l| l.detail.contains("not converted"))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0]
+            .detail
+            .ends_with("reference to parameter Port1 not converted"));
+        let by = |n: &str| params.iter().find(|p| p["name"] == n).unwrap()["expr"].clone();
+        assert_eq!(by("r1"), "Port1_C");
+        assert_eq!(by("r2"), "Port1_C * 2");
+        let lg = params[1]["name"].as_str().unwrap().to_owned();
+        assert_eq!(by("r3"), format!("{lg} + 1"));
+        assert_eq!(by("r4"), "sin_angle + 1");
+        assert_eq!(by("r5"), "A + 15 deg");
+        assert_eq!(by("r6"), format!("Port1_C * 2 + {lg}"));
+    }
+
+    #[test]
+    fn unknown_quoted_name_is_reported_with_its_quotes() {
+        let (params, report) =
+            quoted_run(vec![parameter(1, "r", "\"No Such\" * 2", real(8.0), false)]);
+        assert_eq!(params[0]["expr"], "8");
+        assert!(report.losses()[0]
+            .detail
+            .ends_with("reference to parameter \"No Such\" not converted"));
     }
 }

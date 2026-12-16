@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -99,13 +100,13 @@ pub(crate) fn write_state(
     value: &impl Serialize,
 ) -> Result<(), String> {
     if !matches!(name, "combined-v1.json" | "preferences-v1.json") {
-        return Err("This update state file is not supported yet.".into());
+        return Err(super::say(Text::UpdatesStateFileUnsupported, &[]));
     }
     let allowed = eframe::storage_dir(crate::APP_ID)
-        .ok_or("The update cache folder is unavailable.")?
+        .ok_or_else(|| super::say(Text::UpdatesCacheFolderUnavailable, &[]))?
         .join("updates");
     if directory != allowed {
-        return Err("Choose the app's update cache folder.".into());
+        return Err(super::say(Text::UpdatesCacheFolderChoose, &[]));
     }
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let mut temp = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
