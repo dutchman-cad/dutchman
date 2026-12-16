@@ -1973,3 +1973,13 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+
+When cadmpeg's model checks identify failing bodies, Dutchman leaves out those bodies
+and converts the rest only if the retained design passes the checks again. Each omitted
+body is named in a loss with the failed check. Failures without a body attribution, or
+failures affecting every body, still stop conversion. Designs that pass the checks are
+unchanged. A decoder failure before a model is available still stops conversion.
+
+A conversion that omits a body with `body.check-failed` is a partial result
+(exit code 3), even when the retained bodies pass verification.

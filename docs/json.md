@@ -2693,3 +2693,13 @@ vertex). Each sampled input edge gains `ends_vertices`, the vertex ids at its `s
 `end`. See [history](history.md) for what is converted. Refusals start with
 `variable fillets` and carry `history/fillet-construction-unresolved`. No report schema
 version changes.
+
+
+The loss code `body.check-failed` has stage `project` and severity `dropped`.
+Its subject names the omitted body (its CADIR identity if unnamed); its detail says
+`left out: <check> failed; not supported yet`. It is emitted once per omitted body,
+only after the retained model passes cadmpeg's checks. Multiple failed checks for one
+body are listed together. No report fields are added.
+
+A conversion that omits a body with `body.check-failed` is a partial result
+(exit code 3), even when the retained bodies pass verification.
