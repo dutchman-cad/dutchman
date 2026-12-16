@@ -711,7 +711,9 @@ fn regions(
             }
         }
         taken.sort_unstable();
-        if taken.is_empty() || taken.len() == count || seen.contains(&taken) {
+        // An outer boundary and its holes can use every loop. Measure the
+        // explicit selection under the same uniqueness and source checks.
+        if taken.is_empty() || seen.contains(&taken) {
             continue;
         }
         let mut candidate = feature.clone();
