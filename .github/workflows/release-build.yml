@@ -11,27 +11,28 @@ name: Release builds
 # desktop app and holds the command line programs, with the .zsync that delta updates read.
 #
 # A release candidate is a tag `vX.Y.Z-rc.N` on the commit that may become the release. Pushing
-# it runs this workflow. Pushing the stable tag runs the full checks and builds again, while
+# it runs this workflow. Stable tags skip this build, and
 # release.yml still promotes the candidate's files from that exact commit into the draft.
-# Candidates keep Cargo.toml, the archives and the MSI at X.Y.Z, but the programs report
-# X.Y.Z-rc.N (DUTCHMAN_PRERELEASE, set from the tag below), so an rc tester is offered the final. The MSI allows same-version upgrades,
+# Candidates use final X.Y.Z in binaries, manifests and installers. Only the tag marks an RC.
+# The MSI allows same-version upgrades,
 # so rc.2 installs over rc.1. The files are kept as the artifacts dutchman-<version>-<target>
 # (archive, MSI, checksums) and dutchman-<version>-macos (universal archive, disk image,
 # per-chip archives), for 30 days.
 #
 # The `plan` job enables the full builds for explicit CI dispatches, candidate and
-# stable tags, and manual runs. PRs run only ci.yml fast checks; dispatch ci.yml on a PR branch
+# manual runs. PRs run only ci.yml fast checks; dispatch ci.yml on a PR branch
 # to exercise the full queue matrix; add release-builds=true for packaging.
 #
+# Independent native binary links run in parallel, then packaging assembles their outputs.
 # Each compile job restores the release Rust cache main's nightly saves for its target
 # (nightly.yml, shared-key release-<target>), so a candidate starts with its dependencies
 # built. These builds only restore it and never save: what a tag writes can't reach main's
 # cache. Workspace crates are not in the cache, so Dutchman itself is always compiled here.
-# A newer candidate tag cancels the candidate build in progress.
+# Each candidate tag keeps its own build.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*-rc.*"]
   workflow_dispatch:
     inputs:
       # Build just the Linux x86_64 tarball for measurements.
@@ -69,7 +70,7 @@ env:
 jobs:
   # No macOS dependencies: a missing hosted runner must not affect the queue's required result.
   required:
-    needs: [plan, build, image-check]
+    needs: [plan, ci-gate, build, image-check]
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -77,7 +78,7 @@ jobs:
     steps:
       - id: result
         env:
-          RESULT: ${{ needs.plan.result == 'success' && needs.build.result == 'success' && (needs.image-check.result == 'success' || (inputs.targets == 'linux-x86_64' && needs.image-check.result == 'skipped')) && 'success' || 'failure' }}
+          RESULT: ${{ needs.plan.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') && needs.build.result == 'success' && (needs.image-check.result == 'success' || (inputs.targets == 'linux-x86_64' && needs.image-check.result == 'skipped')) && 'success' || 'failure' }}
         run: |
           echo "result=$RESULT" >> "$GITHUB_OUTPUT"
           test "$RESULT" = success
@@ -90,12 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - name: Require full CI on the release commit
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/require-green-ci.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF_NAME"
+          fetch-depth: 1
       # Both candidate and stable tags must match the final version in Cargo.toml.
       - name: Check the tag against Cargo.toml
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -120,8 +116,112 @@ jobs:
       - id: plan
         run: echo "full=true" >> "$GITHUB_OUTPUT"
 
-  build:
+  # CI approval runs concurrently; it still gates overall success and promotion.
+  ci-gate:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require full CI on the release commit
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/require-green-ci.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REF_NAME"
+
+  native-build:
     needs: plan
+    if: needs.plan.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only applicable program/target pairs consume a runner.
+        include: >-
+          ${{ fromJSON(inputs.targets == 'linux-x86_64' &&
+            '[{"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-mcp"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-gui"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-sync"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-web"}]' ||
+            '[{"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-mcp"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-gui"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-sync"},
+              {"platform":{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-web"},
+              {"platform":{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman"},
+              {"platform":{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-mcp"},
+              {"platform":{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-gui"},
+              {"platform":{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-sync"},
+              {"platform":{"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu","container":"debian:bookworm","jobs":2},"program":"dutchman-web"},
+              {"platform":{"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4},"program":"dutchman"},
+              {"platform":{"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4},"program":"dutchman-mcp"},
+              {"platform":{"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4},"program":"dutchman-gui"},
+              {"platform":{"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4},"program":"dutchman-sync"},
+              {"platform":{"os":"windows-latest","target":"x86_64-pc-windows-msvc","jobs":4},"program":"windows-updater"},
+              {"platform":{"os":"macos-latest","target":"aarch64-apple-darwin","jobs":3},"program":"dutchman"},
+              {"platform":{"os":"macos-latest","target":"aarch64-apple-darwin","jobs":3},"program":"dutchman-mcp"},
+              {"platform":{"os":"macos-latest","target":"aarch64-apple-darwin","jobs":3},"program":"dutchman-gui"},
+              {"platform":{"os":"macos-latest","target":"aarch64-apple-darwin","jobs":3},"program":"dutchman-sync"},
+              {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman"},
+              {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-mcp"},
+              {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-gui"},
+              {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-sync"}]') }}
+    runs-on: ${{ matrix.platform.os }}
+    container: ${{ matrix.platform.container || '' }}
+    timeout-minutes: 300
+    env:
+      CARGO_BUILD_JOBS: ${{ matrix.platform.jobs }}
+    steps:
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+            pkg-config python3 libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform.target }}
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
+        with:
+          shared-key: release-${{ matrix.platform.target }}
+          save-if: false
+      - name: Build one program or the updater test harness
+        shell: bash
+        env:
+          DUTCHMAN_RELEASE_BUILD: "1"
+          TARGET: ${{ matrix.platform.target }}
+          PROGRAM: ${{ matrix.program }}
+        run: |
+          set -euo pipefail
+          mkdir -p native
+          if [[ "$PROGRAM" == windows-updater ]]; then
+            [[ "$TARGET" == *windows* ]] || exit 0
+            unset DUTCHMAN_RELEASE_BUILD
+            cargo test --release --locked -p dutchman-gui --target "$TARGET" --lib --no-run --message-format=json > test-build.json
+            python3 scripts/collect-release-test.py test-build.json native/windows-updater.exe
+            exit 0
+          fi
+          [[ "$PROGRAM" != dutchman-web || "$TARGET" == *linux* ]] || exit 0
+          # Keep the original package feature union for every final binary.
+          packages=(-p dutchman -p dutchman-gui)
+          [[ "$TARGET" != *linux* ]] || packages+=(-p dutchman-web)
+          cargo build --release --locked "${packages[@]}" --bin "$PROGRAM" --target "$TARGET"
+          exe=""
+          [[ "$TARGET" != *windows* ]] || exe=.exe
+          cp "target/$TARGET/release/$PROGRAM$exe" native/
+          if [[ "$PROGRAM" == dutchman-gui && "$TARGET" == *windows* ]]; then
+            cargo run --release --locked -p dutchman-gui --target "$TARGET" --example ico -- native/Dutchman.ico
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.platform.target }}-${{ matrix.program }}
+          path: native/*
+          if-no-files-found: ignore
+          retention-days: 3
+
+  build:
+    needs: [plan, native-build]
     if: needs.plan.outputs.full == 'true'
     strategy:
       fail-fast: false
@@ -155,26 +255,18 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Restore only: main's nightly saves this cache (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
-      - name: Name the candidate
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
-            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          fi
-      - name: Build archive programs
-        env:
-          DUTCHMAN_RELEASE_BUILD: "1"
-        shell: bash
-        run: |
-          packages=(-p dutchman -p dutchman-gui)
-          if [[ '${{ matrix.target }}' == *linux* ]]; then
-            packages+=(-p dutchman-web)
-          fi
-          cargo build --release --locked "${packages[@]}" --target ${{ matrix.target }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-${{ matrix.target }}-*
+          path: target/${{ matrix.target }}/release
+          merge-multiple: true
+      - name: Restore executable permissions
+        if: runner.os != 'Windows'
+        run: chmod +x target/${{ matrix.target }}/release/dutchman*
       - name: Package
         shell: bash
         run: |
@@ -218,12 +310,11 @@ jobs:
           $metadata = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Could not read the release version' }
           $version = ($metadata.packages | Where-Object name -eq 'dutchman').version
-          cargo run --release --locked -p dutchman-gui --target x86_64-pc-windows-msvc --example ico -- dist/Dutchman.ico
-          if ($LASTEXITCODE -ne 0) { throw 'Could not render the Windows icon' }
+          Copy-Item target/x86_64-pc-windows-msvc/release/Dutchman.ico dist/Dutchman.ico
           ./scripts/windows-msi.ps1 -Version $version
           ./scripts/test-windows-msi.ps1 -Version $version
           $env:DUTCHMAN_PORTABLE_TEST_ARCHIVE = (Resolve-Path "dist/$env:ARCHIVE").Path
-          cargo test --release --locked -p dutchman-gui --target x86_64-pc-windows-msvc --lib update:: -- --include-ignored
+          & ./target/x86_64-pc-windows-msvc/release/windows-updater.exe update:: --include-ignored
           if ($LASTEXITCODE -ne 0) { throw 'The Windows updater tests failed' }
       - name: Keep Windows installer logs
         if: always() && runner.os == 'Windows'
@@ -259,7 +350,7 @@ jobs:
 
   # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled.
   macos-build:
-    needs: plan
+    needs: [plan, native-build]
     if: needs.plan.outputs.full == 'true' && inputs.targets != 'linux-x86_64'
     strategy:
       fail-fast: false
@@ -271,21 +362,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # Restore only: main's nightly saves this cache (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
         with:
-          shared-key: release-${{ matrix.target }}
-          save-if: false
-      - name: Name the candidate
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
-            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          fi
-      - name: Build archive programs
-        env:
-          DUTCHMAN_RELEASE_BUILD: "1"
-        run: cargo build --release --locked -p dutchman -p dutchman-gui --target ${{ matrix.target }}
+          pattern: native-${{ matrix.target }}-*
+          path: target/${{ matrix.target }}/release
+          merge-multiple: true
+      - name: Restore executable permissions
+        run: chmod +x target/${{ matrix.target }}/release/dutchman*
       - name: Package
         run: |
           version=$(cargo metadata --format-version 1 --no-deps \
@@ -347,6 +430,53 @@ jobs:
             dist/*.dmg
             dist/*.dmg.sha256
           retention-days: 30
+
+  plugin:
+    needs: plan
+    if: needs.plan.outputs.full == 'true' && inputs.targets != 'linux-x86_64'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # Two compile jobs keep the wasm release build inside the runner's memory (a full-width
+      # build ran out on the 16 GB runner); the profile, and so the plugin's bytes, are unchanged.
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+      # The wasm build compiles every crate with fat LTO and one codegen unit (.cargo/config.toml),
+      # which ran out of the runner's 16 GB of memory even at two jobs. Swap keeps it alive;
+      # the build settings, and so the plugin's bytes, are unchanged.
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
+        with:
+          shared-key: release-wasm32-unknown-unknown
+          save-if: false
+      - name: Read package version
+        run: |
+          echo "VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')" >> "$GITHUB_ENV"
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the plugin
+        run: |
+          bash scripts/build-shipping-plugin.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dutchman-plugin
+          retention-days: 30
+          path: |
+            plugin-out/dutchman-plugin-${{ env.VERSION }}.zip
+            plugin-out/dutchman-plugin-${{ env.VERSION }}.zip.sha256
+            plugin-out/dutchman-${{ env.VERSION }}.zip
+            plugin-out/dutchman-${{ env.VERSION }}.zip.sha256
+          if-no-files-found: error
 
   image-check:
     needs: build

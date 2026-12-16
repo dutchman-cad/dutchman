@@ -816,6 +816,16 @@ pub(super) fn curved_hole_face(
     entry_face(feature, value, ctx, false)
 }
 
+/// A straight-edged entry face no earlier cap accounts for, such as an extrusion's side
+/// wall or a cap with another feature in between: replay proves it exists instead.
+pub(super) fn replayed_hole_face(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Option<EntryFace>, String> {
+    entry_face(feature, value, ctx, true)
+}
+
 fn entry_face(
     feature: &Value,
     value: &Value,

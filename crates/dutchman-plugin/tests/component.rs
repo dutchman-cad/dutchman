@@ -13,6 +13,9 @@ mod limits;
 #[path = "../src/report.rs"]
 #[allow(dead_code)]
 mod loss_report;
+#[path = "../src/report_catalog.rs"]
+#[allow(dead_code)]
+mod report_catalog;
 #[path = "../src/notice.rs"]
 #[allow(dead_code)]
 mod notice;
