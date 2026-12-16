@@ -2,15 +2,17 @@
 """Require full CI for the exact release commit.
 
 Either the ci-result job of a push run (main or the tag) passed on it, which is the full matrix. Or the
-merge queue's ci-result passed on it, which is the Linux set, and the Windows, macOS and ARM tests are
-each green on it or on a newer main commit that contains it: main runs one CI run at a time, so a
-commit's own run can be replaced by a newer commit's while it waits.
+merge queue's ci-result passed on it, which is the Linux set, and the Windows, macOS and ARM tests each
+passed. Main runs one CI run at a time, so a commit's own run can be replaced by a newer commit's while
+it waits. For each system the oldest result on the commit, or on a newer main commit that contains it,
+decides: green passes, red blocks, and a cancelled or skipped job passes the question to the next run.
+A later green never makes up for an earlier red, since the fix may be in the later commit; rerunning a
+flaky job does, because its latest attempt is read.
 
 ci-result encodes the required set of jobs. Reported-only jobs (the Docker image build) are
 neither waited for nor required, because no release step consumes them.
 """
 import argparse
-import functools
 import json
 import subprocess
 import time
@@ -40,78 +42,128 @@ def get(path):
     return json.loads(subprocess.check_output(["gh", "api", path, "--paginate", "--slurp"]))
 
 
-def contains(repo, sha, head):
-    """Whether the commit `head` has `sha` in its history."""
-    if head == sha:
-        return True
-    compared = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/compare/{sha}...{head}?per_page=1"]))
-    return compared["status"] == "ahead"
+class Reader:
+    """Reads GitHub for one wait. What cannot change is read once: a wait can take hours, and a repository's
+    token has 1,000 calls an hour."""
+
+    def __init__(self, repo, sha):
+        self.repo, self.sha, self.finished, self.inside = repo, sha, {}, {sha: True}
+
+    def jobs(self, run):
+        key = run["id"], run.get("run_attempt", 1)  # a rerun is a new attempt
+        if key in self.finished:
+            return self.finished[key]
+        jobs = run_jobs(self.repo, run["id"])
+        if run["status"] == "completed":
+            self.finished[key] = jobs
+        return jobs
+
+    def contains(self, head):
+        """Whether the commit `head` has the release commit in its history."""
+        if head not in self.inside:
+            compared = json.loads(subprocess.check_output(
+                ["gh", "api", f"repos/{self.repo}/compare/{self.sha}...{head}?per_page=1"]))
+            self.inside[head] = compared["status"] == "ahead"
+        return self.inside[head]
 
 
-def platforms(repo, sha, since, jobs_of):
-    """(systems still without a green test on `sha` or a newer main commit, whether one may still come)."""
+def verdict(system, run, jobs):
+    """One run's answer for a system: "green", "red", "pending", or None when it has none."""
+    mine = [job for job in jobs if job["name"] in PLATFORMS[system]]
+    if any(job["conclusion"] == "success" for job in mine):
+        return "green"
+    running = run["status"] != "completed"
+    # While the run goes on, ARM may still get its second try.
+    if running and (system == "ARM" or not mine or any(job["conclusion"] is None for job in mine)):
+        return "pending"
+    if any(job["conclusion"] not in ("cancelled", "skipped") for job in mine):
+        return "red"
+    return None
+
+
+def platforms(reader, since):
+    """(what is missing, per system, as text; whether a result may still come)."""
     runs = {}
-    for event in ("push", "schedule"):
-        for page in get(f"repos/{repo}/actions/workflows/ci.yml/runs"
-                        f"?branch=main&event={event}&created=%3E%3D{since}&per_page=100"):
-            for run in page["workflow_runs"]:
-                if run["head_branch"] == "main" and run["event"] == event:
-                    runs[run["id"]] = run
-    missing, pending = set(PLATFORMS), False
+    for page in get(f"repos/{reader.repo}/actions/workflows/ci.yml/runs?branch=main&created=%3E%3D{since}&per_page=100"):
+        for run in page["workflow_runs"]:
+            if run["head_branch"] == "main" and run["event"] in ("push", "schedule"):
+                runs[run["id"]] = run
+    answers = {}
     for run in sorted(runs.values(), key=lambda run: run["id"]):
-        if not contains(repo, sha, run["head_sha"]):
+        if len(answers) == len(PLATFORMS):
+            break
+        if not reader.contains(run["head_sha"]):
             continue
-        for job in jobs_of(run["id"]):
-            for system, names in PLATFORMS.items():
-                if job["name"] in names and job["conclusion"] == "success":
-                    if system in missing:
-                        print(f"{system} tests passed at {run['head_sha']}: {run['html_url']}")
-                    missing.discard(system)
-        if not missing:
-            return missing, False
-        pending = pending or run["status"] != "completed"
-    return missing, pending
+        for system in PLATFORMS:
+            answer = None if system in answers else verdict(system, run, reader.jobs(run))
+            if answer:
+                answers[system] = answer, run
+    problems = []
+    for system in PLATFORMS:
+        answer, run = answers.get(system, (None, None))
+        if answer == "green":
+            print(f"{system} tests passed at {run['head_sha']}: {run['html_url']}")
+        elif answer == "red":
+            problems.append(f"{system} tests failed at {run['head_sha']}: {run['html_url']}")
+        else:
+            problems.append(f"no {system} test result yet on this commit or a newer main commit that contains it")
+    states = [answer for answer, _ in answers.values()]
+    return problems, "pending" in states and "red" not in states
+
+
+def check(reader, tag):
+    """(whether the release may go on, whether a result may still come, what is wrong)."""
+    repo, sha = reader.repo, reader.sha
+    runs = [run for page in get(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100")
+            for run in page["workflow_runs"]
+            # Full CI on main, its merge queue, or the tag; never a pull request's own run,
+            # whose path filters skip jobs.
+            if run["head_sha"] == sha and run["event"] in ("push", "merge_group")]
+    pending, failures, queue_green = not runs, [], None
+    for run in runs:
+        job = ci_result_job(reader.jobs(run))
+        label = f"{run['event']} run {run['id']}: {run['html_url']}"
+        if job and job["status"] == "completed":
+            if job["conclusion"] == "success" and run["event"] == "push":
+                print(f"ci-result passed for {tag} at {sha}: {label}")
+                return True, False, []
+            if job["conclusion"] == "success":
+                queue_green = run
+                continue
+            failures.append(f"{label} (ci-result: {job['conclusion']})")
+        elif not job and run["status"] == "completed":
+            failures.append(f"{label} (no ci-result job; run: {run['conclusion']})")
+        else:
+            pending = True
+    if queue_green:
+        problems, later = platforms(reader, queue_green["created_at"])
+        if not problems:
+            print(f"The merge queue's ci-result passed for {tag} at {sha}: {queue_green['html_url']}")
+            return True, False, []
+        pending = pending or later
+        failures += ["the merge queue passed, but " + problem for problem in problems]
+    return False, pending, failures
 
 
 def wait(repo, sha, tag, timeout=21600):
     deadline = time.monotonic() + timeout
+    reader, unread = Reader(repo, sha), 0
     while time.monotonic() < deadline:
-        pages = get(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100")
-        runs = [run for page in pages for run in page["workflow_runs"]
-                # Full CI on main, its merge queue, or the tag; never a pull request's own run,
-                # whose path filters skip jobs.
-                if run["head_sha"] == sha and run["event"] in ("push", "merge_group")]
-        jobs_of = functools.cache(lambda run_id: run_jobs(repo, run_id))  # read once per round
-        pending = False
-        failures = []
-        queue_green = None
-        for run in runs:
-            job = ci_result_job(jobs_of(run["id"]))
-            label = f"{run['event']} run {run['id']}: {run['html_url']}"
-            if job and job["status"] == "completed":
-                if job["conclusion"] == "success" and run["event"] == "push":
-                    print(f"ci-result passed for {tag} at {sha}: {label}")
-                    return
-                if job["conclusion"] == "success":
-                    queue_green = run
-                    continue
-                failures.append(f"{label} (ci-result: {job['conclusion']})")
-            elif not job and run["status"] == "completed":
-                failures.append(f"{label} (no ci-result job; run: {run['conclusion']})")
-            else:
-                pending = True
-        if queue_green:
-            missing, later = platforms(repo, sha, queue_green["created_at"], jobs_of)
-            if not missing:
-                print(f"The merge queue's ci-result passed for {tag} at {sha}: {queue_green['html_url']}")
-                return
-            pending = pending or later
-            failures.append("the merge queue passed, but no green " + ", ".join(sorted(missing))
-                            + " tests on this commit or a newer main commit that contains it")
-        if runs and not pending:
-            raise SystemExit(
-                f"No passing CI for {tag} at {sha}: " + "; ".join(failures))
-        time.sleep(30)
+        try:
+            passed, pending, failures = check(reader, tag)
+            unread = 0
+        except subprocess.CalledProcessError as error:
+            # One failed read must not end a release; ten in a row (ten minutes) do.
+            unread += 1
+            if unread == 10:
+                raise
+            print(f"GitHub could not be read, trying again: {error}")
+            passed, pending, failures = False, True, []
+        if passed:
+            return
+        if not pending:
+            raise SystemExit(f"No passing CI for {tag} at {sha}: " + "; ".join(failures))
+        time.sleep(60)
     raise SystemExit(f"No passing CI for {tag} at {sha} within {timeout}s")
 
 

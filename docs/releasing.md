@@ -193,7 +193,7 @@ builds, since it publishes nothing.
 The release gate accepts a commit in two ways, so the release need not wait for CI to run again on the tag:
 
 - `ci-result` passed in a push run on that commit, on main or on the tag. That is the full matrix.
-- `ci-result` passed in the merge queue's run on that commit, which is the Linux set, and the Windows, macOS, and ARM tests are each green on it or on a newer main commit that contains it. Main runs one CI run at a time, so a newer commit's run can replace a waiting one.
+- `ci-result` passed in the merge queue's run on that commit, which is the Linux set, and the Windows, macOS, and ARM tests each passed. Main runs one CI run at a time, so a newer commit's run can replace a waiting one. For each system, the oldest result on the release commit, or on a newer main commit that contains it, decides: green passes, red blocks, and a cancelled or skipped job leaves it to the next run. A later green doesn't make up for an earlier red, because the fix may be in the later commit. If the red was a flaky test, rerun that job.
 
 A pull request's own run never counts.
 

@@ -78,8 +78,8 @@ class ReleaseCiTests(unittest.TestCase):
                 return json.dumps({"status": "ahead" if head in ahead else "diverged"}).encode()
             if "head_sha=abc" in path:
                 return json.dumps([{"workflow_runs": [group] + [run for run in main if run["head_sha"] == "abc"]}]).encode()
-            self.assertIn("branch=main&event=", path)
-            return json.dumps([{"workflow_runs": main if "event=push" in path else []}]).encode()
+            self.assertIn("runs?branch=main&created=", path)
+            return json.dumps([{"workflow_runs": main}]).encode()
         with patch.object(ci.subprocess, "check_output", side_effect=check_output), \
                 patch.object(ci.time, "sleep", side_effect=TimeoutError):
             try:
@@ -104,34 +104,111 @@ class ReleaseCiTests(unittest.TestCase):
 
     def test_each_platform_must_be_green_somewhere(self):
         for system, name in (("windows", "Windows"), ("macos", "macOS"), ("ubuntu", "ARM")):
-            for result in ("failure", "cancelled", "skipped"):
+            for result, says in (("failure", f"{name} tests failed at new"), ("timed_out", f"{name} tests failed at new"),
+                                 ("cancelled", f"no {name} test result"), ("skipped", f"no {name} test result")):
                 error = self.release([self.REPLACED, {"id": 3, "head_sha": "new"}], {3: self.legs(**{system: result})})
                 self.assertIsInstance(error, SystemExit, (system, result))
-                self.assertIn(f"no green {name} tests", str(error))
+                self.assertIn(says, str(error))
 
-    def test_platforms_may_pass_on_different_newer_commits(self):
+    def test_red_on_the_commit_blocks_although_a_newer_commit_is_green(self):
+        own = {"id": 2, "head_sha": "abc", "conclusion": "failure"}
+        for system in ("windows", "macos", "ubuntu"):
+            red = [self.make_job(conclusion="failure"), *self.legs(**{system: "failure"})]
+            error = self.release([own, {"id": 3, "head_sha": "new"}], {2: red, 3: self.legs()})
+            self.assertIsInstance(error, SystemExit, system)
+            self.assertIn("tests failed at abc", str(error))
+
+    def test_after_a_replaced_run_the_first_result_decides(self):
         runs = [self.REPLACED, {"id": 3, "head_sha": "new"}, {"id": 4, "head_sha": "newer"}]
-        jobs = {3: self.legs(macos="failure"), 4: self.legs(windows="failure")}
-        self.assertIsNone(self.release(runs, jobs, ahead=("new", "newer")))
+        red = {3: self.legs(windows="failure"), 4: self.legs()}
+        error = self.release(runs, red, ahead=("new", "newer"))
+        self.assertIsInstance(error, SystemExit)
+        self.assertIn("Windows tests failed at new", str(error))
+        self.assertIsNone(self.release(runs, {3: self.legs(), 4: self.legs(windows="failure")}, ahead=("new", "newer")))
+
+    def test_the_list_order_does_not_matter(self):
+        runs = [{"id": 4, "head_sha": "newer"}, {"id": 3, "head_sha": "new"}, self.REPLACED]
+        self.assertIsInstance(self.release(runs, {3: self.legs(macos="failure"), 4: self.legs()}, ahead=("new", "newer")), SystemExit)
+
+    def test_a_cancelled_or_skipped_platform_asks_the_next_run(self):
+        runs = [self.REPLACED, {"id": 3, "head_sha": "new"}, {"id": 4, "head_sha": "newer"}]
+        for result in ("cancelled", "skipped"):
+            jobs = {3: self.legs(macos=result), 4: self.legs()}
+            self.assertIsNone(self.release(runs, jobs, ahead=("new", "newer")), result)
 
     def test_the_second_arm_try_counts(self):
-        jobs = [*self.legs(ubuntu="failure"), self.make_job("test (ubuntu-24.04-arm, again)", id=9)]
-        self.assertIsNone(self.release([{"id": 3, "head_sha": "new"}], {3: jobs}))
+        again = "test (ubuntu-24.04-arm, again)"
+        new = {"id": 3, "head_sha": "new"}
+        self.assertIsNone(self.release([new], {3: [*self.legs(ubuntu="failure"), self.make_job(again, id=9)]}))
+        self.assertIsInstance(self.release([new], {3: [*self.legs(ubuntu="failure"),
+                                                       self.make_job(again, conclusion="skipped", id=9)]}), SystemExit)
+        # While the run goes on, the second try may still come.
+        going = {**new, "status": "in_progress", "conclusion": None}
+        self.assertIsInstance(self.release([going], {3: self.legs(ubuntu="failure")}), TimeoutError)
 
     def test_a_commit_that_does_not_contain_the_release_does_not_count(self):
         runs = [self.REPLACED, {"id": 3, "head_sha": "older"}]
         self.assertIsInstance(self.release(runs, {3: self.legs()}), SystemExit)
 
-    def test_waits_while_a_newer_main_run_is_unfinished(self):
-        runs = [self.REPLACED, {"id": 3, "head_sha": "new", "status": "in_progress", "conclusion": None}]
-        self.assertIsInstance(self.release(runs, {3: self.legs(macos=None)}), TimeoutError)
-        self.assertIsNone(self.release(runs, {3: self.legs()}))
+    def test_waits_while_the_deciding_run_is_unfinished(self):
+        going = {"id": 3, "head_sha": "new", "status": "in_progress", "conclusion": None}
+        self.assertIsInstance(self.release([self.REPLACED, going], {3: self.legs(macos=None)}), TimeoutError)
+        self.assertIsNone(self.release([self.REPLACED, going], {3: self.legs()}))
+        # A newer green does not overtake it.
+        runs = [self.REPLACED, going, {"id": 4, "head_sha": "newer"}]
+        self.assertIsInstance(self.release(runs, {3: self.legs(macos=None), 4: self.legs()}, ahead=("new", "newer")), TimeoutError)
 
-    def test_its_own_failed_main_run_can_be_made_up_only_by_green_platforms(self):
-        failed = {"id": 2, "head_sha": "abc", "conclusion": "failure"}
-        red = [self.make_job(conclusion="failure"), *self.legs(windows="failure")]
-        self.assertIsInstance(self.release([failed], {2: red}), SystemExit)
-        self.assertIsNone(self.release([failed, {"id": 3, "head_sha": "new"}], {2: red, 3: self.legs()}))
+    def rounds(self, count, runs, fail=lambda path, number: False):
+        """Wait `count` rounds on `runs`; returns the paths read in each round."""
+        reads = [[]]
+
+        def check_output(cmd):
+            path = cmd[2]
+            reads[-1].append(path)
+            if fail(path, len(reads)):
+                raise ci.subprocess.CalledProcessError(1, cmd)
+            if "/jobs?" in path:
+                return json.dumps([{"jobs": [self.make_job()] if "/runs/1/" in path else
+                                    self.legs(macos=None if "/runs/9/" in path else "cancelled")}]).encode()
+            if "/compare/" in path:
+                return json.dumps({"status": "ahead"}).encode()
+            group = self.make_run(id=1, event="merge_group", created_at="T")
+            return json.dumps([{"workflow_runs": [group] if "head_sha=abc" in path else runs}]).encode()
+
+        def sleep(_):
+            if len(reads) == count:
+                raise TimeoutError
+            reads.append([])
+        with patch.object(ci.subprocess, "check_output", side_effect=check_output), patch.object(ci.time, "sleep", side_effect=sleep):
+            with self.assertRaises((TimeoutError, ci.subprocess.CalledProcessError)) as caught:
+                ci.wait("owner/repo", "abc", "v1.0.0")
+        return reads, caught.exception
+
+    def test_what_cannot_change_is_read_once(self):
+        done = [self.make_run(id=n, head_branch="main", head_sha=f"s{n}") for n in range(2, 9)]
+        going = self.make_run(id=9, head_branch="main", head_sha="s9", status="in_progress", conclusion=None)
+        reads, _ = self.rounds(3, [*done, going])
+        self.assertEqual(len([path for path in reads[0] if "/compare/" in path]), 8)
+        for later in reads[1:]:
+            self.assertEqual([path for path in later if "/compare/" in path], [])
+            self.assertEqual([path.split("/runs/")[1].split("/")[0] for path in later if "/jobs?" in path], ["9"])
+            self.assertLessEqual(len(later), 3)
+
+    def test_a_rerun_is_read_again(self):
+        reader = ci.Reader("owner/repo", "abc")
+        with patch.object(ci, "run_jobs", side_effect=[["first"], ["second"]]) as read:
+            run = self.make_run(run_attempt=1)
+            self.assertEqual([reader.jobs(run), reader.jobs(run), reader.jobs({**run, "run_attempt": 2})],
+                             [["first"], ["first"], ["second"]])
+            self.assertEqual(read.call_count, 2)
+
+    def test_a_failed_read_is_tried_again_but_not_forever(self):
+        going = self.make_run(id=9, head_branch="main", head_sha="s9", status="in_progress", conclusion=None)
+        reads, error = self.rounds(4, [going], lambda path, number: number in (1, 2))
+        self.assertIsInstance(error, TimeoutError)
+        reads, error = self.rounds(40, [going], lambda path, number: True)
+        self.assertIsInstance(error, ci.subprocess.CalledProcessError)
+        self.assertEqual(len(reads), 10)
 
     def test_all_failed_lists_every_run(self):
         runs = [self.make_run(id=1, html_url="https://example/1"),
@@ -162,4 +239,4 @@ class ReleaseCiTests(unittest.TestCase):
             return json.dumps([{"workflow_runs": [self.make_run(id=9), run]}]).encode()
         with patch.object(ci.subprocess, "check_output", side_effect=check_output), patch.object(ci.time, "sleep") as sleep:
             ci.wait("owner/repo", "abc", "v1.0.0")
-            sleep.assert_called_once_with(30)
+            sleep.assert_called_once_with(60)
