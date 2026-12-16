@@ -21,7 +21,7 @@ mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
-mod faces;
+pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
@@ -399,7 +399,15 @@ pub(crate) fn imported_restated(
     report: &mut Report,
     name_all: bool,
 ) -> Result<History, dutchman_core::Error> {
-    if !name_all && model.ir.model.appearance_bindings.is_empty() {
+    if !name_all
+        && model.ir.model.appearance_bindings.is_empty()
+        && !model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.visible == Some(false))
+    {
         return Ok(History::default());
     }
     let wire = dutchman_core::ir_wire::to_value(&model.ir)
@@ -416,6 +424,7 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
+    let hidden_bodies = hidden_bodies(&ctx);
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -424,6 +433,7 @@ pub(crate) fn imported_restated(
         },
         looks: ctx.looks,
         face_looks,
+        hidden_bodies,
         default_bodies: ctx.default_bodies,
         ..History::default()
     })
@@ -792,7 +802,7 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
 /// The model and what has been mapped so far.
 #[derive(Clone)]
-struct Context<'a> {
+pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     /// The CADIR `model` object.
@@ -3043,6 +3053,43 @@ fn unchanged_geometry(feature: &Value) -> bool {
 }
 
 /// One source feature as a SolidCraft feature, or why it cannot be.
+/// CADIR supplies placed tessellations, rather than a separate mesh transform.
+fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("tessellations").unwrap_or(&Value::Null);
+    if selection.get("kind").and_then(Value::as_str) != Some("tessellations") {
+        return Err(
+            "mesh import needs resolved tessellations; this selection is not supported yet"
+                .to_owned(),
+        );
+    }
+    let ids = selection
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or("mesh import needs resolved tessellation IDs")?;
+    let source = ctx
+        .source
+        .ok_or("mesh import needs decoded mesh geometry")?;
+    let bodies = crate::mesh::bodies(source, ctx.target_version);
+    let mut meshes = Vec::new();
+    for id in ids {
+        let body = bodies.iter().find(|body| Some(body.source_id.as_str()) == id.as_str())
+            .ok_or("mesh import's tessellation is not available as a decoded mesh body; replay is not supported yet")?;
+        meshes.push(json!({"name": body.name, "positions": body.positions,
+            "triangles": body.triangles, "corner_normals": body.corner_normals,
+            "color": body.color}));
+    }
+    if meshes.is_empty() {
+        return Err("mesh import has no decoded mesh bodies to insert".to_owned());
+    }
+    let id = ctx.id();
+    ctx.builds = true;
+    Ok(
+        json!({"id": id, "name": name(feature).unwrap_or("Base Mesh Feature"),
+        "type": "mesh_import", "suppressed": false, "file": "mesh",
+        "meshes": meshes}),
+    )
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
@@ -3062,7 +3109,44 @@ fn map_feature(
     if helpers::is_helper(feature) {
         return helpers::map(feature, ctx, report);
     }
+    if operation_kind(feature) != Some("mesh_import") {
+        {
+            let ids: BTreeSet<&str> = ctx
+                .arena("features")
+                .iter()
+                .filter(|row| operation_kind(row) == Some("mesh_import"))
+                .flat_map(|row| {
+                    operation(row)
+                        .pointer("/tessellations/value")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            row.get("outputs")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            fn uses_mesh(value: &Value, ids: &BTreeSet<&str>) -> bool {
+                match value {
+                    Value::String(id) => ids.contains(id.as_str()),
+                    Value::Array(values) => values.iter().any(|v| uses_mesh(v, ids)),
+                    Value::Object(values) => values.values().any(|v| uses_mesh(v, ids)),
+                    _ => false,
+                }
+            }
+            if uses_mesh(definition, &ids) {
+                return Err(
+                    "an operation using a mesh body as an operand is not supported yet".to_owned(),
+                );
+            }
+        }
+    }
     match operation_kind(feature) {
+        Some("mesh_import") => map_mesh(feature, definition, ctx).map(Mapped::Feature),
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.
         Some("tree_node") => Ok(Mapped::Nothing),
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.

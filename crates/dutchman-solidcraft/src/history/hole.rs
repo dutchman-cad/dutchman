@@ -1032,17 +1032,28 @@ fn entry_face(
         .and_then(|s| s.get("value"))
     {
         if let Some(entry) = super::face_profile::curved_hole_face(feature, value, ctx)? {
-            return Ok(PlanarFace {
-                point: entry.point,
-                normal: entry.normal,
-                u: [0.0; 3],
-                v: [0.0; 3],
-                corners: Vec::new(),
-                entry: Some(entry),
-            });
+            return Ok(replayed(entry));
         }
+        return earlier_face(feature, selection, ctx).or_else(|reason| {
+            match super::face_profile::replayed_hole_face(feature, value, ctx) {
+                Ok(Some(entry)) => Ok(replayed(entry)),
+                _ => Err(reason),
+            }
+        });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// An entry face whose existence replay proves.
+fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
+    PlanarFace {
+        point: entry.point,
+        normal: entry.normal,
+        u: [0.0; 3],
+        v: [0.0; 3],
+        corners: Vec::new(),
+        entry: Some(entry),
+    }
 }
 
 fn earlier_face(
