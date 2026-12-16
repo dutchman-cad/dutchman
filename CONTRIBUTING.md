@@ -99,6 +99,13 @@ To test Dutchman on a whole library of your own without sharing a file, see
 
 ## Building and checking
 
+CLI help uses uppercase sentence openings and final periods. Add help for every
+command and argument, including positional arguments, and preserve doc comment
+punctuation with clap's `verbatim_doc_comment` attribute. The recursive
+`cli_help_is_complete_and_consistent` test checks Dutchman's declared command tree,
+including flattened options. Clap's generated help and version entries and Pilot's
+internals (maintained in its own repository) are outside this audit.
+
 You need Rust 1.88 or newer.
 
 ```sh
@@ -393,3 +400,12 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Check message wording
+
+Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks
+Rust string literals in `crates/*/src` (excluding tests and identifiers) and `docs/*.md`.
+Describe what could not be read and what the person can do next; say "not supported yet"
+for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
+exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
+and reason separated by tabs. Keep exceptions narrow so new messages remain checked.
