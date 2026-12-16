@@ -645,7 +645,11 @@ STEP exports are polled at increasing intervals (one second, doubling to at most
 30 seconds), with at most 20 polls per capture. HTTP 402 reports an exhausted yearly
 allowance. HTTP 429 waits according to `Retry-After` (seconds or an HTTP date) with
 at most three retries. A requested wait over ten minutes returns an actionable
-error without retrying early. Every retry consumes the budget. Redirects are refused
+error without retrying early. Interrupted GET downloads retry up to twice, waiting one
+second between attempts and keeping the minimum call interval. If the download still
+cannot finish, Dutchman asks you to check the connection and retry using the cache.
+Every retry consumes the budget; reaching the limit reports how many calls were made
+and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
 privacy, consistency, and write failures have typed `onshape/*` report codes and
 include no server error bodies.
@@ -698,6 +702,28 @@ When a bundle carries a captured STEP, the desktop uses it automatically for
 local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
+
+## Release check: opt-in live fetch
+
+Normal CI makes no live Onshape requests. The ignored integration test requires
+an explicit Part Studio URL with feature history and the existing API key setup:
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, or keys saved by `dutchman onshape login`.
+For Enterprise, configure `DUTCHMAN_ONSHAPE_HOST` as described above.
+
+```sh
+DUTCHMAN_ONSHAPE_LIVE_URL='<Part Studio URL>' \
+  cargo test -p dutchman --test onshape_live -- --ignored --nocapture
+```
+
+Run this deliberately before a release with a small Part Studio you may access.
+It uses the normal gated fetch path with a cold private cache, converts the bundle,
+and requires a successful fetch (including no privacy/refusal error), nonempty
+history rows, and at most 50 API calls, including retries and downloads. The test
+prints the call count; a failed fetch prints only its error category and count.
+An inaccessible document or missing configuration fails the check rather than
+silently skipping it. Captures and conversion outputs are temporary files in Cargo's
+target folder and are removed when the test completes. Do not publish captured bundles,
+URLs, credentials, or conversion diagnostics from private documents.
 
 ## Without an API key: CAD Lifeboat
 
