@@ -544,6 +544,9 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+Face identity is preferred; renamed faces can also match stored trim identity
+and surface geometry within 1e-8 model units on the same body. Ambiguous matches
+and split faces without matching trim identity keep their loss notes.
 
 We retain resolved body and face base colors, alpha opacity, and appearance names as
 copied look labels. We carry an opaque PBR response only when the decoded appearance
