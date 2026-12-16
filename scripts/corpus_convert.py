@@ -55,6 +55,8 @@ def classify(code, report, err):
     if report and ((code == 0 and report.get("ok")) or
                    (code == 3 and (report.get("completeness") or {}).get("unplaced"))):
         return "converted"
+    if code == 3 and report and report.get("output"):
+        return "converted"  # written, with some parts left out; exit_code keeps the difference
     if code == 124:
         return "timeout"
     message = ((report or {}).get("error") or {}).get("message") or ""

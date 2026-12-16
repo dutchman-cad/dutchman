@@ -362,14 +362,14 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
-- **Exit code:** `0` or `3` means the design was written. Code `3` means some parts
-  could not be placed: keep the output and report `completeness.unplaced` to the user.
-  See the [exit-code table](#calling-dutchman-from-another-application) for failures and refusals.
+- **Exit code:** `0` when the design was written; `3` when it was written but some parts
+  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `false` when parts could not be placed, even though code `3`
-  means the design was written. Geometry-only output can still have `ok: true`. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` whenever the design was written, including a design
+  written as geometry only. To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -567,7 +567,8 @@ and duration. `--json` prints one `dutchman.watch-event/1` object per line inste
 `--once` scans once, drains all ready work, then exits 0 if no attempted conversions failed,
 or 1 otherwise. A previous failure remembered in state does not fail a new run. Ctrl-C or
 SIGTERM stops scanning and starting queued work, gives running conversions up to 30 seconds
-to finish (their per-file limits still apply), saves state and exits. Inputs changed during
+to finish (their per-file limits still apply), saves state, and exits 0 (with `--once`, 1 if a file failed). Conversions interrupted
+by the shutdown grace limit are retried on restart. Inputs changed during
 a conversion are skipped without recording that hash, then settled again on a later scan.
 
 ## Assembly workers
@@ -727,7 +728,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced with unplaced parts. Keep it, and report the names and counts in `completeness.unplaced`; `verification.status` is `partial`. |
+| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
@@ -789,7 +790,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 |---|---|
 | `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
 | `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
-| `--board` | Select the circuit board to list. |
+| `--board` | Select a named circuit board from the file. |
 | `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
 | `--board-mask` | Solder mask shape: conformal or flat. |
 | `--board-variant` | Convert a named circuit board variant. |
@@ -806,7 +807,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--report-id` | Reuse the anonymous file id from the diagnostic log or report key. |
 | `--send-summary` | Send only the anonymous summary after reviewing it; also requires --yes. |
 | `--signature` | Use converted-with-problem for a converted file with a wrong result. |
-| `--source-format` | Set the source format recorded in the problem report. |
+| `--source-format` | Source CAD format for a new summary-only report. |
 | `--step` | Matching STEP for a project with one design; otherwise discovered beside each file. |
 | `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
 | `-V` | Print the build version. |
