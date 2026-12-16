@@ -536,7 +536,6 @@ fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
         .all(|name| !name.to_string_lossy().starts_with(".tmp")));
 }
 
-
 // These inputs are built here; no external CAD files are needed for inbox lifecycle tests.
 fn small_design(path: &Path) {
     std::fs::write(path, b"cube([2, 3, 4]);\n").unwrap();
@@ -642,8 +641,6 @@ fn inbox_same_stem_different_extensions_keep_separate_results() {
     let again = watch(&inbox, &out, "0");
     assert!(again.status.success());
     assert!(events(&again).is_empty());
-}
-
 }
 
 #[cfg(unix)]
