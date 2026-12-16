@@ -269,6 +269,39 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools and JSON reports are unchanged.
 
+## Complete MCP parameter inventory
+
+This table lists every accepted input parameter, including optional parameters and
+aliases. It is checked against the server's `tools/list` registration. Omission
+from this table means a parameter is not accepted. `layers[].source` and
+`layers[].role` name fields inside each layer mapping, rather than top-level arguments.
+See the descriptions and examples below for required inputs, defaults, and safety rules.
+
+<!-- mcp-parameters:start -->
+| Tool | Accepted parameters |
+| --- | --- |
+| `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
+| `contents` | `input`, `project`, `search` |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
+| `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
+| `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `formats` | none |
+| `inspect` | `input`, `project`, `search` |
+| `make_report` | `input`, `out` |
+| `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
+| `read_report` | `input` |
+| `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
+| `report_submit` | `choice`, `explicit_yes`, `folder`, `public_test` |
+| `repro` | `include_local_key`, `input`, `out` |
+| `same_failure` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `stop_at_feature` | `feature`, `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `verify_repro` | `folder` |
+<!-- mcp-parameters:end -->
+
 ## Conversion choices and memory
 
 Use `threads: 0` (default) for automatic assembly part concurrency, or
@@ -354,6 +387,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 - **Don't overwrite without asking.** `convert` replaces an existing output file and
   `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 
@@ -1094,8 +1128,8 @@ per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHE
 Findings group signatures locally with counts; broad categories are candidates only.
 
 MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
-`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept whole
-seconds or strings such as `30s`. `narrow: true` retains the recipe and known-problem
+`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept positive seconds, including fractions, or strings such as `30s`,
+`1.5m`, or `2h`, with case-insensitive units and optional surrounding spaces. `narrow: true` retains the recipe and known-problem
 results of `diagnose_narrow`; ordinary diagnosis returns an anonymous `report` wrapper.
 `compare_step` accepts the same measurement arguments without
 `out` or `narrow`. CLI: `dutchman diagnose FILE --step EXPORT.step --out CHECKED`.

@@ -319,6 +319,8 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+Replacing a design is atomic: a failed conversion keeps the old design.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
@@ -1491,6 +1493,8 @@ the next check.
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
 find their source at its original location; keep that source available when updating.
+If Dutchman cannot read the SolidCraft version in a link record, convert the source file
+again to recreate the record before updating the design.
 
 On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
 `~/Applications`, as well as `/Applications` and the command's own app bundle.

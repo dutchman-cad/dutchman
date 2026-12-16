@@ -409,3 +409,12 @@ desktop labels, including raw strings. It skips comments, test files, test-only
 items marked `#[cfg(test)]` or `#[test]`, and bare machine-readable tokens outside
 message and label calls. Keep quoted text from other programs verbatim; record
 those exceptions in `scripts/american-english-allowlist.txt` with a reason.
+
+### Check message wording
+
+Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks
+Rust string literals in `crates/*/src` (excluding tests and identifiers) and `docs/*.md`.
+Describe what could not be read and what the person can do next; say "not supported yet"
+for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
+exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
+and reason separated by tabs. Keep exceptions narrow so new messages remain checked.

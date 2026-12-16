@@ -12,3 +12,11 @@ docs/mcp.md	older spelling `neighbours`	the old MCP argument spelling, still acc
 release-notes/0.4.0.md	`replay.centre`	old JSON key, named in the breaking-changes note
 release-notes/0.4.0.md	`neighbours`	old MCP argument spelling, named in the breaking-changes note
 release-notes/0.4.0.md	`cancelled`	old status spelling, named in the breaking-changes note
+crates/dutchman/src/diagnose/narrow/tests.rs	=neighbours	old JSON scope value, still accepted
+crates/dutchman/src/mcp.rs	=neighbours	old MCP argument name, still accepted
+crates/dutchman-solidcraft/src/tolerances.rs	=centre	old JSON key, checked absent in a test
+crates/dutchman/src/diagnose/narrow.rs	=neighbours	old JSON scope value, still accepted
+crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add align value
+crates/dutchman-gui/src/batch_summary.rs	=colour	source format keyword matched in loss codes, not text we write
+skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
