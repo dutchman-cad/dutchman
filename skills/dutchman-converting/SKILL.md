@@ -354,6 +354,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 - **Don't overwrite without asking.** `convert` replaces an existing output file and
   `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 
@@ -1094,8 +1095,8 @@ per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHE
 Findings group signatures locally with counts; broad categories are candidates only.
 
 MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
-`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept whole
-seconds or strings such as `30s`. `narrow: true` retains the recipe and known-problem
+`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept positive seconds, including fractions, or strings such as `30s`,
+`1.5m`, or `2h`, with case-insensitive units and optional surrounding spaces. `narrow: true` retains the recipe and known-problem
 results of `diagnose_narrow`; ordinary diagnosis returns an anonymous `report` wrapper.
 `compare_step` accepts the same measurement arguments without
 `out` or `narrow`. CLI: `dutchman diagnose FILE --step EXPORT.step --out CHECKED`.

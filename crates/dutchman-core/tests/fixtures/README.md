@@ -507,3 +507,8 @@ The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minima
 SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
 synthetic future container format, plain text named `.sc`, and Unicode paths.
 The desktop interaction tests also generate these minimal containers in code.
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.
