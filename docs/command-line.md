@@ -29,6 +29,10 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
+The summary starts with what failed and what to do next in plain words. It stays under
+16 KiB, keeps its sections, and leaves technical diagnostics and overflow in the private
+conversion report.
+
 The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the
@@ -563,7 +567,8 @@ and duration. `--json` prints one `dutchman.watch-event/1` object per line inste
 `--once` scans once, drains all ready work, then exits 0 if no attempted conversions failed,
 or 1 otherwise. A previous failure remembered in state does not fail a new run. Ctrl-C or
 SIGTERM stops scanning and starting queued work, gives running conversions up to 30 seconds
-to finish (their per-file limits still apply), saves state and exits. Inputs changed during
+to finish (their per-file limits still apply), saves state, and exits 0 (with `--once`, 1 if a file failed). Conversions interrupted
+by the shutdown grace limit are retried on restart. Inputs changed during
 a conversion are skipped without recording that hash, then settled again on a later scan.
 
 ## Assembly workers
