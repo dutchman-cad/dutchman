@@ -213,6 +213,13 @@ Export > Fusion Archive), which carries the linked components. The JSON error ha
 
 ## Mesh bodies
 
+A Base Mesh Feature is kept at its position in the editable timeline when cadmpeg resolves
+its tessellation IDs to decoded mesh bodies. Later independent features can continue replaying.
+Operations that use the mesh as an operand are not supported yet and stop replay with a named
+reason. Unresolved or unavailable mesh geometry also keeps the existing fallback. Mesh history
+uses the same placed vertices, welding, colors, and version-dependent shading normals as the
+mesh output described below; mesh imports are supported throughout the SolidCraft target window.
+
 A Fusion mesh body (an imported STL, OBJ, or 3MF, or a scan) is kept as a SolidCraft mesh
 body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
 design's placement already applied, in a component of its own that is stood up like the solids
@@ -579,7 +586,7 @@ in Fusion keeps its own origin.
 
 A design that carries no feature history converts as an import, and the report says "the design
 carries no feature history". When the file does hold a timeline but cadmpeg could not decode it (for
-example a sheet-metal settings record it found invalid), the report says so instead: the feature
+example a sheet-metal settings record it could not read), the report says so instead: the feature
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
 ## Trimmed and unresolved profile regions
@@ -903,7 +910,9 @@ transform, and each component as a product definition.
 
 `.f3z` multi-document archives (a design with the designs it references) convert like `.f3d`:
 cadmpeg merges the referenced designs into the root design with their placements, as
-components.
+components. Links resolved inside the archive use their occurrence transforms, even when
+the original link record does not repeat the pose; explicit unreadable-placement findings
+still report the affected parts as unplaced.
 
 While reading an `.f3z`, Dutchman shows the current stage and elapsed time with a five-second
 still-working heartbeat. cadmpeg owns member discovery and composition; decode attempts
