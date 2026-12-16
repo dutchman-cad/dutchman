@@ -394,9 +394,7 @@ impl<C: HttpClient> Session<'_, C> {
                 }
             }
             if response.status == 401 || response.status == 403 {
-                let mut error = self.error(ErrorKind::Auth, self.credentials.denied_message());
-                error.message = format!("HTTP {}: {}", response.status, error.message);
-                return Err(error);
+                return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));
             }
             if (300..400).contains(&response.status) {
                 return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Check the document link and use its original Onshape host."));

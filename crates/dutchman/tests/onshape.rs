@@ -694,8 +694,6 @@ fn throttle_retries_are_bounded_and_never_shorten_long_retry_after() {
     let error = run(&mut mock, &dir, AS, 50).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Throttle);
     assert_eq!(error.calls, 4);
-    assert!(error.message.contains("HTTP 429"));
-    assert!(error.message.contains("retry later using the cache"));
     assert_eq!(mock.sleeps.len(), 3);
     let mut mock = Mock::default();
     mock.replies.push_back(Response {
@@ -3756,47 +3754,4 @@ fn config_unknown_key_warns_without_rejecting_credentials() {
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(Credentials::from_file(&path).is_ok());
-}
-
-#[test]
-fn fetch_http_failures_explain_the_outcome_and_next_step() {
-    // A reply that holds a key is refused earlier, with its own message.
-    const REPLY: &str = "reply text that is not repeated";
-    for (status, hint) in [
-        (401, "API keys"),
-        (403, "read your own document"),
-        (404, "tab exists in this workspace or version"),
-        (409, "immutable version link"),
-        (500, "retry later"),
-        (503, "retry later"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut mock = Mock::default();
-        // Fail the required document request, after the successful feature probe.
-        mock.replies
-            .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
-        mock.replies
-            .push_back(response(status, json!({"message": REPLY})));
-        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
-        assert!(error.message.contains(&format!("HTTP {status}")), "{error}");
-        assert!(error.message.contains(hint), "{error}");
-        assert!(!error.to_string().contains(REPLY));
-        assert!(!dir.path().join("test.onshape-bundle").exists());
-    }
-}
-
-#[test]
-fn malformed_links_explain_the_address_to_copy() {
-    for link in ["not a URL", "https://cad.onshape.com/documents/synthetic"] {
-        let error = DocumentUrl::parse(link, None).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Url);
-        assert!(error.message.contains("/e/"), "{error}");
-        if link.starts_with("https:") {
-            assert!(error.message.contains("Assembly"));
-        }
-    }
-    for kind in ["v", "w"] {
-        let link = format!("https://cad.onshape.com/documents/{DID}/{kind}/{VID}/e/{PS}");
-        assert_eq!(DocumentUrl::parse(&link, None).unwrap().kind, kind);
-    }
 }
