@@ -302,6 +302,15 @@ pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl F
 
 // Inspect permissions only after a write fails: Unix can replace a read-only file.
 fn write_error(path: &Path, error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            format!(
+                "The disk is full while writing {}. Free space on that disk and try again.",
+                path.display()
+            ),
+        );
+    }
     if error.kind() == std::io::ErrorKind::PermissionDenied
         && std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
     {
@@ -369,6 +378,8 @@ fn write_unrecorded(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .push(registered.0.clone());
+    #[cfg(debug_assertions)]
+    pause_test_conversion(path, temporary.as_file_mut())?;
     fill(temporary.as_file_mut())?;
     // A temporary file is private to its owner; the design is not. A replaced file keeps its mode.
     #[cfg(not(unix))]
@@ -420,17 +431,75 @@ fn write_unrecorded(
     }
 }
 
+// An opt-in debug hook lets the CLI regression test interrupt a real conversion with
+// bytes on disk, before publication. Match the exact output so side files never pause.
+#[cfg(debug_assertions)]
+fn pause_test_conversion(path: &Path, file: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    if std::env::var_os("DUTCHMAN_TEST_SLOW_OUTPUT").as_deref() != Some(path.as_os_str()) {
+        return Ok(());
+    }
+    file.write_all(b"partial test design")?;
+    file.sync_all()?;
+    // Bound the hook so an accidentally inherited test setting cannot hang forever.
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    file.set_len(0)?;
+    file.rewind()?;
+    Ok(())
+}
+
+// Test-only fault injection is scoped to one thread and one output path.
+#[cfg(feature = "write-failure-tests")]
+thread_local! {
+    static WRITE_FAILURE: std::cell::RefCell<Option<(PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a cross-crate regression test with a disk-full failure after `bytes` bytes.
+#[cfg(feature = "write-failure-tests")]
+pub fn with_write_failure<T>(path: &Path, bytes: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(PathBuf, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_FAILURE.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(WRITE_FAILURE.with(|slot| slot.replace(Some((path.to_owned(), bytes)))));
+    run()
+}
+
+fn write_bytes(file: &mut std::fs::File, _path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(feature = "write-failure-tests")]
+    if let Some(limit) = WRITE_FAILURE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(path, _)| path == _path)
+            .map(|(_, limit)| *limit)
+    }) {
+        if let Some(prefix) = bytes.get(..limit) {
+            file.write_all(prefix)?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated disk full",
+            ));
+        }
+    }
+    file.write_all(bytes)
+}
+
 /// For a file Dutchman owns outright (a report it regenerates): replaced in one atomic step, with
 /// no retired copy.
 pub fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, None, |file| file.write_all(bytes))
+    write_with_mode(path, true, false, None, |file| {
+        write_bytes(file, path, bytes)
+    })
 }
 
 /// [`write_own`], readable by its owner only (a private report or key file).
 pub fn write_own_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, Some(0o600), |file| file.write_all(bytes))
+    write_with_mode(path, true, false, Some(0o600), |file| {
+        write_bytes(file, path, bytes)
+    })
 }
 
 #[cfg(test)]
@@ -444,6 +513,7 @@ thread_local! {
 
 /// Writes `bytes` to exactly `path`, atomically (see [`write_with`]).
 pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+    #[cfg(test)]
     use std::io::Write as _;
     write_with(path, replace, |file| {
         #[cfg(test)]
@@ -455,10 +525,10 @@ pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
                     pause();
                 }
             });
-            file.write_all(rest)
+            write_bytes(file, path, rest)
         }
         #[cfg(not(test))]
-        file.write_all(bytes)
+        write_bytes(file, path, bytes)
     })
 }
 

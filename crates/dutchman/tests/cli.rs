@@ -278,6 +278,83 @@ fn batch_refuses_iges_without_inviting_test_files_and_continues_other_formats() 
     assert!(outputs.join("cube.sc").is_file());
 }
 
+fn assert_convert_refuses_input_output(input: &std::path::Path, output: &std::path::Path) {
+    let original = std::fs::read(input).unwrap();
+    let entries = || {
+        let mut names: Vec<_> = std::fs::read_dir(input.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = entries();
+    for replace in [None, Some("--replace"), Some("--force")] {
+        for json in [false, true] {
+            let mut args = vec![
+                "convert",
+                input.to_str().unwrap(),
+                "-o",
+                output.to_str().unwrap(),
+            ];
+            args.extend(replace);
+            if json {
+                args.push("--json");
+            }
+            let result = dutchman(&args);
+            assert!(!result.status.success());
+            let message = if json {
+                let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(report["ok"], false);
+                report["error"]["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8_lossy(&result.stderr).into_owned()
+            };
+            assert!(message.contains("is the input file"), "{message}");
+            assert!(message.contains("choose another output"), "{message}");
+            assert_eq!(std::fs::read(input).unwrap(), original);
+            assert_eq!(std::fs::read(output).unwrap(), original);
+            assert_eq!(entries(), before, "no numbered outputs or side files");
+        }
+    }
+}
+
+#[test]
+fn convert_refuses_input_output_same_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    assert_convert_refuses_input_output(&input, &input);
+    assert_convert_refuses_input_output(&input, &dir.path().join("./cube.f3d"));
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_refuses_input_output_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    let output = dir.path().join("alias.sc");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    std::os::unix::fs::symlink(&input, &output).unwrap();
+    assert_convert_refuses_input_output(&input, &output);
+    assert!(std::fs::symlink_metadata(&output)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn convert_refuses_input_output_different_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    let output = dir.path().join("CUBE.F3D");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    // Exercise the filesystem's actual case-insensitive alias, when available.
+    if output.exists() {
+        assert_convert_refuses_input_output(&input, &output);
+    }
+}
+
 #[test]
 fn convert_rejects_wrong_output_extension() {
     let out = dutchman(&["convert", "part.f3d", "part.step"]);
@@ -307,12 +384,7 @@ fn convert_dash_reports_unsupported_streams() {
     let output = dir.path().join("design.sc");
     let input = fixture("generated_unit_cube.f3d");
     for (source, target, stream, alternative) in [
-        (
-            "-",
-            output.to_str().unwrap(),
-            "stdin",
-            "original extension",
-        ),
+        ("-", output.to_str().unwrap(), "stdin", "original extension"),
         (input.as_str(), "-", "stdout", "design.sc"),
     ] {
         for json in [false, true] {
@@ -353,7 +425,7 @@ fn convert_names_missing_output_folder_and_explains_creation() {
     for json in [false, true] {
         let mut args = vec![
             "convert",
-            input.to_str().unwrap(),
+            input.as_str(),
             output.to_str().unwrap(),
             "--no-verify",
         ];
@@ -373,7 +445,10 @@ fn convert_names_missing_output_folder_and_explains_creation() {
         assert!(message.contains(&folder.display().to_string()), "{message}");
         assert!(message.contains("does not exist"), "{message}");
         assert!(message.contains("Dutchman does not create it"), "{message}");
-        assert!(message.contains("Create the folder and try again"), "{message}");
+        assert!(
+            message.contains("Create the folder and try again"),
+            "{message}"
+        );
         assert!(!folder.exists());
         assert!(!output.exists());
     }
@@ -495,7 +570,10 @@ fn convert_read_only_input(read_only_folder: bool) {
         std::fs::metadata(&input).unwrap().modified().unwrap(),
         source_modified
     );
-    assert_eq!(std::fs::metadata(protected).unwrap().permissions(), read_only);
+    assert_eq!(
+        std::fs::metadata(protected).unwrap().permissions(),
+        read_only
+    );
     let entries: Vec<_> = std::fs::read_dir(&inputs)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1100,11 +1178,7 @@ fn existing_conversion_and_batch_logs_get_numbered_unless_replace_is_requested()
         let design = output.join("cube.sc");
         let run = |replace: bool| {
             let mut args = if mode == "single" {
-                vec![
-                    "convert",
-                    input.to_str().unwrap(),
-                    design.to_str().unwrap(),
-                ]
+                vec!["convert", input.to_str().unwrap(), design.to_str().unwrap()]
             } else {
                 vec![
                     "convert-all",
@@ -5000,6 +5074,483 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .any(|f| f["type"] == "import"));
 }
 
+// Set temp variables only on the child; parallel tests retain their own temp roots.
+fn conversion_temp_cleanup(batch: bool, broken: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let temp = root.path().join("system-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let input = root.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let design = input.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let failed = input.join("broken.f3d");
+    if broken || batch {
+        std::fs::write(&failed, b"not a design").unwrap();
+    }
+    let output = root.path().join("output.sc");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+    command
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .env("DUTCHMAN_NO_TRASH", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none");
+    if batch {
+        command
+            .args(["convert-all", "--json", "--jobs", "2", "--out-dir"])
+            .arg(root.path().join("outputs"))
+            .arg(&input);
+    } else {
+        command.args(["convert", "--json"]);
+        command
+            .arg(if broken { &failed } else { &design })
+            .arg(&output);
+    }
+    let result = command.test_output().unwrap();
+    assert_eq!(result.status.success(), !broken && !batch, "{result:?}");
+    let report = json_of(&result);
+    if batch {
+        assert_eq!(report["converted"], 1, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+    } else {
+        assert_eq!(report["ok"], !broken, "{report}");
+        assert_eq!(output.is_file(), !broken);
+    }
+    let remaining: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "temporary folders left: {remaining:?}"
+    );
+}
+
+#[test]
+fn temporary_folders_are_removed_after_successful_convert() {
+    conversion_temp_cleanup(false, false);
+}
+
+#[test]
+fn temporary_folders_are_removed_after_failed_convert() {
+    conversion_temp_cleanup(false, true);
+}
+
+#[test]
+fn temporary_folders_are_removed_after_convert_all() {
+    conversion_temp_cleanup(true, false);
+}
+
+// Unix CI covers Linux and macOS without Windows symlink privilege requirements.
+#[cfg(unix)]
+fn symlink_command(args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_NO_TRASH", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .test_spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("symlink input did not finish: {output:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_follow_explicit_files_and_folders() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), folder.join("cube.f3d")).unwrap();
+    let file_link = root.path().join("linked.f3d");
+    symlink(folder.join("cube.f3d"), &file_link).unwrap();
+    let folder_link = root.path().join("linked-project");
+    symlink(&folder, &folder_link).unwrap();
+    // Recursive searches must skip directory cycles and file links found inside a folder.
+    symlink(&folder, folder.join("cycle")).unwrap();
+    symlink("cube.f3d", folder.join("duplicate.f3d")).unwrap();
+    symlink("missing.f3d", folder.join("dangling.f3d")).unwrap();
+    for command in ["convert", "convert-all"] {
+        for (index, input) in [&file_link, &folder_link].into_iter().enumerate() {
+            let output = root.path().join(format!("{command}-{index}"));
+            let single = output.with_extension("sc");
+            let args = if command == "convert" {
+                vec![
+                    command,
+                    "--json",
+                    "--no-verify",
+                    input.to_str().unwrap(),
+                    if index == 0 {
+                        single.to_str().unwrap()
+                    } else {
+                        output.to_str().unwrap()
+                    },
+                ]
+            } else {
+                vec![
+                    command,
+                    "--json",
+                    "--no-verify",
+                    "--out-dir",
+                    output.to_str().unwrap(),
+                    input.to_str().unwrap(),
+                ]
+            };
+            let out = symlink_command(&args);
+            assert!(out.status.success(), "{out:?}");
+            let name = if index == 0 { "linked.sc" } else { "cube.sc" };
+            assert!(if command == "convert" && index == 0 {
+                single.is_file()
+            } else {
+                output.join(name).is_file()
+            });
+            if index == 1 {
+                assert_eq!(json_of(&out)["converted"], 1);
+                assert!(!output.join("duplicate.sc").exists());
+                assert!(!output.join("cycle").exists());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_refuse_dangling_links_and_link_loops() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dangling = root.path().join("dangling.f3d");
+    let cycle = root.path().join("cycle.f3d");
+    let other = root.path().join("other.f3d");
+    symlink("missing.f3d", &dangling).unwrap();
+    symlink("other.f3d", &cycle).unwrap();
+    symlink("cycle.f3d", &other).unwrap();
+    for command in ["convert", "convert-all"] {
+        for input in [&dangling, &cycle] {
+            let output = root.path().join(format!("out-{command}"));
+            let single = output.with_extension("sc");
+            let args = if command == "convert" {
+                vec![
+                    command,
+                    "--no-verify",
+                    input.to_str().unwrap(),
+                    single.to_str().unwrap(),
+                ]
+            } else {
+                vec![
+                    command,
+                    "--no-verify",
+                    "--out-dir",
+                    output.to_str().unwrap(),
+                    input.to_str().unwrap(),
+                ]
+            };
+            let out = symlink_command(&args);
+            assert!(!out.status.success(), "{out:?}");
+            let message = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                message.contains(input.file_name().unwrap().to_str().unwrap()),
+                "{message}"
+            );
+            if input == &dangling {
+                assert!(message.contains("missing target"), "{message}");
+            }
+            assert!(!message.contains("panicked"), "{message}");
+            assert!(!output
+                .join(input.file_name().unwrap())
+                .with_extension("sc")
+                .exists());
+        }
+    }
+}
+
+/// Permission-only synthetic failure: no CAD decoder should reach these bytes.
+#[cfg(any(unix, windows))]
+#[test]
+fn readonly_output_folder_fails_before_converting() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("unread.f3d");
+    std::fs::write(&input, b"synthetic unread input").unwrap();
+    let folder = root.path().join("read-only output");
+    std::fs::create_dir(&folder).unwrap();
+    #[cfg(unix)]
+    let original = std::fs::metadata(&folder).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut readonly = original.clone();
+        readonly.set_mode(0o555);
+        std::fs::set_permissions(&folder, readonly).unwrap();
+    }
+    #[cfg(windows)]
+    output_folder_acl(&folder, true);
+    // Restore before assertions so a failure cannot leave a read-only test folder.
+    let mut outputs = Vec::new();
+    for nested in [false, true] {
+        let destination = if nested {
+            folder.join("new")
+        } else {
+            folder.clone()
+        };
+        outputs.push(dutchman(&[
+            "convert-all",
+            "--json",
+            "--out-dir",
+            destination.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]));
+        outputs.push(dutchman(&[
+            "convert",
+            "--json",
+            input.to_str().unwrap(),
+            destination.join("out.sc").to_str().unwrap(),
+        ]));
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(&folder, original).unwrap();
+    #[cfg(windows)]
+    output_folder_acl(&folder, false);
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(1));
+        let report = json_of(&output);
+        assert_eq!(report["ok"], false);
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains("read-only output"), "{message}");
+        assert!(
+            message.contains("choose a writable output folder"),
+            "{message}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("dutchman.progress"));
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+fn output_folder_acl(folder: &std::path::Path, deny: bool) {
+    // Deny creating files and subfolders to Everyone, independent of account name.
+    // These are directory rights; the shell's read-only attribute does not deny writes.
+    let result = Command::new("icacls")
+        .arg(folder)
+        .args(if deny {
+            ["/deny", "*S-1-1-0:(WD,AD)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        })
+        .test_output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn readonly_output_folder_attribute_still_allows_conversion() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("customized output");
+    std::fs::create_dir(&folder).unwrap();
+    let original = std::fs::metadata(&folder).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&folder, readonly).unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let single = folder.join("single.sc");
+    let converted = dutchman(&["convert", "--no-verify", &input, single.to_str().unwrap()]);
+    let batch = dutchman(&[
+        "convert-all",
+        "--no-verify",
+        "--out-dir",
+        folder.to_str().unwrap(),
+        &input,
+    ]);
+    std::fs::set_permissions(&folder, original).unwrap();
+    assert!(converted.status.success(), "{converted:?}");
+    assert!(batch.status.success(), "{batch:?}");
+    assert!(single.is_file());
+    assert!(folder.join("generated_unit_cube.sc").is_file());
+}
+
+/// Exercise the real CLI and its signal handler using only the generated cube fixture.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn interrupted_convert_removes_temporary_design() {
+    use std::time::{Duration, Instant};
+
+    for signal in ["-INT", "-TERM"] {
+        for replace in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let output = folder.path().join("cube.sc");
+            if replace {
+                std::fs::write(&output, b"previous design").unwrap();
+            }
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+            command
+                .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .env("DUTCHMAN_NO_TRASH", "1")
+                .env("DUTCHMAN_TEST_SLOW_OUTPUT", &output)
+                .arg("convert")
+                .arg(fixture("generated_unit_cube.f3d"))
+                .arg(&output);
+            if replace {
+                command.arg("--replace");
+            }
+            let mut child = command.test_spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let partial = std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+                    let path = entry.unwrap().path();
+                    path != output
+                        && std::fs::read(path).is_ok_and(|bytes| bytes == b"partial test design")
+                });
+                if partial {
+                    break;
+                }
+                if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("conversion did not reach the temporary design write");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(Command::new("kill")
+                .args([signal, &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success());
+            // Bound the exit wait too: a broken cancellation handler must fail, not hang CI.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("interrupted conversion did not exit");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(status.code(), Some(130));
+            if replace {
+                assert_eq!(std::fs::read(&output).unwrap(), b"previous design");
+            } else {
+                assert!(!output.exists());
+            }
+            assert_eq!(
+                std::fs::read_dir(folder.path()).unwrap().count(),
+                usize::from(replace)
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_keep_the_requested_paths() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::copy(fixture("synthetic_cube.ipt"), real.join("cube.ipt")).unwrap();
+    let file_link = dir.path().join("chosen.ipt");
+    let folder_link = dir.path().join("chosen-folder");
+    symlink("real/cube.ipt", &file_link).unwrap();
+    symlink("real", &folder_link).unwrap();
+    for command in ["convert", "convert-all"] {
+        for input in [&file_link, &folder_link] {
+            let output = dir.path().join(format!(
+                "{command}-{}",
+                input.file_name().unwrap().to_str().unwrap()
+            ));
+            let output = if command == "convert" && input == &file_link {
+                output.with_extension("sc")
+            } else {
+                output
+            };
+            let mut args = vec!["--json", "--no-verify"];
+            args.insert(0, command);
+            if command == "convert-all" {
+                args.push("--out-dir");
+            }
+            // convert takes input then output; convert-all takes --out-dir then input.
+            if command == "convert" {
+                args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
+            } else {
+                args.extend([output.to_str().unwrap(), input.to_str().unwrap()]);
+            }
+            let out = dutchman(&args);
+            assert!(out.status.success(), "{:?}", out);
+            let report = json_of(&out);
+            let result = if command == "convert-all" || input == &folder_link {
+                assert_eq!(report["converted"], 1);
+                &report["results"][0]
+            } else {
+                &report
+            };
+            let expected = if input == &folder_link {
+                input.join("cube.ipt")
+            } else {
+                input.clone()
+            };
+            assert_eq!(result["input"]["path"], expected.to_str().unwrap());
+            assert!(std::path::Path::new(result["output"]["path"].as_str().unwrap()).is_file());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_name_a_missing_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("chosen.ipt");
+    std::os::unix::fs::symlink("missing.ipt", &link).unwrap();
+    for command in ["convert", "convert-all"] {
+        let output = dir.path().join(format!("{command}.sc"));
+        let args = if command == "convert" {
+            vec![
+                command,
+                "--json",
+                link.to_str().unwrap(),
+                output.to_str().unwrap(),
+            ]
+        } else {
+            vec![
+                command,
+                "--json",
+                "--out-dir",
+                output.to_str().unwrap(),
+                link.to_str().unwrap(),
+            ]
+        };
+        let out = dutchman(&args);
+        assert_eq!(out.status.code(), Some(1));
+        let report = json_of(&out);
+        let result = if command == "convert-all" {
+            &report["results"][0]
+        } else {
+            &report
+        };
+        assert_eq!(result["input"]["path"], link.to_str().unwrap());
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(message.contains(link.to_str().unwrap()), "{message}");
+        assert!(message.contains("missing target missing.ipt"), "{message}");
+    }
+}
+
 #[test]
 fn convert_refuses_the_input_as_explicit_output_without_writing() {
     for replace in [false, true] {
@@ -5007,11 +5558,7 @@ fn convert_refuses_the_input_as_explicit_output_without_writing() {
         let input = dir.path().join("cube.f3d");
         std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
         let original = std::fs::read(&input).unwrap();
-        let mut args = vec![
-            "convert",
-            input.to_str().unwrap(),
-            input.to_str().unwrap(),
-        ];
+        let mut args = vec!["convert", input.to_str().unwrap(), input.to_str().unwrap()];
         if replace {
             args.push("--replace");
         }

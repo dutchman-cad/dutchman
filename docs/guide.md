@@ -304,7 +304,6 @@ dutchman convert solidworks_cube.sldprt cube.sc
 `convert` needs file paths: `-` for stdin or stdout is not supported yet.
 Save the input with its original extension and choose an output file such as `cube.sc`.
 
-
 ```text
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
@@ -773,12 +772,17 @@ available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
-Conversion refuses an output path that is the input file, even with `--replace`.
+Conversion refuses an output path that is the input file, including symlink and case aliases
+on case-insensitive disks, even with `--replace` or `--force`.
 Choose a different output path. For `convert-all`, choose a different output folder
 when the output extension matches the input extension; the run stops before writing
 any designs, diagnostics, or journal entries.
 
 ### Convert a whole folder: convert-all
+
+Read-only output folders or volumes are refused by `convert` and `convert-all` before
+conversion starts (exit code `1`). Choose a writable output folder or enable write access
+to the folder or volume named in the message.
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
@@ -789,6 +793,14 @@ paths, and a design already there is kept: the new one gets the next free name
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
+
+`convert` and `convert-all` follow symbolic links passed as file or folder inputs.
+Reports keep the supplied path and the link name determines the output name. A dangling
+link names its missing target; restore it or choose another input. Link loops fail
+without continuing the search. Folder searches skip nested symbolic links to avoid
+cycles and duplicate conversions.
+
+Batch workers remove their temporary folders after success, failure, or a forced stop.
 
 ### Long Windows paths
 
@@ -1750,6 +1762,17 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+When the disk fills while `convert` or `convert-all` writes a design, report, or
+log, the error names the output path and asks you to free space on that disk.
+A design write failure returns exit code 1. A log write failure prints a warning
+on stderr and keeps the conversion's exit code: a successful conversion still
+returns 0. A failed write leaves no partial file under the final name and preserves
+any existing file there. Free space and run the command again.
+
+If `convert` or `convert-all` cannot write a design because the output folder is full
+or not writable, the error names that folder. Free up space, check the folder's
+permissions, or choose another output folder and retry. A failed write removes its temporary output file and preserves an existing design.
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`

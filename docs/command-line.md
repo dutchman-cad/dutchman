@@ -366,6 +366,11 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
+The `convert` and `convert-all` commands check the output folder before converting. A
+read-only folder or volume fails with exit code `1`; the message names the folder and asks
+you to choose a writable folder or enable write access. For a new folder, the check uses
+its nearest existing parent. Write access can still change after this check.
+
 - **Exit code:** `0` when the design was written; `1` when it was not (missing or unreadable
   file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see

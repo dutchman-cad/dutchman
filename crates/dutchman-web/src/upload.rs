@@ -155,7 +155,10 @@ mod tests {
             let dest = dir.path().join("work");
             fs::create_dir(&dest).unwrap();
             let archive = dir.path().join("project.zip");
-            zip_of(&archive, &[("project/part.ipt", b"original"), (refused, b"x")]);
+            zip_of(
+                &archive,
+                &[("project/part.ipt", b"original"), (refused, b"x")],
+            );
             let message = unzip(&archive, &dest, &mut { LIMITS }).unwrap_err();
             assert!(message.contains(refused), "{message}");
             assert_eq!(fs::read_dir(&dest).unwrap().count(), 0, "{refused}");
@@ -182,7 +185,10 @@ mod tests {
         let archive = dir.path().join("project.zip");
         zip_of(
             &archive,
-            &[("project/part.ipt", b"first"), ("project/PART.ipt", b"second")],
+            &[
+                ("project/part.ipt", b"first"),
+                ("project/PART.ipt", b"second"),
+            ],
         );
         // Probe the actual filesystem rather than assuming the platform's defaults.
         fs::write(dir.path().join("probe"), b"").unwrap();
@@ -209,7 +215,10 @@ mod tests {
         let archive = dir.path().join("project.zip");
         zip_of(
             &archive,
-            &[("project/first.ipt", b"first"), ("project/other.ipt", b"second")],
+            &[
+                ("project/first.ipt", b"first"),
+                ("project/other.ipt", b"second"),
+            ],
         );
         // ZipWriter refuses duplicates; rename the second entry in both headers
         // of this synthetic archive without changing any lengths or payloads.
