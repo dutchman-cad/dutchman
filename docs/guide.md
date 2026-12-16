@@ -1747,3 +1747,6 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
+
+A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
+code. The result line then starts with "incomplete" and names the part.

@@ -1025,6 +1025,44 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// Names the parts an assembly was written without, when nothing else makes it incomplete: a
+/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+pub fn missing_parts_message(report: &Value) -> Option<String> {
+    const NAMED: usize = 5;
+    if incomplete_message(report).is_some() || missing_links_message(report).is_some() {
+        return None;
+    }
+    let groups = report.pointer("/completeness/left_out")?.as_array()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut unnamed = 0u64;
+    for group in groups {
+        match group.get("file").and_then(Value::as_str) {
+            Some(file) if names.iter().any(|known| known == file) => {}
+            Some(file) => names.push(file.to_owned()),
+            None => {
+                let count = group.get("count").and_then(Value::as_u64).unwrap_or(1);
+                unnamed = unnamed.saturating_add(count);
+            }
+        }
+    }
+    let total = (names.len() as u64).saturating_add(unnamed);
+    if total == 0 {
+        return None;
+    }
+    let mut text = format!("The assembly is missing {total} part{}", plural(total));
+    if !names.is_empty() {
+        let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
+        let more = total.saturating_sub(shown.len() as u64);
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        let listed = dutchman_core::join_list(&shown, dutchman_core::Conjunction::And);
+        text.push_str(&format!(": {listed}"));
+    }
+    text.push('.');
+    Some(text)
+}
+
 /// What a report's assembly brought across, in words, when it is of an assembly: `41
 /// components, 6 joints (5 revolute, 1 rigid)`, or `18 of 20 components placed, …` when some
 /// were left out.
