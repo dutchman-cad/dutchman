@@ -58,7 +58,10 @@ or form Dutchman does not map stay blocked, with the final shape preserved.
 Fusion sheet-metal bends drawn on sketch lines, contour flanges, unfold and refold, mixed and
 partial chamfers, mesh removals, combinations and plane cuts, surface untrim settings, and
 timelines with empty slots also come through as neutral history. A Combine whose tools are
-generated in another component binds them to the feature that made them. Bodies a definition
+generated in another component binds them to the feature that made them. We also resolve
+exact body identities at a Combine's input when several bodies are live. Repeated identities,
+selections pinned to another history position, and opaque native body references are not
+supported yet; we preserve the final geometry and report the missing resolution. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 
@@ -1243,3 +1246,10 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+For a base feature changed later by a move or another operation that cannot be re-applied,
+we can import its unique current stored state, or the exact state before the first later
+change to its bodies. The checkpoint must belong to the active scope and configuration;
+we do not carry an older checkpoint across intervening features. Missing, stale, failed,
+or ambiguous checkpoints keep the original geometry with a named reason. Existing replay
+and source equality checks still apply.

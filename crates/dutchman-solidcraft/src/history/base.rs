@@ -89,6 +89,26 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
+    let checkpoint = later
+        .iter()
+        .any(|row| !reapplies(row))
+        .then_some(ctx.states())
+        .flatten()
+        .and_then(|states| {
+            let own = feature
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| states.checkpoint(id, true));
+            own.or_else(|| {
+                let next = later.first()?.get("id")?.as_str()?;
+                states.checkpoint(next, false)
+            })
+        });
+    if let (Some(records), Some(source)) = (checkpoint, ctx.source) {
+        let mut model = source.clone();
+        model.ir.geometry = records.as_ref().clone();
+        return import_from(feature, ids, &model, ctx);
+    }
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
@@ -627,6 +647,16 @@ pub(super) fn stored(
 }
 
 fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    import_from(feature, ids, model, ctx)
+}
+
+fn import_from(
+    feature: &Value,
+    ids: &[&str],
+    model: &Model,
+    ctx: &mut Context,
+) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -637,7 +667,6 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
     // or colours. A colour correspondence gap must not discard usable history.
-    let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -755,6 +784,81 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn current_evaluation_supplies_the_base_before_a_move() {
+        for checkpoint in ["base", "middle"] {
+            for failure in [
+                "none",
+                "stale",
+                "failed",
+                "duplicate",
+                "wrong scope",
+                "missing",
+            ] {
+                let mut source = crate::testing::cube();
+                source.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+                let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+                let mut wire = serde_json::to_value(&source.ir).unwrap();
+                let scope = wire["model"]["product_definitions"][0]["id"].clone();
+                wire["design"]["scopes"] = json!([{
+                    "definition": scope, "roots": ["test:timeline#1"],
+                    "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []
+                }]);
+                wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+                    "id":"test:timeline#1", "kind":"timeline", "folders":[],
+                    "rollback":{"kind":"end"}, "members":[
+                        {"kind":"feature","value":"base"},
+                        {"kind":"feature","value":"middle"},
+                        {"kind":"feature","value":"move"}]
+                }}]);
+                let evaluation = json!({
+                    "id":"test:evaluation#1", "scope":scope,
+                    "status": if matches!(failure, "stale" | "failed") { failure } else { "current" },
+                    "of":{"kind":"state","value":{"kind":"after","value":{
+                        "kind":"feature","value":checkpoint}}},
+                    "content":{"base":{"kind":"empty"},"delta":{
+                        "records":source.ir.geometry, "removed":[],"names":[],
+                        "owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+                });
+                wire["design"]["evaluations"] = match failure {
+                    "missing" => json!([]),
+                    "duplicate" => json!([evaluation.clone(), evaluation]),
+                    _ => json!([evaluation]),
+                };
+                if failure == "wrong scope" {
+                    wire["design"]["evaluations"][0]["scope"] = json!("test:other#1");
+                }
+                source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+                // No final body can accidentally supply the imported STEP.
+                source.ir.geometry = Default::default();
+                let feature = json!({"id":"base", "ordinal":1,"outputs":[body]});
+                let model = json!({"features":[feature, {
+                    "id":"middle", "ordinal":2, "kind":"sketch"
+                }, {
+                    "id":"move", "name":"Later move", "ordinal":3,"outputs":[body],
+                    "definition":{"kind":"operation","value":{"kind":"move_body","value":{}}}
+                }]});
+                let definition = json!({"bodies":{"kind":"resolved","value":{"bodies":[body]}}});
+                let mut ctx = Context::testing(&model);
+                ctx.set_source(&source);
+                let result = map(&feature, &definition, &mut ctx);
+                if failure == "none" {
+                    assert!(result.unwrap()[STEP]
+                        .as_str()
+                        .unwrap()
+                        .contains("ISO-10303-21"));
+                    assert!(!ctx.final_body);
+                    assert!(ctx.reapplied.is_empty());
+                } else {
+                    assert!(
+                        result.unwrap_err().contains("Later move"),
+                        "{checkpoint}: {failure}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

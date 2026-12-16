@@ -500,6 +500,25 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// The exact current checkpoint before or after a feature, in its active scope.
+    /// We do not carry an older evaluation across intervening features.
+    pub fn checkpoint(&self, feature: &str, after: bool) -> Option<Rc<Topology>> {
+        let place = self.outputs.places.get(feature)?;
+        let position = if after { &place.after } else { &place.before };
+        let mut matches = self.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.of == Evaluated::State(position.clone())
+        });
+        let evaluation = matches.next()?;
+        if matches.next().is_some()
+            || evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        {
+            return None;
+        }
+        Some(self.resolve(evaluation)?.records.clone())
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
