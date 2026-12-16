@@ -10077,4 +10077,69 @@ mod replace_screenshots {
     }
 }
 
+#[cfg(all(test, feature = "test-support"))]
+mod activity_screenshots {
+    use super::*;
+    use dutchman_core::activity::{self, Event};
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn activity_window_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        let scratch = tempfile::tempdir_in(&directory).unwrap();
+        let log = scratch.path().join("activity.log");
+        activity::with_log(Some(log.clone()), || {
+            activity::record(&Event::Start {
+                program: "solidcraft-cli",
+                purpose: "convert an example design",
+                pid: 1234,
+            });
+            activity::record(&Event::Write {
+                path: Path::new("~/Documents/example.sc"),
+            });
+            activity::request("https://example.com", "download an example design");
+            // Recording uses the wall clock. Keep the real recorded details, but fix
+            // the time before any frame reads the log.
+            let recorded = activity::text();
+            let fixed: String = recorded
+                .lines()
+                .map(|line| {
+                    let (_, details) = line.split_once(' ').unwrap();
+                    format!("2026-01-01T12:00:00Z {details}\n")
+                })
+                .collect();
+            assert_eq!(fixed.lines().count(), 3);
+            std::fs::write(&log, &fixed).unwrap();
+            for (name, theme) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+                let mut harness = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| {
+                        let mut app = App::new(cc);
+                        app.sync_state_path = None;
+                        app.preview_solidcraft(Some("0.57.0"));
+                        app.activity_open = true;
+                        app
+                    });
+                harness.ctx.set_theme(theme);
+                harness.run_steps(16);
+                assert!(harness.state().activity_open);
+                assert_eq!(activity::text(), fixed);
+                let image = harness.render().unwrap();
+                assert_eq!(image.dimensions(), (1280, 800));
+                image
+                    .save(directory.join(format!("activity-{name}.png")))
+                    .unwrap();
+            }
+        });
+    }
+}
+
 mod format_expectations;
