@@ -573,6 +573,9 @@ fn read_cached(
                 "sub-assemblies nest deeper than Dutchman's limit of {MAX_DEPTH}"
             )));
         }
+        if format == Format::FreeCadDocument {
+            freecad::keep_loose_bodies_as_a_part(&mut model)?;
+        }
         open.push(key);
         let resolved = if format == Format::FreeCadDocument {
             freecad::resolve(&model, input, report, decode, finder, open)
@@ -6342,6 +6345,11 @@ mod tests {
                 })
                 .collect(),
             "sketch" => vec![json!({"target":{"kind":"sketch", "value":sketch}})],
+            // Preserve the complete saved operand, including its historical
+            // state and fallback names, as the typed projection expects it.
+            // The design wire states the source's name beside the native target.
+            "historical_faces" => vec![json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":selection.to_string()}}})],
             _ => vec![json!({"target":{"kind":"native", "value":{}}})],
         };
         let mut operation = crate::design_history::tests::extrude(
@@ -6355,7 +6363,7 @@ mod tests {
             {"id":builder,"definition":{"operation":{"kind":"sketch","value":sketch}}},
             {"id":id("feature","extrude"),"component":"f3d:model:component#block", "definition":{"operation":operation}}
         ]);
-        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,"solve":{"status":"current"},"native_options":{},"source_settings":{},
+        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,"solve":{"status":"current"},"loops":[],"native_options":{},"source_settings":{},
             "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
                 "x_axis":{"x":0.0,"y":1.0,"z":0.0},"y_axis":{"x":0.0,"y":0.0,"z":1.0},
                 "z_axis":{"x":1.0,"y":0.0,"z":0.0}}}}]);
@@ -6510,6 +6518,7 @@ mod tests {
             .push(json!({"id": "synthetic:model:body#loose", "kind": "general"}));
         wire["design"]["parameters"] = json!([{
             "id": "synthetic:model:parameter#length", "name": "length",
+            "native_options":{}, "source_settings":{},
             "scope":"synthetic:fixture:definition#file", "position":0,
             "unit":[{"symbol":"mm","power":1}],
             "value":{"kind":"number","value":1.0},
@@ -6546,6 +6555,18 @@ mod tests {
     fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
         let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
         let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());
+        let projected = crate::ir_wire::to_value(&model.ir).unwrap();
+        let extrude = projected
+            .pointer("/model/features")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .find(|row| row.get("id") == Some(&json!("synthetic:model:feature#extrude")))
+            .unwrap();
+        assert_eq!(
+            extrude.pointer("/definition/value/value/profile/value"),
+            Some(&selection)
+        );
         let baseline = local_assembly(&model).unwrap().unwrap();
         let baseline_part = baseline
             .parts

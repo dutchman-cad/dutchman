@@ -15,6 +15,7 @@ const MAX_DEPTH: usize = 16;
 pub(super) struct Order {
     /// Every scope's members, scope after scope in the order the design states the scopes.
     pub members: Vec<String>,
+    pub refusals: BTreeMap<String, String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
     /// Each scope's own history, in the order the design states the scopes.
@@ -62,6 +63,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     };
     let mut order = Order {
         members: Vec::new(),
+        refusals: BTreeMap::new(),
         rolled_back: BTreeSet::new(),
         scopes: Vec::new(),
     };
@@ -96,14 +98,32 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 let (groups, timelines): (Vec<&str>, Vec<&str>) = ids
                     .into_iter()
                     .partition(|id| is_group(containers.get(id).copied()));
-                let [only] = timelines.as_slice() else {
-                    return Err(format!(
+                let features: BTreeMap<&str, &Value> = rows(design, "features")
+                    .filter_map(|feature| Some((text(feature, "id")?, feature)))
+                    .collect();
+                let mut modelling = Vec::new();
+                for id in &timelines {
+                    if !side_root(&containers, &features, id, 0, &mut BTreeSet::new())? {
+                        modelling.push(*id);
+                    }
+                }
+                let only = match modelling.as_slice() {
+                    [only] => *only,
+                    [] => *timelines.first().ok_or_else(|| format!(
                         "the scope has {} root containers and only one timeline is projected",
                         roots.len()
-                    ));
+                    ))?,
+                    [_, extra, ..] => return Err(format!(
+                        "the extra root {extra} carries body-producing or unsupported features; multiple modeling timelines are not supported yet"
+                    )),
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+                for id in timelines.into_iter().filter(|id| *id != only) {
+                    if timeline(&containers, id, 0, &mut flat)?.is_some() {
+                        return Err(format!("the side root {id} is rolled back"));
+                    }
                 }
                 for id in groups {
                     group(&containers, id, &mut flat)?;
@@ -124,11 +144,52 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         });
     }
     order.members = flat.members;
+    order.refusals = flat.refusals;
     Ok(order)
+}
+
+/// Prove that a second ordered root cannot change the folded model. Unknown operations
+/// remain modelling candidates; display names never establish that a root is harmless.
+fn side_root(
+    containers: &BTreeMap<&str, &Value>,
+    features: &BTreeMap<&str, &Value>,
+    id: &str,
+    depth: usize,
+    seen: &mut BTreeSet<String>,
+) -> Result<bool, String> {
+    if depth > MAX_DEPTH || !seen.insert(id.to_owned()) {
+        return Err(format!(
+            "the side root container {id} is repeated, cyclic, or nested too deeply"
+        ));
+    }
+    let container = containers
+        .get(id)
+        .ok_or_else(|| format!("the container {id} is not stated"))?;
+    let mut independent = true;
+    for entry in rows(payload(container), "members") {
+        let (what, target) =
+            member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
+        independent &= match what {
+            "container" => side_root(containers, features, target, depth + 1, seen)?,
+            "feature" => features.get(target).is_some_and(|feature| {
+                let operation = feature.pointer("/definition/operation");
+                independent_group_feature(feature)
+                    || operation.is_some_and(|operation| {
+                        kind(operation) == Some("datum")
+                            || (kind(operation) == Some("sheet_metal")
+                                && kind(payload(operation).get("kind").unwrap_or(&Value::Null))
+                                    == Some("flat_pattern"))
+                    })
+            }),
+            _ => false,
+        };
+    }
+    Ok(independent)
 }
 
 #[derive(Default)]
 struct Flat {
+    refusals: BTreeMap<String, String>,
     members: Vec<String>,
     /// Independent sketch owners and structural nodes a group may hold.
     sketches: BTreeSet<String>,
@@ -159,6 +220,12 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
         .and_then(|body| body.get("members"))
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
+    // Refuse the whole unordered group at its boundary, not the ordered prefix.
+    // Even independent members cannot be replayed ahead of an unknown group member.
+    let unsupported = members.iter().any(|entry| {
+        member(entry)
+            .is_some_and(|(what, target)| what == "feature" && !flat.sketches.contains(target))
+    });
     for entry in members {
         let (what, target) =
             member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
@@ -167,10 +234,9 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
                 "a member of the group {id} is a {what}, and only features in a group are projected"
             ));
         }
-        if !flat.sketches.contains(target) {
-            return Err(format!(
-                "the group {id} holds {target}, which is not a sketch or structural node, and only independent groups are projected"
-            ));
+        if unsupported {
+            flat.refusals.insert(target.to_owned(),
+                "its unordered group contains dependent features; their modeling order is not supported yet".to_owned());
         }
         if !flat.seen.insert(target.to_owned()) {
             return Err(format!("the feature {target} appears twice in the history"));

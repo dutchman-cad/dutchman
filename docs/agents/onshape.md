@@ -115,3 +115,33 @@ intervals from the carrier. Intersected carriers still require complete cut coun
 Historical rail fixtures distinguish native selection identities without inventing
 which feature generated an edge. Attached bend fixtures supply complete relief
 and transition records when testing the pinned schema.
+
+Synthetic design-history scopes must name a real model product definition. The
+shared core recipe adds an embedded definition for its synthetic scope without
+assigning the cube's unrelated geometry to that definition. Keep neutral
+validation enabled in parameter and hole regressions; a minted scope ID alone
+is not a product record.
+
+Typed history fixture builders must use the direct CADIR reader after editing
+`design` records. The legacy-edit test adapter is for edits to projected model
+rows; a stale cube projection can otherwise replace the newly built history.
+Keep source bundle conversions on their public reader route.
+
+Fallback parameter retention is an explicit capability: a typed parameter can
+state `dutchman:retain_without_sketches` as a literal Boolean source setting.
+Ownerless parameters alone do not opt in; generic native fallback archives keep
+their previous output. Synthetic Onshape fallback fixtures state this capability.
+
+The STEP decoder can report `step/topology.pcurve-global-fidelity-unproved` even
+when feature history maps. This is a missing global fidelity witness, not proof
+that a particular feature failed. Keep cadmpeg's reported severity: retaining
+`Model::source_step` does not establish that witness, and the STEP writer passes
+`Model::fidelity` to its encoding plan rather than manufacturing a proof. In a
+STEP-backed synthetic test about unrelated history behavior, allow only this
+exact code alongside the expected diagnostics; keep checking every other loss.
+A test specifically proving pcurve fidelity must still require the witness.
+
+Shared writer loft fixtures can state a direct region reference or wrap it as a
+profile (optionally planar). Preserve the reference tag while translating both
+forms: selected regions must not become whole-sketch picks. Native sweep refusal
+tests assert the typed selection diagnostic, retaining the blocked-feature checks.

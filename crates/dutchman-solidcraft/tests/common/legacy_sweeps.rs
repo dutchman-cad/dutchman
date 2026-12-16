@@ -172,7 +172,13 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     } else {
                         p
                     };
-                    out[key] = json!({"point":resolved(p.clone())});
+                    let position = if p.get("kind").and_then(Value::as_str) == Some("native_point")
+                    {
+                        Value::Null
+                    } else {
+                        p.clone()
+                    };
+                    out[key] = json!({"point":resolved(position)});
                 } else {
                     let mut form = pick(s.get("value")?)?;
                     form["kind"] = json!("profile");
@@ -320,9 +326,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = edges
                 .as_array()
                 .or_else(|| edges.get("edges")?.as_array())?;
+            // Each selected edge is a distinct named member. Repeating the same
+            // feature-result target makes a multi-edge flange an ambiguous member list.
             let picks: Vec<_> = edges
                 .iter()
-                .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
+                .enumerate()
+                .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
@@ -372,7 +381,11 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
     out["native_options"] = json!({});
     if kind == "sweep" {
         for key in ["transformation", "path_tangent", "linearize"] {
-            if let Some(value) = v.get(key) {
+            // The design layer states only settings that differ from a plain sweep.
+            if let Some(value) = v
+                .get(key)
+                .filter(|value| **value != json!(false) && **value != json!("constant"))
+            {
                 out["native_options"][format!("dutchman:{key}")] = json!({
                     "kind":if value.is_boolean() {"bool"} else {"text"},"value":lit(value.clone())});
             }
@@ -473,6 +486,7 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             if arena=="spatial_sketches" {
                 let id=row.get("id")?;
                 let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;
+                // Only planar sketches list their loops.
                 out=json!({"id":id,"owner":owner,"solve":{"status":"current"}});
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
@@ -567,8 +581,18 @@ mod tests {
         let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
             "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
         .unwrap();
-        let _: cadmpeg_ir::design::selection::SetSelection =
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
             serde_json::from_value(selected.clone()).unwrap();
+        // A sweep path is ordered. Also read the complete public operation so
+        // this fixture cannot pass against an unrelated selection schema.
+        let sweep = operation("sweep", &json!({"shape":{"kind":"solid","op":"new_body",
+            "section":{"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#section"}}},
+            "path":{"kind":"historical_edges","value":{"edges":[
+                "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}})).unwrap();
+        let typed: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(sweep.clone()).unwrap();
+        let restored = serde_json::to_value(typed).unwrap();
+        assert_eq!(restored["value"]["path"], selected);
         assert_ne!(
             selected["picks"]["value"][0]["native"],
             selected["picks"]["value"][1]["native"]
@@ -684,6 +708,30 @@ mod tests {
             row["value"]["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"],
             "test:geometry:edge#1"
         );
+    }
+
+    #[test]
+    fn input_flange_members_keep_two_distinct_resolved_edges() {
+        let edges = json!([
+            "test:sheet:historical-edge#front",
+            "test:sheet:historical-edge#back"
+        ]);
+        let row = operation(
+            "sheet_metal_edge_flange",
+            &json!({"edges":{"kind":"historical","value":{"edges":edges}},
+                "height":{"kind":"distance","value":30.0},"angle":1.5,"bend_radius":2.0}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        let selection = &row["value"]["kind"]["value"]["edges"];
+        assert_eq!(selection["at"], json!({"kind":"input"}));
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks.len(), 2);
+        assert_ne!(picks[0]["target"], picks[1]["target"]);
+        for (pick, edge) in picks.iter().zip(edges.as_array().unwrap()) {
+            assert_eq!(pick["resolved"], json!([{"kind":"edge","value":edge}]));
+        }
     }
 
     #[test]

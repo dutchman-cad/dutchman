@@ -53,10 +53,10 @@ use serde_json::{json, Value};
 
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
-    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
-    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
-    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
-    VOLUME_TOLERANCE, WINDOW_OLDEST,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history,
+    target_version_notice, usable_cli, version_timed_out, Discovery, NoCli, Place,
+    SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT,
+    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -194,8 +194,14 @@ impl SolidCraftWriter {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            verify::usable_cli(verification)
-                .map(|path| std::sync::Arc::new(CliEvaluator::new(path)) as _)
+            let path = verify::usable_cli(verification)?;
+            if let Some(found) = verify::solidcraft_version(verification) {
+                if let Some(notice) = verify::target_version_notice(self.resolved_version(), &found)
+                {
+                    eprintln!("{notice}");
+                }
+            }
+            Ok(std::sync::Arc::new(CliEvaluator::new(path)) as _)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -449,7 +455,9 @@ impl SolidCraftWriter {
     }
 
     fn keep_unverified_history_hidden(&self, history: &history::History) -> bool {
-        self.keep_unverified_hidden() || history.topological_replay_required
+        self.keep_unverified_hidden()
+            || history.topological_replay_required
+            || history.native_loft_replay_required
     }
 
     /// How long each SolidCraft evaluation may run before the check gives up.
@@ -669,7 +677,7 @@ impl SolidCraftWriter {
     ) -> Result<Vec<u8>, Error> {
         let references = references.filter(|_| self.sketches);
         document::report_unmapped(model, references, report);
-        let design = container::Container::new(step.as_bytes())?;
+        let design = container::Container::for_model(model, step)?;
         let mut doc = document::import_design(model, design.step_blob(), self.should_stand_up());
         let looks = history::imported(model, step, report, false)?;
         document::import_looks(&mut doc, &looks);
@@ -715,7 +723,7 @@ impl SolidCraftWriter {
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
-            container::Container::new(step.as_bytes())?
+            container::Container::for_model(model, step)?
         };
         let mut history = history.clone();
         history.preserve_import_names();
@@ -763,7 +771,7 @@ impl SolidCraftWriter {
                     mapping,
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
-                    |_, _, _| history::infer::Fit::Unknown,
+                    |_, _, _, _| Ok(history::infer::Fit::Unknown),
                 );
             }
         }
@@ -783,6 +791,8 @@ impl SolidCraftWriter {
         let mut remaining = self.timeout;
         let mut failure = None;
         let mut circles = false;
+        // All containment replays of one design share one timeout.
+        let mut containment = self.timeout;
         history::prove_blends(
             mapping,
             |history, after, faces| {
@@ -826,39 +836,168 @@ impl SolidCraftWriter {
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
             },
-            |history, id, final_state| {
+            |history, id, final_state, outside| {
                 use history::infer::{Fit, Measure};
-                let Ok(cli) = self.selected_evaluator(&self.verification) else {
-                    return Fit::Unknown;
-                };
+                let cli = self
+                    .selected_evaluator(&self.verification)
+                    .map_err(|_| "result verification is unavailable".to_owned())?;
                 let prefix = through_last(history, &[id]);
                 let prefix = prefix.as_ref().unwrap_or(history);
-                if final_state {
-                    return self.profile_check(model, prefix, step, None, true, false, progress);
+                let mut contained = |history: &mut history::History| {
+                    let started = dutchman_core::time::Instant::now();
+                    let proof =
+                        self.outside_contained(model, history, id, step, cli.clone(), containment);
+                    containment = containment.saturating_sub(started.elapsed());
+                    proof
+                };
+                if !final_state && !history.stored_bodies.contains_key(&id) {
+                    if outside {
+                        return contained(history);
+                    }
+                    return Err("no recorded result body at this step".to_owned());
                 }
-                let Some(stored) = history.stored_bodies.get(&id) else {
-                    return Fit::Unknown;
-                };
-                let Ok(design) = self.history_design(model, prefix, step, Live::History, false)
-                else {
-                    return Fit::Unknown;
-                };
+                let design = self
+                    .history_design(model, prefix, step, Live::History, false)
+                    .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+                if final_state {
+                    let _measuring = progress.map(|p| p.measuring());
+                    return match self
+                        .check_measurements(model, prefix, step, &design, progress, false)
+                    {
+                        Ok(verify::Outcome::Matches) => Ok(Fit::Matches(Measure {
+                            against: dutchman_core::InferredAgainst::OriginalShape,
+                            deviation: None,
+                        })),
+                        Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
+                        Ok(verify::Outcome::Unverified(why)) => {
+                            // A recorded body outranks containment, so it must not be skipped.
+                            if outside && !history.stored_bodies.contains_key(&id) {
+                                contained(history)
+                            } else {
+                                Err(why)
+                            }
+                        }
+                        Err(_) => {
+                            Err("the final solid could not be prepared for comparison".to_owned())
+                        }
+                    };
+                }
+                let stored = history
+                    .stored_bodies
+                    .get(&id)
+                    .ok_or("no recorded result body at this step")?;
                 let (outcome, bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
-                if matches!(outcome, verify::Outcome::Matches)
-                    && verify::bodies_match(Some(stored), bodies.as_deref())
-                {
-                    Fit::Matches(Measure {
+                match outcome {
+                    verify::Outcome::Matches => {}
+                    verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => {
+                        return Err(why);
+                    }
+                }
+                if outside {
+                    verify::outside_bodies_match(stored, bodies.as_deref())?;
+                    return Ok(Fit::Matches(Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
                         deviation: None,
-                    })
+                    }));
+                }
+                if verify::bodies_match(Some(stored), bodies.as_deref()) {
+                    Ok(Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    }))
                 } else {
-                    Fit::Unknown
+                    Err(
+                        verify::bodies_differ(Some(stored), bodies.as_deref()).unwrap_or_else(
+                            || {
+                                if stored.is_empty() {
+                                    "no recorded result body at this step".to_owned()
+                                } else if let Some(bodies) = &bodies {
+                                    if bodies.iter().any(|body| body.center.is_none()) {
+                                        "a replayed result body has no measured center".to_owned()
+                                    } else {
+                                        "a replayed result body has no measured size".to_owned()
+                                    }
+                                } else {
+                                    "no replayed result bodies are available".to_owned()
+                                }
+                            },
+                        ),
+                    )
                 }
             },
         );
         match failure {
             Some(err) => Err(err),
             None => Ok(()),
+        }
+    }
+
+    /// Proves an estimated outside-cut region without a recorded result: the bodies before the
+    /// cut, measured on SolidCraft's replay, lie inside the region, so nothing is left outside it.
+    fn outside_contained(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        id: u64,
+        step: &str,
+        cli: std::sync::Arc<dyn evaluator::SolidCraftEvaluator>,
+        budget: Duration,
+    ) -> Result<history::infer::Fit, String> {
+        let unprepared = |_| "the result could not be prepared for verification".to_owned();
+        let missing = "no recorded result body at this step";
+        let cli = evaluator::Budgeted::new(cli, budget);
+        let at = history
+            .features
+            .iter()
+            .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+            .ok_or(missing)?;
+        let cut = history.features.get(at).ok_or(missing)?;
+        let bounds = cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?;
+        let mut prefix = history.clone();
+        prefix.features.truncate(at);
+        let design = self
+            .history_design(model, &prefix, step, Live::History, false)
+            .map_err(unprepared)?;
+        let (outcome, bodies, names) = verify::replay_named(&cli, budget, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        let proof = verify::outside_contained(
+            bounds,
+            cut.get(history::OUTSIDE_TARGETS),
+            bodies.as_deref(),
+            names.as_deref(),
+        );
+        match proof {
+            Err(why) if why == verify::OUTSIDE_TOO_SMALL => {
+                history::rebuild_outside(
+                    history,
+                    at,
+                    bodies
+                        .as_deref()
+                        .ok_or("the outside cut has no measured input body")?,
+                )?;
+                let cut = history.features.get(at).ok_or(missing)?;
+                verify::outside_contained(
+                    cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?,
+                    cut.get(history::OUTSIDE_TARGETS),
+                    bodies.as_deref(),
+                    names.as_deref(),
+                )?;
+            }
+            other => other?,
+        }
+        let mut prefix = history.clone();
+        prefix.features.truncate(at.saturating_add(1));
+        let design = self
+            .history_design(model, &prefix, step, Live::History, false)
+            .map_err(unprepared)?;
+        match verify::replay(&cli, budget, &design).0 {
+            verify::Outcome::Matches => Ok(history::infer::Fit::Matches(history::infer::Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })),
+            verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => Err(why),
         }
     }
 
@@ -1275,7 +1414,13 @@ impl SolidCraftWriter {
             if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
                 return Some(Some((
                     source,
-                    format!("body differs from the source after this feature: {why}"),
+                    format!(
+                        "{}: body differs from the source after this feature: {why}",
+                        feature
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Unnamed step")
+                    ),
                 )));
             }
             if !verify::bodies_match(Some(stored), bodies.as_deref()) {
@@ -1379,6 +1524,9 @@ impl SolidCraftWriter {
     /// Keep source imports before the first unconfirmed body edit, and independent
     /// sketches; a replayable but unproven edited body must not survive in the file.
     fn stop_geometry_difference(mapping: &mut history::Mapping, reason: String) {
+        // The removal boundary is conservative, not evidence that this step caused
+        // the final difference. Keep that distinction in every copied feature reason.
+        let reason = format!("{reason}; difference in the whole history; no step identified");
         let source = mapping.result.as_ref().ok().and_then(|history| {
             history
                 .features
@@ -1970,7 +2118,14 @@ fn sketches_only(model: &Model) -> bool {
                     feature
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("sketch" | "spatial_sketch" | "spreadsheet" | "datum" | "native")
+                    Some(
+                        "sketch"
+                            | "spatial_sketch"
+                            | "spreadsheet"
+                            | "datum"
+                            | "native"
+                            | "reference_image"
+                    )
                 )
         })
         && onshape_features.iter().all(|feature| {
@@ -1986,6 +2141,7 @@ fn sketches_only(model: &Model) -> bool {
                             | "datum_plane"
                             | "datum_offset_plane"
                             | "native"
+                            | "reference_image"
                     )
                 )
         })
@@ -2407,7 +2563,7 @@ impl SolidCraftWriter {
                 );
                 std::borrow::Cow::Borrowed(text.as_str())
             }
-            None => std::borrow::Cow::Owned(step::restate(model, report)?),
+            None => std::borrow::Cow::Owned(step::restate_for_imports(model, report)?),
         };
         let (bytes, outcome) = if self.import_only {
             report.push(
@@ -2479,6 +2635,7 @@ impl SolidCraftWriter {
                 None
             };
 
+            report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
@@ -2716,7 +2873,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         &mut mapping,
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
-        |_, _, _| history::infer::Fit::Unknown,
+        |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();

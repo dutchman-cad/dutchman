@@ -99,6 +99,13 @@ To test Dutchman on a whole library of your own without sharing a file, see
 
 ## Building and checking
 
+CLI help uses uppercase sentence openings and final periods. Add help for every
+command and argument, including positional arguments, and preserve doc comment
+punctuation with clap's `verbatim_doc_comment` attribute. The recursive
+`cli_help_is_complete_and_consistent` test checks Dutchman's declared command tree,
+including flattened options. Clap's generated help and version entries and Pilot's
+internals (maintained in its own repository) are outside this audit.
+
 You need Rust 1.88 or newer.
 
 ```sh
@@ -121,24 +128,32 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+The offline documentation check verifies relative file links and GitHub heading anchors in
+`README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
+`python3 scripts/check-doc-anchors.py` after editing those documents.
+
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
 the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
-Pull requests also run Windows and macOS tests when they change tests, platform conditions,
-Cargo manifests or locks, filesystem, process or network code, or the Onshape, sharing,
-report submission or platform modules. History replay tests and writer version gates also
-select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
+Pull requests run Windows when added or removed lines touch platform conditions, process
+spawning, or Windows-relevant path or file handling, when listed platform modules or Windows
+installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
+changes do not select Windows on their own. Cargo manifests and locks select it only for
+platform-specific dependency changes. Unreadable diffs select Windows conservatively.
+Every code change runs the
+SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
-Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
+Windows, macOS, ARM64, Rust 1.88, WebAssembly,
+Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
@@ -155,6 +170,19 @@ where `SOLIDCRAFT_CLI` points:
 ```sh
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
+
+### Refresh the formats JSON golden
+
+`crates/dutchman/tests/fixtures/formats.golden.json` records the complete stdout of
+`dutchman formats --json` in the default build. When a format is intentionally added or
+changed, regenerate it by running the test, and review the full diff:
+
+```sh
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+```
+
+Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
+test requires the `freecad` feature; builds without it retain the focused format checks.
 
 ### Build Dutchman against a local cadmpeg
 
@@ -226,6 +254,13 @@ When the run finishes, download its `screenshots-<number or ref>` artifact from 
 (or `gh run download <run id>`), then attach the images to the pull request yourself. The
 workflow posts nothing.
 
+`solidcraft_target_default_screenshots` captures the 0.60 target choices and installation
+warning at 1280×800 in both themes and English/German locale settings. Its
+`solidcraft-target.md` artifact compares the locales side by side; the SolidCraft controls
+currently use English text in both locales. The target selector exposes its full displayed
+label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
+release case; the 0.50 window capture checks the warning about losing feature history.
+
 ### Flaky and known-failing tests
 
 CI runs the workspace tests with cargo-nextest and retries a failed test once. A test that
@@ -263,6 +298,11 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
+`scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
+are removed, or remove the entry when the count reaches zero. The check reports the exact
+number to set for unused allowances.
+
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
@@ -285,7 +325,7 @@ artifact has lost its executable bit, so `chmod +x` the programs.
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
    describes changes. Desktop app text that is in the catalogs changes there; see
    [docs/translations.md](docs/translations.md).
-4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
+4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`. Fragment names use lowercase letters and digits separated by single hyphens or dots (such as `solidcraft-0.64.md`), and no two fragments may repeat a bullet; `python3 scripts/changelog.py check` checks both.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
@@ -383,3 +423,12 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Check message wording
+
+Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks
+Rust string literals in `crates/*/src` (excluding tests and identifiers) and `docs/*.md`.
+Describe what could not be read and what the person can do next; say "not supported yet"
+for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
+exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
+and reason separated by tabs. Keep exceptions narrow so new messages remain checked.

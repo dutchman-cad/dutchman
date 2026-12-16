@@ -166,6 +166,8 @@ impl<'a> OutputIndex<'a> {
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
+    /// The scopes with any evaluation at all.
+    scopes: BTreeSet<&'a str>,
     ids: BTreeMap<&'a str, &'a Evaluation>,
     states: BTreeMap<(&'a str, u8, &'a str), Vec<&'a Evaluation>>,
     tools: BTreeMap<&'a str, Vec<&'a Evaluation>>,
@@ -184,6 +186,7 @@ fn position_key(position: &Position) -> (u8, &str) {
 impl<'a> Evaluations<'a> {
     fn new(evaluations: &'a [Evaluation]) -> Self {
         let mut index = Self {
+            scopes: evaluations.iter().map(|e| e.scope.as_str()).collect(),
             ids: BTreeMap::new(),
             states: BTreeMap::new(),
             tools: BTreeMap::new(),
@@ -433,8 +436,8 @@ impl<'a> StateIndex<'a> {
                         state
                             .names()
                             .iter()
-                            .filter_map(|(entity, entry)| {
-                                Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
+                            .map(|(entity, entry)| {
+                                json!({"entity": entity, "name": entry.name, "native": entry.native})
                             })
                             .collect()
                     } else {
@@ -485,6 +488,34 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Bodies made by a feature, using the shared state resolutions.
+    /// The bodies a feature's tool result names without stating any geometry for them. They
+    /// prove which body the feature made, and nothing about its shape.
+    pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Vec::new();
+        };
+        let mut found = BTreeSet::new();
+        for evaluation in self.evaluations.tools.get(feature).into_iter().flatten() {
+            if evaluation.scope != place.scope.definition
+                || evaluation.configuration != place.scope.active_configuration
+            {
+                continue;
+            }
+            let Some(state) = self.resolve(evaluation) else {
+                continue;
+            };
+            for body in &state.records.bodies {
+                let id = body.id.as_str();
+                if !state.has_faces.contains(id)
+                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
+                {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately
@@ -608,6 +639,72 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// A unique join witnessed by adjacent stored states: one body gains faces
+    /// while retaining an earlier face, and every other body's face inventory stays put.
+    pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+        let place = self.outputs.places.get(feature)?;
+        let (input_id, before, _) = bodies(self, place.scope, &place.before)?;
+        let (output_id, after, _) = bodies(self, place.scope, &place.after)?;
+        if before.is_empty() || !before.keys().eq(after.keys()) {
+            return None;
+        }
+        let input = self.records(&input_id)?;
+        let output = self.records(&output_id)?;
+        let input_faces = BodyFaces::new(&input);
+        let output_faces = BodyFaces::new(&output);
+        let mut target = None;
+        for id in before.keys() {
+            let old = input_faces.get(id);
+            let new = output_faces.get(id);
+            if old == new {
+                continue;
+            }
+            if target.is_some() || old.is_disjoint(new) || new.difference(old).next().is_none() {
+                return None;
+            }
+            target = Some(id.clone());
+        }
+        target
+    }
+
+    /// Exact equality of two uniquely stored, current states, including topology,
+    /// names, ownership, membership, and placements. Missing content is no proof.
+    pub(super) fn unchanged(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        // A stale base is not evidence, even if the endpoint claims to be current.
+        if self.ir.design.evaluations.iter().any(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        }) {
+            return false;
+        }
+        let unique = |position: &Position| {
+            let mut matches = self.ir.design.evaluations.iter().filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+                    && evaluation.of == Evaluated::State(position.clone())
+            });
+            let evaluation = matches.next()?;
+            if matches.next().is_some() || evaluation.content.is_none() {
+                return None;
+            }
+            super::resolution_cache::resolve_bound(
+                self.ir,
+                &evaluation.id,
+                &ResourceLimits::default(),
+                self.resolver.as_ref(),
+            )
+            .ok()
+        };
+        match (unique(&place.before), unique(&place.after)) {
+            (Some(before), Some(after)) => before == after,
+            _ => false,
+        }
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
@@ -683,7 +780,38 @@ impl<'a> StateIndex<'a> {
             })
     }
 
-    pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
+    /// Whether the design layer stores any evaluation in `feature`'s scope.
+    pub(super) fn has_evaluations(&self, feature: &str) -> bool {
+        self.outputs.places.get(feature).is_some_and(|place| {
+            self.evaluations
+                .scopes
+                .contains(place.scope.definition.as_str())
+        })
+    }
+
+    /// Whether the anchor has a stored state, without sampling or requiring body geometry.
+    pub(crate) fn selection_has_anchor(&self, feature: &str, at: &Value) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let evaluation = match at.get("kind").and_then(Value::as_str) {
+            Some("input") => self.evaluations.at(place.scope, &place.before),
+            Some("pinned") => {
+                let Some(position) = at
+                    .get("value")
+                    .and_then(|v| serde_json::from_value::<Position>(v.clone()).ok())
+                else {
+                    return false;
+                };
+                self.evaluations.at(place.scope, &position)
+            }
+            _ => return true,
+        };
+        evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
+    }
+
+    /// The exact stored input evaluation projected to selection topology.
+    pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
     /// A pinned selection names an exact position, never a nearest-state fallback.
@@ -1033,6 +1161,11 @@ fn sample_input(state: &StoredState<'_>) -> Option<Value> {
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    // Which vertex each sampled end is, for selections that name a vertex.
+                    if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
+                    {
+                        fields.insert("ends_vertices".to_owned(), ends.clone());
+                    }
                 }
                 sampled.push(sample);
             }

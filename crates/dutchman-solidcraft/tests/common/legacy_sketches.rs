@@ -83,7 +83,12 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         .flatten()
                         .filter(|s| s["kind"] != "point"),
                 ) {
-                    let profile = &original["value"];
+                    let profile = if original.get("kind").and_then(Value::as_str) == Some("profile")
+                    {
+                        original.get("value").unwrap_or(original)
+                    } else {
+                        original
+                    };
                     let profile = if profile["kind"] == "planar" {
                         &profile["value"]
                     } else {
@@ -111,24 +116,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
                     }).collect::<Option<Vec<Value>>>())
                     };
-                    if let Some(mut picks) = picks {
-                        if profile["kind"] == "sketch_profiles" {
-                            // Curve-list sections and region sections have distinct
-                            // neutral selections, even when both use whole curves.
-                            picks = picks
-                                .iter()
-                                .flat_map(|pick| {
-                                    pick["target"]["value"]["region"]["outer"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .map(|edge| {
-                                            json!({"target":{
-                                        "kind":"sketch_entity","value":edge["entity"]}})
-                                        })
-                                })
-                                .collect();
-                        }
+                    if let Some(picks) = picks {
                         section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
                     }
                 }
@@ -178,27 +166,51 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             let Some(indices) = profile["value"]["profiles"].as_array() else {
                 continue;
             };
-            let picks: Option<Vec<Value>> = indices
-                .iter()
-                .map(|index| {
-                    let boundary = sketch_row["profiles"]
-                        .get(usize::try_from(index.as_u64()?).ok()?)
-                        .and_then(Value::as_array);
-                    // A missing source loop is an empty region pick in this sketch,
-                    // not an opaque operation. Keep the sketch provenance so the
-                    // mapper can refuse the selection without losing the prefix.
-                    let outer: Vec<Value> = boundary
-                        .into_iter()
-                        .flatten()
-                        .map(|edge| json!({"entity": edge["entity"]}))
+            // Keep loop grouping so the projector can recover profile indices and
+            // the writer can classify curves outside the selected boundaries.
+            // Retraced carriers cannot name a region; keep their entity selection
+            // so the existing ambiguity checks still see the complete operand.
+            let retraced_selection = indices.iter().any(|index| {
+                index
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| sketch_row["profiles"].get(i))
+                    .and_then(Value::as_array)
+                    .is_some_and(|edges| {
+                        edges.iter().enumerate().any(|(i, edge)| {
+                            edges
+                                .iter()
+                                .skip(i + 1)
+                                .any(|other| other["entity"] == edge["entity"])
+                        })
+                    })
+            });
+            let mut picks = Vec::new();
+            for index in indices {
+                let boundary = index
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| sketch_row["profiles"].get(i))
+                    .and_then(Value::as_array);
+                let edges = boundary.map_or(&[][..], Vec::as_slice);
+                if retraced_selection && !edges.is_empty() {
+                    for edge in edges {
+                        let pick =
+                            json!({"target":{"kind":"sketch_entity","value":edge["entity"]}});
+                        if !picks.contains(&pick) {
+                            picks.push(pick);
+                        }
+                    }
+                } else {
+                    let outer: Vec<_> = edges
+                        .iter()
+                        .map(|edge| json!({"entity":edge["entity"]}))
                         .collect();
-                    Some(
-                        json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch,
-                "region": {"outer": outer, "holes": []}}}}),
-                    )
-                })
-                .collect();
-            picks
+                    picks.push(json!({"target":{"kind":"sketch_region","value":{
+                        "sketch":sketch,"region":{"outer":outer,"holes":[]}}}}));
+                }
+            }
+            Some(picks)
         };
         let Some(picks) = picks else { continue };
         if kind == "sweep" {
@@ -238,18 +250,29 @@ impl<'a> From<&'a Boundary> for cadmpeg_ir::design::regions::TrimmedUse<'a> {
         }
     }
 }
-fn retain_intervals(ring: &mut Value, source: &[Boundary]) {
+fn retain_intervals(
+    ring: &mut Value,
+    source: &[Boundary],
+    arrangement: &cadmpeg_ir::design::regions::Arrangement,
+) {
     for edge in ring.as_array_mut().into_iter().flatten() {
         if edge.get("interval").is_some() || edge.get("fragment").is_some() {
             continue;
         }
-        let Some(_boundary) = source.iter().find(|boundary| {
+        let Some(boundary) = source.iter().find(|boundary| {
             edge.get("entity").and_then(Value::as_str) == Some(boundary.entity.as_str())
         }) else {
             continue;
         };
         // The pinned boundary schema names fragments, never numeric intervals.
-        // Arrangement returned a whole carrier, so its only fragment is explicit.
+        // A whole carrier that nothing cuts has one fragment, so state it. A cut
+        // carrier used whole stays unqualified.
+        if !arrangement
+            .borders(&boundary.entity)
+            .is_ok_and(|pieces| pieces.len() == 1)
+        {
+            continue;
+        }
         edge["fragment"] = json!({"index":0,"count":1});
     }
 }
@@ -285,10 +308,10 @@ fn region_picks(
             // A full-range trimmed use remains a trimmed operand. The arrangement
             // canonicalizes it to a whole carrier, but the writer must retain
             // the source's explicit region selection and interior-point path.
-            retain_intervals(region.get_mut("outer")?, &outer);
+            retain_intervals(region.get_mut("outer")?, &outer, &arrangement);
             if let Some(rings) = region.get_mut("holes").and_then(Value::as_array_mut) {
                 for (ring, source) in rings.iter_mut().zip(&holes) {
-                    retain_intervals(ring, source);
+                    retain_intervals(ring, source, &arrangement);
                 }
             }
             region
@@ -455,6 +478,18 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             }
             continue;
         }
+        // outputs::translate already built the complete checkpoint, including
+        // bodies held from earlier features. An output-only cache must not
+        // replace it: that would make an unchanged body look newly generated.
+        let after = json!({"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature["id"]}}});
+        if history.is_none()
+            && evaluations
+                .iter()
+                .any(|evaluation| evaluation["of"] == after && evaluation.get("content").is_some())
+        {
+            continue;
+        }
         let container = wire["design"]["containers"].as_array().and_then(|rows| {
             rows.iter().find(|c| {
                 c["value"]["members"].as_array().is_some_and(|members| {
@@ -544,6 +579,83 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_list_profiles_keep_exact_carriers_and_missing_loop_provenance() {
+        let sketch = "test:design:sketch#1";
+        let feature = "test:design:feature#1";
+        let a = "test:design:sketch-entity#a";
+        let b = "test:design:sketch-entity#b";
+        for missing in [false, true] {
+            let source = json!({"model":{
+                "sketches":[{"id":sketch,"profiles":[[
+                    {"entity":a,"reversed":false},
+                    {"entity":b,"reversed":false},
+                    {"entity":b,"reversed":true}]]}],
+                "features":[{"id":feature,"definition":{"value":{"kind":"extrude","value":{
+                    "profile":{"kind":"planar","value":{"kind":"sketch_profiles","value":{
+                        "sketch":sketch,"profiles":[if missing { 1 } else { 0 }]}}},
+                    "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                    "op":"new_body"}}},"outputs":[]}]}});
+            let mut wire = json!({"design":{"features":[{"id":feature}],"sketch_entities":[]}});
+            translate(&source, &mut wire);
+            let selection =
+                &wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"];
+            let _: cadmpeg_ir::design::selection::OrderedSelection =
+                serde_json::from_value(selection.clone()).unwrap();
+            if missing {
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["value"]["sketch"],
+                    sketch
+                );
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["value"]["region"]["outer"],
+                    json!([])
+                );
+            } else {
+                assert_eq!(
+                    selection["picks"]["value"],
+                    json!([
+                    {"target":{"kind":"sketch_entity","value":a}},
+                    {"target":{"kind":"sketch_entity","value":b}}])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn listed_loops_keep_separate_region_picks() {
+        let sketch = "test:design:sketch#1";
+        let feature = "test:design:feature#1";
+        let source = json!({"model":{
+            "sketches":[{"id":sketch,"profiles":[
+                [{"entity":"test:design:sketch-entity#a"}],
+                [{"entity":"test:design:sketch-entity#b"}]]}],
+            "features":[{"id":feature,"outputs":[],"definition":{"value":{
+                "kind":"extrude","value":{
+                    "profile":{"kind":"planar","value":{"kind":"sketch_profiles",
+                        "value":{"sketch":sketch,"profiles":[0,1]}}},
+                    "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                    "op":"new_body"}}}}]}});
+        let mut wire = json!({"design":{"features":[{"id":feature}],"sketch_entities":[]}});
+        translate(&source, &mut wire);
+        let selection =
+            &wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"];
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks.len(), 2);
+        for (pick, suffix) in picks.iter().zip(["a", "b"]) {
+            assert_eq!(pick["target"]["kind"], "sketch_region");
+            assert_eq!(pick["target"]["value"]["sketch"], sketch);
+            assert_eq!(
+                pick["target"]["value"]["region"]["outer"],
+                json!([{"entity":format!("test:design:sketch-entity#{suffix}")}])
+            );
+        }
+    }
 
     #[test]
     fn loop_regions_keep_outer_and_hole_boundaries() {
@@ -746,20 +858,35 @@ mod loft_region_regressions {
                 [{"entity":"test:design:sketch-entity#2","reversed":true}]
             ]}]
         }});
-        let mut wire = json!({"design":{"sketch_entities":[],"features":[{
-            "id":"test:design:feature#1","definition":{"operation":{"kind":"loft",
-                "value":{"sections":[{"form":{"kind":"profile"}}]}}}
-        }]}});
-        translate(&source, &mut wire);
-        let selection = &wire["design"]["features"][0]["definition"]["operation"]["value"]
-            ["sections"][0]["form"];
-        // The loft form's enum tag wraps the ordered selection's fields.
-        let mut picks = selection.clone();
-        picks.as_object_mut().unwrap().remove("kind");
-        let _: cadmpeg_ir::design::selection::OrderedSelection =
-            serde_json::from_value(picks).unwrap();
-        let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
-        assert_eq!(outer, &json!([{"entity":"test:design:sketch-entity#2"}]));
+        let section = source
+            .pointer("/model/features/0/definition/value/value/sections/0")
+            .unwrap()
+            .clone();
+        let profile = section.pointer("/value/value").unwrap().clone();
+        for section in [
+            section,
+            json!({"kind":"profile","value":profile.clone()}),
+            profile,
+        ] {
+            let mut case = source.clone();
+            *case
+                .pointer_mut("/model/features/0/definition/value/value/sections/0")
+                .unwrap() = section;
+            let mut wire = json!({"design":{"sketch_entities":[],"features":[{
+                "id":"test:design:feature#1","definition":{"operation":{"kind":"loft",
+                    "value":{"sections":[{"form":{"kind":"profile"}}]}}}
+            }]}});
+            translate(&case, &mut wire);
+            let selection = &wire["design"]["features"][0]["definition"]["operation"]["value"]
+                ["sections"][0]["form"];
+            // The loft form's enum tag wraps the ordered selection's fields.
+            let mut picks = selection.clone();
+            picks.as_object_mut().unwrap().remove("kind");
+            let _: cadmpeg_ir::design::selection::OrderedSelection =
+                serde_json::from_value(picks).unwrap();
+            let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
+            assert_eq!(outer, &json!([{"entity":"test:design:sketch-entity#2"}]));
+        }
     }
 }
 
@@ -805,14 +932,26 @@ mod explicit_trim_regressions {
 
     #[test]
     fn full_range_trims_remain_explicit_and_existing_fragments_are_untouched() {
-        let id = "test:design:sketch-entity#1";
+        let id = "synthetic:design:sketch-entity#1.1";
         let boundary = Boundary {
             entity: serde_json::from_value(json!(id)).unwrap(),
             interval: [0.0, 1.0],
             reversed: false,
         };
+        let entities: Vec<
+            cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
+        > = serde_json::from_value(json!([super::super::super::line(
+            1,
+            1,
+            [0.0, 0.0],
+            [1.0, 0.0]
+        )]))
+        .unwrap();
+        let sketch = serde_json::from_value(json!(super::super::super::sketch_id(1))).unwrap();
+        let arrangement =
+            cadmpeg_ir::design::regions::Arrangement::new(&entities, &sketch).unwrap();
         let mut ring = json!([{"entity":id}]);
-        retain_intervals(&mut ring, std::slice::from_ref(&boundary));
+        retain_intervals(&mut ring, std::slice::from_ref(&boundary), &arrangement);
         assert_eq!(
             ring,
             json!([{"entity":id,"fragment":{"index":0,"count":1}}])
@@ -824,11 +963,11 @@ mod explicit_trim_regressions {
             serde_json::from_value(selection).unwrap();
         let mut partial = json!([{"entity":id,"interval":[0.2,0.7]}]);
         let original = partial.clone();
-        retain_intervals(&mut partial, std::slice::from_ref(&boundary));
+        retain_intervals(&mut partial, std::slice::from_ref(&boundary), &arrangement);
         assert_eq!(partial, original);
         let mut fragment = json!([{"entity":id,"fragment":"existing"}]);
         let original = fragment.clone();
-        retain_intervals(&mut fragment, &[boundary]);
+        retain_intervals(&mut fragment, &[boundary], &arrangement);
         assert_eq!(fragment, original);
     }
 }
@@ -871,5 +1010,24 @@ mod axis_angle_regressions {
             assert_eq!(relations[1]["relation"]["kind"], "fixed");
             assert_eq!(relations[1]["relation"]["value"]["of"]["value"], line["id"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_regression {
+    use super::*;
+
+    #[test]
+    fn output_cache_keeps_previously_held_bodies() {
+        let source = json!({"model":{"features":[{"id":"test:feature#2",
+            "outputs":["test:body#second"]}]}});
+        let checkpoint = json!({"id":"test:evaluation#2",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":"test:feature#2"}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":{"bodies":[
+                {"id":"test:body#first"},{"id":"test:body#second"}]}}}});
+        let mut wire = json!({"design":{"evaluations":[checkpoint.clone()]}});
+        stored_outputs(&source, &mut wire);
+        assert_eq!(wire["design"]["evaluations"], json!([checkpoint]));
     }
 }

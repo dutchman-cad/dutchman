@@ -10,6 +10,10 @@ pub(super) fn project(
     _sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    // A coil is a helical sweep of a section the source states by size.
+    if operation.get("section").and_then(kind) == Some("generated") {
+        return super::coil::project(operation, feature, plan, binder);
+    }
     let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
         .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
@@ -32,7 +36,37 @@ pub(super) fn project(
         .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
         .map(|(id, row)| (id.as_str(), row))
         .collect();
-    let row = normalize(operation, &sketches, &earlier, binder)?;
+    let section = operation
+        .get("section")
+        .map(|section| section.get("value").unwrap_or(section));
+    let target_kind = section
+        .and_then(|s| s.pointer("/picks/value/0/target"))
+        .and_then(kind);
+    let resolved = if matches!(target_kind, Some("sketch_region" | "sketch_entity")) {
+        let section = section.ok_or("its helix section is unresolved")?;
+        if section
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            != Some(1)
+        {
+            return Err("its helix path/section is unresolved".into());
+        }
+        let (sketch, _) = super::ops::profile(Some(section), feature, plan, _sketches)?;
+        let (selected, _) = super::ops::swept_profile(Some(section), feature, plan, _sketches)?;
+        _sketches
+            .require_complete_profile(&selected, sketch)
+            .map_err(|reason| {
+                format!(
+                    "its helix {} selection is not supported yet: {reason}",
+                    target_kind.unwrap_or("unstated")
+                )
+            })?;
+        Some(sketch)
+    } else {
+        None
+    };
+    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
@@ -41,20 +75,9 @@ fn normalize(
     sketches: &BTreeMap<&str, &Value>,
     earlier: &BTreeMap<&str, &Value>,
     binder: &Binder<'_>,
+    resolved: Option<&str>,
 ) -> Result<Value, String> {
-    // Validate the public normalized contract, including all unknown fields, before
-    // reading its resolved values. Bounded before serde traverses constructions.
-    let _: cadmpeg_ir::design::ops::swept::HelicalSweep = serde_json::from_value(operation.clone())
-        .map_err(|e| format!("the helical construction is not completely readable: {e}"))?;
-    for field in ["native_options", "source_settings"] {
-        if operation
-            .get(field)
-            .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
-        {
-            return Err(format!("helix {field} are not supported yet"));
-        }
-    }
+    readable(operation)?;
     let section = operation
         .get("section")
         .ok_or("its helix section is unresolved")?;
@@ -77,12 +100,20 @@ fn normalize(
     let target = selected
         .get("target")
         .ok_or("its helix section target is missing")?;
-    if kind(target) != Some("sketch") {
-        return Err("its helix section selection is not supported yet".into());
-    }
-    let sketch_id = payload(target)
-        .as_str()
-        .ok_or("its helix section sketch is missing")?;
+    let sketch_id = match kind(target) {
+        Some("sketch") => payload(target)
+            .as_str()
+            .ok_or("its helix section sketch is missing")?,
+        Some("sketch_region" | "sketch_entity") => {
+            resolved.ok_or("its helix section has no complete sketch-loop proof")?
+        }
+        Some(other) => {
+            return Err(format!(
+                "its helix {other} section selection is not supported yet"
+            ))
+        }
+        None => return Err("its helix section target kind is missing".into()),
+    };
     let sketch = sketches
         .get(sketch_id)
         .ok_or("its helix profile is not an earlier mapped sketch")?;
@@ -196,6 +227,32 @@ fn normalize(
         "travel":{"kind":"axial","height":height},"turns":turns,"cone_angle":0.0,
         "left_handed":hand == "left","reversed":false}}),
     )
+}
+
+/// Refuses a helical sweep that is not completely readable, or whose settings are not empty.
+pub(super) fn readable(operation: &Value) -> Result<(), String> {
+    // Validate the public normalized contract, including all unknown fields, before
+    // reading its resolved values. Bounded before serde traverses constructions.
+    let _: cadmpeg_ir::design::ops::swept::HelicalSweep = serde_json::from_value(operation.clone())
+        .map_err(|e| format!("the helical construction is not completely readable: {e}"))?;
+    // The source's option map is not read: the rebuilt coil is checked against the
+    // source geometry afterwards, and a rebuild that differs is not kept. Only an object
+    // map is accepted; the source settings still have to be empty.
+    if operation
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_none()
+    {
+        return Err("helix native_options are not supported yet".into());
+    }
+    if operation
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_none_or(|m| !m.is_empty())
+    {
+        return Err("helix source_settings are not supported yet".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

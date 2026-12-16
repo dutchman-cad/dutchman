@@ -29,6 +29,10 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
+The summary starts with what failed and what to do next in plain words. It stays under
+16 KiB, keeps its sections, and leaves technical diagnostics and overflow in the private
+conversion report.
+
 The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the
@@ -124,7 +128,7 @@ CAD extension selects conversion.
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
 | `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow; 0.53 stays supported). |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.60). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
@@ -157,6 +161,14 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 ```sh
 dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
 ```
+
+Time options (`--time-limit`, `--step-time-limit`, and `--compare-time-limit`) accept
+positive seconds (`90`, `0.5`) or a number with `s`, `m`, or `h` (`30s`, `1.5m`,
+`2h`). Units are case-insensitive. Surrounding spaces and spaces before the unit
+are allowed; quote spaced CLI values, for example `--time-limit " 1.5 M "`.
+Zero, negative values, nonfinite values, overflow, and unrecognized text are refused
+with an accepted example. MCP `time_limit` accepts the same strings or positive
+JSON numbers in seconds. Existing accepted values keep their meaning.
 
 Reads the design once, converts each part on its own under a time and memory limit, and
 writes `findings/diagnose/report.json` (schema [`dutchman.diagnose/1`](json.md#dutchmandiagnose1)),
@@ -350,8 +362,9 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
-- **Exit code:** `0` when the design was written; `1` when it was not (missing or unreadable
-  file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
+- **Exit code:** `0` when the design was written; `3` when it was written but some parts
+  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
@@ -554,7 +567,8 @@ and duration. `--json` prints one `dutchman.watch-event/1` object per line inste
 `--once` scans once, drains all ready work, then exits 0 if no attempted conversions failed,
 or 1 otherwise. A previous failure remembered in state does not fail a new run. Ctrl-C or
 SIGTERM stops scanning and starting queued work, gives running conversions up to 30 seconds
-to finish (their per-file limits still apply), saves state and exits. Inputs changed during
+to finish (their per-file limits still apply), saves state, and exits 0 (with `--once`, 1 if a file failed). Conversions interrupted
+by the shutdown grace limit are retried on restart. Inputs changed during
 a conversion are skipped without recording that hash, then settled again on a later scan.
 
 ## Assembly workers
@@ -590,7 +604,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.46–0.63.
+default minor (currently 0.60). The current window is 0.46–0.65.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -615,10 +629,10 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 
 
 SolidCraft conversion reports include the selected target and the discovered CLI version,
-even with verification off. Text output includes `Target SolidCraft 0.52 (found 0.53.2)`,
+even with verification off. Text output includes `Target SolidCraft 0.53 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the default (0.52, because 0.53's evaluation is slow), falling
-back to 0.52. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.60), falling
+back to 0.60. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -700,6 +714,8 @@ folder to keep all of them under that folder instead, as `config`, `cache`, `dia
 machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
 are not moved.
 
+A release value such as `--solidcraft 0.52` is a shortcut for `--solidcraft-version 0.52`; a path still selects the CLI executable.
+
 ## Calling Dutchman from another application
 
 Run `dutchman convert <file> -o <temporary-output>.sc --json` and read the
@@ -713,7 +729,9 @@ explicitly requested. Read the actual output path from the report.
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
 | 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
+| 141 | The program reading stdout closed the pipe early. |
 
 `dutchman --version` prints the build version. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),
@@ -728,3 +746,71 @@ A forced kill, including Windows TerminateProcess, may leave a hidden
 `.dutchman-*.tmp` file, but never a half-written destination. A cancellation
 racing publication may leave a complete output. Companion outputs and reports
 are published individually, so cancellation is not a multi-file rollback.
+
+## Command inventory
+
+This list covers the built-in commands. Pilot has its own versioned command
+reference; run `dutchman pilot --help` for its options. Installed external tools
+are described above. Run `dutchman help COMMAND` or add `--help` for usage.
+
+| Command | Purpose |
+|---|---|
+| `dutchman version` | Print build identity, report schemas, and input formats. |
+| `dutchman from-solidcraft` | Open a received design in the desktop app. |
+| `dutchman batch-report` | Summarize saved reports as Markdown and CSV. |
+| `dutchman preflight` | Scan and plan an input within budgets without writing a design. |
+| `dutchman onshape` | Manage an Onshape connection and fetch snapshots. |
+| `dutchman onshape login` | Save and test your Onshape API keys. |
+| `dutchman onshape logout` | Forget saved Onshape API keys. |
+| `dutchman onshape status` | Show the connection status without revealing keys. |
+| `dutchman onshape fetch` | Save a private offline document snapshot. |
+| `dutchman report` | Review a local problem report and optionally send its anonymous summary. |
+| `dutchman doctor` | Check a folder or project ZIP locally and resume completed checks. |
+| `dutchman investigate` | Investigate a conversion and prepare a shareable summary. |
+| `dutchman repro` | Prepare a private reproduction kit. |
+| `dutchman diagnose` | Rank parts and isolate a conversion failure. |
+| `dutchman watch` | Convert settled files from an inbox. |
+| `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman pilot` | Run Pilot; see its own help for options. |
+| `dutchman convert` | Convert one design or project. |
+| `dutchman convert-all` | Convert several files or projects. |
+| `dutchman formats` | List supported native formats. |
+| `dutchman layers` | List board source layers and drawing roles. |
+| `dutchman contents` | List bodies, features, and parameters without converting. |
+| `dutchman inspect` | Preview what conversion would carry across. |
+| `dutchman help` | Show help for a command. |
+
+## Additional command options
+
+These options supplement the examples above. Options belong to the commands
+shown by their help; shared conversion options also apply to `doctor` and
+`investigate`. Global options can appear before or after a command.
+
+| Option | Meaning |
+|---|---|
+| `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
+| `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
+| `--board` | Select a named circuit board from the file. |
+| `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
+| `--board-mask` | Solder mask shape: conformal or flat. |
+| `--board-variant` | Convert a named circuit board variant. |
+| `--folder` | Folder holding prepared.json, or a fresh folder for a summary-only report. |
+| `--host` | Company Onshape host or HTTPS address (Enterprise only). |
+| `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |
+| `--markdown` | Print the listing as a Markdown table, as the README and docs/formats.md show it. |
+| `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries, and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
+| `--memory-mb` | Total converter memory budget in MiB, shared across jobs. |
+| `--models-dir` | Folder containing circuit board 3D models. |
+| `--output` | Output path (an alternative to the positional output). |
+| `--page` | Select one TechDraw page by object name (requires --to dxf). |
+| `--public-test` | Allow this report to be used in a public test case. |
+| `--report-id` | Reuse the anonymous file id from the diagnostic log or report key. |
+| `--send-summary` | Send only the anonymous summary after reviewing it; also requires --yes. |
+| `--signature` | Use converted-with-problem for a converted file with a wrong result. |
+| `--source-format` | Source CAD format for a new summary-only report. |
+| `--step` | Matching STEP for a project with one design; otherwise discovered beside each file. |
+| `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
+| `-V` | Print the build version. |
+| `-h` | Show help for the command. |
+| `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
+| `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |

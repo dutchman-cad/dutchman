@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod coil;
 pub(crate) mod configuration;
 mod datum;
 mod dress_up;
@@ -45,10 +46,14 @@ mod loft;
 mod ops;
 mod parameters;
 mod pattern;
+mod plane;
 mod primitive;
+#[cfg(feature = "onshape")]
+mod reference;
 #[doc(hidden)]
 pub mod resolution_cache;
 pub mod retention;
+mod shape_binder;
 mod sheet;
 mod sketch;
 mod spatial;
@@ -275,6 +280,22 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
     ))
 }
 
+/// Zero-based source timeline ordinals for anonymous validation diagnostics.
+pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
+    serde_json::to_value(&ir.design)
+        .ok()
+        .and_then(|design| timeline::order(&design).ok())
+        .map(|order| {
+            order
+                .members
+                .into_iter()
+                .enumerate()
+                .map(|(n, id)| (id, n))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
 /// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
 /// no such rows: the design layer is its only history.
@@ -317,6 +338,10 @@ fn project_design(
             return None;
         }
     };
+    #[cfg(feature = "onshape")]
+    {
+        plan.references = reference::references(ir, &plan.features);
+    }
     let outputs_index = states::StateIndex::new(ir);
     // A new projection has a new local StateIndex. Alternate the internal scan
     // on recomputation so the previous sweep's LRU tail is consumed first.
@@ -335,6 +360,12 @@ fn project_design(
         })
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
+        .collect();
+    plan.proven_joins = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
         .collect();
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = scan
@@ -394,12 +425,27 @@ fn project_design(
             }
         }
     }
+    // Blends with neither a stored state of their scope nor one found elsewhere.
+    plan.unevaluated_blends = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| !outputs_index.has_evaluations(id))
+        .filter(|id| {
+            !plan
+                .input_topologies
+                .iter()
+                .any(|state| text(state, "input_of") == Some(id.as_str()))
+        })
+        .cloned()
+        .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        let bodies = outputs_index.made_by(id);
+        let mut bodies: Vec<String> = outputs_index.made_by(id).into_iter().map(|body| body.id).collect();
+        if bodies.is_empty() { bodies = outputs_index.identity_results(id); }
         if bodies.is_empty() { return None; }
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
-            "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
+            "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
     let linked_planes = json::rows(design, "features").any(|feature| {
         feature
@@ -447,7 +493,51 @@ fn project_design(
     }
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
+    // Both lists are read once, so the check below stays linear in the feature count.
+    let referenced = referenced_by_others(&plan.features);
+    let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
+        .filter_map(|sketch| text(sketch, "owner"))
+        .collect();
     for id in &plan.order.members {
+        let geometry_free = plan.features.get(id).is_some_and(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("native")
+                && feature
+                    .pointer("/definition/operation/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        // Specific native handlers in ops::project keep the first chance,
+                        // including handlers that explain why replay must stop.
+                        kind.starts_with("sldprt:")
+                            && !matches!(
+                                kind.rsplit(':').next(),
+                                Some(
+                                    "tree_node"
+                                        | "mirror_shape"
+                                        | "JointOrigin"
+                                        | "As-built"
+                                        | "As-built Joint"
+                                )
+                            )
+                    })
+                && unsupported_envelope(feature).is_none()
+                && !plan.order.refusals.contains_key(id)
+                && plan.owned.get(id).is_none_or(Vec::is_empty)
+                && !referenced.contains(id.as_str())
+                && !sketch_owners.contains(id.as_str())
+                && outputs_index.unchanged(id)
+        });
+        if geometry_free {
+            report.push_coded(
+                Severity::Info,
+                plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
+                "design-history/no-solid-geometry",
+                "the feature was left out because it makes no solid geometry; its complete stored states before and after are equal",
+            );
+            continue;
+        }
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
     // Sketches outside the timeline remain reference geometry. Their owning
@@ -491,8 +581,27 @@ fn project_design(
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
-            let mut outputs = outputs_index.final_outputs(id);
-            if outputs.is_empty() {
+            // Stored geometry names the bodies it holds in its own operation.
+            let held = plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+                .filter(|op| {
+                    op.get("kind").and_then(Value::as_str) == Some("stored")
+                        && op.get("value").is_some_and(ops::is_imported_solid)
+                })
+                .and_then(|op| op.pointer("/value/bodies"))
+                .and_then(Value::as_array)
+                .map(|bodies| {
+                    bodies
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                });
+            let named = held.is_none();
+            let mut outputs = held.unwrap_or_else(|| outputs_index.final_outputs(id));
+            if named && outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
                 if plan
                     .features
@@ -543,9 +652,12 @@ fn project_design(
 /// The history the design states, ahead of any row.
 struct Plan<'a> {
     design: &'a Value,
+    references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
+    unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -633,7 +745,10 @@ impl<'a> Plan<'a> {
             design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
+            unevaluated_blends: BTreeSet::new(),
+            references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
             order,
@@ -667,6 +782,7 @@ impl<'a> Plan<'a> {
                         | "sheet_metal"
                         | "move_faces"
                         | "delete_faces"
+                        | "replace_faces"
                         | "split"
                         | "pattern"
                 )
@@ -744,7 +860,7 @@ impl<'a> Plan<'a> {
             .unwrap_or(&Value::Null);
         let (suppressed, refusal) = match (&state, unsupported_envelope(feature)) {
             (Err(reason), _) => (None, Some(reason.clone())),
-            (Ok(state), refusal) => (*state, refusal),
+            (Ok(state), refusal) => (*state, self.order.refusals.get(id).cloned().or(refusal)),
         };
         let mut header = Header {
             id: id.to_owned(),
@@ -805,13 +921,38 @@ impl<'a> Plan<'a> {
             );
             match built {
                 Ok((mut sketch, entities, constraints)) => {
+                    if let Some(notes) = sketch
+                        .as_object_mut()
+                        .and_then(|s| s.remove("construction_notes"))
+                        .and_then(|v| v.as_array().cloned())
+                    {
+                        for note in notes.iter().filter_map(Value::as_str) {
+                            report.push(Severity::Info, &header.name, note);
+                        }
+                    }
                     if let Some(profiles) = payload(operation)
                         .as_str()
                         .and_then(|id| self.spatial_profiles.sketches.get(id))
                     {
-                        sketch["profiles"] = json!(profiles);
+                        if let Some(fields) = sketch.as_object_mut() {
+                            fields.insert("profiles".into(), json!(profiles));
+                        }
                     }
                     let mut row = out.row(&header);
+                    if sketch.get("construction_stated").and_then(Value::as_bool) == Some(false) {
+                        if let Some(properties) = row
+                            .get_mut("source_properties")
+                            .and_then(Value::as_object_mut)
+                        {
+                            properties.insert("construction_stated".into(), json!("false"));
+                        }
+                        report.push_coded(
+                            Severity::Info,
+                            text(&sketch, "name").or_else(|| text(&sketch, "id")).unwrap_or(&header.name),
+                            CODE_CONSTRUCTION,
+                            "the source did not state which sketch entities are construction geometry; they were read as profile geometry",
+                        );
+                    }
                     set_operation(
                         &mut row,
                         json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}),
@@ -872,19 +1013,52 @@ impl<'a> Plan<'a> {
         } else {
             Vec::new()
         };
+        let (normalized, ignored) = ops::without_no_effect_options(operation);
         let built = match refusal {
             Some(reason) => Err(reason),
             None if kind(operation) == Some("datum") => datum::project_in(feature, self)
                 .map(|projected| (projected, datum_dependencies.clone())),
-            None => ops::project(operation, id, self, sketches, binder),
+            None if self.references.contains_key(id) => self
+                .references
+                .get(id)
+                .ok_or_else(|| "the linked design is missing".to_owned())
+                .and_then(|value| {
+                    value
+                        .as_ref()
+                        .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
+                        .map_err(Clone::clone)
+                }),
+            None => ops::project(&normalized, id, self, sketches, binder),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            for option in ignored {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    "design-history/option-ignored",
+                    format!("ignored {option}: it has no effect on geometry"),
+                );
+            }
         }
+        let linked = built
+            .is_ok()
+            .then(|| self.references.get(id))
+            .flatten()
+            .and_then(|value| value.as_ref().ok());
         out.operation_feature(header, operation, built, report);
+        if let (Some(reference), Some(properties)) = (
+            linked,
+            out.features
+                .last_mut()
+                .and_then(|row| row.get_mut("source_properties"))
+                .and_then(Value::as_object_mut),
+        ) {
+            properties.insert("design_reference".into(), json!(reference));
+        }
         if kind(operation) == Some("datum") {
             if let Some(row) = out.features.last_mut() {
                 set_dependencies(row, &datum_dependencies);
@@ -1043,6 +1217,19 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    if feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("stored")
+        && feature
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Some("a mesh is not stated by the reader; replay of an incomplete mesh import is not supported yet".into());
+    }
+
     for (key, what) in [
         ("placement", "a placement of its result"),
         ("driven_by", "a driving feature"),
@@ -1194,15 +1381,23 @@ impl Rows {
                         }
                     }
                 }
+                let unread_sheet_options = definition
+                    .pointer("/value/unread_sheet_options")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                let unread_source_settings_count = definition
+                    .pointer("/value/unread_source_settings_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
+                    let options = payload(operation)
+                        .get("native_options")
+                        .and_then(Value::as_object)
+                        .filter(|options| !options.is_empty());
                     if label == "datum" {
-                        if let Some(options) = payload(operation)
-                            .get("native_options")
-                            .and_then(Value::as_object)
-                            .filter(|options| !options.is_empty())
-                        {
+                        if let Some(options) = options {
                             report.push_coded(
                                 Severity::Info,
                                 &header.name,
@@ -1213,6 +1408,27 @@ impl Rows {
                                 ),
                             );
                         }
+                    } else if (matches!(label, "helical_sweep" | "loft") && options.is_some())
+                        || (unread_sheet_options
+                            && (options.is_some() || unread_source_settings_count == 0))
+                    {
+                        let family = match label {
+                            "helical_sweep" => "helix",
+                            "loft" => "loft",
+                            _ => "sheet-metal native",
+                        };
+                        let keys = options
+                            .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
+                            .unwrap_or_else(|| "sheet-metal rule options".to_owned());
+                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                    }
+                    if unread_source_settings_count > 0 {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            "design-history/native-options-unread",
+                            format!("sheet-metal source settings were not read: {unread_source_settings_count} keys; rebuilt geometry must match the original"),
+                        );
                     }
                     self.features.push(row);
                     return;
@@ -1465,6 +1681,42 @@ fn contains_reference(value: &Value, id: &str) -> bool {
         Value::Object(values) => values.values().any(|value| contains_reference(value, id)),
         _ => false,
     }
+}
+
+/// The features that another feature's definition, placement, or driver names.
+fn referenced_by_others(features: &BTreeMap<String, Value>) -> BTreeSet<&str> {
+    fn collect<'a>(
+        value: &'a Value,
+        owner: &str,
+        features: &BTreeMap<String, Value>,
+        found: &mut BTreeSet<&'a str>,
+    ) {
+        match value {
+            Value::String(id) if id != owner && features.contains_key(id) => {
+                found.insert(id);
+            }
+            Value::Array(values) => {
+                for value in values {
+                    collect(value, owner, features, found);
+                }
+            }
+            Value::Object(values) => {
+                for value in values.values() {
+                    collect(value, owner, features, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = BTreeSet::new();
+    for (owner, record) in features {
+        for key in ["definition", "placement", "driven_by"] {
+            if let Some(value) = record.get(key) {
+                collect(value, owner, features, &mut found);
+            }
+        }
+    }
+    found
 }
 
 fn input_references(value: &Value, id: &str) -> bool {

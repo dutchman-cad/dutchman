@@ -33,6 +33,10 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+
+#[doc(hidden)]
+pub use input_edges::resolved_blend_input;
+#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
@@ -212,7 +216,10 @@ pub use report::{
 pub fn is_native_binder(kind: &str) -> bool {
     matches!(
         kind,
-        "PartDesign::SubShapeBinder" | "PartDesign::ShapeBinder"
+        "PartDesign::SubShapeBinder"
+            | "PartDesign::ShapeBinder"
+            | "fcstd:PartDesign::SubShapeBinder"
+            | "fcstd:PartDesign::ShapeBinder"
     )
 }
 

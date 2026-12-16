@@ -32,9 +32,9 @@ fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
         return Err("a symmetric amount is not positive".to_owned());
     }
     match span.get("measure").and_then(Value::as_str) {
-        Some("total") => Ok(amount),
-        Some("per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
-        Some("per_side") => Err("the symmetric total is too large to project".to_owned()),
+        Some("whole" | "total") => Ok(amount),
+        Some("half" | "per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
+        Some("half" | "per_side") => Err("the symmetric total is too large to project".to_owned()),
         _ => Err("the source does not state what a symmetric amount measures".to_owned()),
     }
 }
@@ -194,7 +194,7 @@ pub(super) fn faces(
 
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
-fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     if value.get("at") != Some(&json!({"kind":"input"}))
         || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")
@@ -421,12 +421,10 @@ pub(super) fn extrude_selected(
 /// proves which side that is, so a negative angle is not projected.
 pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let angle = |amount: f64| -> Result<Value, String> {
-        if amount > 0.0 {
+        if amount.is_finite() && amount != 0.0 {
             Ok(json!({"kind": "angle", "angle": amount}))
-        } else if amount < 0.0 {
-            Err("a negative revolve angle is not supported yet; kept the final geometry".to_owned())
         } else {
-            Err("an angle that is not positive is not projected".to_owned())
+            Err("a zero or non-finite angle is not projected".to_owned())
         }
     };
     if kind(span) == Some("symmetric") {
@@ -437,7 +435,14 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     }
     let termination = |limit: &Value| -> Result<Value, String> {
         match kind(limit) {
-            Some("amount") => angle(binder.number(payload(limit))?),
+            Some("amount") => {
+                let value = payload(limit);
+                let amount = binder.number(value)?;
+                if amount < 0.0 && kind(value) != Some("literal") {
+                    return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
+                }
+                angle(amount)
+            }
             Some("through_all") => Ok(json!({"kind":"through_all"})),
             Some("unread") => Ok(json!({"kind":"unresolved"})),
             Some("next") => Ok(json!({"kind":"to_first"})),
@@ -447,7 +452,10 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
                     name @ ("through_next" | "to_first" | "to_last" | "to_vertex"
                     | "offset_from_face" | "to_shape"),
                 ) => Ok(json!({"kind":name})),
-                _ => Err("this native revolve limit is not supported yet".into()),
+                _ => Err(super::json::kind_reason(
+                    "this native revolve limit is not supported yet",
+                    payload(limit).as_str(),
+                )),
             },
             Some("to_geometry") => {
                 super::ops::refuse_stated(payload(limit), &["target", "offset"], &[])?;
@@ -514,6 +522,35 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn symmetric_measures_require_explicit_finite_positive_amounts() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (measure, amount) in [
+            ("whole", 8.0),
+            ("half", 4.0),
+            ("total", 8.0),
+            ("per_side", 4.0),
+        ] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":amount}});
+            assert_eq!(total(&span, &binder).unwrap(), 8.0);
+            for value in [0.0, -1.0] {
+                let mut bad = span.clone();
+                bad["amount"]["value"] = json!(value);
+                assert!(total(&bad, &binder).is_err());
+            }
+        }
+        for measure in [Value::Null, json!("unknown")] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":8.0}});
+            assert!(total(&span, &binder).is_err());
+        }
+        let span = json!({"kind":"symmetric","measure":"half",
+                          "amount":{"kind":"literal","value":f64::MAX}});
+        assert!(total(&span, &binder).unwrap_err().contains("too large"));
     }
 
     #[test]
@@ -778,5 +815,27 @@ mod input_proof_tests {
         assert!(run(json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input face or witness"));
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_kinds_still_stop() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_limit", "bad/label"] {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"native","value":label}});
+            let reason = revolve(&span, &binder).unwrap_err();
+            assert_eq!(
+                reason,
+                super::super::json::kind_reason(
+                    "this native revolve limit is not supported yet",
+                    Some(label)
+                )
+            );
+        }
     }
 }

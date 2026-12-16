@@ -140,7 +140,7 @@ editable.
 
 A linked plane datum uses its resolved plane or an earlier resolved source datum.
 A captured plane witness is used only with a current preceding evaluation. Its link
-remains a dependency; broken links and unresolved placements still stop history.
+remains a dependency; links we can't follow and unresolved placements still stop history.
 
 Synthetic ownership fixtures use complete codec/namespace identities and the
 neutral expression grammar (`1[mm]`), with explicit unit declarations and resolved
@@ -222,7 +222,7 @@ that replay confirms the result against the source body.
 The typed draft convention narrows material for a positive angle. Projection
 converts that sign to the writer's outward taper convention on each travel side.
 Inner loops stated to taper with the outer loop remain a named unsupported case.
-Unsupported sweep interpolation and path options, flange widths and height limits,
+Unsupported sweep interpolation and path options, flange widths, and height limits,
 and placed holes constrained to sketch picks also retain their specific refusals.
 
 Synthetic cached sketch placements carry prerequisite feature picks in construction
@@ -237,3 +237,92 @@ Attached sheet-metal bends read the design schema's separate `transition_form`
 and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
+
+Some sources keep only the final body and store no evaluation for a design. Their picked edge
+ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
+rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
+rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
+history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
+the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
+scope that has evaluations but none holding the pick, still report that the historical input
+topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
+chamfers are not supported with these picks yet.
+
+## Imported solids
+
+A design feature that stores geometry records where the geometry came from. An imported or
+copied solid is brought over as an imported solid, and a part that holds nothing else is
+reported as having no feature history. A base feature keeps its place in the timeline.
+
+## Parameters without a unit
+
+A source can state a length or an angle without declaring a unit. Its value is read in
+millimeters or degrees, and the history carries on.
+
+## Tapered extrudes
+
+A taper on one side, on both sides of a symmetric span, or a different taper on each side of a
+two-sided span is carried. The taper must be measured from the profile. A taper where inner
+loops follow the outer loop is refused by name.
+
+## Bodies named without geometry
+
+A feature result can name a body without its shape. Later features can still target that body.
+
+Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
+cannot establish global model-space curve equivalence and direction. Core maps
+cadmpeg warnings to Degraded; it does not upgrade such a witness to a global proof
+or silently discard the warning when STEP geometry accompanies native history.
+
+Flange selection first checks whether every selected edge belongs to the historical
+input body, then checks whether that input carries edge geometry. A foreign edge
+therefore keeps its specific refusal even when the input geometry is incomplete.
+
+A sweep whose selected region fails boundary reconstruction remains unprojected
+with that boundary's specific refusal reason. Recording an unresolved region does
+not establish a successfully projected editable sweep.
+Synthetic generated-edge fixtures replace native-only identity annotations when
+they state a sketch producer; resolved input identities and replay checks remain.
+Corner Join needs SolidCraft 0.60.0 or newer, with separate refusal checks for older
+targets. Typed sheet metal has no release gate, as before.
+
+The STEP reader's `step/topology.pcurve-global-fidelity-unproved` warning stays
+Degraded: finite endpoint and locus witnesses do not prove global model-space
+point-set equality or direction. It originates in STEP decoding, before writer
+projection; retaining a recipe cannot discharge that proof. Tests of a separate
+recipe may allow this exact diagnostic while preserving their geometry, history
+and other loss checks. A missing fillet row still fails its recipe assertion.
+
+Native-operation refusals name the feature through the enclosing diagnostic;
+they need not repeat the raw codec kind. A failed sketch replay with no editable
+history that can open refuses output, rather than reporting a successful design
+with differing geometry. Blends named by generated faces need SolidCraft 0.60.0.
+Typed design combines retain their existing body and pinned-producer selection
+paths, including tool naming, retention, and target-version checks. A previously
+refused native pick can additionally resolve through its explicit neutral body
+identity when exactly one earlier stored feature result holds that identity.
+Missing, ambiguous, and forward identities remain refused; native expressions
+are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+
+FreeCAD construction binders retain their helper role when the typed operation
+uses its `fcstd:` qualified source kind. Only the two known ShapeBinder and
+SubShapeBinder classes receive that role. A used binder still needs proved
+source geometry; unrelated codec names do not gain a helper exemption.
+
+Symmetric span projection accepts an explicitly stated whole amount as the total
+span, and a half amount as the distance on each side. The retained total/per_side
+spellings keep the same interpretation. Missing or unknown measures, nonpositive
+amounts and totals that overflow still decline; projection never guesses a measure.
+
+Stored input edges can be sampled from trimmed ellipses and polynomial or rational
+B-splines, as well as lines and circles. Curved samples require a rigid body
+placement (none stated means not moved), a finite trim range, a defined unit tangent
+at an interior point, and evaluated endpoints within 0.001 mm of the edge's own
+vertices. The stricter proof against SolidCraft's rebuilt edge still follows.
+Missing vertices, unsupported placements, and unproven curve data retain the
+existing refusal. Sampling does not enable curved flange attachments or relax
+shell, draft, pattern, or blend replay checks.
+
+SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
+including when verification is turned off and the rebuilt history stays hidden beside
+its original geometry.

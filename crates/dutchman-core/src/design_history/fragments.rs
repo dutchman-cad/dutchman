@@ -113,14 +113,87 @@ impl Curve {
             )),
         }
     }
-    // Only equivalent bounded carriers can share fragment numbering. Collinear
-    // curves with different extents still need a proof we do not have.
+    // Only equivalent bounded carriers can share fragment numbering.
     fn same_carrier(self, other: Self) -> bool {
         match (self, other) {
             (Self::Line(a, b), Self::Line(c, d)) => {
                 !near(a, b) && ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c)))
             }
+            // CADIR angles need not share a parameter origin. A full-turn
+            // offset describes the same bounded arc, including its direction.
+            // Require exact periodic equality here; nearby arcs are not duplicates.
+            (Self::Round(c, r, a, b, closed), Self::Round(d, s, x, y, other_closed)) => {
+                c == d
+                    && r == s
+                    && closed == other_closed
+                    && (a - x).rem_euclid(TAU) == 0.
+                    && (b - y).rem_euclid(TAU) == 0.
+            }
             _ => self == other,
+        }
+    }
+    // Whether two lines on one line, or two arcs on one circle, run together
+    // over some length. Meeting end to end is not sharing.
+    fn shares_stretch(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Line(p, q), Self::Line(r, s)) => {
+                let d = sub(q, p);
+                let length = dot(d, d);
+                if length <= EPS * EPS || cross(d, sub(s, r)).abs() >= EPS {
+                    return false;
+                }
+                let off = EPS * length.sqrt().min(1.);
+                if [r, s].iter().any(|x| cross(sub(*x, p), d).abs() >= off) {
+                    return false;
+                }
+                let along = |x| dot(sub(x, p), d) / length;
+                let (from, to) = (along(r), along(s));
+                (from.max(to).min(1.) - from.min(to).max(0.)) * length.sqrt() > EPS
+            }
+            (Self::Round(c, r, a, b, closed), Self::Round(d, s, x, y, other_closed)) => {
+                if !one_circle(c, r, d, s) {
+                    return false;
+                }
+                if closed || other_closed {
+                    return true;
+                }
+                // The other arc may run past a full turn and meet this one again.
+                let (width, offset) = (b - a, (x - a).rem_euclid(TAU));
+                let end = offset + (y - x);
+                let shared = (end.min(width) - offset).max(0.) + (end - TAU).min(width).max(0.);
+                shared * r > EPS
+            }
+            _ => false,
+        }
+    }
+    // Curves on one carrier have no crossing: the ends of the other one cut this
+    // one, and a full circle has none. `None` leaves the pair to `intersections`.
+    fn cut_ends(self, other: Self) -> Option<Vec<P>> {
+        let one_carrier = match (self, other) {
+            (Self::Line(..), Self::Line(..)) => self.shares_stretch(other),
+            (Self::Round(c, r, ..), Self::Round(d, s, ..)) => one_circle(c, r, d, s),
+            _ => false,
+        };
+        one_carrier.then(|| {
+            if other.closed() {
+                return vec![];
+            }
+            let (a, b) = other.bounds();
+            vec![other.at(a), other.at(b)]
+        })
+    }
+    // The part of this curve between two parameters.
+    fn span(self, a: f64, b: f64) -> Self {
+        match self {
+            Self::Line(..) => Self::Line(self.at(a), self.at(b)),
+            Self::Round(c, r, ..) => Self::Round(c, r, a, b, false),
+            Self::Oval(_) => self,
+        }
+    }
+    fn coincident_refusal(self) -> &'static str {
+        match self {
+            Self::Round(..) => "coincident fragment circles are not supported yet",
+            _ => "coincident fragment carriers are not supported yet",
         }
     }
     fn bounds(self) -> (f64, f64) {
@@ -169,6 +242,10 @@ impl Angle for f64 {
     fn sub_angle(self, a: f64) -> f64 {
         (self - a).rem_euclid(TAU)
     }
+}
+fn one_circle(c: P, r: f64, d: P, s: f64) -> bool {
+    let delta = sub(d, c);
+    dot(delta, delta).sqrt() <= EPS && (r - s).abs() <= EPS
 }
 // Each ellipse lies inside its major-radius circle and contains its minor-radius
 // disk. Strict separation of these disks proves that the boundaries cannot meet.
@@ -250,8 +327,15 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             let e = sub(s, r);
             let det = cross(d, e);
             if det.abs() < EPS {
+                let length = dot(d, d);
                 if cross(sub(r, p), d).abs() < EPS {
-                    return Err("coincident fragment carriers are not supported yet".into());
+                    // Collinear segments that are apart, or meet end to end, cut nothing.
+                    let along = |point| dot(sub(point, p), d) / length;
+                    let (from, to) = (along(r), along(s));
+                    let shared = from.max(to).min(1.) - from.min(to).max(0.);
+                    if length <= EPS * EPS || shared * length.sqrt() > EPS {
+                        return Err("coincident fragment carriers are not supported yet".into());
+                    }
                 }
                 return Ok(vec![]);
             }
@@ -308,7 +392,10 @@ pub(super) fn whole_ring(
     let edges = boundary
         .as_array()
         .ok_or("the selected boundary is not stated")?;
-    if edges.is_empty() || edges.len() > 4096 {
+    if edges.is_empty() {
+        return Err("it selects a sketch profile that does not exist".into());
+    }
+    if edges.len() > 4096 {
         return Err("the selected boundary exceeds the supported size".into());
     }
     let mut selected = BTreeMap::new();
@@ -345,6 +432,81 @@ pub(super) fn whole_ring(
     Ok(result)
 }
 
+// Diagnose only after the existing chain proof fails. These counts never select
+// a continuation or change the tolerance. Endpoint neighborhoods are not merged:
+// tolerance proximity need not be transitive.
+fn boundary_failure(uses: &[(Value, P, P)], duplicates: usize) -> String {
+    let mut unmatched = 0;
+    let mut close = 0;
+    let mut junctions = Vec::new();
+    let mut missing = 0;
+    let mut degrees = Vec::new();
+    for (i, (_, a, b)) in uses.iter().enumerate() {
+        if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+            missing += 1;
+        }
+        let mut degree = 0;
+        for p in [a, b] {
+            let neighbors: Vec<_> = uses
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, (_, c, d))| [c, d])
+                .collect();
+            let count = neighbors.iter().filter(|q| near(***q, *p)).count();
+            degree += count;
+            if count == 0 && !near(*a, *b) {
+                unmatched += 1;
+                if neighbors.iter().any(|q| {
+                    let d = sub(**q, *p);
+                    dot(d, d) <= 100. * EPS * EPS
+                }) {
+                    close += 1;
+                }
+            }
+            if count > 1 && !junctions.iter().any(|q| near(*q, *p)) {
+                junctions.push(*p);
+            }
+        }
+        degrees.push(degree);
+    }
+    let mut visited = vec![false; uses.len()];
+    let mut loops = 0;
+    for (i, _) in uses.iter().enumerate() {
+        if visited.get(i) == Some(&true) {
+            continue;
+        }
+        let mut pending = vec![i];
+        let mut closed = true;
+        while let Some(j) = pending.pop() {
+            if visited.get(j) == Some(&true) {
+                continue;
+            }
+            let Some(seen) = visited.get_mut(j) else {
+                continue;
+            };
+            *seen = true;
+            let Some((_, c, d)) = uses.get(j) else {
+                continue;
+            };
+            closed &= degrees.get(j) == Some(&2) || (near(*c, *d) && degrees.get(j) == Some(&0));
+            for (k, (_, e, f)) in uses.iter().enumerate() {
+                if k != j && (near(*c, *e) || near(*c, *f) || near(*d, *e) || near(*d, *f)) {
+                    pending.push(k);
+                }
+            }
+        }
+        if closed {
+            loops += 1;
+        }
+    }
+    format!(
+        "fragment boundary is not uniquely closed: unmatched ends={unmatched} (nearest other end within 10 times sketch tolerance={close}, farther={}); junctions with more than two incident ends={}; fragments with missing ends={missing}; duplicate fragments={duplicates}; separate closed loops={loops}; a stated use direction or guaranteed traversal order is not available to resolve ambiguity yet",
+        unmatched - close,
+        junctions.len()
+    )
+}
+
 pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
@@ -354,6 +516,20 @@ pub(super) fn ring(
         .ok_or("the fragment boundary is not stated")?;
     if edges.is_empty() || edges.len() > 4096 || geometries.len() > 4096 {
         return Err("the fragment arrangement exceeds the supported size".into());
+    }
+    let missing_ends = geometries
+        .values()
+        .filter(|g| {
+            text(g, "kind") == Some("line")
+                && ["start", "end"]
+                    .iter()
+                    .any(|key| g.get(*key).and_then(|v| point(v).ok()).is_none())
+        })
+        .count();
+    if missing_ends > 0 {
+        return Err(format!(
+            "fragment boundary has fragments with missing ends={missing_ends}"
+        ));
     }
     let curves = geometries
         .iter()
@@ -367,6 +543,9 @@ pub(super) fn ring(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
+    // The carrier and the used part of it, for each entry of `uses`.
+    let mut spans: Vec<(Curve, Curve)> = Vec::new();
+    let mut duplicates = 0;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         let c = *curves
@@ -390,12 +569,21 @@ pub(super) fn ring(
                 if other == id || c.same_carrier(*d) {
                     continue;
                 }
-                for p in intersections(c, *d)? {
-                    if d.parameter(p).is_some() {
-                        if let Some(t) = c.parameter(p) {
-                            if c.closed() || (t > a + EPS && t < b - EPS) {
-                                cuts.push(t)
-                            }
+                let points = match c.cut_ends(*d) {
+                    Some(ends) => ends,
+                    None => intersections(c, *d)?
+                        .into_iter()
+                        .filter(|p| d.parameter(*p).is_some())
+                        .collect(),
+                };
+                for p in points {
+                    if let Some(t) = c.parameter(p) {
+                        // A cut at the seam of a closed curve is its origin,
+                        // never the end of a full turn.
+                        if c.closed() {
+                            cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+                        } else if t > a + EPS && t < b - EPS {
+                            cuts.push(t)
                         }
                     }
                 }
@@ -418,6 +606,18 @@ pub(super) fn ring(
                         expected,
                         cuts.len()
                     );
+                }
+                // With an overlap on this curve, the count is what proves the
+                // cuts, so the refusal keeps the overlap's name.
+                if curves
+                    .iter()
+                    .any(|(other, d)| other != id && !c.same_carrier(*d) && c.shares_stretch(*d))
+                {
+                    return Err(format!(
+                        "{}: fragment {id} states a piece count the overlap does not give: expected {expected} cuts, found {}",
+                        c.coincident_refusal(),
+                        cuts.len()
+                    ));
                 }
                 return Err(format!(
                     "fragment {id} cut count mismatch: expected {expected}, found {}",
@@ -452,10 +652,25 @@ pub(super) fn ring(
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
         });
         if duplicate {
+            duplicates += 1;
             continue;
         }
+        // Two carriers offering one stretch of the boundary leave no proof of
+        // which of them bounds it.
+        let span = c.span(a, b);
+        if spans
+            .iter()
+            .any(|(carrier, used)| !c.same_carrier(*carrier) && span.shares_stretch(*used))
+        {
+            return Err(format!(
+                "{}: two picked pieces run along one stretch",
+                c.coincident_refusal()
+            ));
+        }
+        spans.push((c, span));
         uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
     }
+    let original = uses.clone();
     let (row, start, mut end) = uses.remove(0);
     let mut ordered = vec![row];
     while !uses.is_empty() {
@@ -466,7 +681,7 @@ pub(super) fn ring(
             .filter(|(_, _, p)| near(*p, end))
             .collect();
         let [(i, reverse, _)] = matches.as_slice() else {
-            return Err("fragment boundary does not close uniquely within sketch tolerance".into());
+            return Err(boundary_failure(&original, duplicates));
         };
         let (mut row, a, b) = uses.remove(*i);
         if let Some(o) = row.as_object_mut() {
@@ -476,7 +691,7 @@ pub(super) fn ring(
         ordered.push(row);
     }
     if !near(start, end) {
-        return Err("fragment boundary does not close within sketch tolerance".into());
+        return Err(boundary_failure(&original, duplicates));
     }
     Ok(json!(ordered))
 }
@@ -484,6 +699,48 @@ pub(super) fn ring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boundary_refusals_report_counts_without_identifiers() {
+        let row = json!({"entity":"private-name"});
+        let gap = |distance| {
+            vec![
+                (row.clone(), (0., 0.), (1., 0.)),
+                (row.clone(), (1. + distance, 0.), (0., 0.)),
+            ]
+        };
+        let close = boundary_failure(&gap(5. * EPS), 0);
+        assert!(close.contains("unmatched ends=2"));
+        assert!(close.contains("tolerance=2, farther=0"));
+        assert!(!close.contains("private-name"));
+        assert!(boundary_failure(&gap(20. * EPS), 0).contains("tolerance=0, farther=2"));
+        let junction = vec![
+            (row.clone(), (0., 0.), (1., 0.)),
+            (row.clone(), (0., 0.), (0., 1.)),
+            (row.clone(), (0., 0.), (-1., 0.)),
+        ];
+        assert!(boundary_failure(&junction, 1).contains("incident ends=1"));
+        assert!(boundary_failure(&junction, 1).contains("duplicate fragments=1"));
+        let loops = vec![
+            (row.clone(), (0., 0.), (0., 0.)),
+            (row.clone(), (3., 0.), (3., 0.)),
+        ];
+        assert!(boundary_failure(&loops, 0).contains("separate closed loops=2"));
+        let missing = BTreeMap::from([("a".into(), json!({"kind":"line"}))]);
+        assert_eq!(
+            ring(&json!([{"entity":"a"}]), &missing).unwrap_err(),
+            "fragment boundary has fragments with missing ends=1"
+        );
+    }
+
+    #[test]
+    fn disconnected_closed_carriers_remain_refused() {
+        let curves = BTreeMap::from([("a".into(), circle(0.)), ("b".into(), circle(4.))]);
+        let error = ring(&json!([{"entity":"a"},{"entity":"b"}]), &curves).unwrap_err();
+        assert!(error.contains("separate closed loops=2"));
+        let single = ring(&json!([{"entity":"a"},{"entity":"a"}]), &curves).unwrap();
+        assert_eq!(single.as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn whole_carriers_recover_the_return_edge_without_trimming() {
@@ -607,6 +864,173 @@ mod tests {
             assert!(resolved[0]["interval"][1].as_f64().unwrap() > TAU);
         }
     }
+    fn arc(start: f64, end: f64) -> Value {
+        json!({"kind":"arc","center":{"u":0.,"v":0.},"radius":10.,
+            "start_angle":start.to_radians(),"end_angle":end.to_radians()})
+    }
+    fn sketch(curves: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        curves
+            .iter()
+            .map(|(id, curve)| ((*id).to_owned(), curve.clone()))
+            .collect()
+    }
+    // A square of side 10 without its bottom side, plus the given curves.
+    fn open_square(curves: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        let mut all = sketch(curves);
+        all.insert("right".into(), line((10., 0.), (10., 10.)));
+        all.insert("top".into(), line((10., 10.), (0., 10.)));
+        all.insert("left".into(), line((0., 10.), (0., 0.)));
+        all
+    }
+    fn close(bottom: &[(&str, u64, u64)]) -> Value {
+        let mut edges: Vec<_> = bottom.iter().map(|(id, k, n)| edge(id, *k, *n)).collect();
+        edges.extend(["right", "top", "left"].map(|id| edge(id, 0, 1)));
+        json!(edges)
+    }
+    fn assert_coincident(boundary: &Value, curves: &BTreeMap<String, Value>, what: &str) {
+        let error = ring(boundary, curves).unwrap_err();
+        let expected = format!("coincident fragment {what} are not supported yet");
+        assert!(error.contains(&expected), "{error}");
+    }
+    fn assert_intervals(resolved: &Value, expected: &[(f64, f64)]) {
+        for (i, (from, to)) in expected.iter().enumerate() {
+            let interval = &resolved[i]["interval"];
+            assert!((interval[0].as_f64().unwrap() - from).abs() < 1e-9, "{i}");
+            assert!((interval[1].as_f64().unwrap() - to).abs() < 1e-9, "{i}");
+        }
+    }
+
+    #[test]
+    fn a_partial_overlap_cuts_both_lines() {
+        let curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("extra", line((4., 0.), (14., 0.))),
+        ]);
+        let resolved = ring(&close(&[("bottom", 0, 2), ("bottom", 1, 2)]), &curves).unwrap();
+        assert_intervals(&resolved, &[(0., 0.4), (0.4, 1.)]);
+        let resolved = ring(&close(&[("bottom", 0, 2), ("extra", 0, 2)]), &curves).unwrap();
+        assert_intervals(&resolved, &[(0., 0.4), (0., 0.6)]);
+        for count in [1, 3] {
+            let boundary = close(&[("bottom", 0, count)]);
+            assert_coincident(&boundary, &curves, "carriers");
+        }
+        let both = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
+        assert_coincident(&both, &curves, "carriers");
+    }
+
+    #[test]
+    fn a_line_inside_another_cuts_only_the_outer_one() {
+        let curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("inner", line((7., 0.), (3., 0.))),
+        ]);
+        let boundary = close(&[("bottom", 0, 3), ("inner", 0, 1), ("bottom", 2, 3)]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_intervals(&resolved, &[(0., 0.3), (0., 1.), (0.7, 1.)]);
+        assert_eq!(resolved[1]["reversed"], true);
+    }
+
+    #[test]
+    fn three_overlapping_lines_in_a_row_make_one_side() {
+        let curves = open_square(&[
+            ("a", line((0., 0.), (4., 0.))),
+            ("b", line((3., 0.), (7., 0.))),
+            ("c", line((6., 0.), (10., 0.))),
+        ]);
+        let pieces = [
+            ("a", 0, 2),
+            ("b", 0, 3),
+            ("b", 1, 3),
+            ("c", 0, 2),
+            ("c", 1, 2),
+        ];
+        let resolved = ring(&close(&pieces), &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 8);
+        let both = close(&[("a", 0, 2), ("a", 1, 2), ("b", 0, 3)]);
+        assert_coincident(&both, &curves, "carriers");
+    }
+
+    #[test]
+    fn overlaps_away_from_the_boundary_do_not_stop_it() {
+        let mut curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("far", line((20., 20.), (30., 20.))),
+            ("farther", line((25., 20.), (35., 20.))),
+            ("round", arc(0., 90.)),
+            ("again", arc(45., 135.)),
+        ]);
+        for id in ["round", "again"] {
+            curves.get_mut(id).unwrap()["center"] = json!({"u":50.,"v":50.});
+        }
+        assert!(ring(&close(&[("bottom", 0, 1)]), &curves).is_ok());
+    }
+
+    #[test]
+    fn lines_that_touch_end_to_end_keep_one_piece_each() {
+        let curves = open_square(&[
+            ("a", line((0., 0.), (5., 0.))),
+            ("b", line((5., 0.), (10., 0.))),
+        ]);
+        let resolved = ring(&close(&[("a", 0, 1), ("b", 0, 1)]), &curves).unwrap();
+        assert_intervals(&resolved, &[(0., 1.), (0., 1.)]);
+    }
+
+    #[test]
+    fn arcs_on_one_circle_cut_each_other_across_angle_zero() {
+        let at = |degrees: f64| {
+            let angle = degrees.to_radians();
+            (10. * angle.cos(), 10. * angle.sin())
+        };
+        let curves = sketch(&[
+            ("a", arc(270., 90.)),
+            ("b", arc(330., 120.)),
+            ("chord", line(at(120.), at(270.))),
+        ]);
+        let boundary = json!([
+            edge("a", 0, 2),
+            edge("b", 0, 2),
+            edge("b", 1, 2),
+            {"entity":"chord"}
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        let radians = |a: f64, b: f64| (a.to_radians(), b.to_radians());
+        assert_intervals(
+            &resolved,
+            &[
+                radians(270., 330.),
+                radians(330., 450.),
+                radians(450., 480.),
+            ],
+        );
+        assert_coincident(&json!([edge("a", 0, 3)]), &curves, "circles");
+        let both = json!([edge("a", 1, 2), edge("b", 0, 2)]);
+        assert_coincident(&both, &curves, "circles");
+    }
+
+    #[test]
+    fn an_arc_ending_at_the_seam_keeps_circle_piece_numbering() {
+        let mut full = circle(0.);
+        full["radius"] = json!(10.);
+        let curves = sketch(&[("full", full), ("quarter", arc(270., 0.))]);
+        let boundary = json!([edge("full", 0, 2), edge("quarter", 0, 1)]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_intervals(
+            &resolved,
+            &[(0., 270_f64.to_radians()), (270_f64.to_radians(), TAU)],
+        );
+    }
+
+    #[test]
+    fn identical_full_circles_have_no_cut_points() {
+        let mut near_copy = circle(0.);
+        near_copy["radius"] = json!(1. + EPS / 10.);
+        let curves = sketch(&[("a", circle(0.)), ("b", near_copy)]);
+        let resolved = ring(&json!([edge("a", 0, 1)]), &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., TAU]));
+        let both = json!([edge("a", 0, 1), edge("b", 0, 1)]);
+        assert_coincident(&both, &curves, "circles");
+    }
+
     #[test]
     fn rectangle_and_circle_on_right_edge() {
         let curves = BTreeMap::from([
