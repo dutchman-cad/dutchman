@@ -318,7 +318,7 @@ Typed fillets accept an explicit rolling-ball corner style or no corner style. S
 fillet corners and native corner styles are not supported yet and receive named refusals.
 
 Fusion fillet and chamfer option defaults audited at cadmpeg
-`8cbe19aa59078cf8a7d26ae4d57fdc0c03b4fcdc`:
+`1dab55aa135a966d1ba5b6417237de71568fa1d7`:
 
 | Blend | Exact option key | Accepted default | Other decoded values |
 | --- | --- | --- | --- |
