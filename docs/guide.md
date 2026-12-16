@@ -1726,15 +1726,6 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
-## Activity log
-
-Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
-Dutchman appends its timestamped process, file, and network activity. Command-line
-recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folder runs
-use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
-The desktop app offers an **Activity** view and includes these lines in its saved full
-text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
-
 ### Saved desktop settings
 
 The desktop app remembers the following choices between launches. The names in
@@ -1780,3 +1771,12 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+## Activity log
+
+Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
+Dutchman appends its timestamped process, file, and network activity. Command-line
+recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folder runs
+use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
+The desktop app offers an **Activity** view and includes these lines in its saved full
+text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
