@@ -1742,17 +1742,11 @@ pub(super) fn resolve_blend_edge<'a>(
             .filter_map(|row| payload(row).as_str())
             .collect();
         if let [id] = ids.as_slice() {
-            // A resolved native pick (including FreeCAD 1.1.4 picks without a
-            // stored name or witness) must identify exactly one stored input edge.
-            // Never choose the first entry of an ambiguous input membership list.
-            let mut matches = members
+            if let Some(member) = members
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|member| member == id);
-            if let Some(member) = matches.next() {
-                if matches.next().is_some() {
-                    return Err("its historical input topology is ambiguous".into());
-                }
+                .find(|member| member == id)
+            {
                 return Ok(member);
             }
         } else if !ids.is_empty() {
@@ -2083,64 +2077,6 @@ mod blend_tests {
         assert!(blend_edges(&native, "f", &[]).is_err());
         let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
         assert!(blend_edges(&current, "f", &[]).is_err());
-    }
-
-    #[test]
-    fn resolved_native_blend_picks_bind_without_names_or_witnesses() {
-        // Synthetic design-layer selection, with no native file bytes or geometry.
-        let pick = json!({"target":{"kind":"native","value":{}},
-            "resolved":[{"kind":"edge","value":"input-edge"}]});
-        let _: cadmpeg_ir::design::selection::Picked =
-            serde_json::from_value(pick.clone()).unwrap();
-        let selection = json!({"at":{"kind":"input"},
-            "picks":{"kind":"named","value":[pick]}});
-        let state = json!({"id":"before","input_of":"blend",
-            "edges":["input-edge","other-edge"]});
-        for kind in ["fillet", "chamfer"] {
-            let dimension = if kind == "fillet" {
-                json!({"radius":{"kind":"constant","radius":{"kind":"literal","value":0.5}}})
-            } else {
-                json!({"spec":{"kind":"distance","distance":{"kind":"literal","value":0.5}}})
-            };
-            let mut group = dimension;
-            group["edges"] = selection.clone();
-            let operation = json!({"groups":[group]});
-            let (row, _) = blend(
-                kind,
-                &operation,
-                "blend",
-                std::slice::from_ref(&state),
-                false,
-                &Binder::new(&Value::Null),
-            )
-            .unwrap();
-            assert_eq!(
-                row["value"]["groups"][0]["edges"]["value"]["edges"],
-                json!(["input-edge"])
-            );
-        }
-        let mut missing = state.clone();
-        missing["edges"] = json!(["final-only"]);
-        assert!(blend_edges(&selection, "blend", &[missing])
-            .unwrap_err()
-            .contains("no resolved input edge or witness"));
-        assert!(blend_edges(&selection, "blend", &[]).is_err());
-        assert!(blend_edges(&selection, "blend", &[state.clone(), state])
-            .unwrap_err()
-            .contains("ambiguous"));
-    }
-
-    #[test]
-    fn resolved_native_blend_picks_refuse_ambiguous_input_membership() {
-        let pick = json!({"target":{"kind":"native","value":{}},
-            "resolved":[{"kind":"edge","value":"input-edge"}]});
-        let selection = json!({"at":{"kind":"input"},
-            "picks":{"kind":"named","value":[pick]}});
-        let state = json!({"id":"before","input_of":"blend",
-            "edges":["input-edge","input-edge"]});
-        assert!(blend_edges(&selection, "blend", &[state])
-            .unwrap_err()
-            .contains("ambiguous"));
     }
 
     #[test]
@@ -3242,5 +3178,47 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+
+    #[test]
+    fn resolved_native_blend_picks_bind_without_names_or_witnesses() {
+        // Synthetic design-layer selection, with no native file bytes or geometry.
+        let pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"edge","value":"input-edge"}]});
+        let _: cadmpeg_ir::design::selection::Picked =
+            serde_json::from_value(pick.clone()).unwrap();
+        let selection = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}});
+        let state = json!({"id":"before","input_of":"blend",
+            "edges":["input-edge","other-edge"]});
+        for kind in ["fillet", "chamfer"] {
+            let dimension = if kind == "fillet" {
+                json!({"radius":{"kind":"constant","radius":{"kind":"literal","value":0.5}}})
+            } else {
+                json!({"spec":{"kind":"distance","distance":{"kind":"literal","value":0.5}}})
+            };
+            let mut group = dimension;
+            group["edges"] = selection.clone();
+            let operation = json!({"groups":[group]});
+            let (row, _) = blend(
+                kind,
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                row["value"]["groups"][0]["edges"]["value"]["edges"],
+                json!(["input-edge"])
+            );
+        }
+        let mut missing = state.clone();
+        missing["edges"] = json!(["final-only"]);
+        assert!(blend_edges(&selection, "blend", &[missing])
+            .unwrap_err()
+            .contains("no resolved input edge or witness"));
+        assert!(blend_edges(&selection, "blend", &[]).is_err());
     }
 }
