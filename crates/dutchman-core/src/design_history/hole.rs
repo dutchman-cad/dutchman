@@ -1109,7 +1109,10 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         return Ok(false);
     };
     if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
-        || pick.pointer("/target/within/kind").and_then(Value::as_str) != Some("feature")
+        || pick
+            .pointer("/target/value/within/kind")
+            .and_then(Value::as_str)
+            != Some("feature")
         || pick.get("native").is_none()
         || ["context", "domain", "witness", "resolved"]
             .iter()
@@ -1120,7 +1123,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
     super::ops::refuse_stated(targets, &["kind", "at", "picks"], &[])?;
     super::ops::refuse_stated(pick, &["target", "native"], &[])?;
     let producer = pick
-        .pointer("/target/within/value")
+        .pointer("/target/value/within/value")
         .and_then(Value::as_str)
         .ok_or("its target producer is missing")?;
     let before = plan
