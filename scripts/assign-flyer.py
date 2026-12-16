@@ -34,7 +34,9 @@ def wanted(env):
     ]
     if env.get("STAGE") == "placements":
         return ["placements railcore", "placements robot-arm"]
-    return [name for name, runs in jobs if runs]
+    # On main, what the merge queue already passed on this commit is not repeated.
+    again = json.loads(env.get("QUEUE_PASSED") or "[]")
+    return [name for name, runs in jobs if runs and name.split(" ")[0] not in again]
 
 
 def slots(env):
