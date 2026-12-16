@@ -52,7 +52,34 @@ impl Source {
         // The source's own bodies. A solid made of several regions may open as one body (built
         // from history) or as one per region (imported); both are whole.
         let solids = crate::solid_bodies(model);
-        let sheets = crate::sheet_bodies(model);
+        // A sheet or wire body without faces (a profile) has nothing SolidCraft could open.
+        let shells: std::collections::HashMap<_, _> = geometry
+            .shells
+            .iter()
+            .map(|shell| (&shell.id, &shell.region))
+            .collect();
+        let regions: std::collections::HashMap<_, _> = geometry
+            .regions
+            .iter()
+            .map(|region| (&region.id, &region.body))
+            .collect();
+        let with_faces: std::collections::HashSet<_> = geometry
+            .faces
+            .iter()
+            .filter_map(|face| {
+                shells
+                    .get(&face.shell)
+                    .and_then(|region| regions.get(region))
+            })
+            .collect();
+        let sheets = geometry
+            .bodies
+            .iter()
+            .filter(|body| {
+                matches!(body.kind, BodyKind::Sheet | BodyKind::General)
+                    && with_faces.contains(&&body.id)
+            })
+            .count();
         Self {
             name: model.name.clone(),
             faces: geometry.faces.len() as u64,
