@@ -1580,6 +1580,15 @@ tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
 
+When an MCP path refusal names an allowed root, choose input and output paths inside
+that folder. `DUTCHMAN_MCP_ROOT` is an optional server environment setting; relative
+paths resolve from the server working directory, and escaping symbolic links are refused.
+
+To stop an MCP `convert` call, send `notifications/cancelled` with the matching
+`params.requestId`. A canceled conversion returns a tool error with
+`error.kind: "canceled"`; the server remains available for the next request.
+Cancellation does not undo an already completed conversion.
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below

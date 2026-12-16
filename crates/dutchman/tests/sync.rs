@@ -260,7 +260,10 @@ fn changes_to_both_copies_name_the_design_and_explain_the_choice() {
             event["message"].as_str().unwrap().to_owned()
         };
         assert!(message.contains(output.to_str().unwrap()), "{message}");
-        assert!(message.contains("Neither copy was overwritten"), "{message}");
+        assert!(
+            message.contains("Neither copy was overwritten"),
+            "{message}"
+        );
         assert!(message.contains("To keep the destination"), "{message}");
         assert!(message.contains("different output path"), "{message}");
         assert!(message.contains("To use the source instead"), "{message}");
@@ -434,8 +437,16 @@ fn sync_json_events_match_golden() {
     }
     // A changed source whose design was edited must be reported without replacing it.
     // This also exercises a failed event without depending on decoder error wording.
-    std::fs::write(dir.path().join("in/changed.f3d"), b"changed synthetic source").unwrap();
-    std::fs::write(dir.path().join("out/changed.sc"), b"edited synthetic design").unwrap();
+    std::fs::write(
+        dir.path().join("in/changed.f3d"),
+        b"changed synthetic source",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("out/changed.sc"),
+        b"edited synthetic design",
+    )
+    .unwrap();
     std::fs::rename(
         dir.path().join("in/missing.f3d"),
         dir.path().join("missing-away.f3d"),

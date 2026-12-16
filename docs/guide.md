@@ -1723,6 +1723,11 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+For MCP clients, optionally set `DUTCHMAN_MCP_ROOT` in the server environment to
+an existing folder. Supplied input, output, and auxiliary paths must resolve inside
+that folder; refusals name the root. Without the setting, path behavior is unchanged.
+See [MCP documentation](mcp.md) for scope and limitations.
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below

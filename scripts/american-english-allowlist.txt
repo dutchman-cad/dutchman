@@ -28,3 +28,7 @@ crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add al
 crates/dutchman-gui/src/batch_summary.rs	=colour	source format keyword matched in loss codes, not text we write
 skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
 docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+
+crates/dutchman/src/mcp.rs	notifications/cancelled	MCP protocol notification name
+docs/mcp.md	notifications/cancelled	MCP protocol notification name
+skills/dutchman-converting/SKILL.md	notifications/cancelled	MCP protocol notification name

@@ -23,7 +23,7 @@ struct Args {
     #[arg(long, env = "DUTCHMAN_WEB_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
     /// The port to listen on, overriding the port in --listen.
-    #[arg(long)]
+    #[arg(long, verbatim_doc_comment)]
     port: Option<u16>,
     /// The folder uploads and designs are kept in while their job is kept (default: a
     /// `dutchman-web` folder in the system's temporary folder).
@@ -183,6 +183,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         base_path,
         output_dir: args.output_dir,
         solidcraft,
+        #[cfg(debug_assertions)]
+        conversion_delay: Duration::ZERO,
     };
     if let Err(err) = dutchman_web::prepare_data_dir(&config.data_dir) {
         eprintln!(

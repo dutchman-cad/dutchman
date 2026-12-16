@@ -59,9 +59,9 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Positive whole seconds or a duration such as 30s or 5m.",
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
             "type": [
-              "integer",
+              "number",
               "string"
             ]
           }
@@ -104,9 +104,9 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Positive whole seconds or a duration such as 30s or 5m.",
+            "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed.",
             "type": [
-              "integer",
+              "number",
               "string"
             ]
           }
@@ -139,7 +139,7 @@
             "type": "string"
           },
           "document_url": {
-            "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys.",
+            "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company\u2019s API keys.",
             "type": "string"
           },
           "max_calls": {
@@ -868,10 +868,10 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },
@@ -936,10 +936,10 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },
@@ -983,10 +983,10 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },
@@ -1025,10 +1025,10 @@
             "type": "integer"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },
@@ -1071,10 +1071,10 @@
             "type": "integer"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },
@@ -1105,10 +1105,10 @@
             "type": "string"
           },
           "time_limit": {
-            "description": "Time per trial, such as 30s or 5m, or positive whole seconds.",
+            "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed.",
             "type": [
               "string",
-              "integer"
+              "number"
             ]
           }
         },

@@ -1070,11 +1070,17 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   and `report_key` are also written at their specified paths. `diagnostics_default` writes
   in the platform diagnostics folder and retains its newest 50 timestamp logs. A failed file creates no design; a mixed batch
   can still write successful designs, logs, and requested reports. A design is written only
-  once it is complete. The server has no list of allowed folders: it can read and write
-  wherever the account running it can. Point `output` and `out_dir` at a folder for converted
+  once it is complete. By default, the server can read and write wherever the account running it can.
+  Set `DUTCHMAN_MCP_ROOT` in the server environment to an existing folder to restrict
+  explicit file and folder arguments to that root. Relative paths still resolve from the
+  server working directory. Parent traversal, absolute paths elsewhere, and symbolic links
+  escaping the root are refused before the tool runs, including new output files.
+  Refusals name the allowed root. This checks supplied paths; it is not an OS sandbox:
+  automatically discovered assembly references, companion files, temporary files, and
+  concurrent filesystem changes still require an appropriately restricted server account. Point `output` and `out_dir` at a folder for converted
   designs, and check what your assistant asks for before you approve it.
-- **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
-  replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
+- **Existing files.** `convert` and `convert_all` preserve existing designs by default, choosing a
+  free numbered output name. Set `overwrite: true` only when replacement is intended.
   Replacing a design is atomic: a failed conversion keeps the old design.
 - **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
@@ -1270,8 +1276,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (positive seconds, including fractions, or strings such as `30s`, `1.5m`, or `2h`; units are case-insensitive, and surrounding spaces are allowed) and a positive
-All except `make_report` and `verify_repro` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
+All except `make_report` and `verify_repro` accept `time_limit` (positive seconds, including fractions, or strings such as `30s`, `1.5m`, or `2h`; units are case-insensitive, and surrounding spaces are allowed) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
@@ -1704,6 +1709,13 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+A client can stop an in-progress `convert` call with a `notifications/cancelled`
+notification whose `params.requestId` matches the call's ID (including its string or
+number type). Dutchman stops the conversion worker and returns a tool error with
+`error.kind: "canceled"`. A stopped writer leaves no partial design at the final
+output name; an existing output is preserved. The server continues serving requests.
+Cancellation arriving after a conversion completes does not undo its output.
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`

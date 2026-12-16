@@ -80,7 +80,6 @@ only changes.
 
 The checks in SolidCraft run as in a normal conversion; pass `--no-verify` to skip them.
 
-
 If the source changes and the destination design was also edited, Sync names the design
 and says neither copy was overwritten. To keep the destination, convert the source to a
 different output path. To use the source instead, back up the destination, then convert the

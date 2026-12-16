@@ -281,7 +281,13 @@ async fn concurrent_uploads_keep_their_results_and_queue_the_third() {
         }
         let request = post("/convert", form(&[("to", target)], &files));
         let app = app.clone();
-        tokio::spawn(async move { send(&app, request).await })
+        tokio::spawn(async move {
+            let response = send(&app, request).await;
+            if let Some(location) = response.1.get(header::LOCATION) {
+                let _ = finished_page(&app, &format!("/{}", location.to_str().unwrap())).await;
+            }
+            response
+        })
     };
     let first = launch("alpha.f3d", "solidcraft", true);
     let second = launch("beta.f3d", "freecad", false);
@@ -311,7 +317,7 @@ async fn concurrent_uploads_keep_their_results_and_queue_the_third() {
         let location = headers[header::LOCATION].to_str().unwrap();
         assert!(!locations.iter().any(|other| other == location));
         locations.push(location.to_owned());
-        let (status, _, page) = send(&app, get(&format!("/{location}"))).await;
+        let (status, _, page) = finished_page(&app, &format!("/{location}")).await;
         assert_eq!(status, StatusCode::OK);
         let page = text(&page);
         assert!(
@@ -534,7 +540,10 @@ async fn streamed_oversize_uploads_explain_the_limit_and_local_conversion() {
             } else {
                 text(&body)
             };
-            assert!(message.contains("Uploads are limited to 1 MB."), "{message}");
+            assert!(
+                message.contains("Uploads are limited to 1 MB."),
+                "{message}"
+            );
             assert!(message.contains("convert large files locally"), "{message}");
             assert!(
                 message.contains("dutchman convert input_file -o output.sc"),
