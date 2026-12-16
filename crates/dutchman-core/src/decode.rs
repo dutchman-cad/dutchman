@@ -19,8 +19,9 @@ use crate::{Error, Format, Model, Report, Severity, Stage, FILE_DID_NOT_CONVERT,
 
 /// cadmpeg states no construction role in CADIR: a Solid Edge construction body arrives as a
 /// `body.construction` note, "the body of node N is a construction body". The body's id key holds
-/// the node in its low 32 bits. A note that names exactly one body hides it (kept, not dropped);
-/// a note that names none or several changes nothing and stays in the report as it was.
+/// the node in its low 32 bits. A note that names exactly one body hides it (kept, not dropped).
+/// A note that names none or several keeps every body as it is, and one counted warning says a
+/// construction surface may show as a body.
 /// Returns the messages of the notes it acted on.
 fn hide_solid_edge_construction(
     format: Format,
@@ -36,11 +37,13 @@ fn hide_solid_edge_construction(
     }
     let mut acted = Vec::new();
     let mut hidden = 0usize;
+    let mut unmatched = 0usize;
     for note in notes {
         if note.code.to_string().rsplit('/').next() != Some("body.construction") {
             continue;
         }
         let Some(node) = construction_node(&note.message) else {
+            unmatched = unmatched.saturating_add(1);
             continue;
         };
         let named: Vec<usize> = ir
@@ -52,6 +55,7 @@ fn hide_solid_edge_construction(
             .map(|(at, _)| at)
             .collect();
         let [at] = named.as_slice() else {
+            unmatched = unmatched.saturating_add(1);
             continue;
         };
         if let Some(body) = ir.geometry.bodies.get_mut(*at) {
@@ -74,6 +78,18 @@ fn hide_solid_edge_construction(
             Severity::Info,
             "bodies",
             format!("{hidden} construction {noun} placed hidden: Solid Edge marks {verb} as construction geometry, not part of the design; show {verb} in SolidCraft to use {verb}"),
+        );
+    }
+    if unmatched > 0 {
+        let noun = if unmatched == 1 {
+            "surface"
+        } else {
+            "surfaces"
+        };
+        report.push(
+            Severity::Degraded,
+            "bodies",
+            format!("{unmatched} construction {noun} could not be told apart from design geometry; it may show as a body"),
         );
     }
     acted
@@ -2231,11 +2247,10 @@ mod tests {
         };
         let unchanged = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut report = Report::default();
-        // No note, another format, or a node no body has: nothing changes.
+        // No note, or another format: nothing changes and nothing is said.
         for (format, notes) in [
             (Format::SolidEdgePart, vec![]),
             (Format::InventorPart, vec![note(9)]),
-            (Format::SolidEdgePart, vec![note(8)]),
         ] {
             assert!(
                 hide_solid_edge_construction(format, &mut model.ir, &notes, &mut report).is_empty()
@@ -2243,6 +2258,21 @@ mod tests {
             assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), unchanged);
         }
         assert!(report.losses().is_empty());
+        // A node no body has: every body stays as it is, with one counted warning.
+        assert!(hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(8)],
+            &mut report
+        )
+        .is_empty());
+        assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), unchanged);
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].severity, Severity::Degraded);
+        assert!(report.losses()[0]
+            .detail
+            .contains("1 construction surface could not be told apart from design geometry"));
+        let mut report = Report::default();
         // Node 9 names the sheet once, however often the note repeats.
         let acted = hide_solid_edge_construction(
             Format::SolidEdgePart,
@@ -2259,7 +2289,8 @@ mod tests {
         assert!(report.losses()[0]
             .detail
             .contains("1 construction body placed hidden"));
-        // Two bodies from different streams share node 9: ambiguous, so nothing is hidden.
+        // Two bodies from different streams share node 9: ambiguous, so nothing is hidden and
+        // the warning says so.
         let mut twin = model.ir.geometry.bodies[1].clone();
         twin.id = id((2 << 32) | 9);
         twin.visible = None;
@@ -2279,6 +2310,8 @@ mod tests {
             .bodies
             .iter()
             .all(|body| body.visible.is_none()));
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].severity, Severity::Degraded);
     }
 
     #[test]
