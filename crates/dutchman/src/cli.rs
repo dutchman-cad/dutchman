@@ -43,6 +43,11 @@ struct Cli {
     yes: bool,
 }
 
+/// Return the CLI definition for documentation checks and command integrations.
+pub fn command() -> clap::Command {
+    Cli::command()
+}
+
 #[derive(Subcommand)]
 enum OnshapeCommand {
     /// Connect your Onshape account in your browser, or choose --api-keys.
@@ -98,6 +103,18 @@ enum Command {
         /// The design file, folder, or project ZIP to scan.
         #[arg(verbatim_doc_comment)]
         input: PathBuf,
+        /// Source-read and per-decode resource ceiling, in bytes.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        #[arg(verbatim_doc_comment)]
+        byte_limit: u64,
+        /// Cooperative work deadline, in milliseconds.
+        #[arg(long, default_value_t = 750)]
+        #[arg(verbatim_doc_comment)]
+        time_limit: u64,
+        /// Maximum observed feature count.
+        #[arg(long, default_value_t = 10_000)]
+        #[arg(verbatim_doc_comment)]
+        feature_limit: usize,
         /// Print one machine-readable result on stdout.
         #[arg(long)]
         #[arg(verbatim_doc_comment)]
@@ -789,10 +806,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         },
         Command::Preflight {
             input,
+            byte_limit,
+            time_limit,
+            feature_limit,
             json: as_json,
         } => {
-            let forecast =
-                dutchman::preflight::preflight(&input, dutchman_core::preflight::Budget::default());
+            let forecast = dutchman::preflight::preflight(
+                &input,
+                dutchman_core::preflight::Budget {
+                    max_bytes: byte_limit,
+                    max_time: std::time::Duration::from_millis(time_limit),
+                    max_features: feature_limit,
+                },
+            );
             let scan = &forecast.scan;
             if as_json {
                 println!("{}", json::preflight(&forecast));
@@ -2546,6 +2572,26 @@ mod output_tests {
     }
 
     #[test]
+    fn thread_boundaries_parse_on_all_conversion_commands() {
+        let huge = usize::MAX.to_string();
+        let overflow = format!("{huge}0");
+        for command in ["convert", "convert-all", "watch"] {
+            let base = match command {
+                "convert" => vec!["dutchman", command, "in.f3d", "out.sc"],
+                _ => vec!["dutchman", command, "input", "--out-dir", "output"],
+            };
+            for value in ["0", "1", huge.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_ok(), "{command}: {value}");
+            }
+            for value in ["many", "1.5", "-1", overflow.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_err(), "{command}: {value}");
+            }
+        }
+    }
+
+    #[test]
     fn from_solidcraft_parses_one_design_path() {
         let cli =
             Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
@@ -3097,6 +3143,175 @@ mod integration_exit_contract {
             .unwrap()
             .contains(&serde_json::json!("dutchman.convert/1")));
         assert!(value["formats"].is_array());
+    }
+}
+#[cfg(test)]
+mod command_line_docs_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn flags(text: &str) -> BTreeSet<String> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter(|word| {
+                word.strip_prefix("--")
+                    .or_else(|| word.strip_prefix('-'))
+                    .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn inventory(
+        command: &clap::Command,
+        path: &str,
+        commands: &mut BTreeSet<String>,
+        options: &mut BTreeSet<String>,
+    ) {
+        for arg in command.get_arguments() {
+            if let Some(names) = arg.get_long_and_visible_aliases() {
+                options.extend(names.into_iter().map(|name| format!("--{name}")));
+            }
+            if let Some(names) = arg.get_aliases() {
+                options.extend(names.into_iter().map(|name| format!("--{name}")));
+            }
+            if let Some(names) = arg.get_short_and_visible_aliases() {
+                options.extend(names.into_iter().map(|name| format!("-{name}")));
+            }
+        }
+        for child in command.get_subcommands() {
+            let name = format!("{path} {}", child.get_name());
+            // clap adds a `help` subcommand under any command that has subcommands on this
+            // platform; only the top-level one is documented.
+            if child.get_name() == "help" && path != "dutchman" {
+                continue;
+            }
+            commands.insert(name.clone());
+            // Pilot's arguments belong to its separately versioned CLI, not cli.rs.
+            // clap's generated help command mirrors the tree; do not walk it twice.
+            if !matches!(child.get_name(), "pilot" | "help") {
+                inventory(child, &name, commands, options);
+            }
+        }
+    }
+
+    #[test]
+    fn command_line_docs_cover_commands_and_flags() {
+        let docs = include_str!("../../../docs/command-line.md");
+        let mut cli = Cli::command();
+        cli.build();
+        let mut commands = BTreeSet::new();
+        let mut options = BTreeSet::new();
+        inventory(&cli, "dutchman", &mut commands, &mut options);
+        let documented_commands: BTreeSet<String> = docs
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `dutchman "))
+            .filter_map(|line| line.split_once('`'))
+            .map(|(name, _)| format!("dutchman {name}"))
+            // The dispatch command remains documented in builds without Pilot.
+            .filter(|name| cfg!(feature = "pilot") || name != "dutchman pilot")
+            .collect();
+        assert_eq!(
+            commands, documented_commands,
+            "Update the command inventory in docs/command-line.md"
+        );
+        // Shell script options and installed external tools have their own references.
+        let cli_docs = docs
+            .replace("scripts/solidcraft-window.sh --print", "window script")
+            .replace("--releases saved-releases.json", "saved release input")
+            .replace("dutchman print FILE --printer ID", "external print command")
+            // Other programs' options quoted in prose.
+            .replace("`cp -p`", "copy command")
+            .replace("`rsync -t`", "sync command");
+        let documented_options = flags(&cli_docs);
+        let missing: Vec<_> = options.difference(&documented_options).collect();
+        let stale: Vec<_> = documented_options.difference(&options).collect();
+        assert!(
+            missing.is_empty() && stale.is_empty(),
+            "Update docs/command-line.md: missing flags {missing:?}; unknown flags {stale:?}. CLI commands: {commands:?}; flags: {options:?}"
+        );
+    }
+
+    #[test]
+    fn flag_tokens_preserve_boundaries_and_short_options() {
+        assert_eq!(
+            flags("`--out-dir` --out --removed=FILE [-o FILE] -V -- -1"),
+            BTreeSet::from_iter(["--out-dir", "--out", "--removed", "-o", "-V"].map(str::to_owned))
+        );
+    }
+}
+
+#[cfg(test)]
+mod partial_body_exit_tests {
+    #[test]
+    fn omitted_bodies_return_exit_code_three() {
+        for code in ["body.check-failed", "body.voids-not-closed"] {
+            let mut report = dutchman_core::Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Dropped,
+                "body Synthetic in part Synthetic",
+                code,
+                "left out; not supported yet",
+            );
+            report.set_outcome(dutchman_core::Outcome {
+                mode: dutchman_core::Mode::Import,
+                check: dutchman_core::Check::Verified,
+                features: vec![],
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(dutchman_core::Check::Partial(_))
+            ));
+            assert_partial(&report, "1 solid is left out; the report names it.");
+        }
+    }
+
+    /// The report a person gets: not `ok`, partial, with a reason, and exit code 3.
+    fn assert_partial(report: &dutchman_core::Report, message: &str) {
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), report);
+        let mut json = serde_json::Value::Object(fields);
+        crate::json::ensure_reason(&mut json);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["verification"]["status"], "partial");
+        assert_eq!(json["verification"]["reason"], message);
+        assert_eq!(json["missing_geometry"]["message"], message);
+        assert_eq!(json["reason"]["code"], "missing_geometry");
+        assert!(json.get("error").is_none());
+        assert!(crate::present::incomplete(&json));
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+    }
+
+    #[test]
+    fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
+        let part = dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            ..dutchman_core::MissingGeometry::default()
+        };
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            faces_missing: 5,
+            open_solids: 1,
+            ..part.clone()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // SolidCraft opens it whole after all.
+        report.record_missing_geometry(part);
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), &report);
+        let json = serde_json::Value::Object(fields);
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["verification"]["status"], "verified");
+        assert!(json.get("missing_geometry").is_none());
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(0));
     }
 }
 

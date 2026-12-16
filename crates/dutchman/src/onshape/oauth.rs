@@ -1195,12 +1195,20 @@ mod tests {
         let mid = "333333333333333333333333";
         let eid = "444444444444444444444444";
         let server = std::thread::spawn(move || {
-            for body in [
-                serde_json::json!({"microversion":mid}),
-                serde_json::json!({"name":"Synthetic assembly"}),
-                serde_json::json!([{"id":eid,"elementType":"ASSEMBLY","name":"Synthetic tab"}]),
-                serde_json::json!({"rootAssembly":{"instances":[],"occurrences":[]}}),
-                serde_json::json!({"features":[]}),
+            // Assembly tabs reject the initial Part Studio features probe.
+            for (status, body) in [
+                (404, serde_json::json!({})),
+                (200, serde_json::json!({"microversion":mid})),
+                (200, serde_json::json!({"name":"Synthetic assembly"})),
+                (
+                    200,
+                    serde_json::json!([{"id":eid,"elementType":"ASSEMBLY","name":"Synthetic tab"}]),
+                ),
+                (
+                    200,
+                    serde_json::json!({"rootAssembly":{"instances":[],"occurrences":[]}}),
+                ),
+                (200, serde_json::json!({"features":[]})),
             ] {
                 let mut stream = crate::test_support::accept_blocking(
                     &listener,
@@ -1223,7 +1231,7 @@ mod tests {
                 let body = body.to_string();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -1237,10 +1245,10 @@ mod tests {
         let output = dir.path().join("synthetic.onshape-bundle");
         let cache = dir.path().join("cache");
         assert_eq!(
-            fetch_authenticated(&mut documents, &auth, &source, &output, &cache, 5)
+            fetch_authenticated(&mut documents, &auth, &source, &output, &cache, 6)
                 .unwrap()
                 .calls,
-            5
+            6
         );
         server.join().unwrap();
         assert!(output.is_file());

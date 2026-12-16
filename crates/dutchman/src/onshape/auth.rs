@@ -496,8 +496,8 @@ mod managed_defaults_tests {
     use super::*;
 
     #[test]
-    fn constructors_leave_managed_discovery_off() {
-        assert!(!super::super::Store::system().oauth);
+    fn system_enables_managed_discovery_and_injected_stores_leave_it_off() {
+        assert!(super::super::Store::system().oauth);
         let store = super::super::Store::new(|_| None, None, None);
         assert!(!store.oauth);
         assert!(FetchAuth::find(&store, None).unwrap().is_none());

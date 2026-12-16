@@ -5642,7 +5642,9 @@ mod paste_inputs {
         h.run_steps(4);
         h.get_by_label("Onshape connected ✓").click_accesskit();
         h.run_steps(4);
-        assert!(h.query_by_label("Onshape: Test designer").is_some());
+        assert!(h
+            .query_by_label("Connected to Onshape as Test designer")
+            .is_some());
         assert!(h.query_by_label("Access key").is_none());
         assert!(h.query_by_label("Secret key").is_none());
         assert!(h.query_by_label("Use bearer token file").is_some());
