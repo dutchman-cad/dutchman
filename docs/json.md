@@ -1028,6 +1028,9 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].shown_by_default` | boolean | Whether default views show the note. | For every loss. |
 | `losses[].stage` | string | Stage of loss. | For every loss. |
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
+| `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
+| `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
+| `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |

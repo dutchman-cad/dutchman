@@ -731,11 +731,16 @@ fn formats_json_matches_readme_and_guide_tables() {
         } else {
             format["name"].as_str().unwrap().split(" (").next().unwrap()
         };
-        let extensions = format["extensions"]
-            .as_array()
+        // The table lists the files named in the format's display name, as `formats --markdown`
+        // writes it; an alternate spelling such as `.onshapebundle` is still read.
+        let extensions = format["name"]
+            .as_str()
             .unwrap()
-            .iter()
-            .map(|extension| format!("`.{}`", extension.as_str().unwrap()))
+            .split_once(" (")
+            .map_or("", |(_, files)| files.trim_end_matches(')'))
+            .split(", ")
+            .filter(|file| !file.is_empty())
+            .map(|file| format!("`{file}`"))
             .collect::<Vec<_>>()
             .join(", ");
         let reads = if id == "iges" {
