@@ -1559,3 +1559,204 @@ fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
         .find(|feature| feature["ordinal"] == ordinal)
         .unwrap()
 }
+
+// Writer-only inputs: all editable history is stated in typed design rows.
+fn typed_thin(midplane: bool, flip: bool, second: f64, circle: bool) -> (Model, Report) {
+    let (base, report) = typed_plate(|_| {});
+    let (sketch, mut entities) = common::square_sketch(1, 1, 10.0);
+    if circle {
+        entities = vec![common::entity(
+            1,
+            1,
+            json!({"kind":"circle","value":{
+            "center":{"u":0.0,"v":0.0},"radius":5.0}}),
+        )];
+    }
+    let thickness = if midplane {
+        json!({"kind":"symmetric","value":common::lit(json!(2.0))})
+    } else if second == 0.0 {
+        json!({"kind":"one_side","value":{"value":common::lit(json!(1.0)),
+            "side":{"kind":if flip {"inside"} else {"outside"}}}})
+    } else {
+        json!({"kind":"offsets","value":{
+            "outside":common::lit(json!(if flip {second} else {1.0})),
+            "inside":common::lit(json!(if flip {1.0} else {second}))}})
+    };
+    let picks: Vec<Value> = entities
+        .iter()
+        .map(|entity| json!({"target":{"kind":"sketch_entity","value":entity["id"]}}))
+        .collect();
+    let mut extrude = common::extrude(1, Some(common::blind(2.0)), common::new_body());
+    extrude["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}});
+    extrude["value"]["output"]["body"] = json!({"kind":"thin","thickness":thickness});
+    (
+        common::with_design(
+            base,
+            vec![
+                common::feature(
+                    1,
+                    "Base sketch",
+                    json!({"kind":"sketch","value":common::sketch_id(1)}),
+                ),
+                common::feature(2, "Wall", extrude),
+            ],
+            vec![(sketch, entities)],
+            vec![],
+        ),
+        report,
+    )
+}
+
+#[test]
+fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
+    for (midplane, flip, second, side, thickness, thickness2) in [
+        (false, false, 0.0, Some("outside"), "1 mm", None),
+        (false, true, 0.0, Some("inside"), "1 mm", None),
+        (true, false, 0.0, None, "2 mm", None),
+        (false, false, 2.0, Some("two_sides"), "2 mm", Some("1 mm")),
+    ] {
+        let (model, mut report) = typed_thin(midplane, flip, second, false);
+        let doc = write_synthetic_latest(&model, &mut report);
+        let extrude = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude")
+            .unwrap();
+        assert_eq!(extrude["thin"]["side"].as_str(), side);
+        assert_eq!(extrude["thin"]["thickness"], thickness);
+        assert_eq!(extrude["thin"]["thickness2"].as_str(), thickness2);
+        assert_eq!(extrude["thin"]["curves"].as_array().unwrap().len(), 4);
+        assert!(
+            report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .all(|f| f.status == FeatureStatus::Mapped),
+            "{:?}",
+            report.outcome()
+        );
+    }
+}
+
+#[test]
+fn typed_one_side_wall_does_not_depend_on_native_history() {
+    for (side, clear_native) in [
+        ("outside", false),
+        ("inside", false),
+        ("left", false),
+        ("outside", true),
+    ] {
+        let (mut model, mut report) = typed_thin(false, false, 0.0, false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        // Conflicting native history cannot override the typed operation. Also
+        // exercise a design with no native history at all.
+        wire["native"] = if clear_native {
+            json!({})
+        } else {
+            json!({"onshape":{"features":[{"featureType":"extrude",
+                "parameters":[{"parameterId":"oppositeDirection","value":true}]}]}})
+        };
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["body"]
+            ["thickness"]["value"]["side"]["kind"] = json!(side);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let doc = write_synthetic_latest(&model, &mut report);
+        let extrude = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude");
+        // A left wall along the chain is SolidCraft's inside wall.
+        let thin = &extrude.unwrap()["thin"];
+        assert_eq!(thin["side"], if side == "left" { "inside" } else { side });
+        assert_eq!(thin["thickness"], "1 mm");
+        assert_eq!(thin["curves"].as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn thin_outputs_refuse_unsupported_typed_pieces_by_name() {
+    let mut report = Report::default();
+    // An empty typed profile must refuse by name rather than guess curves.
+    let (model, _) = typed_thin(false, false, 0.0, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["profile"]["picks"] =
+        json!({"kind":"named","value":[]});
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    };
+    let doc = write_synthetic_latest(&model, &mut report);
+    assert!(!doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "extrude"));
+    assert!(report.outcome().unwrap().features.iter().any(|f| {
+        f.reason.as_deref().is_some_and(|r| {
+            r.contains("typed thin extrusion's profile/curves is not supported yet")
+        })
+    }));
+}
+
+#[test]
+fn thin_outputs_preserve_the_0_18_2_target() {
+    let (model, mut report) = typed_thin(false, false, 0.0, false);
+    let mut output = Vec::new();
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.18.2".parse().unwrap()))
+        .write(&model, &mut output, &mut report)
+        .unwrap();
+    assert!(report.outcome().unwrap().features.iter().any(|f| f
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("thin extrudes need SolidCraft"))));
+    let doc = document(&output);
+    let features = doc["features"].as_array().unwrap();
+    assert!(!features.iter().any(|f| f["type"] == "extrude"));
+    assert!(features.iter().any(|f| f["type"] == "import"));
+    assert_ne!(report.outcome().unwrap().mode, dutchman_core::Mode::History);
+}
+
+#[test]
+fn thin_circle_walls_replay_with_the_stated_side_and_volume() {
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("Set SOLIDCRAFT_CLI to replay thin circle walls");
+        return;
+    };
+    let evaluator = dutchman_solidcraft::CliEvaluator::new(cli);
+    for (midplane, flip, second, area) in [
+        (false, false, 0.0, 11.0),
+        (false, true, 0.0, 9.0),
+        (true, false, 0.0, 20.0),
+        (false, false, 2.0, 27.0),
+    ] {
+        let (model, mut report) = typed_thin(midplane, flip, second, true);
+        let host = Arc::new(Measurements {
+            step: model.source_step.clone().unwrap(),
+            calls: Mutex::default(),
+            mismatch: "",
+        });
+        let mut output = Vec::new();
+        SolidCraftWriter::new()
+            .target_version(Some(SolidCraftVersion::V0_44_0))
+            .evaluator(host)
+            .write(&model, &mut output, &mut report)
+            .unwrap();
+        // The transport double above exercises archive writing; the kernel's
+        // independent measurement must match the analytic annulus, not that double.
+        let measured = evaluator
+            .evaluate(&output, Duration::from_secs(120), "thin-circle")
+            .unwrap();
+        let bodies = measured["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 1, "{measured}");
+        let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (volume - area * std::f64::consts::PI * 2.0).abs() < 1e-7,
+            "{measured}"
+        );
+    }
+}
