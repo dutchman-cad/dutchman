@@ -271,7 +271,6 @@ If one part alone is too large, simplify it in the source application and conver
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
 converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
-The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.65 is in development and not part of v0.5.1.
 
 ## Your first conversion
 
@@ -948,7 +947,7 @@ a notice and still converts. Desktop result cards show or copy their own run's l
 
 ### Presets and estimates
 
-[Presets and estimates](presets.md#presets-and-estimates)
+[Presets and estimates](presets.md#choosing-what-to-keep)
 
 Anonymous diagnostic logs include timed decoder preparation phases and, on failure, the
 failure stage and error category. Model check failures add check-code counts and available
@@ -1164,7 +1163,7 @@ Parts whose archive positions could not be read appear under `completeness.unpla
 in the JSON report and do not count as placed. The CLI, app, and plugin say
 “N parts couldn't be placed (their position in the archive couldn't be read).”
 The result is incomplete, with `verification.status` set to `partial`. Output is
-still written; JSON `ok` is `false` and the CLI returns exit status 1
+still written; JSON `ok` is `false` and the CLI returns exit code 3
 when parts are unplaced. That report has no `error`; its `reason` object (`stage`, `kind`,
 `code: "unplaced_parts"`, `message`, such as “47 of 49 parts placed: 2 parts couldn't be
 placed …”) says why, in batch results and in `failed.json`. This also covers single designs whose local components
@@ -1539,7 +1538,7 @@ Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
 
 A part that holds only sketches, or only the wire bodies of its sketches (edges, no faces),
-is written the same way, and the report says: "This part has only sketches; Dutchman wrote
+is written the same way, also beside reference images, which build no geometry, and the report says: "This part has only sketches; Dutchman wrote
 them as sketches." A part that holds no bodies, features, or sketches is empty, not a failure:
 Dutchman writes no design for it and reports "This part is empty: it holds no bodies,
 features or sketches." In a folder run it counts as converted, and the desktop app shows the
