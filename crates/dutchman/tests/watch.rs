@@ -536,7 +536,6 @@ fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
         .all(|name| !name.to_string_lossy().starts_with(".tmp")));
 }
 
-}
 
 // These inputs are built here; no external CAD files are needed for inbox lifecycle tests.
 fn small_design(path: &Path) {
