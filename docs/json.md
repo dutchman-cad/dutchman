@@ -1085,6 +1085,11 @@ Unavailable checks never strengthen the existing overall verification status.
 
 ## `dutchman.convert-all/1`
 
+Batch names are reserved without case on every platform. When another input claims
+the same name, the later output is numbered (`a-2.sc`, for example). Its per-file
+`output.requested_path` records the original path, and `output.note` explains why
+the name changed; text reports include that note.
+
 Results with unplaced parts count under `failed`, with `ok: false`, even when their
 output was written. Their individual reports retain the partial verification and
 completeness counts.
@@ -1122,7 +1127,8 @@ counts older numbered saves and files in the folders searched that are not in a 
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when every file converted; the exit code is then 0, else 1.
+when no conversions failed, including when there was nothing to convert. The exit
+code is then 0, else 1; skipped files do not count as failures.
 
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
@@ -1141,10 +1147,10 @@ These report additions retain `dutchman.convert-all/1`; existing fields keep the
 
 
 On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
-and control characters with `_`, remove trailing dots and spaces from the stem,
+and control characters with `_`. Remove trailing dots and spaces from the stem
 and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
-names such as `NUL` and `COM1`). An empty stem becomes `_`. Safe names keep their
-spelling. On Linux and macOS, input-derived names keep their original spelling.
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
 Collisions use the existing numbered-name policy. Each affected batch
 conversion report records the original path in `output.requested_path` and explains
 the change in `output.note`, alongside the actual `output.path`.

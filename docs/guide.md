@@ -757,19 +757,20 @@ available, with one unit for a design without a feature count.
 
 ### Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
 
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
-Batch output names use a stable Windows-safe spelling: replace `: * ? " < > |`
 On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
-and control characters with `_`, remove trailing dots and spaces from the stem,
+and control characters with `_`. Remove trailing dots and spaces from the stem
 and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
-names such as `NUL` and `COM1`). An empty stem becomes `_`. Safe names keep their
-spelling. On Linux and macOS, input-derived names keep their original spelling.
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
 Collisions use the existing numbered-name policy. Each affected batch
 conversion report records the original path in `output.requested_path` and explains
 the change in `output.note`, alongside the actual `output.path`.
-
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
@@ -779,7 +780,7 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
-For ordinary folder runs, text and `--json` output use the same exit codes:
+For ordinary folder runs, both text and `--json` output use the same exit codes:
 
 | Outcome | Exit code |
 | --- | --- |
@@ -798,6 +799,7 @@ Existing files can require an additional free-name suffix.
 If no designs are found (the folder is empty or contains only unsupported files),
 Dutchman says so and points to `dutchman formats` for supported extensions. The exit
 code is 0 when no attempted conversions failed.
+
 #### Select files by extension, glob, or hidden name
 
 `convert-all` has no include/exclude extension, glob, or hidden-file flags.
@@ -828,6 +830,10 @@ These examples describe Bash's default dotfile and glob settings; other shells
 or changed settings may select different files. Use patterns that match at least
 one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
 input path.
+
+Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
+run the same command again with the same journal path to resume. Without a journal,
+repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
@@ -1113,7 +1119,7 @@ geometry. Review them locally; they are excluded from anonymous tool results.
 
 Memory supervision includes kernel subprocesses on Linux, macOS, and Windows; a stopped
 worker stops its process group/tree too. These are sampled resident-memory limits,
-not an operating-system reservation. If a worker crashes or the operating system kills it,
+not an operating-system reservation. If a worker crashes or the operating system kills it
 before writing a complete report, the batch records that file as failed, continues with the next file, and exits with code 1.
 For an unexplained crash or kill, the message suggests `--max-memory` or reporting the failure; setting a per-file memory
 limit can help stop a worker before the operating system runs out of memory.

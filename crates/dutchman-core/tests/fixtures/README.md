@@ -505,6 +505,10 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
+The CLI test `convert_all_reports_case_insensitive_output_collisions_on_every_platform`
+generates two OpenSCAD cuboids in code with generic dimensions, in separate input folders.
+It adds no fixture files.
+
 The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.

@@ -50,6 +50,8 @@ pub struct Job {
     pub replace: bool,
     /// The original output path when Windows safety rules or an existing file changed it.
     pub requested: Option<PathBuf>,
+    /// Original output name claimed by another input in this batch.
+    pub planned_output: Option<PathBuf>,
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
     pub search: PartSearch,
@@ -189,6 +191,12 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
+        if let Some(requested) = &mut job.requested {
+            let _ = requested.set_extension(job.output.extension().unwrap_or_default());
+        }
+        if let Some(planned) = &mut job.planned_output {
+            let _ = planned.set_extension(job.output.extension().unwrap_or_default());
+        }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
@@ -989,6 +997,7 @@ fn plan_with_zip_detection(
                 });
             let changed = portable_name(&requested) != requested;
             let output = unique(requested.clone(), &mut outputs);
+            let planned_output = (output != portable_name(&requested)).then(|| requested.clone());
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -1000,6 +1009,7 @@ fn plan_with_zip_detection(
                 output,
                 replace,
                 requested: changed.then_some(requested),
+                planned_output,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1394,16 +1404,14 @@ fn search(
 }
 
 /// Names Windows keeps for devices: a file called one of these, with any extension, cannot be made.
-#[cfg(windows)]
 const RESERVED: [&str; 22] = [
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// On Windows, remove trailing dots or spaces from the stem and escape device names
+/// Remove trailing dots or spaces from the stem and escape device names
 /// (`con.sc` becomes `con_.sc`). Forbidden characters and control characters become
-/// underscores. Other platforms retain the requested spelling.
-#[cfg(windows)]
+/// underscores on Windows.
 fn portable_name(path: &Path) -> PathBuf {
     let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
@@ -1411,7 +1419,9 @@ fn portable_name(path: &Path) -> PathBuf {
     let replaced: String = stem
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if cfg!(windows)
+                && (c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            {
                 '_'
             } else {
                 c
@@ -1435,11 +1445,6 @@ fn portable_name(path: &Path) -> PathBuf {
         name.push(extension);
     }
     path.with_file_name(name)
-}
-
-#[cfg(not(windows))]
-fn portable_name(path: &Path) -> PathBuf {
-    path.to_path_buf()
 }
 
 /// `path`, numbered (`part-2.sc`) when an earlier file already writes there.
@@ -1800,7 +1805,7 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
 
 /// Explain a Windows-safe or numbered output name in the conversion report.
 fn note_numbered(job: &Job, report: &mut Value) {
-    let Some(requested) = &job.requested else {
+    let Some(requested) = job.requested.as_ref().or(job.planned_output.as_ref()) else {
         return;
     };
     if let Some(output) = report.get_mut("output").and_then(Value::as_object_mut) {
@@ -1815,6 +1820,8 @@ fn note_numbered(job: &Job, report: &mut Value) {
                     "Changed the output name to be safe on Windows; saved as {}",
                     job.output.display()
                 )
+            } else if job.requested.is_none() {
+                format!("Another input in this batch claimed {} (names are compared without case), so saved as {}", requested.display(), job.output.display())
             } else {
                 crate::mark::numbered_note(requested, &job.output)
             }),
@@ -2054,6 +2061,7 @@ mod tests {
             output: PathBuf::from(format!("{name}.sc")),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2235,6 +2243,7 @@ mod tests {
                 output: dir.path().join(format!("synthetic-{index}.sc")),
                 replace: true,
                 requested: None,
+                planned_output: None,
                 search: PartSearch::default(),
             })
             .collect();
@@ -2313,6 +2322,7 @@ mod tests {
             output: dir.path().join("synthetic.sc"),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let limits = Limits {
@@ -2547,7 +2557,10 @@ mod tests {
         assert_eq!(
             guide_selected(
                 dir.path(),
-                vec![dir.path().join("plate.step"), dir.path().join("bracket.STEP")]
+                vec![
+                    dir.path().join("plate.step"),
+                    dir.path().join("bracket.STEP")
+                ]
             ),
             vec![PathBuf::from("bracket.STEP"), PathBuf::from("plate.step")]
         );
@@ -3135,6 +3148,7 @@ mod tests {
             fallback: Some(step),
             replace: false,
             requested: None,
+            planned_output: None,
             checked_output: None,
             project_files: None,
             search: PartSearch::default(),
@@ -3270,7 +3284,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn output_names_are_ones_every_system_can_make() {
         let mut taken = BTreeSet::new();
@@ -3310,6 +3323,7 @@ mod tests {
                 input: dir.path().join(input),
                 output: output.clone(),
                 requested: (requested != output).then_some(requested.clone()),
+                planned_output: None,
                 checked_output: None,
                 project_files: None,
                 fallback: None,
@@ -3330,26 +3344,6 @@ mod tests {
             } else {
                 assert!(report["output"].get("note").is_none());
             }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_output_names_keep_the_requested_spelling() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("out");
-        for name in ["a:b", "CON", "part. "] {
-            let input = dir.path().join(format!("{name}.step"));
-            std::fs::write(&input, []).unwrap();
-            let jobs = plan(&[input], &out).jobs;
-            assert_eq!(jobs.len(), 1);
-            assert_eq!(jobs[0].output, out.join(format!("{name}.sc")));
-            assert_eq!(jobs[0].requested, None);
-            assert_eq!(portable_name(&jobs[0].output), jobs[0].output);
-            let mut report = json!({"output": {"path": jobs[0].output}});
-            note_numbered(&jobs[0], &mut report);
-            assert!(report["output"].get("requested_path").is_none());
-            assert!(report["output"].get("note").is_none());
         }
     }
 
@@ -3401,6 +3395,7 @@ mod tests {
                     project_files: None,
                     fallback: None,
                     requested: None,
+                    planned_output: None,
                     replace,
                     search: PartSearch::default(),
                 })
@@ -3437,6 +3432,7 @@ mod tests {
             output: dir.path().join(name).with_extension("sc"),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let mut jobs = vec![job("a.f3d"), job("b.f3d"), job("c.f3d"), job("a (2).f3d")];
@@ -3662,3 +3658,7 @@ mod hierarchy_progress_tests {
         assert_eq!(last.work_done, last.work_total);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "batch_interrupt_tests.rs"]
+mod interrupt_tests;

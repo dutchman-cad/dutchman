@@ -953,8 +953,7 @@ fn convert_all_exit_code_matrix() {
                 .unwrap();
             }
             for index in 0..bad {
-                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256])
-                    .unwrap();
+                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256]).unwrap();
             }
             if skipped > 0 {
                 std::fs::write(input.join("notes.txt"), b"Synthetic folder notes").unwrap();
@@ -1072,6 +1071,53 @@ fn convert_all_reports_no_designs_in_empty_or_unsupported_folders() {
             assert!(text.contains("1 skipped"), "{text}");
         }
     }
+}
+
+#[test]
+fn convert_all_reports_case_insensitive_output_collisions_on_every_platform() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    // Separate folders allow both inputs to exist on case-insensitive filesystems.
+    let upper = first.join("A.scad");
+    let lower = second.join("a.scad");
+    std::fs::write(&upper, "cube([2, 3, 4]);").unwrap();
+    std::fs::write(&lower, "cube([5, 6, 7]);").unwrap();
+    let out_dir = root.path().join("out");
+    let out = dutchman(&[
+        "convert-all",
+        "--json",
+        "--no-verify",
+        "--out-dir",
+        out_dir.to_str().unwrap(),
+        upper.to_str().unwrap(),
+        lower.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 2);
+    assert!(out_dir.join("A.sc").is_file());
+    assert!(out_dir.join("a-2.sc").is_file());
+    let results = report["results"].as_array().unwrap();
+    assert!(results[0]["output"].get("note").is_none());
+    assert_eq!(
+        results[1]["output"]["requested_path"],
+        out_dir.join("a.sc").display().to_string()
+    );
+    let note = results[1]["output"]["note"].as_str().unwrap();
+    assert!(
+        note.contains("Another input in this batch claimed"),
+        "{note}"
+    );
+    assert!(note.contains("a-2.sc"), "{note}");
+    let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+    assert!(log.contains(note), "{log}");
 }
 
 #[test]
@@ -1216,7 +1262,8 @@ fn convert_all_preserves_report_paths_as_supplied() {
                 let relative_output = relative_output_folder
                     .join("pièces détachées")
                     .join("unit cube.sc");
-                std::fs::create_dir_all(root.path().join(relative_input.parent().unwrap())).unwrap();
+                std::fs::create_dir_all(root.path().join(relative_input.parent().unwrap()))
+                    .unwrap();
                 std::fs::copy(
                     fixture("generated_unit_cube.f3d"),
                     root.path().join(&relative_input),
@@ -1279,9 +1326,10 @@ fn convert_all_preserves_report_paths_as_supplied() {
                         "{stdout}"
                     );
                 }
-                let log =
-                    std::fs::read_to_string(root.path().join(&supplied_output).join("dutchman.log"))
-                        .unwrap();
+                let log = std::fs::read_to_string(
+                    root.path().join(&supplied_output).join("dutchman.log"),
+                )
+                .unwrap();
                 assert!(
                     log.lines().any(|line| line.starts_with(&expected_line)),
                     "{log}"
@@ -1715,9 +1763,10 @@ fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["ok"], false);
     assert_eq!(results[0]["error"]["kind"], "worker_exit");
-    assert!(results[0]["error"]["message"].as_str().unwrap().starts_with(
-        "the converter stopped unexpectedly; try --max-memory or report it"
-    ));
+    assert!(results[0]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("the converter stopped unexpectedly; try --max-memory or report it"));
     assert_eq!(results[1]["ok"], true, "{report}");
     assert!(output.join("next.sc").is_file());
 }
@@ -5082,7 +5131,11 @@ fn convert_all_progress_counts_match_the_five_file_summary() {
     ] {
         std::fs::copy(fixture(source), inputs.join(name)).unwrap();
     }
-    std::fs::write(inputs.join("unsupported.txt"), b"synthetic unsupported input").unwrap();
+    std::fs::write(
+        inputs.join("unsupported.txt"),
+        b"synthetic unsupported input",
+    )
+    .unwrap();
     // Exercise both serial and concurrent progress aggregation.
     for jobs in ["1", "2"] {
         let out_dir = dir.path().join(format!("out-{jobs}"));

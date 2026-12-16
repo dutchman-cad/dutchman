@@ -373,6 +373,10 @@ dutchman convert in.ipt out.sc --json --quiet
 
 ## Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 `convert-all` converts every file named, and every file Dutchman knows inside the folders
 named (with their subfolders; symbolic links are not followed). The designs go to
 `--out-dir` when supplied, otherwise a new folder beside the first input, keeping the folder layout. A file that fails does not stop the others.
@@ -415,17 +419,12 @@ it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files 
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
 when no conversions failed, including when there is nothing to convert, and 1 when
 one or more conversions failed. Skipped files do not count as failures. A memory-budget
-refusal uses exit code 2. `--jobs N` sets how many files
-when no attempted conversions failed, else 1. An empty folder or a folder containing
-only unsupported files exits 0 and says "No designs were found," with a pointer to
-`dutchman formats` for the supported file extensions. `--jobs N` sets how many files
-only when every file converted, else 1. If a converter crashes or is killed, that file
-is recorded as failed and the batch continues with the next file. The message says
-only when every file converted, else 1. If a converter crashes or is killed before writing a complete report, that file
-is recorded as failed and the batch continues with the next file. For an unexplained crash or kill, the message says
-"the converter stopped unexpectedly; try --max-memory or report it". Set
-`--max-memory MB` to stop a worker before it exceeds that memory limit, or report
-repeated failures using an anonymous report. `--jobs N` sets how many files
+refusal uses exit code 2. An empty folder or a folder containing only unsupported files
+says "No designs were found," with a pointer to `dutchman formats` for supported
+extensions. If a converter crashes or is killed before writing a complete report,
+that file is recorded as failed and the batch continues. For an unexplained crash
+or kill, the message suggests `--max-memory` or reporting the failure.
+`--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the

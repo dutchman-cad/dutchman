@@ -413,6 +413,10 @@ as `openscad/parameter-expression`). Constructs SolidCraft has no feature for (`
 back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
 read only files inside the script's folder. See `docs/openscad.md`.
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
 After a refused conversion (except IGES and circuit boards) or a history that did not fully

@@ -926,6 +926,10 @@ says what is wrong. `input` is described when the call names one, else `null`:
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
 same report as text in `content`) whichever way the call failed.
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 Explicit file inputs with colliding output names receive distinct names such as
 `part.sc` and `part-2.sc`, including when `overwrite` is enabled. Each result
 records its source in `input.path` and its saved design in `output.path`.

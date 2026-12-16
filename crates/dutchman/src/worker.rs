@@ -2011,6 +2011,7 @@ mod output_kept_tests {
             output: output.to_path_buf(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2168,6 +2169,7 @@ mod model_folder_tests {
             output: "board.solidcraft".into(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: Default::default(),
         }];
         crate::batch::prepare_options(&mut jobs, &options);

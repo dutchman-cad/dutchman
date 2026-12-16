@@ -7843,6 +7843,7 @@ mod tests {
             output: dir.path().join("synthetic (2).sc"),
             replace: false,
             requested: None,
+            planned_output: None,
             fallback: None,
             checked_output: None,
             project_files: None,
@@ -7884,6 +7885,7 @@ mod tests {
             output: output.clone(),
             replace: false,
             requested: None,
+            planned_output: None,
             fallback: None,
             checked_output: None,
             project_files: None,
@@ -7924,6 +7926,7 @@ mod tests {
                 output: output.clone(),
                 replace: false,
                 requested: None,
+                planned_output: None,
                 fallback: None,
                 checked_output: None,
                 project_files: None,
@@ -7982,6 +7985,7 @@ mod tests {
                 output: output.clone(),
                 replace: false,
                 requested: None,
+                planned_output: None,
                 fallback: None,
                 checked_output: None,
                 project_files: None,
@@ -8025,6 +8029,7 @@ mod tests {
             output: input.with_extension("solidcraft"),
             replace: false,
             requested: None,
+            planned_output: None,
             search: Default::default(),
         };
         h.state_mut().rows = vec![Row {
@@ -9960,7 +9965,7 @@ mod replace_screenshots {
                             progress: None, size: Some(4096),
                             report: Some(serde_json::json!({"ok":true,"mode":"import","losses":[],"input":{"path":"/tmp/demo/bracket.step","format":"step"}})),
                             job: Some(Job { checked_output: None, project_files: None, fallback: None, input, output, replace: false,
-                                requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), search: Default::default() }),
+                                requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), planned_output: None, search: Default::default() }),
                         }];
                     } else {
                         app.replace_confirm = Some([
