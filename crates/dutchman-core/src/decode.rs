@@ -100,7 +100,7 @@ fn retained_stop_message(
     };
     let raise = if allocation_failed {
         "Close other programs, or convert it on a computer with more memory."
-    } else if limit >= RETAINED_CAP || limit < RETAINED_FLOOR {
+    } else if !(RETAINED_FLOOR..RETAINED_CAP).contains(&limit) {
         "More free memory will not raise this limit."
     } else {
         "The limit is half of free memory (from 4 GiB up to 32 GiB). Closing other programs or using a computer with more memory can raise it."
