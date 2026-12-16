@@ -367,6 +367,22 @@ fn the_extents_the_design_states_become_the_extents_the_mapper_reads() {
 }
 
 #[test]
+fn a_symmetric_amount_without_a_measure_is_refused_not_guessed() {
+    let span = json!({"kind": "symmetric", "amount": lit(json!(4.0))});
+    let mut ir = block(Some(span));
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "native");
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("does not state what a symmetric amount measures")),
+        "{:?}",
+        report.losses()
+    );
+}
+
+#[test]
 fn a_cut_states_its_boolean() {
     let mut ir = design_only(
         vec![
