@@ -1885,7 +1885,15 @@ pub fn preflight(forecast: &crate::preflight::Forecast) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema".to_owned(), json!(PREFLIGHT));
         object.insert("advisory".to_owned(), json!(true));
-        object.insert("message".to_owned(), json!(forecast.scan.reason.message()));
+        let message = if forecast.stop_reason.is_some() {
+            forecast
+                .detail
+                .as_deref()
+                .unwrap_or(forecast.scan.reason.message())
+        } else {
+            forecast.scan.reason.message()
+        };
+        object.insert("message".to_owned(), json!(message));
     }
     value
 }
@@ -1973,13 +1981,14 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.65.0"), "newer", Some("SolidCraft 0.65 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.65.")),
+            (Some("0.66.0"), "newer", Some("SolidCraft 0.66 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.66.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
             (Some("0.62.0"), "current", None),
             (Some("0.63.0"), "current", None),
             (Some("0.64.0"), "current", None),
+            (Some("0.65.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -2000,7 +2009,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.64");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.65");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -2037,7 +2046,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2063,7 +2072,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2796,6 +2805,76 @@ mod tests {
 #[cfg(test)]
 mod compact_loss_tests {
     use super::*;
+
+    // Built entirely in code from cadmpeg's public synthetic cube, with no native file.
+    #[test]
+    fn contents_json_matches_golden() {
+        use dutchman_core::{FeatureOutcome, FeatureStatus, Model};
+        use dutchman_solidcraft::{FeatureVerdict, PartVerdicts, Verdict};
+
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"]["bodies"][0]["name"] = json!("Block");
+        wire["geometry"]["bodies"][0]["visible"] = json!(false);
+        wire["model"]["parameters"] = json!([{
+            "id": "synthetic:model:parameter#1", "ordinal": 0,
+            "name": "width", "expression": "7 mm",
+            "value": {"kind": "length", "value": 7.0},
+            "dependencies": [], "properties": {}
+        }]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            fidelity: None,
+            name: "Block".into(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        // Mapping is supplied explicitly: this golden protects the JSON contract,
+        // independently of changes to which features the writer supports.
+        let parts = [PartVerdicts {
+            part: None,
+            model: std::borrow::Cow::Borrowed(&model),
+            history: None,
+            features: vec![FeatureVerdict {
+                outcome: FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
+                    output: Default::default(),
+                    name: Some("Base".into()),
+                    kind: "sketch".into(),
+                    status: FeatureStatus::Mapped,
+                    reason: None,
+                    ordinal: Some(0),
+                    variant: None,
+                    profile_unverified: false,
+                    reapplied: false,
+                    final_body: false,
+                    inferred: None,
+                },
+                verdict: Verdict::Mapped,
+            }],
+        }];
+        let value = contents(
+            Path::new("synthetic.f3d"),
+            &Report::default(),
+            &parts,
+            "0.43.0",
+            None,
+        );
+        // Compare bytes, not Values: parsing the golden would hide field reordering.
+        // Display is also the CLI's compact, single-line JSON serialization.
+        let actual = format!("{value}\n");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/contents.json");
+        if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &actual).unwrap();
+        }
+        let expected = std::fs::read_to_string(&golden).unwrap();
+        assert_eq!(actual, expected, "refresh with DUTCHMAN_UPDATE_GOLDEN=1");
+    }
 
     #[test]
     fn contents_includes_root_and_intermediate_assembly_records_once() {
