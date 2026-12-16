@@ -3868,3 +3868,26 @@ fn refused_operations_name_only_the_typed_kind_or_family() {
         assert!(!expected.contains("Private feature name"));
     }
 }
+
+#[test]
+fn an_incomplete_base_mesh_stops_by_name() {
+    let mut mesh = feature(
+        1,
+        "Base mesh",
+        json!({"kind":"stored","value":{
+        "bodies":[],"tessellations":["test:model:tessellation#1"],"origin":{"kind":"base"}}}),
+    );
+    mesh["unstated"] = json!("members");
+    let mut ir = design_only(vec![mesh], vec![], None);
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.to_string().contains("Base mesh")
+            && loss.to_string().contains("a mesh is not stated")));
+    assert!(!rows(&ir).iter().any(|row| row
+        .pointer("/definition/value/kind")
+        .and_then(Value::as_str)
+        == Some("mesh_import")));
+}

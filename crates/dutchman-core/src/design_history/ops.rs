@@ -140,6 +140,13 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
+            if value.get("origin").and_then(kind) == Some("base")
+                && value.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty)
+                && value.get("tessellations").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty())
+            {
+                return Ok((json!({"kind":"mesh_import","value":{"tessellations":{
+                    "kind":"tessellations","value":value.get("tessellations")}}}), Vec::new()));
+            }
             if value
                 .get("tessellations")
                 .and_then(Value::as_array)
@@ -3272,5 +3279,61 @@ mod curve_tests {
             assert!(reason.contains("body topology"), "{reason}");
         }
         assert!(curve_refusal(&json!({})).contains("unstated"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod base_mesh_tests {
+    use super::*;
+
+    fn stored(value: Value) -> Projection {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        project(
+            &json!({"kind":"stored","value":value}),
+            "mesh",
+            &Plan::new(&design).unwrap(),
+            &Sketches::new(&design),
+            &Binder::new(&Value::Null),
+        )
+    }
+
+    fn base() -> Value {
+        json!({"bodies":[],"tessellations":["test:model:tessellation#2","test:model:tessellation#1"],"origin":{"kind":"base"}})
+    }
+
+    #[test]
+    fn base_mesh_projects_every_id_in_source_order() {
+        let (row, dependencies) = stored(base()).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"mesh_import","value":{"tessellations":{
+            "kind":"tessellations","value":["test:model:tessellation#2","test:model:tessellation#1"]}}})
+        );
+        assert!(dependencies.is_empty());
+    }
+
+    #[test]
+    fn mixed_bodies_and_meshes_are_refused() {
+        let mut value = base();
+        value["bodies"] = json!(["test:geometry:body#1"]);
+        assert!(stored(value).unwrap_err().contains("stored tessellations"));
+    }
+
+    #[test]
+    fn mesh_without_stated_bodies_is_refused() {
+        let mut value = base();
+        value.as_object_mut().unwrap().remove("bodies");
+        assert!(stored(value).unwrap_err().contains("stored tessellations"));
+    }
+
+    #[test]
+    fn other_mesh_origins_are_refused() {
+        for origin in ["imported", "snapshot"] {
+            let mut value = base();
+            value["origin"] = json!({"kind":origin});
+            assert!(stored(value).unwrap_err().contains("stored tessellations"));
+        }
     }
 }
