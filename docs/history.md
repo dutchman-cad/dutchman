@@ -324,9 +324,8 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
-chain direction. Their radius positions need a binding to an ordered, directed input chain;
-carrier sample order alone does not establish that binding. A fillet with several radius
+cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+chain start (below); carrier sample order alone does not establish a direction. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -894,3 +893,29 @@ empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
 representation, preserves the 0.18.2 floor and the default target at 0.60, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
+
+
+A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
+fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
+keep their source geometry until one does. One edge of the chain is written, with `radius` at
+the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
+stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
+`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
+corner. The selected edges are ordered from the start by their ends and tangents, whatever
+their stored directions, and SolidCraft's replay must show no other edge running on from them.
+
+We keep the original geometry and name the reason when:
+
+- no start is stated, or it does not resolve to a vertex of the input edges;
+- the start is not an end of the chain;
+- the edges are not one open tangent chain (they are closed, branched, separate, or turn a
+  corner), or take only part of a tangent chain;
+- a station is outside the chain, is not placed as a fraction of the whole chain, is out of
+  order, or the ends have no station;
+- a radius is zero anywhere but one end;
+- the interpolation is not stated or is neither linear nor smooth;
+- the target is older than SolidCraft 0.60.
+
+A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
+along single edges or at constructed points are not converted. Each radius set stays its own
+SolidCraft fillet.

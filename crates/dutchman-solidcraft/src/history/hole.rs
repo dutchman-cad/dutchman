@@ -626,23 +626,7 @@ fn placement(
                     return Ok((position, direction, None));
                 }
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
-                    let mut face = match entry_face(feature, definition.get("face"), ctx) {
-                        Ok(face) => face,
-                        Err(reason) => {
-                            let (point, normal) =
-                                super::faces::start_plane(ctx, feature, definition.get("face"))
-                                    .map_err(|_| reason)?;
-                            if dot(sub(position, point), normal).abs() > 1e-7
-                                || dot(direction, normal) >= 0.0
-                            {
-                                return Err(
-                                    "its placement does not drill into its start face plane"
-                                        .to_owned(),
-                                );
-                            }
-                            return Ok((position, direction, None));
-                        }
-                    };
+                    let mut face = entry_face(feature, definition.get("face"), ctx)?;
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
                         || !face.contains(position)
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
@@ -909,13 +893,28 @@ fn sketch_locations(
     let first = locations
         .first()
         .ok_or("its sketch has no points to drill at")?;
-    let direction = match direction.or_else(|| v3(definition.get("direction"))) {
+    let mut direction = match direction.or_else(|| v3(definition.get("direction"))) {
         Some(direction) => unit(direction).ok_or("its direction is zero")?,
         None => sketch.normal.map(|c| -c),
     };
     // SolidCraft's multi-point placement drills perpendicular to the sketch.
     if dot(direction, sketch.normal).abs() < 1.0 - 1e-9 {
         return Err("a hole oblique to its location sketch is not mapped yet".to_owned());
+    }
+    if definition
+        .get("prove_design_entry")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        let face = design_entry(feature, sketch, ctx)
+            .ok_or("its design sketch does not prove a bounded extrusion cap")?;
+        direction = face.normal.map(|c| -c);
+        if !locations
+            .iter()
+            .all(|(_, p)| face.contains(sketch.world(*p)))
+        {
+            return Err("its design sketch does not prove a direction into the target body".into());
+        }
     }
     let position = sketch.world(first.1);
     let worlds = locations.iter().map(|(_, p)| sketch.world(*p)).collect();
@@ -1002,13 +1001,9 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
                 return None;
             }
             let length = number(op.pointer("/extent/side/termination/length"))?;
-            let sign = match op.pointer("/direction/kind").and_then(Value::as_str) {
-                None | Some("profile_normal") => 1.0,
-                Some("reversed_profile_normal") => -1.0,
-                _ => return None,
-            };
             let (id, _) = super::profile::profile(op.get("profile"), ctx).ok()?;
             let profile = ctx.sketches.get(&id)?;
+            let sign = extrusion_sign(op, profile.normal)?;
             let cos = dot(profile.normal, along);
             if cos.abs() < 1.0 - 1e-9 {
                 return None;
@@ -1421,7 +1416,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
             .map(super::profile::planar)
             .and_then(|profile| profile.get("kind"))
             .and_then(Value::as_str),
-        Some("sketch" | "sketch_profiles" | "sketch_regions")
+        Some("sketch" | "sketch_profiles" | "sketch_regions" | "sketch_entities")
     ) {
         return None;
     }
@@ -1453,7 +1448,14 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     let inferred;
     let uses = match profiles.as_slice() {
         [profile] => profile.as_array()?,
-        [] if selection.get("type").and_then(Value::as_str) == Some("all") => {
+        [] if selection.get("type").and_then(Value::as_str) == Some("all")
+            || op
+                .get("profile")
+                .map(super::profile::planar)
+                .and_then(|p| p.get("kind"))
+                .and_then(Value::as_str)
+                == Some("sketch_entities") =>
+        {
             inferred = super::profile::sketch_entities(ctx, &sketch_id)
                 .into_iter()
                 .filter(|entity| {
@@ -1469,6 +1471,20 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         }
         _ => return None,
     };
+    if let Some(profile) = op
+        .get("profile")
+        .map(super::profile::planar)
+        .filter(|p| p.get("kind").and_then(Value::as_str) == Some("sketch_entities"))
+    {
+        let ids = profile.pointer("/value/entities")?.as_array()?;
+        if ids.len() != uses.len()
+            || !uses
+                .iter()
+                .all(|entry| entry.get("entity").is_some_and(|id| ids.contains(id)))
+        {
+            return None;
+        }
+    }
     let outer = &face.corners;
     if uses.len() != outer.len() || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
         return None;
@@ -1480,11 +1496,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
     if unique.len() != uses.len() {
         return None;
     }
-    let direction = match op.pointer("/direction/kind").and_then(Value::as_str) {
-        None | Some("profile_normal") => 1.0,
-        Some("reversed_profile_normal") => -1.0,
-        _ => return None,
-    };
+    let direction = extrusion_sign(op, sketch.normal)?;
     [0.0, direction * length].into_iter().find_map(|height| {
         let mut matched = BTreeSet::new();
         let all = uses.iter().all(|entry| {
@@ -1520,6 +1532,20 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
             sketch.normal.map(|c| c * along)
         })
     })
+}
+
+/// Resolve the same perpendicular explicit directions the extrusion mapper accepts.
+fn extrusion_sign(op: &Value, normal: V3) -> Option<f64> {
+    match op.pointer("/direction/kind").and_then(Value::as_str) {
+        None | Some("profile_normal") => Some(1.0),
+        Some("reversed_profile_normal") => Some(-1.0),
+        Some("explicit") => {
+            let direction = v3(op.pointer("/direction/vector")).and_then(unit)?;
+            let cosine = dot(direction, normal);
+            (cosine.abs() >= 1.0 - 1e-9).then_some(cosine.signum())
+        }
+        _ => None,
+    }
 }
 
 /// A box made as a new body: `face` must be one of its six faces, its four corners being four
@@ -1717,8 +1743,28 @@ mod tests {
     }
 
     #[test]
+    fn explicit_extrusion_directions_prove_only_perpendicular_caps() {
+        for (vector, expected) in [
+            ([0.0, 0.0, 2.0], Some(1.0)),
+            ([0.0, 0.0, -2.0], Some(-1.0)),
+            ([1.0, 0.0, 1.0], None),
+            ([0.0, 0.0, 0.0], None),
+        ] {
+            let [x, y, z] = vector;
+            assert_eq!(
+                extrusion_sign(
+                    &json!({"direction":{"kind":"explicit",
+                "vector":{"x":x,"y":y,"z":z}}}),
+                    [0.0, 0.0, 1.0]
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
-        for duplicate in [false, true] {
+        for (duplicate, selected) in [(false, false), (true, false), (false, true), (true, true)] {
             let ids = ["a", "b", "c", "d"];
             let entities: Vec<_> = ids
                 .iter()
@@ -1729,7 +1775,7 @@ mod tests {
                     })
                 })
                 .collect();
-            let model = json!({
+            let mut model = json!({
                 "features": [{"id":"base", "ordinal":0, "definition":{
                     "kind":"operation", "value":{"kind":"extrude", "value":{
                         "profile":{"kind":"sketch", "value":"s"}, "op":"new_body",
@@ -1739,6 +1785,10 @@ mod tests {
                 "sketches":[{"id":"s", "profiles":[]}],
                 "sketch_entities": entities
             });
+            if selected {
+                model["features"][0]["definition"]["value"]["value"]["profile"] =
+                    json!({"kind":"sketch_entities","value":{"sketch":"s","entities":ids}});
+            }
             let mut ctx = Context::testing(&model);
             ctx.feature_names
                 .insert("base".to_owned(), "Base".to_owned());
@@ -1780,6 +1830,16 @@ mod tests {
                     [0.0, 10.0, 10.0],
                 ],
             };
+            let feature = json!({"ordinal":1});
+            let entry = design_entry(&feature, &sketch(), &ctx);
+            assert_eq!(entry.is_some(), !duplicate);
+            if let Some(entry) = entry {
+                assert!(entry.contains([5.0, 5.0, 10.0]));
+                assert!(!entry.contains([12.0, 5.0, 10.0]));
+            }
+            let mut inside = sketch();
+            inside.origin[2] = 5.0;
+            assert!(design_entry(&feature, &inside, &ctx).is_none());
             assert_eq!(
                 earlier_cap(&json!({"ordinal":1}), &face, &ctx),
                 if duplicate {
@@ -2194,4 +2254,55 @@ mod tests {
         let to_face = hole(json!({"extent": {"kind": "to_face"}}));
         assert_eq!(mapped(&to_face).unwrap_err(), "its face is not resolved");
     }
+}
+
+/// Prove a rectangular cap from the earlier extrusion's complete actual boundary.
+fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<PlanarFace> {
+    let previous = ctx.arena("features").iter().find(|row| {
+        super::operation_kind(row) == Some("extrude")
+            && row.get("ordinal").and_then(Value::as_u64)
+                < feature.get("ordinal").and_then(Value::as_u64)
+    })?;
+    let (id, _) = super::profile::profile(super::operation(previous).get("profile"), ctx).ok()?;
+    let base = ctx.sketches.get(&id)?;
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for entity in super::profile::sketch_entities(ctx, &id) {
+        if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let curve = base.curve(entity.get("id")?.as_str()?)?;
+        if curve.kind != "line" {
+            return None;
+        }
+        for index in [curve.start?, curve.end?] {
+            let delta = sub(base.world(base.points.get(index)?.1), sketch.origin);
+            let uv = [dot(delta, sketch.x_dir), dot(delta, sketch.y_dir)];
+            for axis in 0..2 {
+                let value = *uv.get(axis)?;
+                let lo = low.get(axis)?.min(value);
+                let hi = high.get(axis)?.max(value);
+                *low.get_mut(axis)? = lo;
+                *high.get_mut(axis)? = hi;
+            }
+        }
+    }
+    let [u0, v0] = low;
+    let [u1, v1] = high;
+    if ![u0, v0, u1, v1].iter().all(|v| v.is_finite()) || u1 <= u0 || v1 <= v0 {
+        return None;
+    }
+    let corners = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+        .map(|[u, v]| add(add(sketch.origin, sketch.x_dir, u), sketch.y_dir, v))
+        .to_vec();
+    let mut face = PlanarFace {
+        point: sketch.origin,
+        normal: sketch.normal,
+        u: sketch.x_dir,
+        v: sketch.y_dir,
+        corners,
+        entry: None,
+    };
+    face.normal = earlier_cap(feature, &face, ctx)?;
+    Some(face)
 }

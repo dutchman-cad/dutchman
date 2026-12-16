@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, `dutchman-pin-2026-12-09` with two Fusion commits reverted):
+State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
@@ -1133,7 +1133,8 @@ issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
 
 SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
-Symmetric distance is the total thickness. Two-sided extrudes keep each side's
+Symmetric distance is the total thickness: a distance the Fusion file states per side is
+doubled, and one it states as the total is kept. Two-sided extrudes keep each side's
 draft angle, including an undrafted side and travel against the sketch normal.
 Older targets keep the original geometry with the named draft refusal.
 Drafted extents with both ends on the same side of the sketch, and inner wires

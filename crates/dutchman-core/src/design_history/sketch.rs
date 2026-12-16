@@ -175,6 +175,34 @@ impl<'a> Sketches<'a> {
             .collect::<Vec<_>>()))
     }
 
+    fn loop_region(&self, target: &Value) -> Result<Value, String> {
+        let value = payload(target);
+        let sketch = text(value, "sketch").ok_or("a loop region has no sketch")?;
+        let source = self
+            .sketches
+            .get(sketch)
+            .ok_or("a loop region's sketch is absent")?;
+        let ring = |index: &Value| -> Result<Value, String> {
+            let index = index
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .ok_or("a loop region index is not stated")?;
+            let entry = source
+                .get("loops")
+                .and_then(|loops| loops.get(index))
+                .ok_or("it selects a sketch profile that does not exist")?;
+            if kind(entry) != Some("boundary") {
+                return Err("its selected sketch loop boundary is not read yet".into());
+            }
+            Ok(payload(entry).clone())
+        };
+        let outer = ring(value.get("outer").unwrap_or(&Value::Null))?;
+        let holes = rows(value, "holes")
+            .map(ring)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({"outer":outer,"holes":holes}))
+    }
+
     pub(super) fn profile_selection(
         &self,
         selection: &Value,
@@ -208,6 +236,11 @@ impl<'a> Sketches<'a> {
             }
         }
         for pick in picks {
+            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_loop_region") {
+                let target = pick.get("target").ok_or("a loop region has no target")?;
+                let region = self.loop_region(target)?;
+                *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
+            }
             if let Some(region) = pick.pointer_mut("/target/value/region") {
                 self.clean_region(sketch, region)?;
             } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
@@ -637,7 +670,7 @@ impl Sketches<'_> {
                 return Some(json!([{"entity":id,"reversed":hole}]));
             }
         }
-        let ordered = fragments::ring(ring, &curves).ok()?;
+        let ordered = fragments::whole_ring(ring, &curves, hole).ok()?;
         let edges = ordered.as_array()?;
         Some(json!(edges
             .iter()
@@ -652,6 +685,17 @@ impl Sketches<'_> {
 
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
+        // Source loop positions are identities, including loops no consumer uses.
+        // Keep unread entries in place rather than renumbering later selections.
+        if let Some(source) = self.sketches.get(sketch) {
+            for entry in rows(source, "loops").take(4096) {
+                let boundary = (kind(entry) == Some("boundary"))
+                    .then(|| self.whole_boundary(sketch, payload(entry), false))
+                    .flatten()
+                    .unwrap_or_else(|| json!([]));
+                boundaries.push(boundary);
+            }
+        }
         for region in self.regions.get(sketch).into_iter().flatten() {
             let Ok(region) = self.resolve_region(sketch, region) else {
                 continue;
@@ -784,6 +828,28 @@ impl Sketches<'_> {
     }
 
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let expanded;
+        let selection = if selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| {
+                picks.iter().any(|p| {
+                    p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_loop_region")
+                })
+            }) {
+            match self.profile_selection(selection, sketch) {
+                Ok(value) => {
+                    expanded = value;
+                    &expanded
+                }
+                Err(reason) => {
+                    return json!({"kind":"sketch_regions","value":{"sketch":sketch,
+                    "regions":[{"kind":"unresolved","reason":reason}]}})
+                }
+            }
+        } else {
+            selection
+        };
         let native: Vec<&str> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
@@ -870,7 +936,10 @@ impl Sketches<'_> {
                     let boundaries = self.boundaries(sketch);
                     let index = |ring: &Value, hole| {
                         let value = self.whole_boundary(sketch, ring, hole)?;
-                        boundaries.iter().position(|candidate| *candidate == value)
+                        boundaries.iter().position(|candidate| {
+                            *candidate == value || self.whole_boundary(sketch, candidate, hole)
+                                .is_some_and(|candidate| candidate == value)
+                        })
                     };
                     return json!({"kind":"loops", "outer":region.get("outer").and_then(|ring| index(ring, false)),
                         "holes":region.get("holes").and_then(Value::as_array).into_iter().flatten()
@@ -1248,6 +1317,24 @@ mod curve_tests {
     }
 
     #[test]
+    fn whole_spline_boundaries_keep_every_carrier() {
+        let spline = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],
+            "poles":{"kind":"polynomial","points":[
+                {"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});
+        let design = json!({"sketch_entities":[
+            {"id":"a","sketch":"s","definition":{"kind":"free","value":{"kind":"nurbs","value":spline}}},
+            {"id":"b","sketch":"s","definition":{"kind":"free","value":{"kind":"line","value":{
+                "start":{"u":2.,"v":0.},"end":{"u":0.,"v":0.}}}}}
+        ]});
+        let sketches = Sketches::new(&design);
+        let boundary = json!([{"entity":"a"},{"entity":"b"}]);
+        assert_eq!(
+            sketches.whole_boundary("s", &boundary, false),
+            Some(json!([{"entity":"a","reversed":false},{"entity":"b","reversed":false}]))
+        );
+    }
+
+    #[test]
     fn spline_projection_validates_and_preserves_the_curve() {
         let value = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});
         assert_eq!(
@@ -1306,6 +1393,47 @@ mod selection_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn source_loop_inventory_keeps_unused_and_unread_positions() {
+        let circle = |id: &str, radius: f64| {
+            json!({"id":id,"sketch":"s",
+            "definition":{"kind":"free","value":{"kind":"circle","value":{
+                "center":{"u":0.,"v":0.},"radius":radius}}}})
+        };
+        let design = json!({"sketches":[{"id":"s","loops":[
+            {"kind":"unread"},
+            {"kind":"boundary","value":[{"entity":"a"}]},
+            {"kind":"boundary","value":[{"entity":"b"}]}]}],
+            "sketch_entities":[circle("a",10.),circle("b",2.)]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.boundaries("s"),
+            json!([
+                [],[{"entity":"a","reversed":false}],[{"entity":"b","reversed":false}]
+            ])
+            .as_array()
+            .unwrap()
+            .clone()
+        );
+        let selection = |outer: u32, holes: Vec<u32>| {
+            json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_loop_region","value":{"sketch":"s","outer":outer,"holes":holes}}}]}})
+        };
+        let selected = sketches.selected(&selection(1, vec![2]), "s");
+        assert_eq!(
+            selected["value"]["regions"],
+            json!([{"kind":"loops","outer":1,"holes":[2]}])
+        );
+        assert!(sketches
+            .profile_selection(&selection(0, vec![]), "s")
+            .unwrap_err()
+            .contains("not read yet"));
+        assert!(sketches
+            .profile_selection(&selection(3, vec![]), "s")
+            .unwrap_err()
+            .contains("does not exist"));
+    }
 
     #[test]
     fn whole_regions_do_not_read_unselected_unsupported_curves() {

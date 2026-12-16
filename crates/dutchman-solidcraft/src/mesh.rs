@@ -46,9 +46,30 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
     // An assembly can have no root bodies while placing solid parts. Its display
     // meshes must not become extra bodies alongside those placed solids.
     let only_meshes = ir.geometry.bodies.is_empty() && model.assembly.is_none();
-    // A mesh-import feature's suppression is not stated in the design layer: every mesh
-    // the source stores stays a body.
-    let suppressed: BTreeSet<&str> = BTreeSet::new();
+    let mut suppressed = BTreeSet::new();
+    for feature in &ir.design.features {
+        let Ok(row) = serde_json::to_value(feature) else {
+            continue;
+        };
+        if row.pointer("/suppressed/kind").and_then(Value::as_str) != Some("literal")
+            || row.pointer("/suppressed/value").and_then(Value::as_bool) != Some(true)
+            || row
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("stored")
+        {
+            continue;
+        }
+        for id in row
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            suppressed.insert(id.to_owned());
+        }
+    }
     let mut bodies = Vec::new();
     for tessellation in &ir.model.tessellations {
         if tessellation.state.is_some() || suppressed.contains(tessellation.id.as_str()) {
@@ -474,25 +495,28 @@ mod tests {
     #[test]
     fn mesh_import_replays_in_order_without_appending_a_duplicate() {
         let mut model = model(vec![tetrahedron("test:model:tessellation#mesh")]);
-        let feature = |id: &str, ordinal: u64, operation: Value| {
-            serde_json::from_value(json!({"id": id, "ordinal": ordinal,
-                "suppressed": false, "definition": {"kind": "operation", "value": operation},
-                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+        use crate::testing::{design_feature, designed};
+        let mut definition = cadmpeg_ir::examples::unit_cube()
             .unwrap()
-        };
-        model.ir.model.features = vec![
-            feature(
-                "test:model:feature#mesh",
-                0,
-                json!({"kind": "mesh_import", "value": {
-                "tessellations": {"kind": "tessellations", "value": ["test:model:tessellation#mesh"]}}}),
-            ),
-            feature(
-                "test:model:feature#later",
-                1,
-                json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
-            ),
-        ];
+            .model
+            .product_definitions[0]
+            .clone();
+        definition.bodies.clear();
+        definition.occurrences.clear();
+        model.ir.model.product_definitions.push(definition);
+        let mesh = design_feature(
+            1,
+            "Base mesh",
+            json!({"kind":"stored","value":{
+            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"}}}),
+        );
+        let later = design_feature(
+            2,
+            "Later",
+            json!({"kind":"native","value":{
+            "kind":"test:tree_node", "native_options":{}, "source_settings":{}}}),
+        );
+        model = designed(model, vec![mesh.clone(), later.clone()], vec![], vec![]);
         for version in ["0.18.2".parse().unwrap(), SolidCraftVersion::default()] {
             let mut report = Report::default();
             let mapping = crate::history::map(&model, &mut report, version);
@@ -525,7 +549,39 @@ mod tests {
                 1
             );
         }
-        model.ir.model.features[0].suppressed = Some(true);
+        // A history consisting entirely of the base mesh also retains one import.
+        let single = designed(model.clone(), vec![mesh.clone()], vec![], vec![]);
+        let history = crate::history::map(
+            &single,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap();
+        assert_eq!(history.mapped, 1);
+        assert!(history.stop.is_none());
+        assert_eq!(
+            history
+                .features
+                .iter()
+                .filter(|row| row["type"] == "mesh_import")
+                .count(),
+            1
+        );
+
+        let mut incomplete = mesh.clone();
+        incomplete["unstated"] = json!("members");
+        let incomplete = designed(model.clone(), vec![incomplete], vec![], vec![]);
+        let mapping = crate::history::map(
+            &incomplete,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+        );
+        assert!(mapping.result.err().unwrap().contains("Base mesh"));
+
+        let mut suppressed = mesh;
+        suppressed["suppressed"] = json!({"kind":"literal","value":true});
+        model = designed(model, vec![suppressed, later], vec![], vec![]);
         assert!(bodies(&model, SolidCraftVersion::default()).is_empty());
     }
 
