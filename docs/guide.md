@@ -1,5 +1,8 @@
 # Getting started
 
+Use `dutchman --help` to list commands and `dutchman <command> --help`
+to read the command’s arguments and options.
+
 When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
 or opaque edge pick, the conversion report names the missing construction or geometry.
 The original geometry remains available when that history cannot be replayed.
@@ -351,6 +354,8 @@ conversion fails.
 The design-history path maps attached plates and their paired bends when cadmpeg states
 the plate profile, thickness side, attachment edges, and the bend’s explicit plate reference.
 Native features without these operands retain geometry with a named history reason.
+
+Replacing a design is atomic: a failed conversion keeps the old design.
 
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;

@@ -235,7 +235,9 @@ unchanged through File > Open; they add no new fixture.
 `onshape.py`'s synthetic OpenAPI-shaped sketch/feature helpers and SolidCraft 0.44.1
 for elementary STEP references. It contains a 20 × 10 × 2 mm plate, a second studio's
 10 × 5 × 4 mm tool, a whole-studio Derived insert and a cut (300 mm³ remaining).
-The cut stores its explicit `keepTools: false` choice. Repeated-digit
+The Derived reference stores document/version/element IDs directly on its Part Studio
+parameter, matching the cadmpeg 0.7.8 reader. The cut stores its explicit
+`keepTools: false` choice. Repeated-digit
 document/version/element identifiers are invented. No account,
 network request, owner design, private dimensions or third-party CAD file is used.
 Regenerate only this fixture with `python3 onshape-derived.py --cli /path/to/solidcraft-cli`.
@@ -604,3 +606,9 @@ outward, both-sided, and unstated shell directions; no native file is copied.
 
 Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
 in code using the same generic block fixture; no CAD files are added.
+
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.

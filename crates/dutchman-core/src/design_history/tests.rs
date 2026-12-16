@@ -3552,6 +3552,15 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
 
 #[test]
 fn no_effect_options_preserve_projected_geometry() {
+    // The sketch has a row of its own before the sweep; compare the sweep.
+    let swept = |ir: &CadIr| {
+        let rows = rows(ir);
+        let row = rows
+            .iter()
+            .find(|row| matches!(operation(row)["kind"].as_str(), Some("extrude" | "revolve")))
+            .unwrap();
+        operation(row).clone()
+    };
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
         (
@@ -3590,7 +3599,11 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut ir = make(changed);
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
-        assert_eq!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+        assert_eq!(
+            swept(&ir),
+            swept(&baseline),
+            "{name}/{option} must leave the projected geometry unchanged"
+        );
         assert!(report
             .losses()
             .iter()
@@ -3605,13 +3618,11 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut ir = make(active);
         let result = project(&mut ir, &mut Report::default()).unwrap();
         if option == "outside" {
-            // Active outside extrusion now projects and must retain its operand.
+            // Unlike outside=false, outside=true sweeps the complement of the
+            // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
-            assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
-                lit(json!(true))
-            );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_eq!(swept(&ir)["value"]["outside"], lit(json!(true)));
+            assert_ne!(swept(&ir), swept(&baseline));
         } else {
             assert_eq!(result.unprojected, 1);
         }
@@ -3753,11 +3764,12 @@ fn spatial_unknown_construction_converts_with_the_flat_sketch_note() {
     );
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["spatial_sketches"] = json!([{
-        "id":"test:design:spatial-sketch#1","owner":feature_id(1),"profiles":[]
+        "id":"test:design:spatial-sketch#1","owner":feature_id(1),"solve":{"status":"current"},
+        "native_options":{},"source_settings":{}
     }]);
     wire["design"]["spatial_sketch_entities"] = json!([{
         "id":"test:design:spatial-sketch-entity#1","sketch":"test:design:spatial-sketch#1",
-        "roles":[],"definition":{"kind":"free","value":{
+        "roles":[],"native_options":{},"source_settings":{},"definition":{"kind":"free","value":{
             "kind":"point","value":{"x":0.0,"y":0.0,"z":0.0}
         }}
     }]);
@@ -3891,7 +3903,8 @@ fn an_incomplete_base_mesh_stops_by_name() {
         1,
         "Base mesh",
         json!({"kind":"stored","value":{
-        "bodies":[],"tessellations":["test:model:tessellation#1"],"origin":{"kind":"base"}}}),
+        "bodies":[],"tessellations":["test:model:tessellation#1"],"origin":{"kind":"base"},
+        "native_options":{},"source_settings":{}}}),
     );
     mesh["unstated"] = json!("members");
     let mut ir = design_only(vec![mesh], vec![], None);
