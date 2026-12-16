@@ -23,7 +23,7 @@ fn hole_sketch() -> (Value, Vec<Value>) {
         "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": xyz([0.0, 0.0, 10.0]), "x_axis": xyz([1.0, 0.0, 0.0]),
                 "y_axis": xyz([0.0, 1.0, 0.0]), "z_axis": xyz([0.0, 0.0, 1.0])}},
-        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+        "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}});
     let entities = vec![
         json!({"id": "test:design:sketch-entity#21", "sketch": sketch_id(2),
             "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 5.0, "v": 5.0}}},
@@ -238,9 +238,30 @@ fn a_tapped_hole_keeps_its_designation_hand_class_and_thread_length() {
     }));
     assert_eq!(
         row["value"]["shape"]["construction"]["value"]["specification"],
-        json!({"kind": "threaded", "designation": "M6", "class": "6H", "pitch": 1.0,
+        json!({"kind": "threaded", "standard": "ISO", "designation": "M6", "class": "6H", "pitch": 1.0,
             "hand": "left", "modeled": false, "depth": {"kind": "blind", "depth": 8.0}})
     );
+}
+
+#[test]
+fn tapped_holes_keep_the_selected_standard_and_its_designation_together() {
+    for own_standard in [false, true] {
+        let row = hole_row(hole(bore(5.0), |hole| {
+            hole["standard"] = json!({"standard":"ISO", "size":lit(json!("M6"))});
+            hole["thread"] = json!({"modeled":lit(json!(false))});
+            if own_standard {
+                hole["thread"]["standard"] =
+                    json!({"standard":"ANSI", "size":lit(json!("1/4-20"))});
+            }
+        }));
+        let spec = &row["value"]["shape"]["construction"]["value"]["specification"];
+        assert_eq!(spec["standard"], if own_standard { "ANSI" } else { "ISO" });
+        assert_eq!(
+            spec["designation"],
+            if own_standard { "1/4-20" } else { "M6" }
+        );
+        assert_eq!(spec["modeled"], false);
+    }
 }
 
 #[test]
@@ -477,4 +498,167 @@ fn a_native_recess_keeps_the_hole_with_an_unresolved_entry_form() {
         row["value"]["shape"]["construction"]["value"]["kind"]["kind"],
         "unresolved"
     );
+}
+
+#[test]
+fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let targets = |bodies: &[&str]| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":bodies.iter().map(|body| json!({
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"body","value":body}]})).collect::<Vec<_>>()}})
+    };
+    let body = "test:geometry:body#block";
+    let other = "test:geometry:body#other";
+    let check = |selected: Value, states: Vec<Value>| {
+        let mut plan = super::Plan::new(&design).unwrap();
+        plan.input_topologies = states;
+        let mut operation = hole(bore(4.0), |_| {});
+        operation["value"]["targets"] = selected;
+        super::project(
+            &operation["value"],
+            &feature_id(2),
+            &plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+    };
+    let state = |bodies: Value| {
+        json!({"id":"test:design:input-topology#hole",
+        "input_of":feature_id(2),"bodies":bodies})
+    };
+    for absent in [Value::Null, json!([]), json!({}), json!("")] {
+        assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
+    }
+    let before = state(json!([body]));
+    let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
+    assert_eq!(projected["kind"], "hole");
+    assert_eq!(projected["value"]["shape"]["diameter"], 4.0);
+    assert!(check(targets(&[body]), vec![])
+        .unwrap_err()
+        .contains("missing"));
+    assert!(check(targets(&[body]), vec![before.clone(), before])
+        .unwrap_err()
+        .contains("ambiguous"));
+    assert!(check(targets(&[body]), vec![state(json!([body, other]))])
+        .unwrap_err()
+        .contains("some input bodies"));
+    assert!(check(targets(&[body, body]), vec![state(json!([body]))])
+        .unwrap_err()
+        .contains("repeats"));
+    assert!(
+        check(targets(&[body, other]), vec![state(json!([body, body]))])
+            .unwrap_err()
+            .contains("some input bodies")
+    );
+    let mut wrong_feature = state(json!([body]));
+    wrong_feature["input_of"] = json!(feature_id(1));
+    assert!(check(targets(&[body]), vec![wrong_feature])
+        .unwrap_err()
+        .contains("missing"));
+}
+
+#[test]
+fn unread_through_hole_targets_keep_resolved_parameter_bound_positions_for_replay() {
+    let operation = hole(bore(2.0), |v| {
+        v["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        v["positions"] = json!({"kind":"placed","value":[{
+            "inputs":[{"value":{"kind":"length","value":{"kind":"parameter","value":"test:design:parameter#offset"}}}],"after":[],"resolved_in":{},"resolved":xyz([3.0,4.0,10.0])}]});
+    });
+    let row = hole_row(operation);
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["infer_target_face"], true);
+    assert_eq!(
+        row["value"]["placements"][0]["position"],
+        xyz([3.0, 4.0, 10.0])
+    );
+}
+
+#[test]
+fn unread_hole_body_target_requires_one_stored_input_body() {
+    let mut plan =
+        super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+    let target = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    plan.input_topologies
+        .push(json!({"input_of":"hole","bodies":["body"]}));
+    assert!(super::unread_target_body(Some(&target), "hole", &plan).unwrap());
+    plan.input_topologies[0]["bodies"] = json!([]);
+    assert!(super::unread_target_body(Some(&target), "hole", &plan)
+        .unwrap_err()
+        .contains("exactly one body"));
+    plan.input_topologies[0]["bodies"] = json!(["first", "second"]);
+    assert!(super::unread_target_body(Some(&target), "hole", &plan)
+        .unwrap_err()
+        .contains("exactly one body"));
+}
+
+#[test]
+fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    assert!(plan.input_topologies.is_empty());
+    let mut operation = hole(bore(4.0), |v| {
+        v.as_object_mut().unwrap().remove("direction");
+        v["positions"]["value"] = json!({"points":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity",
+                "value":"test:design:sketch-entity#21"}}]}}});
+        v["targets"] = json!({"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"native",
+                "value":{"within":{"kind":"feature","value":feature_id(1)}}},
+                "native":{"codec":"onshape","value":{"kind":"text","value":"body"}}}]}});
+    });
+    let project = |plan: &super::Plan, operation: &Value| {
+        super::project(
+            &operation["value"],
+            &feature_id(2),
+            plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+    };
+    let row = project(&plan, &operation).unwrap().0;
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["prove_design_entry"], true);
+    assert_eq!(
+        row["value"]["profile"]["value"]["entities"],
+        json!(["test:design:sketch-entity#21"])
+    );
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
+        json!(feature_id(2));
+    assert!(project(&plan, &operation)
+        .unwrap_err()
+        .contains("unique earlier"));
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
+        json!(feature_id(1));
+    plan.features.insert(
+        feature_id(3),
+        feature(3, "Other body", extrude(1, Some(blind(8.0)), new_body())),
+    );
+    plan.positions.insert(feature_id(3), 0);
+    plan.owners.insert(
+        feature_id(3),
+        plan.owners.get(&feature_id(1)).unwrap().clone(),
+    );
+    assert!(project(&plan, &operation)
+        .unwrap_err()
+        .contains("ambiguous"));
 }

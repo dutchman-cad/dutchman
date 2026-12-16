@@ -389,7 +389,8 @@ fn convert_reports_what_became_of_the_history() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("history: flattened: the design carries no feature history"),
+        String::from_utf8_lossy(&out.stdout).contains("geometry without history")
+            && !stderr.contains("history: flattened:"),
         "{stderr}"
     );
 
@@ -734,6 +735,43 @@ fn formats_describes_the_included_board_module() {
     }
 }
 
+// The golden records the default build, including FreeCAD support.
+#[cfg(feature = "freecad")]
+#[test]
+fn formats_json_matches_golden() {
+    let out = dutchman(&["formats", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    // The circuit-board and FreeCAD rows follow optional build features (docs/json.md,
+    // "Fields that vary by build"), so their status and wording are left out of the golden.
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for row in report["formats"].as_array_mut().unwrap() {
+        if matches!(
+            row["id"].as_str(),
+            Some("module_board" | "freecad_document")
+        ) {
+            row["status"] = "varies by build".into();
+            row["converts"] = "varies by build".into();
+        }
+    }
+    let actual = serde_json::to_string_pretty(&report).unwrap() + "\n";
+    let golden =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats.golden.json");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden).unwrap_or_else(|error| {
+        panic!(
+            "Read {}: {error}. Refresh with DUTCHMAN_UPDATE_GOLDEN=1.\nActual output:\n{actual}",
+            golden.display()
+        )
+    });
+    assert_eq!(
+        actual, expected,
+        "Refresh with DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden"
+    );
+}
+
 #[test]
 fn formats_lists_what_converts() {
     let out = dutchman(&["formats", "--json"]);
@@ -1012,7 +1050,8 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
     assert!(
         lines[2..lines.len() - 2]
             .iter()
-            .all(|line| line.starts_with("           ") && line.contains(": ")),
+            .all(|line| line.starts_with("           ")
+                && (line.contains(": ") || line.trim().starts_with("Developer details ("))),
         "{stdout}"
     );
     assert!(
@@ -1082,24 +1121,27 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("step/native."), "{stderr}");
     assert!(!stderr.contains("export/native."), "{stderr}");
     assert!(!stderr.contains("source-native record(s)"), "{stderr}");
-    assert!(
-        stderr.contains("so no declared identity was verified. …\n"),
-        "{stderr}"
+    // The summary reader that produced this diagnostic no longer participates
+    // in conversion. Exercise the public note renderer with explicit report
+    // data so truncation and verbose coverage do not depend on that path.
+    let mut notes = dutchman_core::Report::default();
+    notes.push(
+        dutchman_core::Severity::Info,
+        "sldprt/history.summary-ignored",
+        concat!(
+            "This source carries no declaration, so no declared identity was verified. ",
+            "Agreement is consistency, not a declaration. ",
+            "cadmpeg wrote that member, and no SolidWorks part holds it"
+        ),
     );
-    assert!(!stderr.contains("Agreement is consistency"), "{stderr}");
-    assert!(
-        stderr.ends_with("--verbose prints every note in full)\n"),
-        "{stderr}"
-    );
-
-    let out = dutchman(&[
-        "convert",
-        "--no-verify",
-        "--verbose",
-        &cube,
-        output.to_str().unwrap(),
-    ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let losses = dutchman::json::losses(&notes);
+    let note = &losses[0];
+    assert!(dutchman::json::loss_lines(losses.as_array().unwrap(), false).is_empty());
+    assert!(dutchman::json::developer_detail(note));
+    assert!(dutchman::json::CUT_NOTE.ends_with("--verbose prints every note in full"));
+    let (verbose, cut) = dutchman::json::loss_line(note, true);
+    assert!(!cut);
+    let stderr = format!("{verbose}\n");
     assert!(
         stderr.contains("Agreement is consistency, not a declaration."),
         "{stderr}"
@@ -1113,6 +1155,17 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
         "{stderr}"
     );
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
+    // Keep the end-to-end verbose invocation as well: it must not suggest the
+    // very option that was already passed.
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        "--verbose",
+        &cube,
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("--verbose prints"));
 }
 
 #[test]
@@ -3499,21 +3552,73 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
     assert_eq!(alone.status.code(), Some(2));
 }
 
+// A synthetic REST bundle decoded into typed design history by cadmpeg. Keep
+// the unsupported suffix only when the test needs a partial editable prefix.
+#[cfg(feature = "freecad")]
+fn editable_history_input(folder: &std::path::Path, partial: bool) -> String {
+    use std::io::{Read, Write};
+    let source = std::fs::read(fixture("onshape-unsupported.onshape-bundle")).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(source)).unwrap();
+    let path = folder.join("history.onshape-bundle");
+    let mut output = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).unwrap();
+        let name = member.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if !partial && name.ends_with("/features.json") {
+            let mut response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let features = response["features"].as_array_mut().unwrap();
+            assert_eq!(features.len(), 3);
+            assert_eq!(features[0]["featureType"], "newSketch");
+            assert_eq!(features[1]["featureType"], "extrude");
+            features.truncate(2);
+            bytes = serde_json::to_vec(&response).unwrap();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    output.finish().unwrap();
+    // Fail at the input boundary if this no longer exercises editable history.
+    let model = dutchman_core::read(
+        dutchman_core::Format::OnshapeBundle,
+        &path,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
+    assert_eq!(model.ir.design.features.len(), if partial { 3 } else { 2 });
+    let features = serde_json::to_value(&model.ir.design.features).unwrap();
+    let kinds: Vec<_> = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(serde_json::Value::as_str)
+        })
+        .collect();
+    assert!(
+        kinds.contains(&"sketch") && kinds.contains(&"extrude"),
+        "{kinds:?}"
+    );
+    assert!(model.source_step.is_some());
+    path.to_str().unwrap().to_owned()
+}
+
 #[test]
 #[cfg(feature = "freecad")]
 fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
     let dir = tempfile::tempdir().unwrap();
+    let input = editable_history_input(dir.path(), true);
     let missing = dir.path().join("no-solidcraft-cli");
     let run = |extra: &[&str]| {
         let output = dir.path().join("cut.sc");
-        let input = fixture("design_history.FCStd");
         let mut args = vec![
             "convert",
             &input,
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "-o",
             output.to_str().unwrap(),
             "--replace",
@@ -3982,7 +4087,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
 fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
-    let input = fixture("design_history.FCStd");
+    let input = editable_history_input(dir.path(), false);
     let (memory, _) = memory_between_conversion_and_check(&input);
     let out = dutchman_with(
         &[
@@ -3992,10 +4097,6 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
             output.to_str().unwrap(),
             "--solidcraft-version",
             "0.53.2",
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
@@ -4209,6 +4310,18 @@ fn investigate_writes_a_summary_with_nothing_from_the_design_and_sends_nothing_u
     assert_eq!(result["report"], "converted");
     let summary = std::fs::read_to_string(out.join("summary.md")).unwrap();
     assert!(summary.contains("- Outcome: failed"), "{summary}");
+    assert!(summary.starts_with("# Dutchman investigation\n\nDutchman could not"));
+    assert!(summary.contains("Next, review the failure below with your AI"));
+    assert!(summary.len() <= 16 * 1024);
+    for internal in [
+        "DecodeError",
+        "Unsupported(",
+        "feature_id",
+        "entity_id",
+        "0x",
+    ] {
+        assert!(!summary.contains(internal), "{internal} in {summary}");
+    }
     for private in [
         "Secret",
         "Widget",

@@ -15,6 +15,9 @@ fn pick(value: &Value) -> Option<Value> {
             "face",
         );
     }
+    if value["kind"] == "unresolved" {
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
+    }
     // Region boundaries are installed by sketches::translate once all entities exist.
     if matches!(
         value["kind"].as_str(),
@@ -35,11 +38,12 @@ fn pick(value: &Value) -> Option<Value> {
         let edges = value.pointer("/value/edges")?.as_array()?;
         let picks: Vec<_> = edges
             .iter()
-            .enumerate()
-            .map(|(index, edge)| {
-                json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
-                "kind":"edge","feature":super::super::feature_id(1),"index":index}}},
-                "resolved":[{"kind":"edge","value":edge}]})
+            .map(|edge| {
+                // A sampled historical edge does not establish who generated it.
+                // Its identity is resolved only in this captured input state.
+                json!({"target":{"kind":"native","value":{}},
+                    "native":{"codec":"test","value":{"kind":"text","value":edge}},
+                    "resolved":[{"kind":"edge","value":edge}]})
             })
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
@@ -81,13 +85,28 @@ fn extent(v: &Value) -> Value {
 pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
     let mut out = match kind {
         "spatial_sketch" => return Some(json!({"kind":"spatial_sketch","value":v.get("sketch")?})),
+        "sheet_metal_corner" if v.get("effect")?.as_str()? == "unchanged" => {
+            return Some(json!({"kind":"sheet_metal","value":{
+                "kind":{"kind":"unchanged_corner","value":{"bend":v.get("bend")?}},
+                "native_options":{},"source_settings":{}}}));
+        }
         "sweep" => {
             let shape = v.get("shape")?;
             let section = shape.get("section")?;
-            let mut out = json!({"section":{"kind":"profile","at":{"kind":"input"}},"path":pick(v.get("path")?)?,"controls":{},"guides":[],"limits":{},"output":result(shape.get("op")?, shape.get("kind")?.as_str()? == "solid")?});
-            let mut sec = pick(section.get("value")?)?;
-            sec["kind"] = json!("profile");
-            out["section"] = sec;
+            let mut out = json!({"section":{"kind":"profile","at":{"kind":"input"}},"path":pick(v.get("path")?)?,"controls":{},"guides":[],"limits":{},"output":result(shape.get("op").unwrap_or(&json!("new_body")), shape.get("kind")?.as_str()? == "solid")?});
+            out["section"] = match section.get("kind")?.as_str()? {
+                "profile" => {
+                    let mut sec = pick(section.get("value")?)?;
+                    sec["kind"] = json!("profile");
+                    sec
+                }
+                "unresolved" => {
+                    json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"unread"}})
+                }
+                "generated" => json!({"kind":"generated","shape":{"kind":"circle","value":{
+                    "diameter":lit(json!(2.0 * section.pointer("/value/region/outer_radius")?.as_f64()?))}}}),
+                _ => return None,
+            };
             if let Some(e) = v.get("path_extent") {
                 out["extent"] = extent(e);
             }
@@ -108,12 +127,20 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 let tag = match o.get("kind")?.as_str()? {
                     "corrected_frenet" => "minimum_twist",
                     "binormal" => "direction",
+                    "auxiliary" => "curve",
+                    "guide_surface" => "surface",
                     k => k,
                 };
-                out["controls"]["orientation"] = if tag == "direction" {
-                    json!({"kind":tag,"value":resolved(o.get("direction")?.clone())})
-                } else {
-                    json!({"kind":tag})
+                out["controls"]["orientation"] = match tag {
+                    "direction" => {
+                        json!({"kind":tag,"value":resolved(o.get("direction")?.clone())})
+                    }
+                    "curve" => json!({"kind":tag,"value":{"path":pick(o.get("path")?)?,
+                        "tangent":lit(o.get("tangent")?.clone()),"curvilinear":lit(o.get("curvilinear")?.clone())}}),
+                    "surface" => {
+                        json!({"kind":tag,"value":super::dress_up::selection(o.get("faces")?,"face")?})
+                    }
+                    _ => json!({"kind":tag}),
                 };
             }
             if let Some(t) = v.get("transition").and_then(Value::as_str) {
@@ -145,7 +172,13 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     } else {
                         p
                     };
-                    out[key] = json!({"point":resolved(p.clone())});
+                    let position = if p.get("kind").and_then(Value::as_str) == Some("native_point")
+                    {
+                        Value::Null
+                    } else {
+                        p.clone()
+                    };
+                    out[key] = json!({"point":resolved(position)});
                 } else {
                     let mut form = pick(s.get("value")?)?;
                     form["kind"] = json!("profile");
@@ -242,7 +275,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;
             let picks: Vec<_> = edges
                 .iter()
-                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+                .enumerate()
+                .map(|(index, edge)| {
+                    json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":super::super::feature_id(2),"index":index}}},
+                    "resolved":[{"kind":"edge","value":edge}]})
+                })
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
             if kind == "sheet_metal_attached_plate" {
@@ -264,12 +302,17 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                                 *operand = lit(operand.clone());
                             }
                         }
-                        data[key] = value;
+                        if key == "transition" {
+                            data["transition_form"] = value["form"].clone();
+                            data["transition_radius"] = value["radius"].clone();
+                        } else {
+                            data[key] = value;
+                        }
                     }
                 }
             }
             return Some(
-                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "bend" },"value":data},"native_options":{},"source_settings":{}}}),
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "attached_bend" },"value":data},"native_options":{},"source_settings":{}}}),
             );
         }
         "sheet_metal_edge_flange" => {
@@ -283,22 +326,36 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = edges
                 .as_array()
                 .or_else(|| edges.get("edges")?.as_array())?;
+            // Each selected edge is a distinct named member. Repeating the same
+            // feature-result target makes a multi-edge flange an ambiguous member list.
             let picks: Vec<_> = edges
                 .iter()
-                .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
+                .enumerate()
+                .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
             if let Some(h) = v.get("height") {
-                data["height"] = json!({"kind":"distance","value":lit(h.get("value")?.clone())});
+                data["height"] = if h["kind"] == "to_object" {
+                    json!({"kind":"up_to","value":{"target":super::dress_up::selection(&h["value"]["target"],"face")?,
+                        "offset":lit(h["value"]["offset"].clone())}})
+                } else {
+                    json!({"kind":"distance","value":lit(h.get("value")?.clone())})
+                };
             }
             if let Some(a) = v.get("angle") {
                 data["angle"] = lit(a.clone());
             }
-            if v.get("width").is_some() {
-                data["width"] = json!({"kind":"full"});
+            if let Some(width) = v.get("width") {
+                data["width"] = match width["kind"].as_str()? {
+                    "full_edge" => json!({"kind":"full"}),
+                    "symmetric" => {
+                        json!({"kind":"centered","value":{"width":lit(width["width"].clone())}})
+                    }
+                    _ => return None,
+                };
             }
             for (a, b) in [
                 ("height_datum", "height_datum"),
@@ -310,6 +367,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                         "inner_faces" => "inner_sharp",
                         "inside" => "material_inside",
                         "outside" => "material_outside",
+                        "adjacent" => "at_edge",
                         k => k,
                     });
                 }
@@ -321,6 +379,25 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
         _ => return None,
     };
     out["native_options"] = json!({});
+    if kind == "sweep" {
+        for key in ["transformation", "path_tangent", "linearize"] {
+            // The design layer states only settings that differ from a plain sweep.
+            if let Some(value) = v
+                .get(key)
+                .filter(|value| **value != json!(false) && **value != json!("constant"))
+            {
+                out["native_options"][format!("dutchman:{key}")] = json!({
+                    "kind":if value.is_boolean() {"bool"} else {"text"},"value":lit(value.clone())});
+            }
+        }
+        if v.pointer("/shape/sections")
+            .and_then(Value::as_array)
+            .is_some_and(|s| !s.is_empty())
+        {
+            out["native_options"]["dutchman:extra_sections"] =
+                json!({"kind":"bool","value":lit(json!(true))});
+        }
+    }
     out["source_settings"] = json!({});
     Some(json!({"kind":kind,"value":out}))
 }
@@ -361,7 +438,13 @@ fn sheet_rules(design: &mut Value) {
             continue;
         };
         let id = format!("test:design:sheet-metal-rule#{}", rules.len() + 1);
-        rules.push(json!({"id":id,"scope":scope,"thickness":data.pointer("/thickness/value/value").or_else(|| data.pointer("/thickness/value")),
+        let thickness =
+            if data.pointer("/thickness/kind").and_then(Value::as_str) == Some("one_side") {
+                data.pointer("/thickness/value/value")
+            } else {
+                data.pointer("/thickness/value")
+            };
+        rules.push(json!({"id":id,"scope":scope,"thickness":thickness,
             "bend":data["bend"],"allowance":{"kind":"k_factor","value":rule["k_factor"]},
             "native_options":{},"source_settings":{}}));
         data["rule"] = json!(id);
@@ -388,17 +471,32 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             super::states::translate(wire, rows);
             continue;
         }
-        let rows:Vec<_>=rows.as_array().into_iter().flatten().filter_map(|row| {
+        let expanded: Vec<_> = rows.as_array().into_iter().flatten().flat_map(|row| {
+            if arena == "spatial_sketch_constraints" && row["definition"]["kind"] == "repeated_line_length" {
+                row["definition"]["entities"].as_array().into_iter().flatten().enumerate().map(|(i,id)| {
+                    let mut member = row.clone();
+                    member["id"] = json!(format!("{}-member-{i}",row["id"].as_str().unwrap()));
+                    member["definition"] = json!({"kind":"line_length","entity":id,"parameter":row["definition"]["parameter"]});
+                    member
+                }).collect::<Vec<_>>()
+            } else { vec![row.clone()] }
+        }).collect();
+        let rows:Vec<_>=expanded.iter().filter_map(|row| {
             let mut out: Value;
             if arena=="spatial_sketches" {
                 let id=row.get("id")?;
                 let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;
+                // Only planar sketches list their loops.
                 out=json!({"id":id,"owner":owner,"solve":{"status":"current"}});
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
                 let g=row.get("geometry")?;
-                let curve=spatial_curve(g)?;
-                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":{"kind":"free","value":curve},"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
+                let definition = if g["kind"] == "native" {
+                    json!({"kind":"defined","value":{"form":{"kind":"native","value":g.get("native_kind")?}}})
+                } else {
+                    json!({"kind":"free","value":spatial_curve(g)?})
+                };
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":definition,"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
             } else {
                 let d=row.get("definition")?;
                 let kind = d.get("kind")?.as_str()?;
@@ -406,6 +504,20 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
                     return Some(json!({"id":row.get("id")?,"sketch":row.get("sketch")?,
                         "relation":{"kind":"length","value":{"of":[d.get("entity")?],
                             "value":{"kind":"parameter","value":d.get("parameter")?}}},
+                        "native_options":{},"source_settings":{}}));
+                }
+                if kind == "parallel_to_direction" {
+                    let direction = &d["direction"];
+                    let axis = ["x","y","z"].into_iter().find(|axis| {
+                        direction[*axis].as_f64().is_some_and(|n| n.abs() > 0.0)
+                            && ["x","y","z"].into_iter().filter(|other| other != axis)
+                                .all(|other| direction[other].as_f64() == Some(0.0))
+                    })?;
+                    let principal = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                        "target":{"kind":"principal","value":{"entity":format!("{axis}_axis")}}}]}});
+                    let relation = json!({"kind":"parallel","value":{"a":{"kind":"entity","value":d["entity"]},
+                        "b":{"kind":"model","value":principal}}});
+                    return Some(json!({"id":row["id"],"sketch":row["sketch"],"relation":relation,
                         "native_options":{},"source_settings":{}}));
                 }
                 let mut relation = json!({"kind":if kind == "point_distance" {"distance"} else {kind},"value":{"a":{"kind":"entity","value":d.get("first")?},"b":{"kind":"entity","value":d.get("second")?}}});
@@ -469,8 +581,22 @@ mod tests {
         let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
             "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
         .unwrap();
-        let _: cadmpeg_ir::design::selection::SetSelection =
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
             serde_json::from_value(selected.clone()).unwrap();
+        // A sweep path is ordered. Also read the complete public operation so
+        // this fixture cannot pass against an unrelated selection schema.
+        let sweep = operation("sweep", &json!({"shape":{"kind":"solid","op":"new_body",
+            "section":{"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#section"}}},
+            "path":{"kind":"historical_edges","value":{"edges":[
+                "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}})).unwrap();
+        let typed: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(sweep.clone()).unwrap();
+        let restored = serde_json::to_value(typed).unwrap();
+        assert_eq!(restored["value"]["path"], selected);
+        assert_ne!(
+            selected["picks"]["value"][0]["native"],
+            selected["picks"]["value"][1]["native"]
+        );
         assert_eq!(
             selected["picks"]["value"][0]["resolved"][0]["value"],
             "synthetic:geometry:edge#1"
@@ -505,28 +631,64 @@ mod tests {
     }
 
     #[test]
+    fn attached_plate_pairs_use_typed_bends_and_distinct_edge_targets() {
+        let attachment = json!({"kind":"historical","value":{"edges":[
+            "test:geometry:edge#1","test:geometry:edge#2"]}});
+        for (kind, value, expected) in [
+            (
+                "sheet_metal_attached_plate",
+                json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "thickness":1.0,"side":"forward","attachment":attachment}),
+                "attached_plate",
+            ),
+            (
+                "sheet_metal_bend",
+                json!({"plate":"test:design:feature#4",
+                "inside_radius":2.0,"attachment":attachment,
+                "relief":{"form":"style_default","width":1.0,"depth":0.5,
+                    "minimum_remnant":0.0,"seam_gap":0.0},
+                "transition":{"form":"style_default","radius":0.0}}),
+                "attached_bend",
+            ),
+        ] {
+            let row = operation(kind, &value).unwrap();
+            let typed: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(row.clone()).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(serde_json::to_value(typed).unwrap()).unwrap();
+            assert_eq!(row["value"]["kind"]["kind"], expected);
+            let picks = &row["value"]["kind"]["value"]["attachment"]["picks"]["value"];
+            assert_ne!(picks[0]["target"], picks[1]["target"]);
+            assert_eq!(picks[0]["resolved"][0]["value"], "test:geometry:edge#1");
+            assert_eq!(picks[1]["resolved"][0]["value"], "test:geometry:edge#2");
+        }
+    }
+
+    #[test]
     fn contour_rules_keep_the_source_neutral_factor() {
-        let row = operation(
+        for side in ["right", "centered"] {
+            let row = operation(
             "sheet_metal_contour_flange",
             &json!({"construction":{
                 "profile":{"kind":"sketch_entities","value":{"sketch":"synthetic:sweep:sketch#1","entities":["synthetic:sweep:sketch-entity#1"]}},
                 "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
-                "side":"right","thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
+                "side":side,"thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
             }}),
         )
         .unwrap();
-        assert_eq!(
-            row["value"]["kind"]["value"]["rule"]["k_factor"],
-            lit(json!(0.4))
-        );
-        let mut design = json!({"scopes":[{"definition":"test:design:product-definition#1"}],
+            assert_eq!(
+                row["value"]["kind"]["value"]["rule"]["k_factor"],
+                lit(json!(0.4))
+            );
+            let mut design = json!({"scopes":[{"definition":"test:design:product-definition#1"}],
             "features":[{"definition":{"operation":row}}]});
-        sheet_rules(&mut design);
-        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetalRule =
-            serde_json::from_value(design["sheet_metal_rules"][0].clone()).unwrap();
-        let _: cadmpeg_ir::design::feature::FeatureOperation =
-            serde_json::from_value(design["features"][0]["definition"]["operation"].clone())
-                .unwrap();
+            sheet_rules(&mut design);
+            let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetalRule =
+                serde_json::from_value(design["sheet_metal_rules"][0].clone()).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(design["features"][0]["definition"]["operation"].clone())
+                    .unwrap();
+        }
     }
 
     #[test]
@@ -545,6 +707,50 @@ mod tests {
         assert_eq!(
             row["value"]["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"],
             "test:geometry:edge#1"
+        );
+    }
+
+    #[test]
+    fn input_flange_members_keep_two_distinct_resolved_edges() {
+        let edges = json!([
+            "test:sheet:historical-edge#front",
+            "test:sheet:historical-edge#back"
+        ]);
+        let row = operation(
+            "sheet_metal_edge_flange",
+            &json!({"edges":{"kind":"historical","value":{"edges":edges}},
+                "height":{"kind":"distance","value":30.0},"angle":1.5,"bend_radius":2.0}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        let selection = &row["value"]["kind"]["value"]["edges"];
+        assert_eq!(selection["at"], json!({"kind":"input"}));
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks.len(), 2);
+        assert_ne!(picks[0]["target"], picks[1]["target"]);
+        for (pick, edge) in picks.iter().zip(edges.as_array().unwrap()) {
+            assert_eq!(pick["resolved"], json!([{"kind":"edge","value":edge}]));
+        }
+    }
+
+    #[test]
+    fn attached_plate_picks_keep_the_historical_edge_identity() {
+        let edge = "test:sheet:historical-edge#front";
+        let row = operation(
+            "sheet_metal_attached_plate",
+            &json!({
+                "profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "thickness":1.0,"side":"forward",
+                "attachment":{"kind":"historical","value":{"edges":[edge]}}
+            }),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            row["value"]["kind"]["value"]["attachment"]["picks"]["value"][0]["resolved"][0],
+            json!({"kind":"edge","value":edge})
         );
     }
 
@@ -675,6 +881,61 @@ mod point_tests {
                 .or_else(|| row["value"].get("end"))
                 .unwrap();
             assert_eq!(end["point"]["resolved"]["z"], 10.);
+        }
+    }
+}
+
+/// A selected spatial boundary supplies an ordered chain and its explicitly
+/// stated plane. The design sketch itself has no separate profile arena.
+pub(super) fn spatial_profiles(wire: &mut Value) {
+    let source = wire["model"].clone();
+    for feature in wire["model"]["features"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let op = &mut feature["definition"]["value"];
+        if op["kind"] != "extrude" {
+            continue;
+        }
+        let value = &mut op["value"];
+        let profile = &value["profile"];
+        if profile["kind"] != "spatial_sketch_profiles" {
+            continue;
+        }
+        let sketch = &profile["value"]["sketch"];
+        let Some(indices) = profile["value"]["profiles"].as_array() else {
+            continue;
+        };
+        let [index] = indices.as_slice() else {
+            continue;
+        };
+        let Some(row) = source["spatial_sketches"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|s| s["id"] == *sketch))
+        else {
+            continue;
+        };
+        let Some(frame) = index
+            .as_u64()
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| row["profiles"].get(i))
+        else {
+            continue;
+        };
+        let Some(boundary) = frame["boundary"].as_array() else {
+            continue;
+        };
+        if boundary.iter().any(|edge| edge["reversed"] == true) {
+            continue;
+        }
+        let ids: Vec<_> = boundary.iter().map(|edge| edge["entity"].clone()).collect();
+        let sketch = sketch.clone();
+        value["profile"] =
+            json!({"kind":"spatial_sketch_curves","value":{"sketch":sketch,"curves":ids}});
+        if value["start"]["kind"] == "profile_plane" {
+            value["start"] = json!({"kind":"from_plane","plane":{
+                "origin":frame["origin"],"normal":frame["normal"],"u_axis":frame["u_axis"]}});
         }
     }
 }

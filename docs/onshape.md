@@ -125,9 +125,11 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
@@ -643,7 +645,11 @@ STEP exports are polled at increasing intervals (one second, doubling to at most
 30 seconds), with at most 20 polls per capture. HTTP 402 reports an exhausted yearly
 allowance. HTTP 429 waits according to `Retry-After` (seconds or an HTTP date) with
 at most three retries. A requested wait over ten minutes returns an actionable
-error without retrying early. Every retry consumes the budget. Redirects are refused
+error without retrying early. Interrupted GET downloads retry up to twice, waiting one
+second between attempts and keeping the minimum call interval. If the download still
+cannot finish, Dutchman asks you to check the connection and retry using the cache.
+Every retry consumes the budget; reaching the limit reports how many calls were made
+and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
 privacy, consistency, and write failures have typed `onshape/*` report codes and
 include no server error bodies.
@@ -697,6 +703,28 @@ local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
 
+## Release check: opt-in live fetch
+
+Normal CI makes no live Onshape requests. The ignored integration test requires
+an explicit Part Studio URL with feature history and the existing API key setup:
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, or keys saved by `dutchman onshape login`.
+For Enterprise, configure `DUTCHMAN_ONSHAPE_HOST` as described above.
+
+```sh
+DUTCHMAN_ONSHAPE_LIVE_URL='<Part Studio URL>' \
+  cargo test -p dutchman --test onshape_live -- --ignored --nocapture
+```
+
+Run this deliberately before a release with a small Part Studio you may access.
+It uses the normal gated fetch path with a cold private cache, converts the bundle,
+and requires a successful fetch (including no privacy/refusal error), nonempty
+history rows, and at most 50 API calls, including retries and downloads. The test
+prints the call count; a failed fetch prints only its error category and count.
+An inaccessible document or missing configuration fails the check rather than
+silently skipping it. Captures and conversion outputs are temporary files in Cargo's
+target folder and are removed when the test completes. Do not publish captured bundles,
+URLs, credentials, or conversion diagnostics from private documents.
+
 ## Without an API key: CAD Lifeboat
 
 This is the first choice in Dutchman's Onshape panel, because it uses no Onshape API calls
@@ -720,7 +748,7 @@ Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
 FeatureScript evaluation, replacing the separate configuration, variables and
 sketch-information requests and part-creation rollback snapshots. It retains the
 raw typed REST result (snapshot schema 1): final entity IDs and geometry,
-`createdBy` IDs for each feature, variable values, and sketch planes. The checked-in
+`featureCreations` entity IDs for each feature, variable values, and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
 request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
@@ -747,3 +775,23 @@ The fallback REST reader uses the STEP member for final geometry only. Its snaps
 design does not replace the Part Studio timeline, sketches, or parameters. When
 REST history is retained in the Onshape namespace, that history takes precedence
 over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.
+
+Captured derived Part Studios retain their linked companion designs when read through
+cadmpeg's typed design history. Reusing a captured studio preserves its design for
+each insert. A reference that was not captured keeps a named message and the final
+geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.

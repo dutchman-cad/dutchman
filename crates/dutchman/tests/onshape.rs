@@ -1627,7 +1627,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
     mock.replies.extend([
         response(
             200,
-            json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
+            json!({"sourceMicroversion":MID,"rollbackIndex":1,"features":[sketch_only_features()]}),
         ),
         snapshot_reply(&[]),
         response(200, json!({"microversionId":MID,"bodies":[]})),
@@ -1927,6 +1927,78 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
     }
 }
 
+// All six fields returned by snapshot.fs, including feature-to-entity provenance.
+// snapshot_with encodes every map key and value and every array as FS values, so
+// privacy must inspect the decoded result rather than just the REST envelope.
+fn full_snapshot_fields() -> Value {
+    let fields = json!({
+        "schemaVersion":1,
+        "entityIds":["body"],
+        "entities":[{"ids":["body"],"entityType":"BODY","name":"Synthetic body",
+            "box":{"minCorner":[0,0,0],"maxCorner":[1,1,1]}}],
+        "featureCreations":{"sketch":[],"extrude":["body"],"fillet":[]},
+        "variables":{"length":1},
+        "sketchPlanes":{"sketch":null,"extrude":null,"fillet":null}
+    });
+    // Couple the fixture to the emitted script's table names: renaming a table
+    // must update this regression too, rather than silently testing another shape.
+    let script = include_str!("../src/onshape/snapshot.fs");
+    for key in fields.as_object().unwrap().keys() {
+        assert!(script.contains(&format!("\"{key}\" :")), "{key}");
+    }
+    fields
+}
+
+#[test]
+fn full_featurescript_snapshot_fetches_without_account_field_false_positive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let reply = snapshot_with(full_snapshot_fields());
+    let raw = reply.body.clone();
+    mock.replies[2] = reply;
+    run(&mut mock, &dir, PS, 50).unwrap();
+    let mut zip = open_bundle(&dir);
+    let mut bytes = Vec::new();
+    zip.by_name(&format!("partstudios/{PS}/featurescript.json"))
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, raw);
+}
+
+#[test]
+fn full_featurescript_snapshot_refuses_account_fields_at_any_depth() {
+    for pointer in [
+        "",
+        "/entities/0",
+        "/entities/0/box",
+        "/featureCreations",
+        "/variables",
+        "/sketchPlanes",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let mut fields = full_snapshot_fields();
+        fields.pointer_mut(pointer).unwrap()["owner"] =
+            json!({"email":"private-person@example.test"});
+        mock.replies[2] = snapshot_with(fields);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Privacy, "{pointer}");
+        assert_eq!(error.calls, 3);
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+    // The old provenance spelling remains forbidden as an account field.
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let mut fields = full_snapshot_fields();
+    fields["createdBy"] = json!({"email":"private-person@example.test"});
+    mock.replies[2] = snapshot_with(fields);
+    assert_eq!(
+        run(&mut mock, &dir, PS, 50).err().unwrap().kind,
+        ErrorKind::Privacy
+    );
+}
+
 #[test]
 fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
     for reply in [
@@ -2085,11 +2157,13 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     mock.replies[6].body = step;
     mock.replies[0] = response(
         200,
-        json!({"sourceMicroversion":MID,"features":[
+        json!({"sourceMicroversion":MID,"rollbackIndex":2,"features":[
             {"btType":"BTMSketch-151","featureType":"newSketch","featureId":"sketch","name":"Sketch",
              "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualQuery-138","deterministicIds":["support"]}]}],
              "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]},
-            {"featureType":"unsupportedSynthetic","featureId":"unsupported","parameters":[]}
+            {"btType":"BTMFeature-134","featureType":"unsupportedSynthetic",
+             "featureId":"unsupported","name":"Unsupported fixture feature",
+             "suppressed":false,"parameters":[]}
         ]}),
     );
     mock.replies[3] = response(
@@ -3282,6 +3356,19 @@ fn snapshot_with(mut fields: Value) -> Response {
     fields["schemaVersion"] = json!(1);
     if fields.get("entityIds").is_none() {
         fields["entityIds"] = json!([]);
+    }
+    // Match every table emitted by snapshot.fs. A missing table tests an
+    // incomplete snapshot, rather than the sketch/placement under review.
+    for (key, value) in [
+        ("entities", json!([])),
+        // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
+        ("createdBy", json!({})),
+        ("variables", json!({})),
+        ("sketchPlanes", json!({})),
+    ] {
+        if fields.get(key).is_none() {
+            fields[key] = value;
+        }
     }
     fn encode(value: &Value) -> Value {
         match value {
