@@ -342,7 +342,7 @@ report schemas and field names are unchanged.
 | Code | Meaning |
 |---|---|
 | 0 | The design was converted with no unplaced parts (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
-| 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
+| 1 | It could not be: unsupported or unreadable input, no geometry, or an output that could not be written. With `--json`, the report has `"ok": false`. |
 | 3 | Partial conversion with unplaced parts; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
@@ -425,7 +425,7 @@ Explicit output paths keep their given extension. The container format stays `so
 
 | Field | Meaning |
 |---|---|
-| `ok` | `true` when the design was written with no unplaced parts. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit status 1. See `completeness`. |
+| `ok` | `true` when the design was written with no unplaced parts. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
@@ -1347,6 +1347,10 @@ not run.
 
 | Field | Meaning |
 |---|---|
+| `schema` | Always `dutchman.contents/1`, including failure reports. |
+| `ok` | `true` for a listing; `false` for a failure, which carries `error` as in the shared error report. |
+| `input` | Source metadata: `path` is the supplied path, `format` is the format identifier, `format_name` is its display name, `program` is its program family, `extension` is the source suffix without a dot, and `words` is the short reading capability description. Unrecognized formats have `null` format, display name, program, and capability description. |
+| `bodies.count`, `features.count`, `parameters.count` | Total number of rows in the corresponding `items` array across all listed parts. |
 | `solidcraft_version` | The SolidCraft release the verdicts are for: the newest Dutchman knows at build time. An installed CLI is not discovered or launched. |
 | `parts` | One row per part listed: `name` is the part file inside an assembly (the component's name for a part held in the assembly's own file), `null` for a single part; counts of its bodies, features, and parameters; `history_reason` says why none of its history maps, when none does (for example "the design carries no feature history"), else `null`. A part an assembly repeats is listed once. Assembly containers with their own features or parameters also have rows, labeled `assembly: /Root/Child[1]` (one-based child indices disambiguate names); their records use that label in `part`. Records already held in same-file child slices and aggregate container bodies are excluded to avoid double counting. |
 | `bodies.items` | Each body: `part`, `name` (`null` when the source has none), `kind` (`solid`, `sheet`, `wire`, or `general` for mixed topology), and `hidden` when the source hides it. |
@@ -1776,6 +1780,31 @@ exact input byte lengths, or timings.
 | `narrowing.signature` | The failure's [signature](#dutchmansignature1) in a kit `dutchman diagnose --narrow` wrote; null in a `dutchman repro` kit. |
 | `narrowing.limits` | Fixed explanatory sentences for unavailable levels, unsuccessful trials, or a trial budget. |
 | `retained_unit_kinds` | Null when no checked subset is available; otherwise `surface_kinds`, `feature_kinds` (fixed enum categories; unlisted kinds become `other`), `finding_entity_kinds` (arena names cited by structured errors, or null when unavailable), and `use_curve_outside_carrier` (structurally detected coedge range/carrier-domain mismatch count). Counts cover the retained unit, without carrier values. |
+
+The object fields below make the nested shape explicit. Category maps may gain keys.
+
+| Field | Meaning |
+|---|---|
+| `input` | Anonymous format and coarse size information. |
+| `versions.dutchman` | Dutchman release string. |
+| `versions.cadmpeg` | Pinned cadmpeg version and commit string. |
+| `failure.stage` | Fixed conversion stage from diagnostics. |
+| `failure.kind` | Fixed error category from diagnostics. |
+| `failure.findings` | Map of structured error codes to counts. |
+| `failure.curve_kinds` | Map of referenced curve categories to counts. |
+| `narrowing` | Anonymous subset trials, selected path, signature, and limits. |
+| `narrowing.path.unit` | Fixed unit category listed above. |
+| `narrowing.path.ordinal` | One-based index within the preceding step's scope. |
+| `narrowing.path.total` | Number of units in that scope. |
+| `narrowing.path.kind` | Fixed feature category; present for feature steps. |
+| `narrowing.members.ordinal` | One-based archive member index. |
+| `narrowing.members.total` | Number of archive members. |
+| `narrowing.members.status` | `decoded` or `decode_failed`. |
+| `narrowing.members.trial_failure` | Null or an object with the same fields as `failure`. |
+| `retained_unit_kinds.surface_kinds` | Map of fixed surface categories to counts. |
+| `retained_unit_kinds.feature_kinds` | Map of fixed feature categories to counts. |
+| `retained_unit_kinds.finding_entity_kinds` | Map of referenced arena categories to counts, or null. |
+| `retained_unit_kinds.use_curve_outside_carrier` | Count of coedge ranges outside their carrier domain. |
 
 For model check failures, only cadmpeg's checks run again on the retained model. The full
 code set must match; counts may decrease. For F3Z, cadmpeg's bounded independent-member

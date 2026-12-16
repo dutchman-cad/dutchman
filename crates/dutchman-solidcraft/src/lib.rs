@@ -2118,7 +2118,14 @@ fn sketches_only(model: &Model) -> bool {
                     feature
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str),
-                    Some("sketch" | "spatial_sketch" | "spreadsheet" | "datum" | "native")
+                    Some(
+                        "sketch"
+                            | "spatial_sketch"
+                            | "spreadsheet"
+                            | "datum"
+                            | "native"
+                            | "reference_image"
+                    )
                 )
         })
         && onshape_features.iter().all(|feature| {
@@ -2134,6 +2141,7 @@ fn sketches_only(model: &Model) -> bool {
                             | "datum_plane"
                             | "datum_offset_plane"
                             | "native"
+                            | "reference_image"
                     )
                 )
         })

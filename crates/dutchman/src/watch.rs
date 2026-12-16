@@ -22,32 +22,41 @@ const STATE_SCHEMA: &str = "dutchman.watch-state/1";
 #[derive(Args)]
 pub struct Command {
     /// Inbox to search recursively. Inputs are only read.
+    #[arg(verbatim_doc_comment)]
     pub inbox: PathBuf,
     /// Destination folder, outside the inbox.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub out_dir: PathBuf,
     /// Seconds between scans.
     #[arg(long, default_value = "5")]
+    #[arg(verbatim_doc_comment)]
     pub interval: std::num::NonZeroU64,
     /// Seconds size and modification time must stay unchanged.
     #[arg(long, default_value_t = 10)]
+    #[arg(verbatim_doc_comment)]
     pub settle: u64,
     /// Scan once, convert ready files, and exit.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub once: bool,
     /// Maximum simultaneous conversions (default: cores, at most 8).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub jobs: Option<std::num::NonZeroUsize>,
     /// Seconds allowed per conversion.
     #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+    #[arg(verbatim_doc_comment)]
     pub timeout: u64,
     /// Megabytes allowed per conversion (0: unlimited).
     #[arg(long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+    #[arg(verbatim_doc_comment)]
     pub max_memory: u64,
     #[command(flatten)]
     pub options: ConvertOptions,
     /// Print one JSON event per line.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub json: bool,
 }
 
@@ -270,6 +279,22 @@ fn run_loop(
             active.remove(&pending.relative);
             active_outputs.remove(&pending.job.output);
             running = running.saturating_sub(1);
+            // A worker stopped by the shutdown grace limit has not completed this input.
+            // Leave its old outputs and content identity alone so a restart can retry it.
+            if interrupted_by_shutdown(&report) {
+                emit(
+                    command,
+                    "failed",
+                    &pending.relative,
+                    pending.started,
+                    report
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                    Some(&report),
+                )?;
+                continue;
+            }
             // The next scan settles a changed upload again; never record a hash for other bytes.
             if stamp(&pending.job.input).ok().as_ref() != Some(&pending.stamp)
                 || hash(&pending.job.input).ok().as_ref() != Some(&pending.digest)
@@ -389,7 +414,8 @@ fn run_loop(
         let stopping = stop.load(Ordering::Relaxed);
         if (stopping || command.once && scanned) && active.is_empty() {
             atomic_json(state_path, state)?;
-            return Ok((!failed, stopping));
+            // A service that is told to stop did its job; a single pass still reports failures.
+            return Ok(((stopping && !command.once) || !failed, stopping));
         }
         if !stopping && (!command.once || !scanned) && Instant::now() >= next_scan {
             let mut plan = batch::plan_filtered(&[inbox.to_path_buf()], out, |path| !ignored(path));
@@ -739,4 +765,25 @@ fn owner(input: &Path) -> String {
         .map_or_else(|| input.to_path_buf(), |(part, _)| part)
         .to_string_lossy()
         .into_owned()
+}
+
+/// Shutdown is an unfinished attempt, rather than a remembered conversion failure.
+fn interrupted_by_shutdown(report: &Value) -> bool {
+    report.pointer("/error/code").and_then(Value::as_str) == Some("shutdown")
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_shutdown_interruption_leaves_the_input_for_retry() {
+        assert!(interrupted_by_shutdown(&json!({
+            "ok": false, "error": {"kind": "canceled", "code": "shutdown"}
+        })));
+        assert!(!interrupted_by_shutdown(&json!({"ok": true})));
+        assert!(!interrupted_by_shutdown(&json!({
+            "ok": false, "error": {"kind": "worker_exit", "code": "SIGTERM"}
+        })));
+    }
 }
