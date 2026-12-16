@@ -413,11 +413,11 @@ fn dropped_while_running(dropped: &[PathBuf]) -> String {
     format!("Added {what}. Press Convert when this conversion finishes.")
 }
 
-fn preset_label(preset: Preset) -> String {
+fn preset_label(preset: Preset) -> &'static str {
     match preset {
-        Preset::Fast => crate::i18n::left_text("Fast"),
-        Preset::Standard => crate::i18n::left_text("Standard"),
-        Preset::Full => crate::i18n::left_text("Full"),
+        Preset::Fast => crate::i18n::current_text(crate::i18n::Text::Fast),
+        Preset::Standard => crate::i18n::current_text(crate::i18n::Text::Standard),
+        Preset::Full => crate::i18n::current_text(crate::i18n::Text::Full),
     }
 }
 
@@ -446,18 +446,26 @@ fn set_orientation(options: &mut ConvertOptions, orientation: dutchman_core::Ori
 fn orientation_label(orientation: dutchman_core::Orientation) -> &'static str {
     match orientation {
         dutchman_core::Orientation::Auto => "Automatic",
-        dutchman_core::Orientation::StandUp => "Stand up (Y-up to Z-up)",
-        dutchman_core::Orientation::KeepAxes => "Keep the file's axes",
+        dutchman_core::Orientation::StandUp => {
+            crate::i18n::current_text(crate::i18n::Text::StandUpYUpToZUp)
+        }
+        dutchman_core::Orientation::KeepAxes => {
+            crate::i18n::current_text(crate::i18n::Text::KeepTheFileSAxes)
+        }
     }
 }
 
 fn orientation_help(orientation: dutchman_core::Orientation) -> &'static str {
     match orientation {
         dutchman_core::Orientation::Auto => {
-            "Stands a design up when its source says it is Y-up; keeps the axes when it is Z-up or says nothing."
+            crate::i18n::current_text(crate::i18n::Text::StandsADesignUpWhenItsSource)
         }
-        dutchman_core::Orientation::StandUp => "Always rotates so +Y becomes +Z.",
-        dutchman_core::Orientation::KeepAxes => "Never rotates, even for a design that is Y-up.",
+        dutchman_core::Orientation::StandUp => {
+            crate::i18n::current_text(crate::i18n::Text::AlwaysRotatesSoYBecomesZ)
+        }
+        dutchman_core::Orientation::KeepAxes => {
+            crate::i18n::current_text(crate::i18n::Text::NeverRotatesEvenForADesignThat)
+        }
     }
 }
 
@@ -1309,7 +1317,7 @@ impl App {
                 Message::Progress(bytes, size) => {
                     self.intake.progress = Some((bytes, size));
                     let total = size.map_or_else(
-                        || "size unknown".into(),
+                        || crate::i18n::current_text(crate::i18n::Text::SizeUnknown).into(),
                         |size| format!("{:.1} MB", size as f64 / 1_000_000.0),
                     );
                     self.set_transfer_caption(format!(
@@ -1470,22 +1478,29 @@ impl App {
         let mut open = true;
         let mut download = false;
         let mut cancel = false;
-        egui::Window::new("Download file")
+        egui::Window::new(crate::i18n::current_text(crate::i18n::Text::DownloadFile))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
                 let size = size.map_or_else(
-                    || "size unknown".to_owned(),
+                    || crate::i18n::current_text(crate::i18n::Text::SizeUnknown).to_owned(),
                     |size| format!("{:.1} MB", size as f64 / 1_000_000.0),
                 );
-                ui.label(format!(
-                    "Download {} ({size}) from {}?",
-                    link.name, link.host
+                ui.label(crate::i18n::format(
+                    crate::i18n::current_locale(),
+                    crate::i18n::Text::DownloadFrom,
+                    &[("a0", &link.name), ("size", &size), ("a1", &link.host)],
                 ));
                 ui.horizontal(|ui| {
-                    download = ui.button("Download").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    download = ui
+                        .button(crate::i18n::current_text(
+                            crate::i18n::Text::UpdateWindowDownload,
+                        ))
+                        .clicked();
+                    cancel = ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::BatchCancel))
+                        .clicked();
                 });
             });
         if !open || cancel || download {
@@ -2251,10 +2266,17 @@ impl App {
                 minutes = minutes.saturating_add(stage.seconds.div_ceil(60).max(1));
                 under |= stage.seconds < 60;
             }
-            let details =
-                self.file_estimate_text(path, *estimate)
-                    .replacen(", ", " of memory and ", 1);
-            sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+            let details = self.file_estimate_text(path, *estimate);
+            if let Some(details) =
+                details.strip_suffix("; SolidCraft check duration cannot be estimated")
+            {
+                if let Some((memory, time)) = details.split_once(", conversion ") {
+                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.", file_name(path)));
+                }
+            } else {
+                let details = details.replacen(", ", " of memory and ", 1);
+                sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+            }
         }
         let single_file = self.inputs.len() == 1
             && self
@@ -2289,7 +2311,18 @@ impl App {
             } else {
                 subject
             };
-            format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            if estimates.iter().any(|(path, _)| {
+                self.sizes
+                    .iter()
+                    .find(|(input, _)| input == *path)
+                    .and_then(|(_, sizes)| *sizes)
+                    .and_then(|sizes| self.desktop_parts(sizes))
+                    .is_some_and(|parts| parts.check.is_some())
+            }) {
+                format!("{subject} {memory} of memory at peak.")
+            } else {
+                format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            }
         };
         let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
         for sentence in sentences {
@@ -2301,7 +2334,11 @@ impl App {
             hover.push('\n');
             hover.push_str(LARGE_ESTIMATE);
         }
-        Some((text, hover, large))
+        Some((
+            crate::i18n::check_text(&text),
+            crate::i18n::check_text(&hover),
+            large,
+        ))
     }
 
     fn models_retry(&mut self, index: usize, folder: PathBuf) -> Option<PendingRun> {
@@ -2933,9 +2970,9 @@ impl App {
                             });
                         }
                         let label = if self.report_index(&view).is_some() {
-                            "Report this design…"
+                            crate::i18n::current_text(crate::i18n::Text::ReportThisDesign)
                         } else {
-                            "Report a problem…"
+                            crate::i18n::current_text(crate::i18n::Text::ReportAProblem)
                         };
                         if ui.button(label).clicked() {
                             self.reveal_report = true;
@@ -3004,10 +3041,14 @@ impl App {
     fn unfinished_notice(&mut self, ui: &mut egui::Ui) {
         if let Some(path) = self.unfinished_diagnostic.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("The last run didn't finish.")
-                    .on_hover_text(platform::display_path(&path));
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::TheLastRunDidnTFinish,
+                ))
+                .on_hover_text(platform::display_path(&path));
                 if ui
-                    .button("Open its log folder")
+                    .button(crate::i18n::current_text(
+                        crate::i18n::Text::OpenItsLogFolder,
+                    ))
                     .on_hover_text(platform::display_path(&path))
                     .clicked()
                 {
@@ -3015,7 +3056,10 @@ impl App {
                         self.notice = Some(message);
                     }
                 }
-                if ui.button("Dismiss").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::Dismiss))
+                    .clicked()
+                {
                     self.dismissed_unfinished = self.unfinished_diagnostic.take();
                 }
             });
@@ -3201,8 +3245,8 @@ impl App {
     fn as_is_footer(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
         let text = (
-            crate::i18n::left_text(crate::FOOTER),
-            crate::i18n::left_text(crate::FOOTER_MORE),
+            crate::i18n::current_text(crate::i18n::Text::LeftLabel37),
+            crate::i18n::current_text(crate::i18n::Text::ReportPanelMore),
         );
         // The panel spans the whole window below both columns. A row is as tall as a button by
         // default; the footer's is as tall as its small text, so it never costs the controls room.
@@ -3216,7 +3260,7 @@ impl App {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Link,
                     true,
-                    crate::i18n::left_text("More about Dutchman and your files"),
+                    crate::i18n::current_text(crate::i18n::Text::LeftLabel36),
                 )
             });
             if more.clicked() {
@@ -3280,18 +3324,28 @@ impl App {
     /// Just left of Settings, each hidable there. They only open a page in the browser.
     fn title_links(&mut self, ui: &mut egui::Ui) {
         if self.updater.show_discord
-            && theme::header_button(ui, "Discord")
-                .on_hover_text("Join the Dutchman Discord")
-                .clicked()
+            && theme::header_button(
+                ui,
+                crate::i18n::current_text(crate::i18n::Text::SettingsDiscord),
+            )
+            .on_hover_text(crate::i18n::current_text(
+                crate::i18n::Text::JoinTheDutchmanDiscord,
+            ))
+            .clicked()
         {
             let invite = self.report_policy.policy().invite_url.clone();
             ui.ctx().open_url(egui::OpenUrl::new_tab(invite));
         }
         // Right to left: adding Discord first puts Donate on its left.
         if self.updater.show_donate
-            && theme::header_button(ui, "Donate")
-                .on_hover_text("Support Dutchman (opens dutchmancad.xyz)")
-                .clicked()
+            && theme::header_button(
+                ui,
+                crate::i18n::current_text(crate::i18n::Text::SettingsDonate),
+            )
+            .on_hover_text(crate::i18n::current_text(
+                crate::i18n::Text::SupportDutchmanOpensDutchmancadXyz,
+            ))
+            .clicked()
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(DONATE_URL));
         }
@@ -3328,9 +3382,10 @@ impl App {
         };
         let notice = dutchman::json::solidcraft_notice(&report);
         if theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color)))
-            .on_hover_text(
-                notice.unwrap_or_else(|| "SolidCraft target and installed version".into()),
-            )
+            .on_hover_text(notice.unwrap_or_else(|| {
+                crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
+                    .into()
+            }))
             .clicked()
         {
             self.solidcraft_open = !self.solidcraft_open;
@@ -3665,7 +3720,11 @@ impl App {
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        section_label(ui, &p, &crate::i18n::left_text("1. Add your designs"));
+        section_label(
+            ui,
+            &p,
+            crate::i18n::current_text(crate::i18n::Text::Section1AddYourDesigns),
+        );
         let padding = Margin::symmetric(
             theme::CARD_PADDING as i8,
             if self.inputs.is_empty() {
@@ -3682,8 +3741,8 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(
-                        RichText::new(crate::i18n::left_text(
-                            "Drop design files, folders, ZIPs, or link shortcuts here",
+                        RichText::new(crate::i18n::current_text(
+                            crate::i18n::Text::DropDesignFilesFoldersZIPsOrLink,
                         ))
                         .heading(),
                     );
@@ -3768,7 +3827,12 @@ impl App {
                                     });
                                 },
                                 |ui| {
-                                    let button = egui::Button::new(RichText::new("Remove").small());
+                                    let button = egui::Button::new(
+                                        RichText::new(crate::i18n::current_text(
+                                            crate::i18n::Text::Remove,
+                                        ))
+                                        .small(),
+                                    );
                                     if ui.add_enabled(!running, button).clicked() {
                                         remove = Some(index);
                                     }
@@ -3789,8 +3853,15 @@ impl App {
                     ui.label(
                         RichText::new(crate::i18n::format(
                             crate::i18n::current_locale(),
-                            crate::i18n::Text::LeftMemory,
-                            &[("amount", &format!("{:.1}", gigabytes(available)))],
+                            crate::i18n::Text::GBOfMemoryFree,
+                            &[(
+                                "a0",
+                                &crate::i18n::decimal(
+                                    crate::i18n::current_locale(),
+                                    gigabytes(available),
+                                    1..=1,
+                                ),
+                            )],
                         ))
                         .small()
                         .color(p.tide),
@@ -3812,8 +3883,13 @@ impl App {
                             ui.horizontal_wrapped(summary);
                         },
                         |ui| {
-                            let button =
-                                egui::Button::new(RichText::new("Clear").small()).frame(false);
+                            let button = egui::Button::new(
+                                RichText::new(crate::i18n::current_text(
+                                    crate::i18n::Text::FusionWindowClear,
+                                ))
+                                .small(),
+                            )
+                            .frame(false);
                             clear = ui.add_enabled(!self.running(), button).clicked();
                         },
                     );
@@ -3840,13 +3916,15 @@ impl App {
             group_row(
                 ui,
                 &p,
-                &crate::i18n::left_text("From this computer"),
+                crate::i18n::current_text(crate::i18n::Text::LeftLabel2),
                 |ui| {
                     let enabled = !self.running() && !self.updater.blocks_conversions();
                     if ui
                         .add_enabled(
                             enabled,
-                            egui::Button::new(crate::i18n::left_text("Add files…")),
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::AddFiles,
+                            )),
                         )
                         .clicked()
                     {
@@ -3855,7 +3933,9 @@ impl App {
                     if ui
                         .add_enabled(
                             enabled,
-                            egui::Button::new(crate::i18n::left_text("Add folder…")),
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::SyncTrayAddFolder,
+                            )),
                         )
                         .clicked()
                     {
@@ -3864,7 +3944,9 @@ impl App {
                     if ui
                         .add_enabled(
                             enabled,
-                            egui::Button::new(crate::i18n::left_text("Check a folder")),
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::DoctorTitle,
+                            )),
                         )
                         .clicked()
                     {
@@ -3876,22 +3958,18 @@ impl App {
             group_row_labelled(
                 ui,
                 &p,
-                &crate::i18n::left_text("From a link"),
+                crate::i18n::current_text(crate::i18n::Text::LeftLabel6),
                 |ui, label_id| {
                     let enabled = !self.running();
                     let height = theme::control_height(ui);
                     // The field takes what the button leaves, so field and button share one row.
-                    let button_room = if crate::i18n::current_locale() == crate::i18n::Locale::De {
-                        112.0
-                    } else {
-                        80.0
-                    };
+                    let button_room = 80.0;
                     let field = ui
                         .add_enabled(
                             enabled,
                             egui::TextEdit::singleline(&mut self.share_link)
-                                .hint_text(crate::i18n::left_text(
-                                    "Onshape, public Fusion, or Google Drive file link",
+                                .hint_text(crate::i18n::current_text(
+                                    crate::i18n::Text::OnshapePublicFusionOrGoogleDriveFile,
                                 ))
                                 .char_limit(8192)
                                 .desired_width(
@@ -3904,7 +3982,9 @@ impl App {
                     if ui
                         .add_enabled(
                             enabled,
-                            egui::Button::new(crate::i18n::left_text("Add link")),
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::AddLink,
+                            )),
                         )
                         .clicked()
                         || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -3917,32 +3997,39 @@ impl App {
             if self.downloading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Downloading shared files…");
+                    ui.label(crate::i18n::current_text(
+                        crate::i18n::Text::DownloadingSharedFiles,
+                    ));
                 });
             }
-            group_row(ui, &p, &crate::i18n::left_text("From Onshape"), |ui| {
-                if ui
-                    .button(if self.onshape.connected() {
-                        crate::i18n::left_text("Onshape connected ✓")
-                    } else {
-                        crate::i18n::left_text("Connect Onshape")
-                    })
-                    .on_hover_text(
-                        "Save your Onshape API keys, or open a Part Studio from its link",
-                    )
-                    .clicked()
-                {
-                    let (_, clipboard) = (self.clipboard)();
-                    self.onshape.toggle(ui.ctx(), &clipboard);
-                }
-            });
+            group_row(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::LeftLabel9),
+                |ui| {
+                    if ui
+                        .button(if self.onshape.connected() {
+                            crate::i18n::current_text(crate::i18n::Text::ConversionOnshapeConnected)
+                        } else {
+                            crate::i18n::current_text(crate::i18n::Text::OnshapeWindowTitle)
+                        })
+                        .on_hover_text(crate::i18n::current_text(
+                            crate::i18n::Text::SaveYourOnshapeAPIKeysOrOpen,
+                        ))
+                        .clicked()
+                    {
+                        let (_, clipboard) = (self.clipboard)();
+                        self.onshape.toggle(ui.ctx(), &clipboard);
+                    }
+                },
+            );
             // Match the control-row gap before the drop hint, even with compact card spacing.
             ui.add_space(theme::SPACE_2 - theme::SPACE_1);
             ui.label(
                 RichText::new(if cfg!(target_os = "macos") {
-                    crate::i18n::left_text("Drop, or paste files or links (⌘V)")
+                    crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksV)
                 } else {
-                    crate::i18n::left_text("Drop, or paste files or links (Ctrl+V)")
+                    crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksCtrl)
                 })
                 .small()
                 .color(p.tide),
@@ -3956,12 +4043,12 @@ impl App {
             crate::i18n::format(
                 crate::i18n::current_locale(),
                 crate::i18n::Text::LeftCustom,
-                &[("preset", &preset_label(self.options.preset))],
+                &[("preset", preset_label(self.options.preset))],
             )
         } else {
             preset_label(self.options.preset).to_owned()
         };
-        let name = ui.label(crate::i18n::left_text("Preset"));
+        let name = ui.label(crate::i18n::current_text(crate::i18n::Text::Preset));
         let response = egui::ComboBox::from_id_salt("preset")
             .selected_text(label)
             .show_ui(ui, |ui| {
@@ -4030,15 +4117,18 @@ impl App {
             .num_columns(2)
             .min_col_width(LABEL_COLUMN)
             .show(ui, |ui| self.preset_ui(ui));
-        egui::CollapsingHeader::new(crate::i18n::left_text("Advanced")).show(ui, |ui| {
-            // Indented one step under Advanced; the label column keeps its right edge.
-            let indent = ui.spacing().indent;
-            egui::Grid::new("options-advanced")
-                .spacing([theme::SPACE_2, theme::SPACE_1])
-                .num_columns(2)
-                .min_col_width(LABEL_COLUMN - indent)
-                .show(ui, |ui| self.advanced_rows(ui, p));
-        });
+        egui::CollapsingHeader::new(crate::i18n::current_text(crate::i18n::Text::Advanced)).show(
+            ui,
+            |ui| {
+                // Indented one step under Advanced; the label column keeps its right edge.
+                let indent = ui.spacing().indent;
+                egui::Grid::new("options-advanced")
+                    .spacing([theme::SPACE_2, theme::SPACE_1])
+                    .num_columns(2)
+                    .min_col_width(LABEL_COLUMN - indent)
+                    .show(ui, |ui| self.advanced_rows(ui, p));
+            },
+        );
         egui::Grid::new("options-output")
             .spacing([theme::SPACE_2, theme::SPACE_1])
             .num_columns(2)
@@ -4053,7 +4143,7 @@ impl App {
             dutchman_core::PartPositions::LastShown => last_shown.clone(),
             dutchman_core::PartPositions::FirstPlaced => "As first placed".to_owned(),
         };
-        let name = ui.label("Part positions");
+        let name = ui.label(crate::i18n::current_text(crate::i18n::Text::PartPositions));
         egui::ComboBox::from_id_salt("part-positions")
             .selected_text(label(self.options.part_positions))
             .show_ui(ui, |ui| {
@@ -4069,7 +4159,7 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         let current = orientation_of(&self.options);
-        let name = ui.label("Up axis");
+        let name = ui.label(crate::i18n::current_text(crate::i18n::Text::UpAxis));
         let response = egui::ComboBox::from_id_salt("up-axis")
             .selected_text(orientation_label(current))
             .show_ui(ui, |ui| {
@@ -4097,21 +4187,36 @@ impl App {
         // Switches narrow the selected base; Fast has nothing further to leave out.
         let narrowing = self.options.preset != Preset::Fast;
         let hint = "Choose Standard or Full to keep history, sketches, or joints.";
-        ui.label("Keep");
+        ui.label(crate::i18n::current_text(crate::i18n::Text::Keep));
         let changed = ui
             .horizontal_wrapped(|ui| {
                 ui.add_enabled(
                     narrowing,
-                    egui::Checkbox::new(&mut history, "Feature history"),
+                    egui::Checkbox::new(
+                        &mut history,
+                        crate::i18n::current_text(crate::i18n::Text::FeatureHistory),
+                    ),
                 )
                 .on_disabled_hover_text(hint)
                 .changed()
-                    | ui.add_enabled(narrowing, egui::Checkbox::new(&mut sketches, "Sketches"))
-                        .on_disabled_hover_text(hint)
-                        .changed()
-                    | ui.add_enabled(narrowing, egui::Checkbox::new(&mut joints, "Joints"))
-                        .on_disabled_hover_text(hint)
-                        .changed()
+                    | ui.add_enabled(
+                        narrowing,
+                        egui::Checkbox::new(
+                            &mut sketches,
+                            crate::i18n::current_text(crate::i18n::Text::Sketches),
+                        ),
+                    )
+                    .on_disabled_hover_text(hint)
+                    .changed()
+                    | ui.add_enabled(
+                        narrowing,
+                        egui::Checkbox::new(
+                            &mut joints,
+                            crate::i18n::current_text(crate::i18n::Text::Joints),
+                        ),
+                    )
+                    .on_disabled_hover_text(hint)
+                    .changed()
             })
             .inner;
         ui.end_row();
@@ -4140,18 +4245,26 @@ impl App {
             }
         });
         ui.end_row();
-        ui.label("Copper layers");
+        ui.label(crate::i18n::current_text(crate::i18n::Text::CopperLayers));
         ui.horizontal_wrapped(|ui| {
             let response = ui
-                .add_enabled(board, egui::Checkbox::new(&mut inner, "Inner copper layers"))
-                .on_hover_text(
-                    "Circuit boards: also read each inner copper layer. Needs a recent electronics module; without it only the top and bottom copper is read.",
-                );
+                .add_enabled(
+                    board,
+                    egui::Checkbox::new(
+                        &mut inner,
+                        crate::i18n::current_text(crate::i18n::Text::InnerCopperLayers),
+                    ),
+                )
+                .on_hover_text(crate::i18n::current_text(
+                    crate::i18n::Text::CircuitBoardsAlsoReadEachInnerCopper,
+                ));
             if !board {
                 ui.label(
-                    RichText::new("Add a circuit board to use this.")
-                        .small()
-                        .color(p.tide),
+                    RichText::new(crate::i18n::current_text(
+                        crate::i18n::Text::AddACircuitBoardToUseThis,
+                    ))
+                    .small()
+                    .color(p.tide),
                 );
             }
             if response.changed() {
@@ -4167,23 +4280,27 @@ impl App {
             .board_mask_capability
             .unwrap_or_else(board_mask_supported)
         {
-            let label = ui.label("Solder mask");
+            let label = ui.label(crate::i18n::current_text(crate::i18n::Text::SolderMask));
             ui.add_enabled_ui(board, |ui| {
                 egui::ComboBox::from_id_salt("board_mask")
                     .selected_text(match self.options.board_mask {
-                        dutchman_core::BoardMask::Conformal => "Conformal (follows the copper)",
-                        dutchman_core::BoardMask::Flat => "Flat sheet",
+                        dutchman_core::BoardMask::Conformal => {
+                            crate::i18n::current_text(crate::i18n::Text::ConformalFollowsTheCopper)
+                        }
+                        dutchman_core::BoardMask::Flat => {
+                            crate::i18n::current_text(crate::i18n::Text::FlatSheet)
+                        }
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut self.options.board_mask,
                             dutchman_core::BoardMask::Conformal,
-                            "Conformal (follows the copper)",
+                            crate::i18n::current_text(crate::i18n::Text::ConformalFollowsTheCopper),
                         );
                         ui.selectable_value(
                             &mut self.options.board_mask,
                             dutchman_core::BoardMask::Flat,
-                            "Flat sheet",
+                            crate::i18n::current_text(crate::i18n::Text::FlatSheet),
                         );
                     })
                     .response
@@ -4191,8 +4308,11 @@ impl App {
             });
             ui.end_row();
         }
-        ui.label("Artwork layers");
-        let layers_button = ui.add_enabled(board, egui::Button::new("Layers…"));
+        ui.label(crate::i18n::current_text(crate::i18n::Text::ArtworkLayers));
+        let layers_button = ui.add_enabled(
+            board,
+            egui::Button::new(crate::i18n::current_text(crate::i18n::Text::Layers)),
+        );
         self.layer_button = Some(layers_button.rect);
         if layers_button.clicked() {
             self.layer_dialog = true;
@@ -4216,50 +4336,52 @@ impl App {
             let level = self
                 .layer_button
                 .map_or(screen.center().y, |b| b.center().y);
-            egui::Window::new("Layers")
-                .pivot(egui::Align2::LEFT_CENTER)
-                .default_pos(egui::pos2(screen.center().x + 24.0, level))
-                // A board can have dozens of layers: the table scrolls inside a window that
-                // stays below the header and above the Convert bar.
-                .max_height((screen.height() - 280.0).max(200.0))
-                .constrain(true)
-                .open(&mut self.layer_dialog)
-                .show(ui.ctx(), |ui| {
-                    if self.inputs.len() > 1 {
-                        let before = self.layer_file.clone();
-                        egui::ComboBox::from_id_salt("layer_file")
-                            .selected_text(
-                                self.layer_file
-                                    .as_ref()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_default(),
-                            )
-                            .show_ui(ui, |ui| {
-                                for path in &self.inputs {
-                                    ui.selectable_value(
-                                        &mut self.layer_file,
-                                        Some(path.clone()),
-                                        path.display().to_string(),
-                                    );
-                                }
-                            });
-                        if before != self.layer_file {
-                            query_requested = true;
-                        }
+            egui::Window::new(crate::i18n::current_text(
+                crate::i18n::Text::ConversionLayers,
+            ))
+            .pivot(egui::Align2::LEFT_CENTER)
+            .default_pos(egui::pos2(screen.center().x + 24.0, level))
+            // A board can have dozens of layers: the table scrolls inside a window that
+            // stays below the header and above the Convert bar.
+            .max_height((screen.height() - 280.0).max(200.0))
+            .constrain(true)
+            .open(&mut self.layer_dialog)
+            .show(ui.ctx(), |ui| {
+                if self.inputs.len() > 1 {
+                    let before = self.layer_file.clone();
+                    egui::ComboBox::from_id_salt("layer_file")
+                        .selected_text(
+                            self.layer_file
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default(),
+                        )
+                        .show_ui(ui, |ui| {
+                            for path in &self.inputs {
+                                ui.selectable_value(
+                                    &mut self.layer_file,
+                                    Some(path.clone()),
+                                    path.display().to_string(),
+                                );
+                            }
+                        });
+                    if before != self.layer_file {
+                        query_requested = true;
                     }
-                    // A solid scroll bar takes its own width, beside the Draw as column,
-                    // where a floating one would cover the choices' right edge.
-                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                    egui::ScrollArea::vertical().show(ui, |ui| match &self.layer_list {
-                        Some(Ok(value)) => {
-                            if let Some(rows) =
-                                value.get("layers").and_then(serde_json::Value::as_array)
-                            {
-                                egui::Grid::new("layer_table")
-                                    .striped(true)
-                                    // A long file name keeps a clear gap before the next column.
-                                    .spacing(egui::vec2(20.0, ui.spacing().item_spacing.y))
-                                    .show(ui, |ui| {
+                }
+                // A solid scroll bar takes its own width, beside the Draw as column,
+                // where a floating one would cover the choices' right edge.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                egui::ScrollArea::vertical().show(ui, |ui| match &self.layer_list {
+                    Some(Ok(value)) => {
+                        if let Some(rows) =
+                            value.get("layers").and_then(serde_json::Value::as_array)
+                        {
+                            egui::Grid::new("layer_table")
+                                .striped(true)
+                                // A long file name keeps a clear gap before the next column.
+                                .spacing(egui::vec2(20.0, ui.spacing().item_spacing.y))
+                                .show(ui, |ui| {
                                     for header in ["Layer", "Default drawing", "Draw as"] {
                                         ui.label(header);
                                     }
@@ -4280,17 +4402,25 @@ impl App {
                                                     .and_then(serde_json::Value::as_str)
                                                     .is_some_and(|k| !k.is_empty())
                                                 {
-                                                    subtitle.push(dutchman_core::module::layer_row_kind_label(row));
+                                                    subtitle.push(
+                                                        dutchman_core::module::layer_row_kind_label(
+                                                            row,
+                                                        ),
+                                                    );
                                                 }
-                                                if let Some(holds) = dutchman_core::module::layer_counts_label(row) {
+                                                if let Some(holds) =
+                                                    dutchman_core::module::layer_counts_label(row)
+                                                {
                                                     subtitle.push(holds);
                                                 }
                                                 if !subtitle.is_empty() {
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new(subtitle.join(" · "))
-                                                                .small()
-                                                                .weak(),
+                                                            egui::RichText::new(
+                                                                subtitle.join(" · "),
+                                                            )
+                                                            .small()
+                                                            .weak(),
                                                         )
                                                         .extend(),
                                                     );
@@ -4314,7 +4444,10 @@ impl App {
                                             // grow when a longer one is picked.
                                             .width(160.0)
                                             .selected_text(if role.is_empty() {
-                                                "Default".to_owned()
+                                                crate::i18n::current_text(
+                                                    crate::i18n::Text::Default,
+                                                )
+                                                .to_owned()
                                             } else {
                                                 layer_role_label(&role)
                                             })
@@ -4343,7 +4476,10 @@ impl App {
                                                         &mut role,
                                                         choice.to_owned(),
                                                         if choice.is_empty() {
-                                                            "Default".to_owned()
+                                                            crate::i18n::current_text(
+                                                                crate::i18n::Text::Default,
+                                                            )
+                                                            .to_owned()
                                                         } else {
                                                             layer_role_label(choice)
                                                         },
@@ -4392,20 +4528,20 @@ impl App {
                                         ui.end_row();
                                     }
                                 });
-                            }
                         }
-                        Some(Err(message)) => {
-                            ui.label(message);
-                        }
-                        None => {
-                            ui.label(if self.layer_query.is_some() {
-                                "Reading board layers…"
-                            } else {
-                                "Choose a board file to list its layers."
-                            });
-                        }
-                    });
+                    }
+                    Some(Err(message)) => {
+                        ui.label(message);
+                    }
+                    None => {
+                        ui.label(if self.layer_query.is_some() {
+                            crate::i18n::current_text(crate::i18n::Text::ReadingBoardLayers)
+                        } else {
+                            crate::i18n::current_text(crate::i18n::Text::ChooseABoardFileToListIts)
+                        });
+                    }
                 });
+            });
         }
         if query_requested {
             self.request_layer_list(ui.ctx());
@@ -4424,10 +4560,10 @@ impl App {
                 egui::ComboBox::from_id_salt("board_bodies")
                     .selected_text(match self.options.board_bodies {
                         dutchman_core::BoardBodies::Standard => {
-                            "Standard (realistic part bodies)".to_owned()
+                            crate::i18n::current_text(crate::i18n::Text::StandardRealisticPartBodies).to_owned()
                         }
                         dutchman_core::BoardBodies::File => crate::i18n::board_text("From file"),
-                        dutchman_core::BoardBodies::None => "None (placed parts only)".to_owned(),
+                        dutchman_core::BoardBodies::None => crate::i18n::current_text(crate::i18n::Text::NonePlacedPartsOnly).to_owned(),
                     })
                     .show_ui(ui, |ui| {
                         if board_no_bodies_supported()
@@ -4435,7 +4571,7 @@ impl App {
                                 .selectable_value(
                                     &mut self.options.board_bodies,
                                     dutchman_core::BoardBodies::None,
-                                    "None (placed parts only)",
+                                    crate::i18n::current_text(crate::i18n::Text::NonePlacedPartsOnly),
                                 )
                                 .changed()
                         {
@@ -4445,7 +4581,7 @@ impl App {
                             .selectable_value(
                                 &mut self.options.board_bodies,
                                 dutchman_core::BoardBodies::Standard,
-                                "Standard (realistic part bodies)",
+                                crate::i18n::current_text(crate::i18n::Text::StandardRealisticPartBodies),
                             )
                             .changed()
                         {
@@ -4469,10 +4605,10 @@ impl App {
                         "From file keeps the board’s models; only missing models get stand-in bodies.",
                     ),
                     dutchman_core::BoardBodies::Standard => {
-                        "Standard gives every part a realistic package body.".to_owned()
+                        crate::i18n::current_text(crate::i18n::Text::StandardGivesEveryPartARealisticPackage).to_owned()
                     }
                     dutchman_core::BoardBodies::None => {
-                        "Placed parts only; no part bodies are added.".to_owned()
+                        crate::i18n::current_text(crate::i18n::Text::PlacedPartsOnlyNoPartBodiesAre).to_owned()
                     }
                 });
             });
@@ -4480,7 +4616,9 @@ impl App {
         ui.end_row();
         // Where an assembly's part files are searched for: an input setting, so it is here.
         if !self.inputs.is_empty() && self.has_inventor {
-            ui.label("Inventor project");
+            ui.label(crate::i18n::current_text(
+                crate::i18n::Text::InventorProject,
+            ));
             let chosen = self.options.project.clone();
             let mut find = false;
             ui.horizontal(|ui| {
@@ -4494,14 +4632,15 @@ impl App {
                     ui.add(
                         egui::Label::new(RichText::new(project).small().color(p.tide)).truncate(),
                     )
-                    .on_hover_text(
-                        "Where an assembly's part files are searched for when they are not \
-                         at the paths it stores. Found from each assembly: the nearest folder \
-                         above it holding an .ipj, else two folders up; a folder you add is \
-                         its files' project.",
-                    );
+                    .on_hover_text(crate::i18n::current_text(
+                        crate::i18n::Text::WhereAnAssemblySPartFilesAre,
+                    ));
                 });
-                if chosen.is_some() && ui.small_button("Automatic").clicked() {
+                if chosen.is_some()
+                    && ui
+                        .small_button(crate::i18n::current_text(crate::i18n::Text::Automatic))
+                        .clicked()
+                {
                     find = true;
                 }
                 if ui
@@ -4535,50 +4674,64 @@ impl App {
     }
 
     fn output_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let name = ui.label(crate::i18n::left_text("Output format"));
+        let name = ui.label(crate::i18n::current_text(crate::i18n::Text::OutputFormat));
         egui::ComboBox::from_id_salt("output-format")
             .selected_text(match self.options.to {
-                dutchman::OutputFormat::Solidcraft => "SolidCraft",
-                dutchman::OutputFormat::Freecad => "FreeCAD macro (experimental)",
-                dutchman::OutputFormat::Fcstd => "FreeCAD document (experimental)",
-                dutchman::OutputFormat::Dxf => "DXF (convert command only)",
-                dutchman::OutputFormat::Solidworks => "SolidWorks macro (not supported yet)",
+                dutchman::OutputFormat::Solidcraft => {
+                    crate::i18n::current_text(crate::i18n::Text::UpdatesPromptSolidCraftName)
+                }
+                dutchman::OutputFormat::Freecad => {
+                    crate::i18n::current_text(crate::i18n::Text::FreeCADMacroExperimental)
+                }
+                dutchman::OutputFormat::Fcstd => {
+                    crate::i18n::current_text(crate::i18n::Text::FreeCADDocumentExperimental)
+                }
+                dutchman::OutputFormat::Dxf => {
+                    crate::i18n::current_text(crate::i18n::Text::DXFConvertCommandOnly)
+                }
+                dutchman::OutputFormat::Solidworks => {
+                    crate::i18n::current_text(crate::i18n::Text::SolidWorksMacroNotSupportedYet)
+                }
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
                     &mut self.options.to,
                     dutchman::OutputFormat::Solidcraft,
-                    "SolidCraft",
+                    crate::i18n::current_text(crate::i18n::Text::UpdatesPromptSolidCraftName),
                 );
                 ui.selectable_value(
                     &mut self.options.to,
                     dutchman::OutputFormat::Freecad,
-                    "FreeCAD macro (experimental)",
+                    crate::i18n::current_text(crate::i18n::Text::FreeCADMacroExperimental),
                 );
                 ui.selectable_value(
                     &mut self.options.to,
                     dutchman::OutputFormat::Fcstd,
-                    "FreeCAD document (experimental)",
+                    crate::i18n::current_text(crate::i18n::Text::FreeCADDocumentExperimental),
                 );
             })
             .response
             .labelled_by(name.id);
         ui.end_row();
-        ui.label(crate::i18n::left_text("Existing files"));
+        ui.label(crate::i18n::current_text(crate::i18n::Text::ExistingFiles));
         ui.checkbox(
             &mut self.options.replace,
-            crate::i18n::left_text("Replace existing files"),
+            crate::i18n::current_text(crate::i18n::Text::ReplaceExistingFiles),
         )
-        .on_hover_text("You choose per file before it starts");
+        .on_hover_text(crate::i18n::current_text(
+            crate::i18n::Text::YouChoosePerFileBeforeItStarts,
+        ));
         ui.end_row();
-        ui.label(crate::i18n::left_text("Checks"));
+        ui.label(crate::i18n::current_text(crate::i18n::Text::Checks));
         {
             let mut verify = !self.options.no_verify;
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .checkbox(
                         &mut verify,
-                        crate::i18n::left_text("Check feature history in SolidCraft"),
+                        crate::i18n::current_text(
+                            crate::i18n::Text::CheckFeatureHistoryInSolidCraft,
+                        ),
                     )
                     .changed()
                 {
@@ -4590,8 +4743,13 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
                     &mut self.options.no_memory_check,
-                    crate::i18n::left_text("Convert and check history even if memory is low"),
-                ).on_hover_text("Force the conversion and history check despite the memory estimate. This can run out of memory. Checking history off stays off.");
+                    crate::i18n::current_text(
+                        crate::i18n::Text::ConvertAndCheckHistoryEvenIfMemory,
+                    ),
+                )
+                .on_hover_text(crate::i18n::current_text(
+                    crate::i18n::Text::ForceTheConversionAndHistoryCheckDespite,
+                ));
             });
             ui.end_row();
             ui.label("");
@@ -4622,10 +4780,20 @@ impl App {
             ui.label("");
             // Quiet buttons at the foot of the checks: the checker, and where the run logs are.
             ui.horizontal_wrapped(|ui| {
-                if ui.small_button("SolidCraft version…").clicked() {
+                if ui
+                    .small_button(crate::i18n::current_text(
+                        crate::i18n::Text::SolidCraftVersion,
+                    ))
+                    .clicked()
+                {
                     self.solidcraft_open = true;
                 }
-                if ui.small_button("Open diagnostics folder").clicked() {
+                if ui
+                    .small_button(crate::i18n::current_text(
+                        crate::i18n::Text::OpenDiagnosticsFolder,
+                    ))
+                    .clicked()
+                {
                     let result = dutchman::diagnostics::default_folder().and_then(|folder| {
                         std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
                         platform::open(&folder)
@@ -4666,7 +4834,12 @@ impl App {
                 });
             }
         }
-        if self.batch_report_ready && !running && ui.button("Batch report").clicked() {
+        if self.batch_report_ready
+            && !running
+            && ui
+                .button(crate::i18n::current_text(crate::i18n::Text::BatchReport))
+                .clicked()
+        {
             self.batch_report_ready = false;
             let folder = self.out_dir.clone().unwrap_or_default();
             let sender = self.sender.clone();
@@ -4699,7 +4872,7 @@ impl App {
                         egui::vec2(LABEL_COLUMN, height),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(crate::i18n::left_text("Save to"));
+                            ui.label(crate::i18n::current_text(crate::i18n::Text::SaveTo));
                         },
                     );
                     match self.out_dir.as_deref().map(display_home) {
@@ -4729,15 +4902,20 @@ impl App {
                         }
                         None => {
                             ui.label(
-                                RichText::new(crate::i18n::left_text("Not chosen yet"))
-                                    .color(p.tide),
+                                RichText::new(crate::i18n::current_text(
+                                    crate::i18n::Text::NotChosenYet,
+                                ))
+                                .color(p.tide),
                             );
                         }
                     }
                 },
                 |ui| {
                     if collapsed {
-                        if ui.button(crate::i18n::left_text("Change…")).clicked() {
+                        if ui
+                            .button(crate::i18n::current_text(crate::i18n::Text::Change))
+                            .clicked()
+                        {
                             clicked.set(true);
                         }
                     } else if ui
@@ -4760,7 +4938,7 @@ impl App {
         section_label(
             ui,
             &p,
-            &crate::i18n::left_text("2. Choose where to save them"),
+            crate::i18n::current_text(crate::i18n::Text::Section2ChooseWhereToSaveThem),
         );
         let has_results = self.rows.iter().any(|row| row.report.is_some());
         if !has_results {
@@ -4781,7 +4959,7 @@ impl App {
         section_label(
             ui,
             &p,
-            &crate::i18n::left_text("3. Pick how to convert them"),
+            crate::i18n::current_text(crate::i18n::Text::Section3PickHowToConvertThem),
         );
         panel(ui, &p, false, |ui| {
             ui.add_enabled_ui(!self.running(), |ui| self.options_ui(ui, &p));
@@ -4874,7 +5052,11 @@ impl App {
         }
         let p = *theme::palette(ui);
         ui.add_space(theme::SPACE_2);
-        section_label(ui, &p, "Changed since last convert");
+        section_label(
+            ui,
+            &p,
+            crate::i18n::current_text(crate::i18n::Text::ChangedSinceLastConvert),
+        );
         let changed = self
             .sync
             .entries
@@ -4910,9 +5092,13 @@ impl App {
                         if ui
                             .add_enabled(
                                 !running && !self.sync.checking,
-                                egui::Button::new("Refresh"),
+                                egui::Button::new(crate::i18n::current_text(
+                                    crate::i18n::Text::Refresh,
+                                )),
                             )
-                            .on_hover_text("Look at the sources again")
+                            .on_hover_text(crate::i18n::current_text(
+                                crate::i18n::Text::LookAtTheSourcesAgain,
+                            ))
                             .clicked()
                         {
                             refresh = true;
@@ -4920,12 +5106,13 @@ impl App {
                         if ui
                             .add_enabled(
                                 !running && !self.sync.checking && changed > 0,
-                                egui::Button::new("Re-convert changed"),
+                                egui::Button::new(crate::i18n::current_text(
+                                    crate::i18n::Text::ReConvertChanged,
+                                )),
                             )
-                            .on_hover_text(
-                                "Convert each changed source again. A design that fails keeps \
-                                 its previous file.",
-                            )
+                            .on_hover_text(crate::i18n::current_text(
+                                crate::i18n::Text::ConvertEachChangedSourceAgainADesign,
+                            ))
                             .clicked()
                         {
                             reconvert = true;
@@ -4988,7 +5175,12 @@ impl App {
                                 |ui| {
                                     if entry.status == Standing::Onshape
                                         && ui
-                                            .add_enabled(!running, egui::Button::new("Fetch again"))
+                                            .add_enabled(
+                                                !running,
+                                                egui::Button::new(crate::i18n::current_text(
+                                                    crate::i18n::Text::SyncWindowFetchAgain,
+                                                )),
+                                            )
                                             .clicked()
                                     {
                                         fetch = Some(entry.record.clone());
@@ -5004,10 +5196,13 @@ impl App {
                 ui.add_space(theme::SPACE_2);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut keep, "Keep this folder up to date")
-                        .on_hover_text(
-                            "Dutchman Sync converts a design again when its source is saved.",
-                        );
+                    ui.checkbox(
+                        &mut keep,
+                        crate::i18n::current_text(crate::i18n::Text::KeepThisFolderUpToDate),
+                    )
+                    .on_hover_text(crate::i18n::current_text(
+                        crate::i18n::Text::DutchmanSyncConvertsADesignAgainWhen,
+                    ));
                     let locale = self.onshape_locale;
                     if ui
                         .link(crate::i18n::text(
@@ -5058,7 +5253,7 @@ impl App {
 
     fn actions_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, summary: Option<&str>) {
         let p = *theme::palette(ui);
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if self.running() {
                 let fetching = self.run.is_none() && self.intake.active && self.intake.stop_onshape;
                 let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
@@ -5078,12 +5273,14 @@ impl App {
                     if let Some(run) = &self.run {
                         run.stop();
                         self.diagnostic_stopped = true;
-                self.collision_retries.clear();
-                self.collision_rows.clear();
-                self.replace_confirm = None;
+                        self.collision_retries.clear();
+                        self.collision_rows.clear();
+                        self.replace_confirm = None;
                     } else if fetching {
                         // The fetch ends before its next call and keeps what it fetched.
-                        self.intake.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        self.intake
+                            .stop
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
             } else {
@@ -5091,7 +5288,7 @@ impl App {
                     && !self.inputs.is_empty()
                     && self.out_dir.is_some();
                 let convert = egui::Button::new(
-                    RichText::new(crate::i18n::left_text("Convert"))
+                    RichText::new(crate::i18n::current_text(crate::i18n::Text::Convert))
                         .color(if ready { p.on_spectre } else { p.tide })
                         .text_style(TextStyle::Button),
                 )
@@ -5103,13 +5300,13 @@ impl App {
                 }
                 if !ready {
                     let why = if self.updater.telemetry_uploading() {
-                        "Sharing usage statistics; this takes a moment.".to_owned()
+                        "Sharing usage statistics; this takes a moment."
                     } else if self.updater.blocks_conversions() {
-                        "Finish updating before starting another conversion.".to_owned()
+                        "Finish updating before starting another conversion."
                     } else if self.inputs.is_empty() {
-                        crate::i18n::left_text("Add designs to convert.")
+                        crate::i18n::current_text(crate::i18n::Text::LeftLabel31)
                     } else {
-                        crate::i18n::left_text("Choose an output folder.")
+                        crate::i18n::current_text(crate::i18n::Text::LeftLabel32)
                     };
                     ui.label(RichText::new(why).small().color(p.tide));
                 }
@@ -5125,32 +5322,40 @@ impl App {
                 ui.label(RichText::new(crate::i18n::left_summary(summary)).color(p.tide));
             }
             self.batch_report_button(ui);
-            ui.menu_button(crate::i18n::left_text("Formats"), |ui| {
-                ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
-                for format in dutchman_core::Format::ALL {
+            ui.menu_button(
+                crate::i18n::current_text(crate::i18n::Text::Formats),
+                |ui| {
+                    ui.label(crate::i18n::current_text(
+                        crate::i18n::Text::L0L9CadmpegSPublishedFormatSupport,
+                    ));
+                    for format in dutchman_core::Format::ALL {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format.name());
+                            ui.label(format.words());
+                            if let Some(level) = format.headline_level() {
+                                ui.label(level);
+                            }
+                        });
+                    }
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format.name());
-                        ui.label(format.words());
-                        if let Some(level) = format.headline_level() {
-                            ui.label(level);
-                        }
+                        ui.label(crate::i18n::current_text(
+                            crate::i18n::Text::FusionToolLibraryToolsJson,
+                        ));
+                        ui.label(dutchman::tool_library::WORDS);
                     });
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Fusion tool library (.tools, .json)");
-                    ui.label(dutchman::tool_library::WORDS);
-                });
-            });
+                },
+            );
             if self.fusion_export.offered()
                 && ui
                     .add_enabled(
                         !self.running() && !self.updater.blocks_conversions(),
-                        egui::Button::new(crate::i18n::left_text("Export from Fusion…")),
+                        egui::Button::new(crate::i18n::current_text(
+                            crate::i18n::Text::ExportFromFusion,
+                        )),
                     )
-                    .on_hover_text(
-                        "Ask the Fusion exporter in your Fusion to export designs, then convert them. \
-                         If the exporter is missing, you can install it from here",
-                    )
+                    .on_hover_text(crate::i18n::current_text(
+                        crate::i18n::Text::AskTheFusionExporterInYourFusion,
+                    ))
                     .clicked()
             {
                 self.fusion_export.toggle();
@@ -5161,7 +5366,7 @@ impl App {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
             if let Some(line) = running_file_line(&self.rows) {
-                ui.label(line);
+                ui.label(crate::i18n::check_text(&line));
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.
@@ -5331,7 +5536,11 @@ impl App {
 
     fn results_content(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
         let p = *theme::palette(ui);
-        let heading = section_label(ui, &p, "Results");
+        let heading = section_label(
+            ui,
+            &p,
+            crate::i18n::current_text(crate::i18n::Text::Results),
+        );
         let reveal = self.reveal.take();
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
@@ -5346,7 +5555,12 @@ impl App {
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
                 ui.set_min_height(theme::SPACE_8 * 3.0);
-                ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                ui.label(
+                    RichText::new(crate::i18n::current_text(
+                        crate::i18n::Text::ConvertedDesignsAppearHere,
+                    ))
+                    .color(p.tide),
+                );
             });
         }
         let mut cards = |ui: &mut egui::Ui| {
@@ -5380,15 +5594,23 @@ impl App {
                         {
                             let names: Vec<_> = variants.iter().filter_map(Value::as_str).collect();
                             if !names.is_empty() && !running {
-                                ui.label(format!("This board has variants: {}.", names.join(", ")));
-                                ui.menu_button("Convert a variant…", |ui| {
-                                    for name in names {
-                                        if ui.button(name).clicked() {
-                                            action = Some(Action::Variant(index, name.to_owned()));
-                                            ui.close();
+                                ui.label(crate::i18n::format(
+                                    crate::i18n::current_locale(),
+                                    crate::i18n::Text::ThisBoardHasVariants,
+                                    &[("a0", &names.join(", "))],
+                                ));
+                                ui.menu_button(
+                                    crate::i18n::current_text(crate::i18n::Text::ConvertAVariant),
+                                    |ui| {
+                                        for name in names {
+                                            if ui.button(name).clicked() {
+                                                action =
+                                                    Some(Action::Variant(index, name.to_owned()));
+                                                ui.close();
+                                            }
                                         }
-                                    }
-                                });
+                                    },
+                                );
                             }
                         }
                     }
@@ -5434,7 +5656,11 @@ impl App {
                         && !running
                         && self.intake.resumable.is_some()
                         && self.intake.approval.is_none()
-                        && ui.button("Continue fetching").clicked()
+                        && ui
+                            .button(crate::i18n::current_text(
+                                crate::i18n::Text::ContinueFetching,
+                            ))
+                            .clicked()
                     {
                         action = Some(Action::ContinueFetch);
                     }
@@ -5545,7 +5771,9 @@ impl App {
                     return Ok(());
                 }
                 let confirmed = rfd::MessageDialog::new()
-                    .set_title("Replace the original")
+                    .set_title(crate::i18n::current_text(
+                        crate::i18n::Text::ReplaceTheOriginal,
+                    ))
                     .set_description(format!("Replace {}?", display(&original)))
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show();
@@ -5559,7 +5787,9 @@ impl App {
                     return Ok(());
                 }
                 if let Some(path) = self.rows.get(index).and_then(|r| r.output.as_ref()) {
-                    let mut dialog = rfd::FileDialog::new().set_title("Rename converted file");
+                    let mut dialog = rfd::FileDialog::new().set_title(crate::i18n::current_text(
+                        crate::i18n::Text::RenameConvertedFile,
+                    ));
                     if let Some(parent) = path.parent() {
                         dialog = dialog.set_directory(parent);
                     }
@@ -5934,7 +6164,12 @@ impl App {
                             }
                             if file.error.is_some()
                                 && ui
-                                    .add_enabled(!busy, egui::Button::new("Diagnose this file"))
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new(crate::i18n::current_text(
+                                            crate::i18n::Text::DiagnoseTitle,
+                                        )),
+                                    )
                                     .clicked()
                             {
                                 action = Some(Action::Diagnose(index));
@@ -6229,43 +6464,67 @@ fn row_ui(
         theme::control_row(ui, |ui| {
             if let Some(output) = output {
                 if is_macro || tool_library {
-                    if ui.button("Show in folder").clicked() {
+                    if ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder))
+                        .clicked()
+                    {
                         action = Some(Action::Reveal(output.clone()));
                     }
                     if is_macro {
-                        ui.label("Run macro in FreeCAD")
-                            .on_hover_text("In FreeCAD, choose Macro > Macros… > Execute.");
+                        ui.label(crate::i18n::current_text(
+                            crate::i18n::Text::RunMacroInFreeCAD,
+                        ))
+                        .on_hover_text(crate::i18n::current_text(
+                            crate::i18n::Text::InFreeCADChooseMacroMacrosExecute,
+                        ));
                     }
                 } else {
-                    let open = ui.button("Open in SolidCraft");
+                    let open = ui.button(crate::i18n::current_text(
+                        crate::i18n::Text::OpenInSolidCraft,
+                    ));
                     let open = if has_app {
                         open
                     } else {
-                        open.on_hover_text(format!(
-                            "Opens with the system's app for this design. Set {} to choose SolidCraft.",
-                            platform::APP_ENV
+                        open.on_hover_text(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::OpensWithTheSystemSAppFor,
+                            &[("a0", platform::APP_ENV)],
                         ))
                     };
                     if open.clicked() {
                         action = Some(Action::Open(output.clone()));
                     }
-                    if ui.button("Show in folder").clicked() {
+                    if ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder))
+                        .clicked()
+                    {
                         action = Some(Action::Reveal(output.clone()));
                     }
                 }
             }
             if !running {
                 if let Some(original) = row.job.as_ref().and_then(|job| job.requested.as_ref()) {
-                    if ui.button("Replace the original").clicked() {
+                    if ui
+                        .button(crate::i18n::current_text(
+                            crate::i18n::Text::ReplaceTheOriginal,
+                        ))
+                        .clicked()
+                    {
                         action = Some(Action::ReplaceResult(index, original.clone()));
                     }
-                    if ui.button("Rename…").clicked() {
+                    if ui
+                        .button(crate::i18n::current_text(crate::i18n::Text::Rename))
+                        .clicked()
+                    {
                         action = Some(Action::RenameResult(index));
                     }
                 }
             }
             if bundle {
-                if ui.button("Show bundle").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::ShowBundle))
+                    .clicked()
+                {
                     action = Some(Action::Reveal(row.input.clone()));
                 }
                 // Cache availability, not the potentially large attachment, between frames.
@@ -6324,13 +6583,24 @@ fn row_ui(
                     }
                 }
                 if ui
-                    .add_enabled(!running, egui::Button::new("Send to Dutchman"))
+                    .add_enabled(
+                        !running,
+                        egui::Button::new(crate::i18n::current_text(
+                            crate::i18n::Text::SendToDutchman,
+                        )),
+                    )
                     .clicked()
                 {
                     action = Some(Action::Consent(index));
                 }
             }
-            if step_button && ui.button("Add matching STEP").clicked() {
+            if step_button
+                && ui
+                    .button(crate::i18n::current_text(
+                        crate::i18n::Text::DoctorAddMatchingStep,
+                    ))
+                    .clicked()
+            {
                 action = Some(Action::Check(index));
             }
         });
@@ -6355,33 +6625,47 @@ fn row_ui(
             ui.scope(|ui| {
                 ui.visuals_mut().extreme_bg_color = p.surface_2;
                 if let Some(job) = event.job.as_ref().filter(|_| event.assembly.is_some()) {
-                    ui.label(format!(
-                        "Job: file {} of {} · design {} of {}",
-                        index.saturating_add(1),
-                        files_total,
-                        job.done,
-                        job.total
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::JobFileOfDesignOf,
+                        &[
+                            ("a0", &(index.saturating_add(1)).to_string()),
+                            ("a1", &(files_total).to_string()),
+                            ("a2", &(job.done).to_string()),
+                            ("a3", &(job.total).to_string()),
+                        ],
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if job.work_total == 0 {
-                            1.0
-                        } else {
-                            job.work_done as f32 / job.work_total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if job.work_total == 0 {
+                                1.0
+                            } else {
+                                job.work_done as f32 / job.work_total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
                 if let Some(a) = &event.assembly {
-                    ui.label(format!(
-                        "Assembly: {}, {} of {} parts",
-                        a.name, a.done, a.total
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::AssemblyOfParts,
+                        &[
+                            ("a0", &a.name),
+                            ("a1", &(a.done).to_string()),
+                            ("a2", &(a.total).to_string()),
+                        ],
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if a.total == 0 {
-                            1.0
-                        } else {
-                            a.done as f32 / a.total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if a.total == 0 {
+                                1.0
+                            } else {
+                                a.done as f32 / a.total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
@@ -6393,7 +6677,11 @@ fn row_ui(
                         .as_ref()
                         .and_then(|s| s.name.as_deref())
                         .unwrap_or("Part");
-                    ui.label(format!("Part: {name}, {feature}"));
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::Part,
+                        &[("name", name), ("feature", &(feature).to_string())],
+                    ));
                 } else {
                     ui.label(feature);
                 }
@@ -6417,7 +6705,7 @@ fn row_ui(
                 ui.scope(|ui| {
                     ui.visuals_mut().extreme_bg_color = p.surface_2;
                     ui.add(
-                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 1.0))
+                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 0.95))
                             .desired_width(ui.available_width()),
                     );
                 });
@@ -6426,12 +6714,14 @@ fn row_ui(
             }
             if event.assembly.is_some() && event.feature_line().is_some() {
                 if let Some(step) = &event.running {
-                    ui.label(dutchman_core::progress_words::running_without_name(step));
+                    ui.label(crate::i18n::check_text(
+                        &dutchman_core::progress_words::running_without_name(step),
+                    ));
                 } else {
-                    ui.label(event.running_line());
+                    ui.label(crate::i18n::check_text(&event.running_line()));
                 }
             } else {
-                ui.label(event.running_line());
+                ui.label(crate::i18n::check_text(&event.running_line()));
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
@@ -6446,10 +6736,16 @@ fn row_ui(
         missing_ui(ui, p, text);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!running && row.job.is_some(), |ui| {
-                if ui.button("Search a folder…").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::SearchAFolder))
+                    .clicked()
+                {
                     action = Some(Action::Pick(Pick::SearchFolder(index)));
                 }
-                if ui.button("Find a file…").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::FindAFile))
+                    .clicked()
+                {
                     action = Some(Action::Pick(Pick::SearchFile(index)));
                 }
             });
@@ -6467,7 +6763,7 @@ fn row_ui(
         } else {
             p.danger
         };
-        text_with_links(ui, message, color);
+        text_with_links(ui, &crate::i18n::result_text(message), color);
         if let Some((path, ready)) = log {
             if let Err(message) = platform::log_controls(ui, path, ready) {
                 action = Some(Action::Notice(message));
@@ -6600,14 +6896,14 @@ fn row_ui(
             .default_open(false)
             .show(ui, |ui| {
                 for loss in &view.developer_details {
-                    raw_loss_line(ui, p, loss);
+                    loss_line(ui, p, loss);
                 }
             });
         }
         theme::control_row(ui, |ui| {
             if view.has_log
                 && ui
-                    .button(crate::i18n::board_text("Save the full log…"))
+                    .button(crate::i18n::current_text(crate::i18n::Text::SaveTheFullLog))
                     .clicked()
             {
                 action = Some(Action::Pick(Pick::SaveLog(index)));
@@ -6718,7 +7014,12 @@ fn ask_ai_ui(
     // being queued and delivered. Keep these targets independent of those automatic IDs.
     ui.scope_builder(egui::UiBuilder::new().id(("ask-ai-actions", index)), |ui| {
         let mut action = None;
-        if ui.button("Ask your AI about this file").clicked() {
+        if ui
+            .button(crate::i18n::current_text(
+                crate::i18n::Text::AskYourAIAboutThisFile,
+            ))
+            .clicked()
+        {
             action = Some(Action::AskAi(index));
         }
         ai_prompt_ui(ui, index, ai, reveal).or(action)
@@ -6742,7 +7043,9 @@ fn ai_prompt_ui(
     };
     let elapsed = ui.input(|input| input.time) - ai.copied;
     if let Ok(left) = std::time::Duration::try_from_secs_f64(COPIED_FOR.as_secs_f64() - elapsed) {
-        ui.label("Copied. Paste it into your AI assistant.");
+        ui.label(crate::i18n::current_text(
+            crate::i18n::Text::CopiedPasteItIntoYourAIAssistant,
+        ));
         ui.ctx().request_repaint_after(left);
     }
     let mut text = ai.text.as_str();
@@ -6765,10 +7068,16 @@ fn ai_prompt_ui(
         egui::UiBuilder::new().id(("ask-ai-prompt-actions", index)),
         |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Copy").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::Copy))
+                    .clicked()
+                {
                     action = Some(Action::AskAi(index));
                 }
-                if ui.button("Close").clicked() {
+                if ui
+                    .button(crate::i18n::current_text(crate::i18n::Text::UpdatesClose))
+                    .clicked()
+                {
                     action = Some(Action::CloseAi(index));
                 }
             });
@@ -6841,7 +7150,7 @@ fn report_this_file(ui: &mut egui::Ui) -> bool {
     let p = *theme::palette(ui);
     ui.add(
         egui::Button::new(
-            RichText::new(crate::i18n::board_text(REPORT_THIS_FILE))
+            RichText::new(crate::i18n::result_text(REPORT_THIS_FILE))
                 .strong()
                 .color(p.spectre),
         )
@@ -6849,7 +7158,9 @@ fn report_this_file(ui: &mut egui::Ui) -> bool {
         .stroke(Stroke::new(1.0_f32, p.spectre))
         .min_size(egui::vec2(0.0, theme::control_height(ui))),
     )
-    .on_hover_text("Choose this file in \"Is there a problem? Is something missing?\"")
+    .on_hover_text(crate::i18n::current_text(
+        crate::i18n::Text::ChooseThisFileInIsThereA,
+    ))
     .clicked()
 }
 
@@ -6949,14 +7260,6 @@ fn missing_ui(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 /// One loss: its level word, coloured, then its subject and message.
 fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
-    draw_loss_line(ui, p, loss, true);
-}
-
-fn raw_loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
-    draw_loss_line(ui, p, loss, false);
-}
-
-fn draw_loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine, translate: bool) {
     let level = loss.level.as_str();
     let colour = match level {
         "Degraded" => p.lantern_text,
@@ -6972,18 +7275,12 @@ fn draw_loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine, tran
         color,
         ..Default::default()
     };
-    let level_text = if translate {
-        crate::i18n::board_text(level)
-    } else {
-        level.to_owned()
-    };
-    let message = if translate {
-        crate::i18n::result_text(&loss.text)
-    } else {
-        loss.text.clone()
-    };
-    job.append(&level_text, 0.0, format(colour));
-    job.append(&message, theme::SPACE_1, format(p.ink));
+    job.append(level, 0.0, format(colour));
+    job.append(
+        &crate::i18n::result_text(&loss.text),
+        theme::SPACE_1,
+        format(p.ink),
+    );
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap());
 }
@@ -7142,15 +7439,15 @@ fn display_home(path: &Path) -> String {
 
 fn preset_description(preset: Preset) -> &'static str {
     match preset {
-        Preset::Fast => {
-            "Shape only; no feature history, sketches, parameters, or joints. Least memory."
-        }
-        Preset::Standard => {
-            "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory."
-        }
-        Preset::Full => {
-            "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory."
-        }
+        Preset::Fast => crate::i18n::current_text(
+            crate::i18n::Text::ShapeOnlyNoFeatureHistorySketchesParameters,
+        ),
+        Preset::Standard => crate::i18n::current_text(
+            crate::i18n::Text::FeatureHistorySketchesParametersAndJointsThat,
+        ),
+        Preset::Full => crate::i18n::current_text(
+            crate::i18n::Text::ConversionFeatureHistorySketchesParametersAndJointsThat,
+        ),
     }
 }
 
@@ -7199,6 +7496,48 @@ fn board_mask_supported() -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    /// Inspect the save path, including fields omitted from a fresh app's settings.
+    #[test]
+    fn serialized_settings_are_documented() {
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        fn check(value: &Value, prefix: &str, docs: &str) {
+            if let Some(object) = value.as_object() {
+                for (key, value) in object {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    assert!(
+                        docs.contains(&format!("`{path}`")),
+                        "Document saved setting {path}, its purpose, and its default in docs/guide.md or docs/desktop-app.md"
+                    );
+                    check(value, &path, docs);
+                }
+            }
+        }
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        h.state_mut().options.board_bodies_explicit = true;
+        h.state_mut().options.solidcraft = Some(PathBuf::from("synthetic-solidcraft-cli"));
+        h.state_mut().dismissed_unfinished = Some(PathBuf::from("synthetic-run.log"));
+        let mut storage = Storage::default();
+        eframe::App::save(h.state_mut(), &mut storage);
+        let saved: Value =
+            serde_json::from_str(&eframe::Storage::get_string(&storage, SETTINGS_KEY).unwrap())
+                .unwrap();
+        check(&saved, "", include_str!("../../../docs/guide.md"));
+    }
+
     #[test]
     fn batch_send_selects_only_problem_files_after_confirmation() {
         use egui_kittest::kittest::Queryable;
@@ -7888,8 +8227,9 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| App::new(cc));
         h.run_steps(4);
-        h.get_by_label("From a link").click();
-        h.get_by_label("From a link")
+        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::LeftLabel6))
+            .click();
+        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::LeftLabel6))
             .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
         h.run_steps(2);
         h.get_by_label("Add link").click();
@@ -9279,7 +9619,7 @@ mod tests {
         ];
         assert_eq!(
             running_file_line(&rows).unwrap(),
-            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history): 1 min 1 s"
+            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)"
         );
         rows.push(row("another.iam", Status::Converting, 10_000, 10_000));
         assert!(running_file_line(&rows)
@@ -9556,7 +9896,7 @@ mod tests {
 
     #[test]
     fn the_replace_window_reads_as_before_in_a_language_with_every_string_pending() {
-        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::De] {
+        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::Pending] {
             for (text, english) in REPLACE_WINDOW_PLAIN {
                 assert_eq!(crate::i18n::text(locale, *text), *english, "{text:?}");
             }

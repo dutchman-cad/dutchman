@@ -6,6 +6,8 @@ mod http;
 pub mod oauth;
 mod store;
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use auth::Auth;
 pub use auth::{BearerToken, Credentials, FetchAuth};
 use http::Session;
@@ -392,34 +394,43 @@ impl DocumentUrl {
 #[derive(clap::Args, Clone)]
 pub struct FetchOptions {
     /// HTTPS cad.onshape.com or <company>.onshape.com document link to your Part Studio or assembly.
+    #[arg(verbatim_doc_comment)]
     pub document_url: String,
     /// Bundle file (default: "<document name> - <tab name>.onshape-bundle" in the current
     /// folder, or <element-id>.onshape-bundle when no name is known).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub out: Option<PathBuf>,
     /// Immutable Onshape version ID, overriding the URL's workspace/version.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub version: Option<String>,
     /// Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub bearer_token_file: Option<PathBuf>,
     /// Maximum HTTP attempts, including metadata, polling, retries and downloads. Without it
     /// the limit grows with the document's elements and parts, up to a fixed ceiling.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub max_calls: Option<u32>,
     /// Fetch without asking when the estimate is above 50 calls. Onshape's Free plan
     /// allows 2,500 API calls a year.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub yes: bool,
     /// Print the same structured report as the MCP tool.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub json: bool,
     /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub assembly_step: bool,
     /// Least seconds between Onshape API calls in a fetch, and between fetches one after
     /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
     #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    #[arg(verbatim_doc_comment)]
     pub min_interval: f64,
 }
 
@@ -500,7 +511,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 /// The document id and root element a bundle's manifest names; `None` for anything else.
 pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
-    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut zip = crate::choices::checked_archive(file, MAX_READER_MEMBERS).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
     let mut bytes = Vec::new();
     entry.take(MAX_RESPONSE).read_to_end(&mut bytes).ok()?;
@@ -3256,5 +3267,20 @@ mod reference_queue_tests {
             "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly."
         );
         assert_eq!(queue.len(), MAX_ELEMENTS - 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.onshape-bundle");
+        std::fs::write(&input, bytes).unwrap();
+        assert!(bundle_design(&input).is_none());
     }
 }

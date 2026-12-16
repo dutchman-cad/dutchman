@@ -93,7 +93,6 @@ pub fn cards(
                 #[cfg(not(feature = "test-support"))]
                 let title_text = card.title.to_owned();
                 let title_text = crate::i18n::result_text(&title_text);
-                let hint = crate::i18n::result_text(card.hint);
                 let natural_id = base.with(("natural", number));
                 let natural = ui
                     .data(|data| data.get_temp::<f32>(natural_id))
@@ -122,8 +121,7 @@ pub fn cards(
                             fit_title(ui, p, &title_text);
                         });
                         if let Some((label, step)) = card.button {
-                            let label = crate::i18n::result_text(label);
-                            let response = ui.add(filled(p, &label).wrap());
+                            let response = ui.add(filled(p, &crate::i18n::result_text(label)));
                             ui.data_mut(|data| data.insert_temp(button_id, response.rect.height()));
                             if response.clicked() {
                                 pressed = Some(step);
@@ -138,9 +136,10 @@ pub fn cards(
                                 ui.label(RichText::new(done).small().strong().color(p.ink));
                             }
                             None => {
-                                ui.add(
-                                    egui::Label::new(RichText::new(&hint).small().color(p.tide))
-                                        .wrap(),
+                                ui.label(
+                                    RichText::new(crate::i18n::result_text(card.hint))
+                                        .small()
+                                        .color(p.tide),
                                 );
                             }
                         });
@@ -381,8 +380,8 @@ mod tests {
     ];
 
     #[test]
-    fn the_panel_keeps_its_english_wording() {
-        for locale in [Locale::En] {
+    fn the_panel_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in ENGLISH {
                 assert_eq!(
                     i18n::text(locale, *text),

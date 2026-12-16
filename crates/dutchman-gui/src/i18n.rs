@@ -47,88 +47,69 @@ macro_rules! texts {
 }
 
 texts! {
-    LeftCustom => "left.custom" [preset],
-    LeftNoChecker => "left.no_checker" [env],
-    LeftChecker => "left.checker" [path],
-    LeftCounts => "left.counts" [converted, failed],
-    LeftLabel0 => "left.label_0",
-    LeftLabel1 => "left.label_1",
+    PlainNote0 => "result.note_0",
+    PlainNote1 => "result.note_1",
+    PlainNote2 => "result.note_2",
+    PlainNote3 => "result.note_3",
+    PlainNote4 => "result.note_4",
+    PlainNote5 => "result.note_5",
+    PlainNote6 => "result.note_6",
+    PlainNote7 => "result.note_7",
+    PlainNote8 => "result.note_8",
+    PlainNote9 => "result.note_9",
+    PlainNote10 => "result.note_10",
+    PlainNote11 => "result.note_11",
+    PlainNote12 => "result.note_12",
+    PlainNote13 => "result.note_13",
+    PlainNote14 => "result.note_14",
+    PlainNote15 => "result.note_15",
+    PlainNote16 => "result.note_16",
+    PlainNote18 => "result.note_18",
+    PlainNote20 => "result.note_20",
+    PlainNote21 => "result.note_21",
+    PlainNote22 => "result.note_22",
+    PlainNote23 => "result.note_23",
+    PlainNote24 => "result.note_24",
+    PlainNote25 => "result.note_25",
+    PlainNote26 => "result.note_26",
+    ResultReportFile => "result.reportfile",
+    ResultJoinTitle => "result.jointitle",
+    ResultJoinButton => "result.joinbutton",
+    ResultJoinNote => "result.joinnote",
+    ResultDmTitle => "result.dmtitle",
+    ResultDmButton => "result.dmbutton",
+    ResultStepTitle => "result.steptitle",
+    ResultDrag => "result.drag",
+    ResultGeometry => "result.geometry",
+    ResultDmLink => "result.dm_link" [limit],
+    ResultDmTools => "result.dm_tools" [hours],
     LeftLabel2 => "left.label_2",
-    LeftLabel3 => "left.label_3",
-    LeftLabel4 => "left.label_4",
-    LeftLabel5 => "left.label_5",
     LeftLabel6 => "left.label_6",
-    LeftLabel7 => "left.label_7",
-    LeftLabel8 => "left.label_8",
     LeftLabel9 => "left.label_9",
-    LeftLabel10 => "left.label_10",
-    LeftLabel11 => "left.label_11",
-    LeftLabel12 => "left.label_12",
-    LeftLabel13 => "left.label_13",
-    LeftLabel14 => "left.label_14",
-    LeftLabel15 => "left.label_15",
-    LeftLabel16 => "left.label_16",
-    LeftLabel17 => "left.label_17",
-    LeftLabel18 => "left.label_18",
-    LeftLabel19 => "left.label_19",
-    LeftLabel20 => "left.label_20",
-    LeftLabel21 => "left.label_21",
-    LeftLabel22 => "left.label_22",
-    LeftLabel23 => "left.label_23",
-    LeftLabel24 => "left.label_24",
-    LeftLabel25 => "left.label_25",
-    LeftLabel26 => "left.label_26",
-    LeftLabel27 => "left.label_27",
-    LeftLabel28 => "left.label_28",
-    LeftLabel29 => "left.label_29",
-    LeftLabel30 => "left.label_30",
     LeftLabel31 => "left.label_31",
     LeftLabel32 => "left.label_32",
-    LeftLabel33 => "left.label_33",
-    LeftLabel34 => "left.label_34",
-    LeftLabel35 => "left.label_35",
     LeftLabel36 => "left.label_36",
     LeftLabel37 => "left.label_37",
-    LeftMemory => "left.memory" [amount],
-    ResultDmTools => "result.dm_tools" [hours],
-    ResultDmLink => "result.dm_link" [limit],
-    ResultGeometry => "result.geometry",
-    ResultDrag => "result.drag",
-    ResultStepTitle => "result.steptitle",
-    ResultDmButton => "result.dmbutton",
-    ResultDmTitle => "result.dmtitle",
-    ResultJoinNote => "result.joinnote",
-    ResultJoinButton => "result.joinbutton",
-    ResultJoinTitle => "result.jointitle",
-    ResultReportFile => "result.reportfile",
-    ResultSaveLog => "result.savelog",
-    PlainNote26 => "result.note_26",
-    PlainNote25 => "result.note_25",
-    PlainNote24 => "result.note_24",
-    PlainNote23 => "result.note_23",
-    PlainNote22 => "result.note_22",
-    PlainNote21 => "result.note_21",
-    PlainNote20 => "result.note_20",
-    PlainNote19 => "result.note_19",
-    PlainNote18 => "result.note_18",
-    PlainNote17 => "result.note_17",
-    PlainNote16 => "result.note_16",
-    PlainNote15 => "result.note_15",
-    PlainNote14 => "result.note_14",
-    PlainNote13 => "result.note_13",
-    PlainNote12 => "result.note_12",
-    PlainNote11 => "result.note_11",
-    PlainNote10 => "result.note_10",
-    PlainNote9 => "result.note_9",
-    PlainNote8 => "result.note_8",
-    PlainNote7 => "result.note_7",
-    PlainNote6 => "result.note_6",
-    PlainNote5 => "result.note_5",
-    PlainNote4 => "result.note_4",
-    PlainNote3 => "result.note_3",
-    PlainNote2 => "result.note_2",
-    PlainNote1 => "result.note_1",
-    PlainNote0 => "result.note_0",
+    LeftCounts => "left.counts" [converted, failed],
+    LeftChecker => "left.checker" [path],
+    LeftNoChecker => "left.no_checker" [env],
+    LeftCustom => "left.custom" [preset],
+    EstimateUpTo => "estimate.up_to" [value],
+    EstimateRange => "estimate.range" [low, high],
+    EstimateUnderMinute => "estimate.under_minute",
+    EstimateAbout => "estimate.about" [value],
+    EstimateUnder => "estimate.under" [value],
+    EstimateRoughly => "estimate.roughly" [value],
+    CheckSummaryOne => "check.summary_one" [memory],
+    CheckSummary => "check.summary" [count, memory],
+    CheckUnknown => "check.unknown" [name, memory, time],
+    CheckIncluded => "check.included" [memory, minutes],
+    CheckFile => "check.file" [name, details],
+    CheckRunning => "check.running" [target, elapsed],
+    CheckStill => "check.still" [target, elapsed],
+    CheckHistory => "check.history" [name],
+    CheckLimit => "check.limit" [name, limit, outcome],
+    CheckKept => "check.kept",
     SolidCraftTitle => "solidcraft_panel.title",
     SolidCraftMissing => "solidcraft_panel.missing",
     SolidCraftPlaces => "solidcraft_panel.places",
@@ -967,6 +948,8 @@ texts! {
     SendToAppSourceUnavailable => "send_to_app.source_unavailable",
     /// `{source}` and `{record}` are paths.
     SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppDesignUnreadable => "send_to_app.design_unreadable",
+    SendToAppDesignNotSupported => "send_to_app.design_not_supported",
     SendToAppNotMadeExplained => "send_to_app.not_made_explained",
     /// `{saved}` and `{converted}` are dates, formatted in English.
     SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],
@@ -990,6 +973,139 @@ texts! {
     SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
     /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
     HelpMenuAboutSync => "help_menu.about_sync",
+    DownloadFile => "ui.audit_0",
+    TheLastRunDidnTFinish => "ui.audit_3",
+    OpenItsLogFolder => "ui.audit_4",
+    Dismiss => "ui.audit_5",
+    JoinTheDutchmanDiscord => "ui.audit_6",
+    SupportDutchmanOpensDutchmancadXyz => "ui.audit_7",
+    SolidCraftTargetAndInstalledVersion => "ui.audit_8",
+    DropDesignFilesFoldersZIPsOrLink => "ui.audit_9",
+    Remove => "ui.audit_10",
+    AddFiles => "ui.audit_12",
+    OnshapePublicFusionOrGoogleDriveFile => "ui.audit_15",
+    AddLink => "ui.audit_16",
+    DownloadingSharedFiles => "ui.audit_17",
+    ConversionOnshapeConnected => "ui.audit_18",
+    SaveYourOnshapeAPIKeysOrOpen => "ui.audit_20",
+    DropOrPasteFilesOrLinksV => "ui.audit_21",
+    DropOrPasteFilesOrLinksCtrl => "ui.audit_22",
+    Preset => "ui.audit_23",
+    Advanced => "ui.audit_24",
+    PartPositions => "ui.audit_25",
+    UpAxis => "ui.audit_26",
+    Keep => "ui.audit_27",
+    FeatureHistory => "ui.audit_28",
+    Sketches => "ui.audit_29",
+    Joints => "ui.audit_30",
+    CopperLayers => "ui.audit_31",
+    InnerCopperLayers => "ui.audit_32",
+    CircuitBoardsAlsoReadEachInnerCopper => "ui.audit_33",
+    AddACircuitBoardToUseThis => "ui.audit_34",
+    SolderMask => "ui.audit_35",
+    ConformalFollowsTheCopper => "ui.audit_36",
+    FlatSheet => "ui.audit_37",
+    ArtworkLayers => "ui.audit_38",
+    Layers => "ui.audit_39",
+    ConversionLayers => "ui.audit_40",
+    Default => "ui.audit_41",
+    ReadingBoardLayers => "ui.audit_42",
+    ChooseABoardFileToListIts => "ui.audit_43",
+    StandardRealisticPartBodies => "ui.audit_44",
+    NonePlacedPartsOnly => "ui.audit_45",
+    StandardGivesEveryPartARealisticPackage => "ui.audit_46",
+    PlacedPartsOnlyNoPartBodiesAre => "ui.audit_47",
+    InventorProject => "ui.audit_48",
+    WhereAnAssemblySPartFilesAre => "ui.audit_49",
+    Automatic => "ui.audit_50",
+    OutputFormat => "ui.audit_51",
+    FreeCADMacroExperimental => "ui.audit_53",
+    FreeCADDocumentExperimental => "ui.audit_54",
+    DXFConvertCommandOnly => "ui.audit_55",
+    SolidWorksMacroNotSupportedYet => "ui.audit_56",
+    ExistingFiles => "ui.audit_57",
+    ReplaceExistingFiles => "ui.audit_58",
+    YouChoosePerFileBeforeItStarts => "ui.audit_59",
+    Checks => "ui.audit_60",
+    CheckFeatureHistoryInSolidCraft => "ui.audit_61",
+    ConvertAndCheckHistoryEvenIfMemory => "ui.audit_62",
+    ForceTheConversionAndHistoryCheckDespite => "ui.audit_63",
+    SolidCraftVersion => "ui.audit_64",
+    OpenDiagnosticsFolder => "ui.audit_65",
+    BatchReport => "ui.audit_66",
+    SaveTo => "ui.audit_67",
+    NotChosenYet => "ui.audit_68",
+    Change => "ui.audit_69",
+    Refresh => "ui.audit_70",
+    LookAtTheSourcesAgain => "ui.audit_71",
+    ReConvertChanged => "ui.audit_72",
+    ConvertEachChangedSourceAgainADesign => "ui.audit_73",
+    KeepThisFolderUpToDate => "ui.audit_75",
+    DutchmanSyncConvertsADesignAgainWhen => "ui.audit_76",
+    Convert => "ui.audit_77",
+    Formats => "ui.audit_78",
+    L0L9CadmpegSPublishedFormatSupport => "ui.audit_79",
+    FusionToolLibraryToolsJson => "ui.audit_80",
+    ExportFromFusion => "ui.audit_81",
+    AskTheFusionExporterInYourFusion => "ui.audit_82",
+    ConvertedDesignsAppearHere => "ui.audit_83",
+    ConvertAVariant => "ui.audit_84",
+    ContinueFetching => "ui.audit_85",
+    ReplaceTheOriginal => "ui.audit_86",
+    RenameConvertedFile => "ui.audit_87",
+    ShowInFolder => "ui.audit_89",
+    RunMacroInFreeCAD => "ui.audit_90",
+    InFreeCADChooseMacroMacrosExecute => "ui.audit_91",
+    OpenInSolidCraft => "ui.audit_92",
+    Rename => "ui.audit_93",
+    ShowBundle => "ui.audit_94",
+    SendToDutchman => "ui.audit_95",
+    SearchAFolder => "ui.audit_97",
+    FindAFile => "ui.audit_98",
+    SaveTheFullLog => "ui.audit_99",
+    AskYourAIAboutThisFile => "ui.audit_100",
+    CopiedPasteItIntoYourAIAssistant => "ui.audit_101",
+    Copy => "ui.audit_102",
+    ChooseThisFileInIsThereA => "ui.audit_104",
+    AddDesigns => "ui.audit_105",
+    AddAFolderOfDesigns => "ui.audit_106",
+    ChooseTheOutputFolder => "ui.audit_107",
+    ChooseTheProjectFolderForAssembliesPart => "ui.audit_108",
+    ChooseAFolderHoldingTheMissingPart => "ui.audit_109",
+    ConversionSaveTheFullLog => "ui.audit_110",
+    ChooseSolidcraftCli => "ui.audit_111",
+    FindAMissingPartFile => "ui.audit_112",
+    DownloadFrom => "ui.formatted_0" [a0, size, a1],
+    GBOfMemoryFree => "ui.formatted_1" [a0],
+    ThisBoardHasVariants => "ui.formatted_2" [a0],
+    OpensWithTheSystemSAppFor => "ui.formatted_3" [a0],
+    JobFileOfDesignOf => "ui.formatted_4" [a0, a1, a2, a3],
+    AssemblyOfParts => "ui.formatted_5" [a0, a1, a2],
+    Part => "ui.formatted_6" [name, feature],
+    TooLargeUseThisOriginalFileWith => "ui.formatted_7" [a0],
+    SettingsTitle => "ui.SettingsTitle",
+    SettingsUpdates => "ui.SettingsUpdates",
+    SettingsHeader => "ui.SettingsHeader",
+    UpdatesDisabled => "ui.updates_disabled" [version, reason],
+    Fast => "ui.helper_0",
+    Full => "ui.helper_1",
+    Standard => "ui.helper_2",
+    StandUpYUpToZUp => "ui.helper_3",
+    KeepTheFileSAxes => "ui.helper_4",
+    StandsADesignUpWhenItsSource => "ui.helper_5",
+    AlwaysRotatesSoYBecomesZ => "ui.helper_6",
+    NeverRotatesEvenForADesignThat => "ui.helper_7",
+    Section1AddYourDesigns => "ui.helper_8",
+    Section2ChooseWhereToSaveThem => "ui.helper_9",
+    Section3PickHowToConvertThem => "ui.helper_10",
+    ChangedSinceLastConvert => "ui.helper_11",
+    Results => "ui.helper_12",
+    ReportThisDesign => "ui.helper_13",
+    ReportAProblem => "ui.helper_14",
+    ShapeOnlyNoFeatureHistorySketchesParameters => "ui.helper_15",
+    FeatureHistorySketchesParametersAndJointsThat => "ui.helper_16",
+    ConversionFeatureHistorySketchesParametersAndJointsThat => "ui.helper_17",
+    SizeUnknown => "ui.helper_18",
 }
 
 /// A language the app has a catalog for.
@@ -999,6 +1115,9 @@ pub(crate) enum Locale {
     En,
     /// German; board controls use the explicit app language override.
     De,
+    /// Synthetic language whose entire catalog is pending; never available in the app.
+    #[cfg(test)]
+    Pending,
 }
 
 impl Locale {
@@ -1031,6 +1150,14 @@ impl Catalogs {
         match locale {
             Locale::En => None,
             Locale::De => Some(&self.de),
+            #[cfg(test)]
+            Locale::Pending => {
+                static PENDING: OnceLock<Translation> = OnceLock::new();
+                Some(PENDING.get_or_init(|| Translation {
+                    done: BTreeMap::new(),
+                    pending: serde_json::from_str(EN).unwrap_or_default(),
+                }))
+            }
         }
     }
 }
@@ -1067,6 +1194,10 @@ fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
 }
 
 /// A string in `locale`, or in English when it has no current translation.
+pub(crate) fn current_text(id: Text) -> &'static str {
+    text(current_locale(), id)
+}
+
 pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
     lookup(catalogs(), locale, text.id())
 }
@@ -1149,6 +1280,8 @@ pub(crate) fn decimal(
 ) -> String {
     let text = eframe::egui::emath::format_with_decimals_in_range(value, decimals);
     match locale {
+        #[cfg(test)]
+        Locale::Pending => text,
         Locale::En => text,
         Locale::De => text.replace('.', ","),
     }
@@ -1157,6 +1290,8 @@ pub(crate) fn decimal(
 /// Accepts the locale's decimal separator when editing a numeric control.
 pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
     match locale {
+        #[cfg(test)]
+        Locale::Pending => text.trim().parse().ok(),
         Locale::En => text.trim().parse().ok(),
         Locale::De => text.trim().replace(',', ".").parse().ok(),
     }
@@ -1171,51 +1306,114 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
-pub(crate) fn left_text(source: &str) -> String {
-    let locale = current_locale();
-    let ids = [
-        Text::LeftLabel0,
-        Text::LeftLabel1,
-        Text::LeftLabel2,
-        Text::LeftLabel3,
-        Text::LeftLabel4,
-        Text::LeftLabel5,
-        Text::LeftLabel6,
-        Text::LeftLabel7,
-        Text::LeftLabel8,
-        Text::LeftLabel9,
-        Text::LeftLabel10,
-        Text::LeftLabel11,
-        Text::LeftLabel12,
-        Text::LeftLabel13,
-        Text::LeftLabel14,
-        Text::LeftLabel15,
-        Text::LeftLabel16,
-        Text::LeftLabel17,
-        Text::LeftLabel18,
-        Text::LeftLabel19,
-        Text::LeftLabel20,
-        Text::LeftLabel21,
-        Text::LeftLabel22,
-        Text::LeftLabel23,
-        Text::LeftLabel24,
-        Text::LeftLabel25,
-        Text::LeftLabel26,
-        Text::LeftLabel27,
-        Text::LeftLabel28,
-        Text::LeftLabel29,
-        Text::LeftLabel30,
-        Text::LeftLabel31,
-        Text::LeftLabel32,
-        Text::LeftLabel33,
-        Text::LeftLabel34,
-        Text::LeftLabel35,
-        Text::LeftLabel36,
-        Text::LeftLabel37,
-    ];
-    ids.into_iter()
-        .find(|id| text(Locale::En, *id) == source)
-        .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+/// Match the shared core's complete templates without translating file or design names.
+pub(crate) fn check_text(source: &str) -> String {
+    check_text_in(current_locale(), source)
+}
+
+fn check_text_in(locale: Locale, source: &str) -> String {
+    if source.contains('\n') {
+        return source
+            .lines()
+            .map(|line| check_text_in(locale, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    for id in [
+        Text::EstimateUpTo,
+        Text::EstimateRange,
+        Text::EstimateUnderMinute,
+        Text::EstimateAbout,
+        Text::EstimateUnder,
+        Text::EstimateRoughly,
+        Text::CheckSummaryOne,
+        Text::CheckSummary,
+        Text::CheckUnknown,
+        Text::CheckIncluded,
+        Text::CheckFile,
+        Text::CheckRunning,
+        Text::CheckStill,
+        Text::CheckHistory,
+        Text::CheckLimit,
+        Text::CheckKept,
+    ] {
+        // The core keeps CLI guidance; the app renders its own catalog wording.
+        let template = match id {
+            Text::CheckRunning => {
+                "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            Text::CheckStill => {
+                "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            _ if locale == Locale::En => continue,
+            _ => text(Locale::En, id),
+        };
+        let mut pattern = template;
+        let mut rest = source;
+        let mut values = Vec::new();
+        let mut matched = true;
+        while let Some((literal, tail)) = pattern.split_once('{') {
+            let Some(after_literal) = rest.strip_prefix(literal) else {
+                matched = false;
+                break;
+            };
+            let Some((key, tail)) = tail.split_once('}') else {
+                matched = false;
+                break;
+            };
+            let delimiter = tail.split('{').next().unwrap_or(tail);
+            let end = if delimiter.is_empty() {
+                Some(after_literal.len())
+            } else {
+                after_literal.find(delimiter)
+            };
+            let Some(end) = end else {
+                matched = false;
+                break;
+            };
+            let Some(value) = after_literal.get(..end) else {
+                matched = false;
+                break;
+            };
+            let value = if key == "details" {
+                check_text_in(locale, &value.replacen(" of memory and ", ", ", 1)).replacen(
+                    ", ",
+                    " Arbeitsspeicher und ",
+                    1,
+                )
+            } else if key == "memory" || key == "time" {
+                check_text_in(locale, value)
+            } else if matches!(key, "value" | "low" | "high") {
+                // Reject sentence and name matches before localizing decimal punctuation.
+                let number = value.split_whitespace().next().unwrap_or_default();
+                let suffix = value.strip_prefix(number).unwrap_or_default().trim();
+                if number.is_empty()
+                    || !number.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    || number.parse::<f64>().is_err()
+                    || !matches!(suffix, "" | "GB" | "MB" | "min")
+                {
+                    matched = false;
+                    break;
+                }
+                value.replace('.', ",")
+            } else if matches!(key, "target" | "outcome") {
+                check_text_in(locale, value)
+            } else {
+                value.to_owned()
+            };
+            values.push((key, value));
+            rest = after_literal.get(end..).unwrap_or_default();
+            pattern = tail;
+        }
+        if matched && rest == pattern {
+            let values: Vec<_> = values
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            return format(locale, id, &values);
+        }
+    }
+    source.to_owned()
 }
 
 pub(crate) fn result_text(source: &str) -> String {
@@ -1256,43 +1454,41 @@ pub(crate) fn board_text(source: &str) -> String {
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
-        Text::ResultGeometry,
-        Text::ResultDrag,
-        Text::ResultStepTitle,
-        Text::ResultDmButton,
-        Text::ResultDmTitle,
-        Text::ResultJoinNote,
-        Text::ResultJoinButton,
-        Text::ResultJoinTitle,
-        Text::ResultReportFile,
-        Text::ResultSaveLog,
-        Text::PlainNote26,
-        Text::PlainNote25,
-        Text::PlainNote24,
-        Text::PlainNote23,
-        Text::PlainNote22,
-        Text::PlainNote21,
-        Text::PlainNote20,
-        Text::PlainNote19,
-        Text::PlainNote18,
-        Text::PlainNote17,
-        Text::PlainNote16,
-        Text::PlainNote15,
-        Text::PlainNote14,
-        Text::PlainNote13,
-        Text::PlainNote12,
-        Text::PlainNote11,
-        Text::PlainNote10,
-        Text::PlainNote9,
-        Text::PlainNote8,
-        Text::PlainNote7,
-        Text::PlainNote6,
-        Text::PlainNote5,
-        Text::PlainNote4,
-        Text::PlainNote3,
-        Text::PlainNote2,
-        Text::PlainNote1,
         Text::PlainNote0,
+        Text::PlainNote1,
+        Text::PlainNote2,
+        Text::PlainNote3,
+        Text::PlainNote4,
+        Text::PlainNote5,
+        Text::PlainNote6,
+        Text::PlainNote7,
+        Text::PlainNote8,
+        Text::PlainNote9,
+        Text::PlainNote10,
+        Text::PlainNote11,
+        Text::PlainNote12,
+        Text::PlainNote13,
+        Text::PlainNote14,
+        Text::PlainNote15,
+        Text::PlainNote16,
+        Text::PlainNote18,
+        Text::PlainNote20,
+        Text::PlainNote21,
+        Text::PlainNote22,
+        Text::PlainNote23,
+        Text::PlainNote24,
+        Text::PlainNote25,
+        Text::PlainNote26,
+        Text::ResultReportFile,
+        Text::ResultJoinTitle,
+        Text::ResultJoinButton,
+        Text::ResultJoinNote,
+        Text::ResultDmTitle,
+        Text::ResultDmButton,
+        Text::ResultStepTitle,
+        Text::ResultDrag,
+        Text::ResultGeometry,
+        Text::SaveTheFullLog,
         Text::ResultLosses,
         Text::ResultDetails,
         Text::ResultDeveloper,
@@ -1358,6 +1554,7 @@ pub(crate) fn left_summary(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
     #[test]
     fn result_notes_translate_owned_sentences_and_preserve_external_text() {
         for note in dutchman_core::PLAIN_NOTES {
@@ -1371,12 +1568,22 @@ mod tests {
             );
         }
         let external = "body: a message from SolidCraft";
+        for source in ["part.step", "unknown result sentence", "{file}.sldprt"] {
+            assert_eq!(result_text_in(Locale::De, source), source);
+            assert_eq!(result_text_in(Locale::En, source), source);
+        }
         assert_eq!(super::result_text_in(super::Locale::De, external), external);
         assert_eq!(
             super::result_text_in(super::Locale::De, "body: geometry not supported yet"),
             "body: Geometrie wird noch nicht unterstützt"
         );
-        assert_eq!(super::result_text_in(super::Locale::De, "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."), "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu 300 MB).");
+        assert_eq!(
+            super::result_text_in(
+                super::Locale::De,
+                "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."
+            ),
+            format(Locale::De, Text::ResultDmLink, &[("limit", "300 MB")])
+        );
     }
 
     #[test]
@@ -1403,8 +1610,52 @@ mod tests {
         }
         assert_eq!(
             result_text_in(Locale::De, "Paste the message. Dutchy replies with a private upload link for the tool library (24 hours)."),
-            "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek (24 Stunden)."
+            format(Locale::De, Text::ResultDmTools, &[("hours", "24")])
         );
+    }
+
+    #[test]
+    fn check_wording_preserves_design_names_and_translates_details() {
+        let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
+        let translated = super::check_text_in(super::Locale::De, source);
+        assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
+        assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
+        let file = "Bracket.ipt needs 0.5 to 2 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.";
+        let translated = super::check_text_in(super::Locale::De, file);
+        assert_eq!(translated, "Bracket.ipt benötigt 0,5 bis 2 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt.");
+        assert_eq!(super::check_text_in(super::Locale::En, file), file);
+        for name in [
+            "Bracket.ipt",
+            "Bracket.0.5.ipt",
+            "0.5.ipt",
+            "Bracket to 2.ipt",
+        ] {
+            let source = format!("{name} needs up to 1.8 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.");
+            let translated = super::check_text_in(super::Locale::De, &source);
+            assert!(translated.starts_with(&format!("{name} benötigt bis zu 1,8 GB")));
+        }
+        for (source, expected) in [
+            ("1 to 3 min", "1 bis 3 min"),
+            ("up to 1.8 GB", "bis zu 1,8 GB"),
+            ("under 0.1 GB", "unter 0,1 GB"),
+            ("under 3 min", "unter 3 min"),
+            ("roughly 2 min", "ungefähr 2 min"),
+        ] {
+            assert_eq!(super::check_text_in(super::Locale::De, source), expected);
+        }
+        assert_eq!(
+            super::check_text_in(
+                super::Locale::De,
+                "2 designs need about 0.9 GB of memory at peak."
+            ),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+        );
+        assert!(super::check_text_in(
+            super::Locale::De,
+            "100 MB, about 3 minutes, including the SolidCraft check"
+        )
+        .contains("etwa 3 Minuten"));
     }
 
     use std::collections::BTreeSet;
@@ -1567,6 +1818,18 @@ mod tests {
     }
 
     #[test]
+    fn every_text_key_has_a_current_german_translation() {
+        let catalogs = catalogs();
+        assert!(catalogs.de.pending.is_empty());
+        for key in Text::ALL {
+            let entry = catalogs.de.done.get(key.id()).unwrap();
+            assert_eq!(entry.source, text(Locale::En, *key));
+            assert!(!entry.text.trim().is_empty(), "{}", key.id());
+            assert_eq!(text(Locale::De, *key), entry.text);
+        }
+    }
+
+    #[test]
     fn each_language_translates_or_lists_as_pending_every_english_id() {
         let en = en();
         for (locale, done, pending) in translations() {
@@ -1701,7 +1964,7 @@ mod tests {
         );
         assert_eq!(
             format(
-                Locale::De,
+                Locale::Pending,
                 Text::DoctorDifferences,
                 &[("volume", "1.25"), ("placement", "0.040")],
             ),
