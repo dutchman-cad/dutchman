@@ -334,6 +334,8 @@ no geometry and does not stop the features after it.
 A fillet or chamfer that lists its edges explicitly, with propagation off, keeps those edges.
 A straight edge that states only its ends and an interior point must match exactly one
 rebuilt edge, or the blend keeps its final geometry with a named reason.
+A chamfer with two different setbacks also needs those ends: each setback's face is the one
+that puts the chamfer where the source's final body has it.
 A dimension whose source states only an expression takes the value of that expression. It
 stays unresolved, and the feature keeps its final geometry, when the expression reads an
 unresolved parameter or when a configuration overrides a parameter. The value must also have

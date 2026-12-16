@@ -1645,6 +1645,7 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             _ => return None,
         };
         let curves = pick.pointer("/witness/curves")?.as_array()?;
+        let sampled = curves.is_empty();
         let curve = match curves.as_slice() {
             [] => sampled_line(pick.get("witness")?)?,
             [curve] if matches!(kind(curve), Some("line" | "circle")) => curve.clone(),
@@ -1654,6 +1655,11 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             )),
         };
         let mut edge = json!({ "curve": curve });
+        // The line was drawn through these ends, so they bound the whole edge.
+        if let Some(ends) = pick.pointer("/witness/endpoints").filter(|_| sampled) {
+            edge.as_object_mut()?
+                .insert("ends".to_owned(), ends.clone());
+        }
         if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
             row.insert("feature".to_owned(), json!(producer));
         }
@@ -2123,7 +2129,8 @@ mod blend_tests {
             "terms":[term(3.0), term(5.0)],"excluded":[]}}});
         let line = |end: f64| {
             json!({"curve":{"kind":"line","origin":{"x":1.0,"y":end,"z":4.0},
-                "direction":{"x":0.0,"y":0.0,"z":-1.0}}})
+                "direction":{"x":0.0,"y":0.0,"z":-1.0}},
+                "ends":[{"x":1.0,"y":end,"z":4.0},{"x":1.0,"y":end,"z":0.0}]})
         };
         assert_eq!(
             carrier_edges(&selection).unwrap().unwrap(),
