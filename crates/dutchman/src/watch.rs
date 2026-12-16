@@ -414,7 +414,8 @@ fn run_loop(
         let stopping = stop.load(Ordering::Relaxed);
         if (stopping || command.once && scanned) && active.is_empty() {
             atomic_json(state_path, state)?;
-            return Ok((stopping || !failed, stopping));
+            // A service that is told to stop did its job; a single pass still reports failures.
+            return Ok(((stopping && !command.once) || !failed, stopping));
         }
         if !stopping && (!command.once || !scanned) && Instant::now() >= next_scan {
             let mut plan = batch::plan_filtered(&[inbox.to_path_buf()], out, |path| !ignored(path));
