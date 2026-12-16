@@ -1726,10 +1726,9 @@ body is named in a loss with the failed check. Failures without a body attributi
 failures affecting every body, still stop conversion. Designs that pass the checks are
 unchanged. A decoder failure before a model is available still stops conversion.
 
-When a SolidWorks part has solids whose cavity shells cannot be written as closed
-STEP shells, we can leave those bodies out and write the remaining solids. Each
-omitted body has a dropped `body.voids-not-closed` loss naming the body and part.
-We mark the result partial (CLI exit code 3). If no solid remains, we keep the
-existing refusal. Where independent stored history states cannot be proven safe,
-we write the remaining geometry without history and explain why. Closed cavity
-shells and designs that already convert keep their existing output.
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.

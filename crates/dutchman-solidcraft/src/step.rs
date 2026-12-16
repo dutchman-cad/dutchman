@@ -404,7 +404,7 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         reduced.ir.model.feature_input_topologies.clear();
         reduced.ir.model.feature_result_topologies.clear();
         reduced.ir.design = Default::default();
-        report.push(Severity::Degraded, "history", "written without history because independent stored states cannot be proven safe after a solid is left out; it makes a solid that is left out");
+        report.push(Severity::Degraded, "history", "written without history: one solid is left out, and we can't tell which features depend on it");
     }
     for body in model
         .ir
