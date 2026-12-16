@@ -99,6 +99,13 @@ To test Dutchman on a whole library of your own without sharing a file, see
 
 ## Building and checking
 
+CLI help uses uppercase sentence openings and final periods. Add help for every
+command and argument, including positional arguments, and preserve doc comment
+punctuation with clap's `verbatim_doc_comment` attribute. The recursive
+`cli_help_is_complete_and_consistent` test checks Dutchman's declared command tree,
+including flattened options. Clap's generated help and version entries and Pilot's
+internals (maintained in its own repository) are outside this audit.
+
 You need Rust 1.88 or newer.
 
 ```sh
@@ -121,11 +128,16 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+The offline documentation check verifies relative file links and GitHub heading anchors in
+`README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
+`python3 scripts/check-doc-anchors.py` after editing those documents.
 
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
@@ -158,6 +170,19 @@ where `SOLIDCRAFT_CLI` points:
 ```sh
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
+
+### Refresh the formats JSON golden
+
+`crates/dutchman/tests/fixtures/formats.golden.json` records the complete stdout of
+`dutchman formats --json` in the default build. When a format is intentionally added or
+changed, regenerate it by running the test, and review the full diff:
+
+```sh
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+```
+
+Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
+test requires the `freecad` feature; builds without it retain the focused format checks.
 
 ### Build Dutchman against a local cadmpeg
 
@@ -273,6 +298,11 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
+`scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
+are removed, or remove the entry when the count reaches zero. The check reports the exact
+number to set for unused allowances.
+
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
@@ -295,7 +325,7 @@ artifact has lost its executable bit, so `chmod +x` the programs.
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
    describes changes. Desktop app text that is in the catalogs changes there; see
    [docs/translations.md](docs/translations.md).
-4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
+4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`. Fragment names use lowercase letters and digits separated by single hyphens or dots (such as `solidcraft-0.64.md`), and no two fragments may repeat a bullet; `python3 scripts/changelog.py check` checks both.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
@@ -393,3 +423,12 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Check message wording
+
+Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks
+Rust string literals in `crates/*/src` (excluding tests and identifiers) and `docs/*.md`.
+Describe what could not be read and what the person can do next; say "not supported yet"
+for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
+exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
+and reason separated by tabs. Keep exceptions narrow so new messages remain checked.

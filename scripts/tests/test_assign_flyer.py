@@ -39,6 +39,16 @@ class AssignFlyer(unittest.TestCase):
         self.assertEqual(self.assign(CODE="true", FREE="2", **OWN), ["test"])
         self.assertEqual(self.assign(EVENT="workflow_dispatch", FREE="2", **ALL), ["test"])
 
+    def test_placements_are_handed_out_when_their_build_is_done(self):
+        both = ["placements railcore", "placements robot-arm"]
+        self.assertEqual(self.assign(EVENT="merge_group", FREE="9", STAGE="placements"), both)
+        self.assertEqual(self.assign(EVENT="merge_group", FREE="1", STAGE="placements"), both[:1])
+        self.assertEqual(self.assign(FREE="9", STAGE="placements", OWN_BRANCH="false", EVENT="pull_request", AUTHOR_TYPE="User"), [])
+        placements = dict(jobs((WORKFLOWS / "placements.yml").read_text()))["placements"]
+        # A failed pick must not lose the checks: they run on GitHub's.
+        self.assertIn("needs.pick.outputs.flyer_jobs || '[]'", placements)
+        self.assertIn("if: ${{ !cancelled() && needs.build.result == 'success' }}", placements)
+
     def test_forks_and_bots_get_nothing(self):
         for who in ({"OWN_BRANCH": "false"}, {"AUTHOR_TYPE": "Bot"}, {"AUTHOR_TYPE": ""}):
             self.assertEqual(self.assign(CODE="true", FREE="9", **{**OWN, **who}), [], who)
@@ -52,6 +62,9 @@ class AssignFlyer(unittest.TestCase):
 
     def test_every_flyer_job_is_handed_out_and_every_name_is_read(self):
         offered = set(self.assign(EVENT="workflow_dispatch", FREE="99", **ALL))
+        later = set(self.assign(EVENT="workflow_dispatch", FREE="99", STAGE="placements"))
+        self.assertFalse(offered & later)
+        offered |= later
         offered |= set(self.assign(EVENT="pull_request", FREE="99", CODE="false", OWN_BRANCH="true",
                                    AUTHOR_TYPE="User"))
         read = set()
@@ -74,6 +87,13 @@ class AssignFlyer(unittest.TestCase):
         self.assertNotRegex(test, r"(?m)^    name:")
         self.assertIn("\"ubuntu-latest\"", test)
         self.assertIn("contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45", test)
+
+    def test_jobs_the_queue_passed_take_no_slot_on_main(self):
+        run = dict(EVENT="push", REF="refs/heads/main", FULL="true", CODE="true", FREE="99")
+        again = '["clippy", "fmt", "solidcraft-roundtrip", "test"]'
+        left = set(self.assign(**run)) - set(self.assign(**run, QUEUE_PASSED=again))
+        self.assertEqual(left, {"test", "clippy", "fmt", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2"})
+        self.assertEqual(self.assign(**run), self.assign(**run, QUEUE_PASSED=""))
 
 
 if __name__ == "__main__":
