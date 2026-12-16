@@ -409,10 +409,12 @@ candidate matches, the report gives the closest candidate's failure: the one tha
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
-Face extrusions on imported bases require a matching final source result after the
-input face is proved. An intermediate result, an unavailable check, or a measured
-mismatch keeps the final imported shape and reports
-`a face extrude on an imported base is not supported yet without a matching source result check`.
+Face extrusions on imported bases require a matching source result after the input face
+is proved: the design's final shape for the last body-building feature, otherwise the
+result the source stores after that feature. A missing result, an unavailable check, or a
+measured mismatch keeps the final imported shape and reports
+`a face extrude on an imported base is not supported yet without a matching source result check`,
+followed by the measured difference or `the source states no result after this feature`.
 
 Reading a design has a memory limit of its own: half of the memory free on the computer, at
 least 4 GiB and at most 32 GiB. The user’s own memory limit and the per-worker archive

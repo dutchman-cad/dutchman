@@ -612,3 +612,9 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
+Imported-base face-extrude checkpoint tests construct a generic cube and timeline in
+`crates/dutchman-solidcraft/tests/history.rs`, with a later extrude and an optional
+design evaluation after the earlier face extrude. Recorded evaluator responses are
+synthetic. Core after-state tests build empty topology records in code; no native
+files or private design data are used.
