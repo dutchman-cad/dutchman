@@ -1987,15 +1987,14 @@ fn recover_checked_bodies(
                 .product_definitions
                 .iter()
                 .find(|definition| definition.bodies.contains(&body.id))
+                // Name the part only by the name people see; an internal id helps no one.
                 .and_then(|definition| {
                     let value = serde_json::to_value(definition).ok()?;
-                    Some(
-                        value
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or(definition.id.as_str())
-                            .to_owned(),
-                    )
+                    value
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
                 });
             Some((
                 part.map_or(name.clone(), |part| format!("{name} in part {part}")),
