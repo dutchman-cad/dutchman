@@ -486,6 +486,7 @@ fn repro_written_kit_shares_only_anonymous_structure() {
     assert!(readme.contains("Only kit/anonymous.json is safe to share."));
     assert!(readme.contains("Never share kit/local-key.json"));
     assert!(readme.contains("Do not upload the whole kit folder."));
+}
 
 /// Snapshot the file the kit writes, using only the synthetic seam model above.
 /// Refresh intentionally with DUTCHMAN_UPDATE_GOLDEN=1 and this test's filter.
