@@ -110,6 +110,11 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
+For FreeCAD 1.1.4 native fillet and chamfer picks, we can bind a resolved edge
+identity without a stored name or witness when it belongs uniquely to the blend's
+stored input topology. We still require the replay checks below; missing or
+ambiguous input topology keeps the original geometry with a named reason.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts

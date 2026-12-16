@@ -1742,11 +1742,16 @@ pub(super) fn resolve_blend_edge<'a>(
             .filter_map(|row| payload(row).as_str())
             .collect();
         if let [id] = ids.as_slice() {
-            if let Some(member) = members
+            // Resolved design identities bind only in this consumer's input state.
+            // Repeated membership cannot establish a unique stored edge.
+            let mut matches = members
                 .iter()
                 .filter_map(Value::as_str)
-                .find(|member| member == id)
-            {
+                .filter(|member| member == id);
+            if let Some(member) = matches.next() {
+                if matches.next().is_some() {
+                    return Err("its historical input topology is ambiguous".into());
+                }
                 return Ok(member);
             }
         } else if !ids.is_empty() {
@@ -2292,6 +2297,65 @@ mod blend_tests {
     }
 
     #[test]
+    fn resolved_native_blends_bind_only_to_unique_stored_input_edges() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{"within":{"kind":"feature","value":"base"}}},
+            "resolved":[{"kind":"edge","value":"input-edge"}]
+        }]}});
+        let state = json!({"id":"before","input_of":"blend","edges":["input-edge"],
+            "edge_geometry":[{"edge":"input-edge","curve_kind":"line",
+                "start":{"x":0.,"y":0.,"z":0.},"end":{"x":2.,"y":0.,"z":0.},
+                "interior":{"x":1.,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.}}]});
+        for blend_kind in ["fillet", "chamfer"] {
+            let set = if blend_kind == "fillet" {
+                json!({"kind":"edges","edges":selection,
+                    "section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}}})
+            } else {
+                json!({"edges":selection,
+                    "size":{"kind":"distance","value":{"kind":"literal","value":2.0}}})
+            };
+            let operation = json!({"sets":[set]});
+            let project = |states: &[Value]| {
+                blend(
+                    blend_kind,
+                    &operation,
+                    "blend",
+                    states,
+                    false,
+                    &Binder::new(&Value::Null),
+                )
+            };
+            let mapped = project(std::slice::from_ref(&state)).unwrap().0;
+            let edges = &mapped["value"]["groups"][0]["edges"];
+            assert_eq!(edges["kind"], "historical");
+            assert_eq!(edges["value"]["state"], "before");
+            assert_eq!(edges["value"]["edges"], json!(["input-edge"]));
+            assert!(project(&[]).unwrap_err().contains("missing"));
+            assert!(project(&[state.clone(), state.clone()])
+                .unwrap_err()
+                .contains("ambiguous"));
+            for (field, value, reason) in [
+                ("input_of", json!("later-blend"), "missing"),
+                (
+                    "edges",
+                    json!(["final-edge"]),
+                    "no resolved input edge or witness",
+                ),
+                ("edges", json!(["input-edge", "input-edge"]), "ambiguous"),
+            ] {
+                let mut bad = state.clone();
+                bad[field] = value;
+                assert!(project(&[bad]).unwrap_err().contains(reason));
+            }
+        }
+        for field in ["context", "domain"] {
+            let mut scoped = selection.clone();
+            scoped["picks"]["value"][0][field] = json!({});
+            assert!(blend_edges(&scoped, "blend", std::slice::from_ref(&state)).is_err());
+        }
+    }
+
+    #[test]
     fn variable_fillet_projection_evaluates_stations_and_names_the_start() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
@@ -2824,6 +2888,24 @@ mod boolean_target_tests {
             required_op(&output).unwrap_err(),
             "its named Boolean targets are not supported yet for this operation"
         );
+    }
+
+    #[test]
+    fn unread_cut_targets_in_a_multibody_part_keep_a_named_refusal() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"unread"}}}});
+        plan.input_topologies
+            .push(json!({"input_of":"cut","bodies":["body-a", "body-b"]}));
+        assert_eq!(
+            extrude_op(&output, "cut", &plan).unwrap_err(),
+            "its named Boolean targets are not supported yet for this operation"
+        );
+        // Neither guessing all bodies nor refusing the proven single-body case is equivalent.
+        plan.input_topologies[0]["bodies"] = json!(["body-a"]);
+        assert_eq!(extrude_op(&output, "cut", &plan).unwrap(), "cut");
     }
 
     #[test]
