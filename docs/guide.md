@@ -1482,6 +1482,11 @@ problem privately. It starts the desktop app or hands the file to the running ap
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
 record lookup rules.
 
+If the file cannot be read as a SolidCraft design, check its location, read permissions,
+and that it was saved as a design in SolidCraft, then send it again. If its container
+format is not supported yet, update Dutchman, and then send the design again. Paths with
+spaces and non-ASCII characters are supported.
+
 Dutchman Sync follows the app's Day, Night, or System appearance. An explicit app
 appearance choice stays selected until the shared appearance changes; folder
 status updates do not reset it. Quitting Sync
@@ -1679,7 +1684,13 @@ The writer refuses excessive measurements rather than saving a design that canno
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Before a design is imported, the conversion report names closed shells in the written
+STEP with edges used once or more than twice; these may import open or as separate bodies.
+The report also counts multi-coedge bounds with unstated edge endpoints. Their decoded
+order is retained: endpoints are not evaluated from the edge curve. These diagnostics
+do not change the STEP geometry or repair the source topology.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.65 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -1715,6 +1726,43 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+### Saved desktop settings
+
+The desktop app remembers the following choices between launches. The names in
+backticks are the saved field names; use the app's controls to change them.
+Defaults below apply before you make a choice. See also the [desktop guide](desktop.md).
+
+| Field | What it does and default |
+| --- | --- |
+| `preset` | Chooses conversion detail; Standard by default. |
+| `custom` | Remembers whether you customized the conversion choices; off by default. |
+| `import_only` | Keeps geometry without rebuilding feature history; off by default. |
+| `no_sketches` | Leaves sketches out of the converted design; off by default. |
+| `no_joints` | Leaves assembly joints out; off by default. |
+| `no_verify` | Turns off checking the result in SolidCraft; off by default, so checking is enabled. |
+| `part_positions` | Chooses how assembly parts are positioned; Smart by default. |
+| `up_axis` | Chooses the output's up direction; Auto by default, standing up sources that declare Y-up and keeping other axes. |
+| `copper` | Chooses board copper layers; the outer layers by default. |
+| `board_mask` | Chooses the board's solder mask shape; conformal (following copper) by default. |
+| `board_bodies` | Chooses component bodies; uses models from the file, filling missing models with stand-ins, by default. Saved only after an explicit choice. |
+| `models_dir` | Adds a folder to search for board component models; no folder by default. |
+| `solidcraft_cli` | Remembers a manually selected SolidCraft command-line program; absent by default, which uses automatic discovery. |
+| `onshape_min_interval` | Sets the minimum spacing between Onshape requests in seconds; zero by default. |
+| `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
+| `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
+| `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
+| `update` | Groups the remembered update and header-link choices below. |
+| `update.automatic` | Checks for updates automatically; on by default. |
+| `update.skipped` | Remembers a skipped app release; empty by default. |
+| `update.remind_at` | Remembers when an app update reminder may reappear; zero (no delay) by default. |
+| `update.show_donate` | Shows the donation link in the header; on by default. |
+| `update.show_discord` | Shows the Discord link in the header; on by default. |
+| `report_policy` | Caches reporting instructions so reporting can use the bundled policy before a refresh. |
+| `report_policy.text` | Stores fetched reporting instructions; none by default, using the bundled instructions. |
+| `report_policy.etag` | Remembers the server's cache tag for reporting instructions; none by default. |
+| `report_policy.next` | Remembers when reporting instructions may refresh; zero (no delay) by default. |
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
@@ -1723,3 +1771,23 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.
+
+ZIP metadata readers accept at most 10,000 members and 16 MiB of directory data.
+Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds these
+limits, choose a smaller archive or export it again; optional metadata is omitted
+when its archive cannot be read within the limits.
+
+Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Tool-library ZIP readers retain their 1,000-member limit and check the directory
+before allocating its member table. A refusal identifies the count or size limit
+and asks you to choose a smaller archive or export it again.
