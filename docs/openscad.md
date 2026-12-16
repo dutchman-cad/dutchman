@@ -102,6 +102,13 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 | `openscad/pattern-expanded` | Info | A repeat SolidCraft's patterns cannot express is written out copy by copy. |
 | `openscad/exact-curves` | Info | Circles and spheres are exact, not polygons. |
 
+Missing `include` and `use` messages name the requesting line when it can be identified
+unambiguously, for example, "line 3: `gears.scad` is not in the script's folder."
+For a request inside an included file, the message names that file and its line.
+Comments and strings do not count as requests. If the reader provides only a filename
+and more than one directive could have requested it, the message leaves out the line.
+The rest of the script still converts, with the same `openscad/library-missing` code.
+
 An `intersection` whose parts do not overlap leaves nothing, and SolidCraft reports that feature as an error in the written design.
 
 `echo` and `assert` messages appear as Info notes. A failed `assert` stops the conversion.
