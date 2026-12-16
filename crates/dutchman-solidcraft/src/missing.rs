@@ -49,7 +49,10 @@ impl Source {
             })
             .map(|curve| &curve.id)
             .collect();
-        let expected = crate::expected_bodies(model);
+        // The source's own bodies. A solid made of several regions may open as one body (built
+        // from history) or as one per region (imported); both are whole.
+        let solids = crate::solid_bodies(model);
+        let sheets = crate::sheet_bodies(model);
         Self {
             name: model.name.clone(),
             faces: geometry.faces.len() as u64,
@@ -66,8 +69,8 @@ impl Source {
                         .is_some_and(|curve| unread_curves.contains(curve))
                 })
                 .count() as u64,
-            solids: expected.solids as u64,
-            bodies: expected.solids.saturating_add(expected.sheets) as u64,
+            solids: solids as u64,
+            bodies: solids.saturating_add(sheets) as u64,
             volume: stated_volume(model),
         }
     }

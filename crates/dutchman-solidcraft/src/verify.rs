@@ -2373,7 +2373,8 @@ pub(crate) fn opened(
     timeout: Duration,
     design: &[u8],
 ) -> Option<Opened> {
-    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "import", design) else {
+    // The same run as the opening check of these bytes, which reuses its answer.
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "opening", design) else {
         return None;
     };
     eval.errors.is_empty().then(|| Opened::of(&eval))
