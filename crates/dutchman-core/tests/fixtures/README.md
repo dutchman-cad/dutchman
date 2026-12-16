@@ -581,7 +581,7 @@ The test reads the embedded STEP payload back through cadmpeg and checks its ext
 in millimeters. Unit reporting is not asserted until the STEP reader exposes the
 declared unit and any default assumption.
 
-The STEP no-solids conversion regression authors a product, point, and optional line
+The STEP no-shapes conversion regression authors a product and a point
 in code and uses a recording writer. It adds no external design or fixture.
 STEP length-unit regressions in `dutchman-solidcraft/src/step.rs` build a unit cube
 with `cadmpeg_ir::examples::unit_cube()` and cadmpeg's AP214 encoder entirely in
@@ -589,6 +589,3 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
-The missing OpenSCAD dependency tests in `src/openscad.rs` and
-`crates/dutchman/tests/cli.rs` generate scripts in code with a missing
-`include` or `use` on line 3 and a generic cube. No external designs are used.
