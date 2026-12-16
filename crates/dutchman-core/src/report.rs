@@ -415,6 +415,11 @@ pub enum Mode {
 /// `NotApplicable`: [`Report::set_outcome`] makes it `Flattened` with this loss's detail.
 pub const HISTORY_LEFT_OUT: &str = "history/left-out-for-checks";
 
+/// Loss code for an Onshape bundle that cadmpeg's Onshape decoder refused and Dutchman's own
+/// reader took instead; the detail names the decoder's reason.
+#[cfg(feature = "onshape")]
+pub const ONSHAPE_IN_TREE_READER: &str = "onshape/in-tree-reader";
+
 /// What became of the history's check, with the reason where there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {

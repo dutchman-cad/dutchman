@@ -78,6 +78,10 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the **About Dutchman Sync** link
+beside the keep-up-to-date switch, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
 relative check times and Onshape status also have German translations. Program names and
@@ -174,6 +178,11 @@ this override in an isolated child process.
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
 
+The Sync explanation, conversion offer, and About link have German catalog entries.
+`sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
+in English and German, in day and night themes at 1280×800. These ignored UI tests run in
+the GUI screenshots workflow with `test-support` enabled.
+
 The CI integration test `sync_window_german_screenshots` renders the Sync first screen
 at 1280×800 in English and German, in Day and Night themes, and checks every accessible
 label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day,Night}.png`
@@ -181,3 +190,12 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+The SolidCraft plugin keeps its own dialog catalogs in
+`crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,
+and axis choices have English and German entries. The dialog uses the host's explicit
+`locale` (`de`, including regional variants, or `en`); switching back to English restores
+the English labels. Hosts that supply no locale keep the English manifest text.
+Product names, file names, and option values stay unchanged. These fields contain no
+formatted decimal numbers. Tests check both catalogs recursively for matching keys,
+nonempty text, and unchanged choice values. The plugin has no screenshot test.

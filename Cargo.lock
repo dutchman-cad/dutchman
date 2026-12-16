@@ -742,8 +742,8 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cadmpeg-asm"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
@@ -753,19 +753,20 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-alibre"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
  "cadmpeg-core",
  "cadmpeg-ir",
+ "serde_json",
 ]
 
 [[package]]
 name = "cadmpeg-codec-catia"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
@@ -777,19 +778,20 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-creo"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
  "regex",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "cadmpeg-codec-f3d"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -808,23 +810,26 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-freecad"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
  "cadmpeg-derive",
  "cadmpeg-ir",
+ "crc32fast",
+ "flate2",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "sha2 0.11.2",
  "zip",
 ]
 
 [[package]]
 name = "cadmpeg-codec-iges"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -837,8 +842,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-inventor"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -853,8 +858,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-nx"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -870,9 +875,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadmpeg-codec-onshape"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
+dependencies = [
+ "base64 0.23.1",
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadmpeg-codec-pvz"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -883,8 +903,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-rhino"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -900,8 +920,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-sat"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-core",
@@ -910,8 +930,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-sldprt"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -930,8 +950,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-solidedge"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -942,14 +962,16 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-step"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-container",
  "cadmpeg-core",
  "cadmpeg-ir",
  "encoding_rs",
+ "hashbrown 0.17.1",
+ "itoa",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -957,8 +979,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-container"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "crc32fast",
@@ -968,8 +990,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-core"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-derive",
  "flate2",
@@ -986,13 +1008,13 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-derive"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 
 [[package]]
 name = "cadmpeg-ir"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-core",
@@ -1007,8 +1029,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-measure"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1018,19 +1040,20 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-parasolid"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
  "cadmpeg-ir",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "cadmpeg-protein"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -1044,8 +1067,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-registry"
-version = "0.6.12"
-source = "git+https://github.com/raykholo/cadmpeg?rev=1dab55aa135a966d1ba5b6417237de71568fa1d7#1dab55aa135a966d1ba5b6417237de71568fa1d7"
+version = "0.7.8"
+source = "git+https://github.com/raykholo/cadmpeg?rev=dff3e1bcd79704881b7c6ce7dba216fca3323ab9#dff3e1bcd79704881b7c6ce7dba216fca3323ab9"
 dependencies = [
  "cadmpeg-codec-alibre",
  "cadmpeg-codec-catia",
@@ -1055,6 +1078,7 @@ dependencies = [
  "cadmpeg-codec-iges",
  "cadmpeg-codec-inventor",
  "cadmpeg-codec-nx",
+ "cadmpeg-codec-onshape",
  "cadmpeg-codec-pvz",
  "cadmpeg-codec-rhino",
  "cadmpeg-codec-sat",
@@ -1749,7 +1773,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dutchman"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -1787,10 +1811,11 @@ dependencies = [
 
 [[package]]
 name = "dutchman-core"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-codec-f3d",
+ "cadmpeg-codec-onshape",
  "cadmpeg-core",
  "cadmpeg-ir",
  "cadmpeg-registry",
@@ -1811,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-dxf"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1820,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-freecad"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1831,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-gui"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "dutchman",
@@ -1866,10 +1891,20 @@ dependencies = [
 
 [[package]]
 name = "dutchman-launcher"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "semver",
  "serde_json",
+]
+
+[[package]]
+name = "dutchman-multicall"
+version = "0.6.0"
+dependencies = [
+ "dutchman",
+ "dutchman-gui",
+ "dutchman-web",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1885,18 +1920,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "dutchman-multicall"
-version = "0.5.3"
-dependencies = [
- "dutchman",
- "dutchman-gui",
- "dutchman-web",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "dutchman-plugin"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "dutchman-core",
  "dutchman-solidcraft",
@@ -1909,11 +1934,11 @@ dependencies = [
 
 [[package]]
 name = "dutchman-plugin-measure"
-version = "0.5.3"
+version = "0.6.0"
 
 [[package]]
 name = "dutchman-serve"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1923,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-solidcraft"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1939,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-solidworks"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1949,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-telemetry"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "dutchman-launcher",
  "fs2",
@@ -1961,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-web"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "askama",
  "axum",
@@ -3487,7 +3512,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5157,7 +5182,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5601,7 +5626,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png 0.18.1",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5651,7 +5676,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7517,7 +7542,7 @@ dependencies = [
  "memchr",
  "nix 0.31.3",
  "typed-path",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

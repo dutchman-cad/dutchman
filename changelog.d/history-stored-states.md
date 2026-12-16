@@ -1,4 +1,3 @@
 ### History
 
-- Use current stored body states to rebuild base features and verify face extrudes on imported bases.
-- docs/fusion.md describes stored-state bases and replay checkpoints.
+- Import Base Feature bodies from a current stored state before their first later change.

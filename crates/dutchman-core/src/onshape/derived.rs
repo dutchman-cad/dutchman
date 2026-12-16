@@ -257,7 +257,7 @@ pub(super) fn boolean(
     feature: &Value,
     ordinal: usize,
     inputs: &topology::Inputs<'_>,
-    model: &cadmpeg_ir::document::Model,
+    model: &super::History,
 ) -> Mapping<Value> {
     if feature
         .get("namespace")
@@ -328,20 +328,34 @@ pub(super) fn boolean(
             let owners: Vec<_> = model
                 .feature_result_topologies
                 .iter()
-                .filter(|state| state.bodies().iter().any(|body| body.as_str() == local))
+                .filter(|state| {
+                    state
+                        .get("members")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|member| {
+                            member.get("kind").and_then(Value::as_str) == Some("body")
+                                && member.get("id").and_then(Value::as_str) == Some(local.as_str())
+                        })
+                })
                 .collect();
             let [owner] = owners.as_slice() else {
                 return Err(
                     "a Boolean body cannot be tied uniquely to an earlier feature result".into(),
                 );
             };
-            if owner.output_of.as_str() != producer {
+            let output_of = owner
+                .get("output_of")
+                .and_then(Value::as_str)
+                .ok_or("a stored rollback transition has no producer")?;
+            if output_of != producer {
                 return Err(
                     "the Boolean body producer disagrees with its stored rollback transition"
                         .into(),
                 );
             }
-            references.push(json!({"feature":owner.output_of,"local_id":local}));
+            references.push(json!({"feature":output_of,"local_id":local}));
         }
         Ok(
             json!({"kind":"generated","value":{"bodies":references,"native":serde_json::to_string(feature).map_err(|e|e.to_string())?}}),

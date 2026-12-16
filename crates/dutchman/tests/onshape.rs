@@ -1490,7 +1490,14 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &bundle, &mut report).unwrap();
     assert!(model.source_step.is_none());
     assert!(model.ir.geometry.bodies.is_empty());
-    assert_eq!(model.ir.model.sketches.len(), 1);
+    assert_eq!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .map_or(0, Vec::len),
+        1,
+        "{:?}",
+        report.losses()
+    );
     let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
     assert_eq!(error.kind(), "no_geometry");
     assert_eq!(
@@ -1620,7 +1627,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
     mock.replies.extend([
         response(
             200,
-            json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
+            json!({"sourceMicroversion":MID,"rollbackIndex":1,"features":[sketch_only_features()]}),
         ),
         snapshot_reply(&[]),
         response(200, json!({"microversionId":MID,"bodies":[]})),
@@ -2150,11 +2157,13 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     mock.replies[6].body = step;
     mock.replies[0] = response(
         200,
-        json!({"sourceMicroversion":MID,"features":[
+        json!({"sourceMicroversion":MID,"rollbackIndex":2,"features":[
             {"btType":"BTMSketch-151","featureType":"newSketch","featureId":"sketch","name":"Sketch",
              "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualQuery-138","deterministicIds":["support"]}]}],
              "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]},
-            {"featureType":"unsupportedSynthetic","featureId":"unsupported","parameters":[]}
+            {"btType":"BTMFeature-134","featureType":"unsupportedSynthetic",
+             "featureId":"unsupported","name":"Unsupported fixture feature",
+             "suppressed":false,"parameters":[]}
         ]}),
     );
     mock.replies[3] = response(
@@ -2261,7 +2270,11 @@ fn a_fetched_face_sketch_with_a_malformed_matrix_keeps_the_final_shape() {
 
 fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_core::Report) {
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    assert!(model.ir.model.sketches.is_empty());
+    assert!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     assert_eq!(
         wire["model"]["features"][0]["definition"]["value"]["kind"],
         "native"
@@ -3344,6 +3357,19 @@ fn snapshot_with(mut fields: Value) -> Response {
     if fields.get("entityIds").is_none() {
         fields["entityIds"] = json!([]);
     }
+    // Match every table emitted by snapshot.fs. A missing table tests an
+    // incomplete snapshot, rather than the sketch/placement under review.
+    for (key, value) in [
+        ("entities", json!([])),
+        // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
+        ("createdBy", json!({})),
+        ("variables", json!({})),
+        ("sketchPlanes", json!({})),
+    ] {
+        if fields.get(key).is_none() {
+            fields[key] = value;
+        }
+    }
     fn encode(value: &Value) -> Value {
         match value {
             Value::Object(map) => {
@@ -3444,7 +3470,11 @@ fn old_layout_bundle_without_featurescript_remains_readable() {
     let mut report = dutchman_core::Report::default();
     let model =
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
-    assert!(!model.ir.model.sketches.is_empty());
+    assert!(
+        !dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
 }
 
 #[test]

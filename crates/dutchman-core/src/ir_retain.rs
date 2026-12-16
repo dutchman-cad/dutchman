@@ -95,24 +95,10 @@ macro_rules! model_arenas {
         #[cfg(test)]
         pub(crate) const MODEL_ARENAS: &[&str] = &[$(stringify!($field)),*];
 
-        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order,
-        /// with the regeneration predecessor of each kept feature whose predecessor is kept.
+        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order.
         pub(crate) fn model(source: &Model, keep: &dyn Fn(&str) -> bool) -> Result<Model, String> {
             let mut selected = Model::default();
             $(selected.$field = pick(&source.$field, keep);)*
-            let edges: Vec<_> = selected
-                .features
-                .iter()
-                .filter_map(|feature| {
-                    let parent = source.feature_regeneration_parent(&feature.id)?;
-                    keep(parent.as_str()).then(|| (feature.id.clone(), parent.clone()))
-                })
-                .collect();
-            for (child, parent) in edges {
-                selected
-                    .set_feature_regeneration_parent(&child, &parent)
-                    .map_err(|err| err.to_string())?;
-            }
             Ok(selected)
         }
     };
@@ -120,23 +106,9 @@ macro_rules! model_arenas {
 
 model_arenas!(
     assets,
-    features,
-    feature_input_topologies,
-    feature_result_topologies,
-    configurations,
-    parameters,
-    sketches,
-    sketch_entities,
-    sketch_constraints,
-    spatial_sketches,
-    spatial_sketch_entities,
-    spatial_sketch_constraints,
-    spreadsheets,
     product_definitions,
     occurrences,
-    assembly_joints,
     drawings,
-    semantic_annotations,
     tessellations,
     appearances,
     appearance_bindings,
@@ -152,7 +124,6 @@ model_arenas!(
     solver_settings,
     declared_measures,
     point_clouds,
-    history_bodies,
 );
 
 #[cfg(test)]

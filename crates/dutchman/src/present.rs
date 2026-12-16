@@ -96,6 +96,7 @@ pub struct FileView {
     /// sentence, for the "Details" toggle. A note with no plain sentence that changes nothing
     /// the person sees is in neither list.
     pub details: Vec<LossLine>,
+    pub developer_details: Vec<LossLine>,
     /// Whether the report has any note, so the full log is worth saving.
     pub has_log: bool,
     pub can_report: bool,
@@ -370,7 +371,10 @@ impl FileView {
         let raw: Vec<&Value> = every_note
             .iter()
             .copied()
-            .filter(|loss| json::is_shown(loss))
+            .filter(|loss| {
+                json::is_shown(loss)
+                    && (!json::developer_detail(loss) || json::plain_view(loss).rewritten)
+            })
             .collect();
         let flattened = report
             .and_then(|r| r.pointer("/verification/status"))
@@ -514,7 +518,12 @@ impl FileView {
             components,
             details: raw
                 .iter()
-                .filter(|loss| json::plain_view(loss).rewritten)
+                .filter(|loss| json::plain_view(loss).rewritten && !json::developer_detail(loss))
+                .map(|loss| raw_loss_line(loss))
+                .collect(),
+            developer_details: every_note
+                .iter()
+                .filter(|loss| json::developer_detail(loss))
                 .map(|loss| raw_loss_line(loss))
                 .collect(),
             has_log: !every_note.is_empty(),
@@ -754,6 +763,19 @@ pub fn outcome(report: &Value) -> String {
     }
     let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if text == "Geometry without history." {
+        if let Some(reason) = report
+            .get("losses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
+            .filter_map(|loss| loss.get("message").and_then(Value::as_str))
+            .find_map(|message| message.strip_prefix("flattened: "))
+        {
+            text = format!("Geometry without history: {reason}.");
+        }
+    }
     if let Some(note) = note.filter(|note| !text.contains(note)) {
         text.push(' ');
         text.push_str(note);
@@ -1725,10 +1747,10 @@ mod plain_note_tests {
             .text
             .starts_with("This part's feature history couldn't be read"));
         assert!(!lines[0].text.contains("delta_state"));
-        // Details hold the raw words of the listed note only; the notes that change nothing
-        // are in the full log alone.
-        assert_eq!(view.details.len(), 1);
-        assert!(view.details[0].text.contains("delta_state"));
+        // Raw decoder wording belongs under Developer details, including hidden notes.
+        assert!(view.details.is_empty());
+        assert_eq!(view.developer_details.len(), 3);
+        assert!(view.developer_details[0].text.contains("delta_state"));
         assert!(view.has_log);
     }
 

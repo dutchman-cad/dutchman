@@ -12,6 +12,9 @@ use super::{describe, map_feature, profile, stored_body_centers, Context, Histor
 use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severity};
 use serde_json::{json, Value};
 
+#[path = "infer_line_rings.rs"]
+pub(super) mod line_rings;
+
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Fit {
@@ -161,7 +164,10 @@ pub(super) fn map(
     } else {
         first
     };
-    let mut stored = stored_body_centers(feature);
+    // Design history stores checkpoint topology, not the legacy body's centre
+    // strings. Use the same complete, current, local-state proof used when
+    // retaining a checkpoint; do not infer from final-geometry alias caches.
+    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
     if inferred_profile && !final_state {
         if let Some(centers) = stored.as_mut() {
             // Candidate admission precedes checkpoint insertion: load the stored
@@ -668,7 +674,16 @@ fn regions(
     }
     let row = ctx.row("sketches", sketch)?;
     let entities = profile::sketch_entities(ctx, sketch);
-    let Some(loops) = super::crossing::loop_regions(row, &entities) else {
+    // A native design pick can retain solved lines without the old reader's
+    // profile table. Recover candidate rings locally; never add source evidence
+    // to the sketch or bypass the later uniqueness and body-measure checks.
+    let recovered = row
+        .get("profiles")
+        .and_then(Value::as_array)
+        .filter(|profiles| profiles.is_empty())
+        .and_then(|_| line_rings::recover(&entities));
+    let candidate_row = recovered.as_ref().unwrap_or(row);
+    let Some(loops) = super::crossing::loop_regions(candidate_row, &entities) else {
         // Other curves divide the source loops. SolidCraft reports centroids, which may
         // select a different region (an annulus and its inner disc share one), so refuse.
         return solidcraft_regions(sketch, ctx, history, params, check, started);
@@ -701,7 +716,20 @@ fn regions(
         }
         let mut candidate = feature.clone();
         let slot = candidate.pointer_mut(path)?;
-        *slot = json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": taken}});
+        *slot = if let Some(recovered) = &recovered {
+            let ids: Option<Vec<&Vec<Value>>> = taken
+                .iter()
+                .map(|index| recovered.get("profiles")?.get(*index)?.as_array())
+                .collect();
+            let ids: Vec<_> = ids?
+                .into_iter()
+                .flatten()
+                .filter_map(|edge| edge.get("entity"))
+                .collect();
+            json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}})
+        } else {
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": taken}})
+        };
         seen.push(taken);
         features.push(candidate);
     }
@@ -869,6 +897,13 @@ fn unchanged_join_targets(
         return None;
     }
     let targets = body_scope(feature, ctx).filter(|targets| targets.len() == 1)?;
+    if let Some((before, after)) = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.body_counts(id))
+    {
+        return (before > 0 && before == after).then_some(targets);
+    }
     let after = stored_body_centers(feature)?;
     let before = history.stored_bodies_at_end()?;
     (after.len() == before.len()).then_some(targets)

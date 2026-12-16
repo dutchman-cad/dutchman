@@ -60,6 +60,11 @@
     <ul>{% for (level, subject, message) in card.losses %}<li><span class="{{ level }}">{{ level }}</span> {{ subject }}: {{ message }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
+  {% if !card.developer_details.is_empty() %}
+  <details><summary>Developer details ({{ card.developer_details.len() }})</summary>
+    <ul>{% for (level, subject, message) in card.developer_details %}<li>{{ level }} {{ subject }}: {{ message }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
   {% if let Some((name, link)) = card.download %}<a class="download" href="../{{ link }}">Download {{ name }}</a>{% endif %}
   {% if let Some(link) = card.open %} · <a class="download" href="{{ link }}" target="_blank" rel="noopener">Open in SolidCraft</a>{% endif %}
   {% if let Some(saved) = card.saved %}<p class="muted">Saved in the output folder as {{ saved }}.</p>{% endif %}

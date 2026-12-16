@@ -3,9 +3,6 @@
 #
 #   REPO=owner/name scripts/find-release-run.sh <commit> <version> <rc-tag-prefix | vX.Y.Z>
 #
-# Given the release tag itself (v<version>), only that tag's own run counts: a final release
-# ships programs built without a candidate label, so they report <version>, not <version>-rc.N.
-#
 # A release is the tag vX.Y.Z on the commit of a candidate tag vX.Y.Z-rc.N, which release-build.yml
 # built once. <rc-tag-prefix> is v<version>-rc. (v0.0.0-rc.dryrun for a dry run). Looks for a
 # run of release-build.yml, started by pushing a tag with that prefix, that succeeded for exactly
@@ -27,8 +24,9 @@ required=(
   "dutchman-$version-aarch64-unknown-linux-gnu.tar.gz"
   "dutchman-$version-x86_64-pc-windows-msvc.zip"
   "dutchman-$version-macos"
+  "dutchman-plugin"
 )
-# The SolidCraft plugin zip is built by release.yml itself, from the tag's commit.
+# The plugin is compiled and verified in the same candidate run.
 
 # Every candidate run for the commit, newest first: "<id> <conclusion> <tag>".
 if [[ $prefix == "v$version" ]]; then
