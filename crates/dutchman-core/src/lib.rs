@@ -1004,15 +1004,6 @@ fn convert_impl(
         sink.model(&model);
     }
 
-    // Points, curves, and occurrence records can decode successfully without a shape
-    // that a design writer can use. Inspect the decoded IR, never the STEP bytes.
-    if format == Format::Step
-        && model.ir.geometry.bodies.is_empty()
-        && model.ir.geometry.faces.is_empty()
-    {
-        return Err(Error::Encode(decode::NO_STEP_SHAPES_MESSAGE.into()));
-    }
-
     // Encode in memory so a failed conversion never leaves a partial file behind.
     let mut bytes = Vec::new();
     stage(Stage::Map);
