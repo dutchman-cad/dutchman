@@ -64,3 +64,12 @@ indexing_slicing = "deny"
 lto = "thin"
 codegen-units = 16
 strip = true
+
+# Shipping SolidCraft component only; native release builds keep their existing settings.
+[profile.plugin]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
