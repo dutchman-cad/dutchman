@@ -1681,6 +1681,57 @@ fn locations(
         .collect()
 }
 
+/// Prove a rectangular cap from the earlier extrusion's complete actual boundary.
+fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<PlanarFace> {
+    let previous = ctx.arena("features").iter().find(|row| {
+        super::operation_kind(row) == Some("extrude")
+            && row.get("ordinal").and_then(Value::as_u64)
+                < feature.get("ordinal").and_then(Value::as_u64)
+    })?;
+    let (id, _) = super::profile::profile(super::operation(previous).get("profile"), ctx).ok()?;
+    let base = ctx.sketches.get(&id)?;
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for entity in super::profile::sketch_entities(ctx, &id) {
+        if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let curve = base.curve(entity.get("id")?.as_str()?)?;
+        if curve.kind != "line" {
+            return None;
+        }
+        for index in [curve.start?, curve.end?] {
+            let delta = sub(base.world(base.points.get(index)?.1), sketch.origin);
+            let uv = [dot(delta, sketch.x_dir), dot(delta, sketch.y_dir)];
+            for axis in 0..2 {
+                let value = *uv.get(axis)?;
+                let lo = low.get(axis)?.min(value);
+                let hi = high.get(axis)?.max(value);
+                *low.get_mut(axis)? = lo;
+                *high.get_mut(axis)? = hi;
+            }
+        }
+    }
+    let [u0, v0] = low;
+    let [u1, v1] = high;
+    if ![u0, v0, u1, v1].iter().all(|v| v.is_finite()) || u1 <= u0 || v1 <= v0 {
+        return None;
+    }
+    let corners = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+        .map(|[u, v]| add(add(sketch.origin, sketch.x_dir, u), sketch.y_dir, v))
+        .to_vec();
+    let mut face = PlanarFace {
+        point: sketch.origin,
+        normal: sketch.normal,
+        u: sketch.x_dir,
+        v: sketch.y_dir,
+        corners,
+        entry: None,
+    };
+    face.normal = earlier_cap(feature, &face, ctx)?;
+    Some(face)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -2254,55 +2305,4 @@ mod tests {
         let to_face = hole(json!({"extent": {"kind": "to_face"}}));
         assert_eq!(mapped(&to_face).unwrap_err(), "its face is not resolved");
     }
-}
-
-/// Prove a rectangular cap from the earlier extrusion's complete actual boundary.
-fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<PlanarFace> {
-    let previous = ctx.arena("features").iter().find(|row| {
-        super::operation_kind(row) == Some("extrude")
-            && row.get("ordinal").and_then(Value::as_u64)
-                < feature.get("ordinal").and_then(Value::as_u64)
-    })?;
-    let (id, _) = super::profile::profile(super::operation(previous).get("profile"), ctx).ok()?;
-    let base = ctx.sketches.get(&id)?;
-    let mut low = [f64::INFINITY; 2];
-    let mut high = [f64::NEG_INFINITY; 2];
-    for entity in super::profile::sketch_entities(ctx, &id) {
-        if entity.get("construction").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let curve = base.curve(entity.get("id")?.as_str()?)?;
-        if curve.kind != "line" {
-            return None;
-        }
-        for index in [curve.start?, curve.end?] {
-            let delta = sub(base.world(base.points.get(index)?.1), sketch.origin);
-            let uv = [dot(delta, sketch.x_dir), dot(delta, sketch.y_dir)];
-            for axis in 0..2 {
-                let value = *uv.get(axis)?;
-                let lo = low.get(axis)?.min(value);
-                let hi = high.get(axis)?.max(value);
-                *low.get_mut(axis)? = lo;
-                *high.get_mut(axis)? = hi;
-            }
-        }
-    }
-    let [u0, v0] = low;
-    let [u1, v1] = high;
-    if ![u0, v0, u1, v1].iter().all(|v| v.is_finite()) || u1 <= u0 || v1 <= v0 {
-        return None;
-    }
-    let corners = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
-        .map(|[u, v]| add(add(sketch.origin, sketch.x_dir, u), sketch.y_dir, v))
-        .to_vec();
-    let mut face = PlanarFace {
-        point: sketch.origin,
-        normal: sketch.normal,
-        u: sketch.x_dir,
-        v: sketch.y_dir,
-        corners,
-        entry: None,
-    };
-    face.normal = earlier_cap(feature, &face, ctx)?;
-    Some(face)
 }
