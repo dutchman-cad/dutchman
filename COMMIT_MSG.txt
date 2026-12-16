@@ -1,0 +1,5 @@
+Prove unchanged input bodies from complete state deltas
+
+Project shared body writer identities only across readable, empty typed deltas.
+Keep recovery refused across recorded changes or missing state evidence.
+Add synthetic regression coverage and document conservative recovery limits.

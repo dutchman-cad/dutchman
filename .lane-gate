@@ -1,0 +1,4 @@
+-p dutchman -p dutchman-core -p dutchman-dxf -p dutchman-freecad -p dutchman-plugin -p dutchman-solidcraft -p dutchman-solidworks -p dutchman-telemetry
+test unchanged_writer_requires_complete_empty_deltas
+test recover_historical_blend_geometry_only_when_unique
+test the_input_topology_of_a_feature_is_the_state_stored_before_it
