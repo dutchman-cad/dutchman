@@ -506,3 +506,8 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
 and unreadable archive placeholders in temporary directories. These synthetic inputs
 exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.

@@ -1127,7 +1127,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
+All except `make_report` accept `time_limit` (positive seconds, including fractions, or strings such as `30s`, `1.5m`, or `2h`; units are case-insensitive, and surrounding spaces are allowed) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
@@ -1560,3 +1560,12 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

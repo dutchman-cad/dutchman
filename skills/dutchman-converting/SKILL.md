@@ -1095,8 +1095,8 @@ per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHE
 Findings group signatures locally with counts; broad categories are candidates only.
 
 MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
-`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept whole
-seconds or strings such as `30s`. `narrow: true` retains the recipe and known-problem
+`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept positive seconds, including fractions, or strings such as `30s`,
+`1.5m`, or `2h`, with case-insensitive units and optional surrounding spaces. `narrow: true` retains the recipe and known-problem
 results of `diagnose_narrow`; ordinary diagnosis returns an anonymous `report` wrapper.
 `compare_step` accepts the same measurement arguments without
 `out` or `narrow`. CLI: `dutchman diagnose FILE --step EXPORT.step --out CHECKED`.
@@ -1546,3 +1546,12 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.
