@@ -2554,3 +2554,10 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+The loss code `body.check-failed` has stage `project` and severity `dropped`.
+Its subject names the omitted body and its owning part when recorded (their CADIR identities if unnamed); its detail says
+`left out: <check> failed; not supported yet`. It is emitted once per omitted body,
+only after the retained model passes cadmpeg's checks. Multiple failed checks for one
+body are listed together. We mark the outcome check as partial even when the retained
+bodies pass replay verification. No report fields are added.

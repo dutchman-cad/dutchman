@@ -273,3 +273,10 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion. Recovery of SolidWorks void-shell planning failures
+is not supported yet.

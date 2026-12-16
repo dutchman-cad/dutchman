@@ -1196,6 +1196,13 @@ impl Report {
                 None => message,
             });
         }
+        if self.losses.iter().any(|loss| {
+            matches!(loss.code.as_deref(), Some("body.check-failed"))
+                && loss.severity == Severity::Dropped
+        }) {
+            outcome.check =
+                Check::Partial("one or more bodies were left out; see body losses".into());
+        }
         self.outcome = Some(outcome);
     }
 
