@@ -1727,6 +1727,29 @@ pub(crate) fn validate_decoded(
     input_bytes: u64,
     report: &mut Report,
 ) -> Result<(), Error> {
+    validate_decoded_with(ir, depth, policy, input_bytes, report, true)
+}
+
+/// The same checks without leaving out bodies that fail them: the model as it is passes or
+/// fails (the repro kit narrows a failure down instead).
+pub(crate) fn validate_decoded_whole(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+) -> Result<(), Error> {
+    validate_decoded_with(ir, depth, policy, input_bytes, report, false)
+}
+
+fn validate_decoded_with(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+    recover: bool,
+) -> Result<(), Error> {
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
@@ -1740,7 +1763,8 @@ pub(crate) fn validate_decoded(
         validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     omit_inconsistent_history_states(ir, &mut validation.findings, report);
-    if !validation.is_ok()
+    if recover
+        && !validation.is_ok()
         && (depth == DecodeDepth::Geometry || !check_facts(ir, &validation.findings).retry)
     {
         if let Some((candidate, losses)) =
