@@ -2226,7 +2226,9 @@ mod tests {
             "{:?}",
             finished[0].1
         );
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        // The worker would sleep for 120 s: finishing well before that shows Stop ended it instead of
+        // waiting for the file. A tighter bound measures how busy the machine is, not the stop.
+        assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     }
 
     /// Runs one isolated conversion with a fake worker script and returns its report.
