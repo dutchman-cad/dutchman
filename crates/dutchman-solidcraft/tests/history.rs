@@ -1674,6 +1674,30 @@ fn solidcraft_lofts_along_the_rail() {
 }
 
 #[test]
+fn a_loft_section_of_open_curves_is_refused_by_name() {
+    // A surface loft through two edges of the top square: an open chain, no profile.
+    let model = loft_history(4.0, |definition| {
+        definition["solid"] = json!(false);
+        definition["sections"][1] = json!({"kind": "sketch_entities", "value": {"sketch": TOP,
+            "entities": ["f3d:model:sketch-entity#11", "f3d:model:sketch-entity#12"]}});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "surface_loft"));
+    assert!(
+        history_line(&report).contains("open curve chain"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn ruled_and_surface_lofts_map_to_what_solidcraft_builds() {
     for (change, kind) in [
         (json!({"ruled": true}), "loft"),
@@ -30770,8 +30794,8 @@ fn outside_cut_replay_fixture(stock: &str, blind: bool, selected: bool, mismatch
             wire["model"]["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(5.0);
             cube_model(&wire)
         }
-        "behind" => cube_with_history(10.0, whole_sketch(), None),
-        other => panic!("unknown case {other}"),
+        // "behind": a plain cube the cut sits behind.
+        _ => cube_with_history(10.0, whole_sketch(), None),
     };
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
