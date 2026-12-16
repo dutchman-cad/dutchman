@@ -2390,8 +2390,16 @@ mod unused_sketch_tests {
                 "value":{"kind":"sphere","value":{"center":{"x":0,"y":0,"z":0},"radius":5,"op":"new_body"}}}}],
             "sketches":[{"id":"test:design:sketch#unused","placement":{"kind":"unresolved"}}]}});
         to_design(&mut wire);
-        assert!(wire["design"]["sketches"].as_array().unwrap().is_empty());
-        assert_eq!(wire["design"]["features"].as_array().unwrap().len(), 1);
+        // The unused sketch is kept beside the history, as the reader keeps it, never in the timeline.
+        let timeline: Vec<_> = wire["design"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|container| container["value"]["members"].as_array().unwrap())
+            .map(|member| member["value"].clone())
+            .collect();
+        assert_eq!(timeline, [json!(feature_id(1))]);
+        assert_eq!(wire["design"]["sketches"].as_array().unwrap().len(), 1);
         assert_eq!(
             wire["design"]["features"][0]["definition"]["operation"]["kind"],
             "primitive"
