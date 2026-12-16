@@ -4672,13 +4672,40 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    let imported_base = ir.design.features.iter().any(|feature| {
+        serde_json::to_value(feature).ok().is_some_and(|row| {
+            let operation = row
+                .pointer("/definition/operation")
+                .or_else(|| row.pointer("/definition/value"));
+            operation
+                .and_then(|operation| operation.get("kind"))
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "stored" | "base_feature" | "stored_geometry"))
+        })
+    });
     let picks: Vec<String> = ir
         .design
         .features
         .iter()
+        .filter(|feature| {
+            imported_base
+                && serde_json::to_value(feature).ok().is_some_and(|row| {
+                    let operation = row
+                        .pointer("/definition/operation")
+                        .or_else(|| row.pointer("/definition/value"));
+                    operation.is_some_and(|operation| {
+                        operation.get("kind").and_then(Value::as_str) == Some("extrude")
+                            && operation
+                                .pointer("/value/profile/value/kind")
+                                .or_else(|| operation.pointer("/value/profile/kind"))
+                                .and_then(Value::as_str)
+                                == Some("historical_faces")
+                    })
+                })
+        })
         .map(|feature| feature.id.as_str().to_owned())
         .collect();
-    crate::after_state::carry(source, &mut ir, &picks, &kept)?;
+    crate::after_state::carry(source, &mut ir, &picks, &kept);
     let _ = slices;
     ir.set_scope(source.scope());
     Ok(ir)

@@ -1972,3 +1972,5 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Face extrusions on imported bases can recover an opposite end face, including ring profiles and split boundary edges. We require each extrusion in a chain to match its own stored result; missing results or multiple matching candidates keep the original geometry with a named reason.

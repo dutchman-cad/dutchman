@@ -83,9 +83,9 @@ pub(crate) fn carry(
     part: &mut CadIr,
     features: &[String],
     kept: &dyn Fn(&str) -> bool,
-) -> Result<(), String> {
+) {
     if features.is_empty() || source.design.evaluations.is_empty() {
-        return Ok(());
+        return;
     }
     let positions: Vec<Value> = features.iter().map(|id| position(id)).collect();
     let current: BTreeSet<&str> = source
@@ -101,11 +101,66 @@ pub(crate) fn carry(
         .filter(|definition| definition.bodies.iter().any(|body| kept(body.as_str())))
         .map(|definition| definition.id.as_str())
         .collect();
+    // Freeze dependent results before replacing a checkpoint they build on. Their
+    // geometry must continue to describe the source state, rather than the slice.
+    let replaced: BTreeSet<_> = source
+        .design
+        .evaluations
+        .iter()
+        .filter(|evaluation| {
+            serde_json::to_value(&evaluation.of).is_ok_and(|of| positions.contains(&of))
+        })
+        .map(|evaluation| evaluation.id.clone())
+        .collect();
+    for evaluation in &mut part.design.evaluations {
+        let mut base = evaluation.content.as_ref().map(|content| &content.base);
+        let mut affected = false;
+        for _ in 0..source.design.evaluations.len() {
+            let Some(StateBase::Evaluation(id)) = base else {
+                break;
+            };
+            if replaced.contains(id) {
+                affected = true;
+                break;
+            }
+            base = source
+                .design
+                .evaluations
+                .iter()
+                .find(|entry| &entry.id == id)
+                .and_then(|entry| entry.content.as_ref())
+                .map(|content| &content.base);
+        }
+        if !affected {
+            continue;
+        }
+        if let Ok(state) =
+            source.resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+        {
+            if let Some(content) = &mut evaluation.content {
+                content.base = StateBase::Empty;
+                content.delta.records.clone_from(state.records());
+                content.delta.removed.clear();
+                content.delta.owners = state
+                    .owners()
+                    .iter()
+                    .map(|(id, owner)| (id.clone(), Some(owner.clone())))
+                    .collect();
+                content.delta.poses = state
+                    .poses()
+                    .iter()
+                    .map(|(path, pose)| (path.clone(), Some(*pose)))
+                    .collect();
+            }
+        }
+    }
     part.design.evaluations.retain(|evaluation| {
         serde_json::to_value(&evaluation.of).map_or(true, |of| !positions.contains(&of))
     });
     for evaluation in &source.design.evaluations {
-        let of = serde_json::to_value(&evaluation.of).map_err(|error| error.to_string())?;
+        let Ok(of) = serde_json::to_value(&evaluation.of) else {
+            continue;
+        };
         if !positions.contains(&of) {
             continue;
         }
@@ -137,9 +192,15 @@ pub(crate) fn carry(
                     let records = if bodies.is_empty() {
                         Default::default()
                     } else {
-                        crate::with_bodies(&whole, &bodies, String::new())?
-                            .ir
-                            .geometry
+                        match crate::with_bodies(&whole, &bodies, String::new()) {
+                            Ok(sliced) => sliced.ir.geometry,
+                            Err(_) => {
+                                carried.status = EvaluationStatus::Failed;
+                                carried.content = None;
+                                part.design.evaluations.push(carried);
+                                continue;
+                            }
+                        }
                     };
                     content.base = StateBase::Empty;
                     content.delta = StateDelta {
@@ -160,7 +221,6 @@ pub(crate) fn carry(
         }
         part.design.evaluations.push(carried);
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -211,8 +271,7 @@ mod tests {
             &mut part,
             &["test:feature#1".to_owned()],
             &|id| id == "test:body#mine",
-        )
-        .unwrap();
+        );
         let mut sliced = model(json!([]));
         sliced.ir = part;
         let state = state_after(&sliced, "test:feature#1").unwrap().unwrap();
@@ -225,6 +284,85 @@ mod tests {
             .map(|body| body.id.as_str())
             .collect();
         assert_eq!(bodies, ["test:body#mine"]);
+    }
+
+    #[test]
+    fn no_candidates_leave_evaluations_unchanged() {
+        let source = model(json!([evaluation("after", "current")]));
+        let mut part = source.ir.clone();
+        let before = serde_json::to_value(&part.design.evaluations).unwrap();
+        carry(&source.ir, &mut part, &[], &|_| true);
+        assert_eq!(
+            serde_json::to_value(&part.design.evaluations).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn an_unreadable_checkpoint_fails_only_its_evaluation() {
+        let mut broken = evaluation("after", "current");
+        broken["content"] = json!({"base": {"kind":"evaluation", "value":"test:evaluation#missing"},
+            "delta": {"records": cadmpeg_ir::document::Topology::default(), "removed":[],
+                "names":[], "owners":{}, "members":{}, "instance_bodies":[], "poses":[]}});
+        let mut other = evaluation("before", "current");
+        other["id"] = json!("test:evaluation#other");
+        let source = model(json!([broken, other]));
+        let mut part = source.ir.clone();
+        let before = serde_json::to_value(&part.design.evaluations[1]).unwrap();
+        carry(
+            &source.ir,
+            &mut part,
+            &["test:feature#1".to_owned()],
+            &|_| true,
+        );
+        let unchanged = part
+            .design
+            .evaluations
+            .iter()
+            .find(|e| e.id.as_str() == "test:evaluation#other")
+            .unwrap();
+        assert_eq!(serde_json::to_value(unchanged).unwrap(), before);
+        let failed = part
+            .design
+            .evaluations
+            .iter()
+            .find(|e| e.id.as_str() == "test:evaluation#1")
+            .unwrap();
+        assert_eq!(failed.status, EvaluationStatus::Failed);
+        assert!(failed.content.is_none());
+    }
+
+    #[test]
+    fn replacing_a_checkpoint_keeps_a_dependent_features_geometry() {
+        let mut first = evaluation("after", "current");
+        let delta = json!({"records": {"bodies": [
+            {"id":"test:body#mine", "kind":"solid", "regions":[]},
+            {"id":"test:body#other", "kind":"solid", "regions":[]}]},
+            "removed":[], "names":[], "owners":{}, "members":{}, "instance_bodies":[], "poses":[]});
+        first["content"] = json!({"base":{"kind":"empty"}, "delta":delta});
+        let mut other = evaluation("before", "current");
+        other["id"] = json!("test:evaluation#dependent");
+        other["content"] = json!({"base":{"kind":"evaluation", "value":"test:evaluation#1"},
+            "delta":{"records":{}, "removed":[], "names":[], "owners":{}, "members":{}, "instance_bodies":[], "poses":[]}});
+        let source = model(json!([first, other]));
+        let mut part = source.ir.clone();
+        carry(
+            &source.ir,
+            &mut part,
+            &["test:feature#1".to_owned()],
+            &|id| id == "test:body#mine",
+        );
+        let id = &part
+            .design
+            .evaluations
+            .iter()
+            .find(|e| e.id.as_str() == "test:evaluation#dependent")
+            .unwrap()
+            .id;
+        let state = part
+            .resolved_evaluation_state(id, &ResourceLimits::default())
+            .unwrap();
+        assert_eq!(state.records().bodies.len(), 2);
     }
 
     fn evaluation(side: &str, status: &str) -> Value {

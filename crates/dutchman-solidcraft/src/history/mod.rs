@@ -3077,6 +3077,7 @@ pub(crate) fn prove_blends(
     let mut first = None;
     let mut inserted = 0usize;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
+        let mut caps = Vec::new();
         let outside = history
             .features
             .get(pending.feature.saturating_add(inserted))
@@ -3144,7 +3145,9 @@ pub(crate) fn prove_blends(
                         Some(face) if face.inferred_target => {
                             face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
                         }
-                        Some(face) => face_profile::prove_for_outcome(
+                        Some(face) => {
+                            caps = face_profile::caps(face, before);
+                            face_profile::prove_for_outcome(
                             face,
                             before,
                             mapping.features.get_mut(pending.outcome),
@@ -3158,7 +3161,7 @@ pub(crate) fn prove_blends(
                             } else {
                                 Ok(Proven::Sketch(None))
                             }
-                        }),
+                        })},
                     },
                     Some(Err(why)) => Err(format!(
                         "SolidCraft cannot replay the history before it: {why}"
@@ -3397,26 +3400,90 @@ pub(crate) fn prove_blends(
         if admitted && result_proof.is_some() {
             // Matching the selected face on the imported base proves its boundary and
             // outward side, but not that the base and the feature share the source's
-            // result frame. Never guess a translation or choose the opposite end face.
+            // result frame. Every candidate must pass this feature’s own result check.
             let final_state = result_proof == Some(true) && history.stop.is_none();
-            let fit = if final_state {
-                Ok(measure(history, infer::MEASURE_BUDGET))
-            } else {
-                // Before the end, the source's own result after this feature is the check.
-                let id = history
-                    .features
-                    .get(at)
-                    .and_then(|feature| feature.get("id"))
-                    .and_then(Value::as_u64);
-                let source = mapping
-                    .features
-                    .get(pending.outcome)
-                    .and_then(|outcome| outcome.source_id.as_deref());
-                match id.zip(source) {
-                    Some((id, source)) => checkpoint(history, id, source),
-                    None => Err(NO_RESULT_AFTER.to_owned()),
+            let id = history
+                .features
+                .get(at)
+                .and_then(|f| f.get("id"))
+                .and_then(Value::as_u64);
+            let source = mapping
+                .features
+                .get(pending.outcome)
+                .and_then(|f| f.source_id.as_deref());
+            let mut check = |trial: &History| {
+                if final_state {
+                    Ok(measure(trial, infer::MEASURE_BUDGET))
+                } else {
+                    match id.zip(source) {
+                        Some((id, source)) => checkpoint(trial, id, source),
+                        None => Err(NO_RESULT_AFTER.to_owned()),
+                    }
                 }
             };
+            let original = history.features.clone();
+            let mut passing = Vec::new();
+            let mut fit = check(history);
+            if base_face_refusal(fit.clone()).is_none() {
+                passing.push(history.features.clone());
+            }
+            if let Some(face) = &pending.face {
+                for cap in &caps {
+                    history.features.clone_from(&original);
+                    if let Some(moved) = face.shifted(cap.shift) {
+                        if let Ok((sketch, _)) = moved.sketch(cap.mirrored) {
+                            if let Some(target) = history
+                                .features
+                                .iter_mut()
+                                .find(|f| f.get("id").and_then(Value::as_u64) == Some(face.sketch))
+                            {
+                                for key in ["plane", "sketch"] {
+                                    if let (Some(value), Some(fields)) =
+                                        (sketch.get(key), target.as_object_mut())
+                                    {
+                                        fields.insert(key.to_owned(), value.clone());
+                                    }
+                                }
+                                let trial = check(history);
+                                if base_face_refusal(trial.clone()).is_none() {
+                                    passing.push(history.features.clone());
+                                    fit = trial;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            history.features = original;
+            match passing.len() {
+                1 => {
+                    if let Some(chosen) = passing.pop() {
+                        history.features = chosen;
+                    }
+                }
+                0 => {}
+                _ => {
+                    fit = Err("several face candidates pass the source result check; the result is ambiguous".to_owned());
+                }
+            }
+            if passing.is_empty()
+                && base_face_refusal(fit.clone()).is_none()
+                && index.saturating_add(1) < blends.len()
+            {
+                let remaining: Vec<u64> = after
+                    .iter()
+                    .skip(index.saturating_add(1))
+                    .flatten()
+                    .copied()
+                    .collect();
+                replayed = replay_for(
+                    &mut replay,
+                    history,
+                    &remaining,
+                    blends.get(index.saturating_add(1)..).unwrap_or_default(),
+                );
+                step = 0;
+            }
             let refusal = base_face_refusal(fit);
             if let Some(reason) = refusal {
                 if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
@@ -6511,5 +6578,204 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+    /// A drum of radius 10 along z whose ends, a face each, are at `low` and `high`.
+    fn drum_between(low: f64, high: f64) -> crate::verify::Replay {
+        use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
+        let ring = |name: &str, z: f64| ReplayedEdge {
+            start: [10.0, 0.0, z],
+            mid: [-10.0, 0.0, z],
+            end: [10.0, 0.0, z],
+            length: std::f64::consts::TAU * 10.0,
+            name: name.to_owned(),
+            index: None,
+            circle: None,
+        };
+        let end = |name: &str, z: f64, side: f64| ReplayedFace {
+            name: name.to_owned(),
+            area: std::f64::consts::PI * 100.0,
+            normal: Some([0.0, 0.0, side]),
+            cylinder: None,
+            point: [0.0, 0.0, z],
+        };
+        Replay {
+            bodies: vec![(
+                "body".to_owned(),
+                vec![ring("low", low), ring("high", high)],
+            )],
+            faces: vec![vec![end("low", low, -1.0), end("high", high, 1.0)]],
+        }
+    }
+
+    /// A base drum from 0 to 40 mm, two face extrudes of the same circle: the first 55 mm from
+    /// a face recorded at 0 (where the source has it at the other end, 40), the second from the
+    /// face at 95 the first leaves.
+    fn base_face_chain() -> Mapping {
+        let pending = |feature: usize, outcome: usize, proof| blend::Pending {
+            feature,
+            outcome,
+            subject: format!("Extrude {outcome}"),
+            edges: Vec::new(),
+            named_edges: Vec::new(),
+            carriers: Vec::new(),
+            curvature: false,
+            square_faces: false,
+            angle_chamfer: false,
+            unequal: None,
+            face: Some(proof),
+            extra: None,
+            trimmed: false,
+            path: false,
+        };
+        let first = face_profile::testing_disc(0.0, 2);
+        let second = face_profile::testing_disc(95.0, 4);
+        let extrude = |id: u64, sketch: u64, last: bool, length: f64| {
+            let mut feature = json!({"id": id, "type": "extrude", "sketch": sketch});
+            feature[extrude::BASE_FACE_RESULT] = json!(last);
+            let _ = length;
+            feature
+        };
+        let history = History {
+            features: vec![
+                json!({"id": 1, "type": "import"}),
+                first.sketch(false).unwrap().0,
+                extrude(3, 2, false, 55.0),
+                second.sketch(false).unwrap().0,
+                extrude(5, 4, true, 300.0),
+            ],
+            sources: [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)].into(),
+            blends: vec![pending(2, 2, first), pending(4, 4, second)],
+            ..History::default()
+        };
+        let outcome = |kind: &str| FeatureOutcome {
+            source_id: Some(format!("source:{kind}")),
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        Mapping {
+            notes: Report::default(),
+            result: Ok(history),
+            features: vec![
+                outcome("base_feature"),
+                outcome("sketch"),
+                outcome("extrude"),
+                outcome("sketch"),
+                outcome("extrude"),
+            ],
+            references: History::default(),
+            keep_sketches: false,
+        }
+    }
+
+    /// SolidCraft's replay of `base_face_chain`: the drum before the first extrude, and after it
+    /// the drum that extrude grew from the end its sketch is on.
+    fn replay_chain(history: &History, after: &[u64], _faces: bool) -> Replayed {
+        let steps: Vec<Result<crate::verify::Replay, String>> = after
+            .iter()
+            .map(|id| {
+                if *id == 2 {
+                    return Ok(drum_between(0.0, 40.0));
+                }
+                let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+                let z = sketch["plane"]["plane"]["origin"][2].as_f64().unwrap();
+                Ok(if (z - 40.0).abs() < 1e-6 {
+                    drum_between(0.0, 95.0)
+                } else {
+                    drum_between(-55.0, 40.0)
+                })
+            })
+            .collect();
+        Ok(steps)
+    }
+
+    fn matching(history: &History, _: std::time::Duration) -> infer::Fit {
+        if history
+            .features
+            .iter()
+            .find(|f| f["id"] == 4)
+            .is_some_and(|f| {
+                (f["plane"]["plane"]["origin"][2].as_f64().unwrap() - 95.0).abs() > 1e-6
+            })
+        {
+            return infer::Fit::Differs("stored result differs".to_owned());
+        }
+        infer::Fit::Matches(infer::Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: Some(crate::verify::Deviation {
+                max: 0.0,
+                size: 100.0,
+                faces: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn each_face_in_a_chain_requires_its_own_result() {
+        for passes in [true, false] {
+            let mut mapping = base_face_chain();
+            prove_blends(
+                &mut mapping,
+                replay_chain,
+                matching,
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+                |history, id, _| {
+                    assert_eq!(id, 3);
+                    let sketch = history.features.iter().find(|f| f["id"] == 2).unwrap();
+                    let z = sketch["plane"]["plane"]["origin"][2].as_f64().unwrap();
+                    Ok(if passes && (z - 40.0).abs() < 1e-6 {
+                        matching(history, infer::MEASURE_BUDGET)
+                    } else {
+                        infer::Fit::Differs("stored result differs".to_owned())
+                    })
+                },
+            );
+            assert_eq!(mapping.features[2].status == FeatureStatus::Mapped, passes);
+            if passes {
+                assert_eq!(mapping.features[4].status, FeatureStatus::Mapped);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_and_ambiguous_candidate_results_restore_the_sketch() {
+        for ambiguous in [true, false] {
+            let mut mapping = base_face_chain();
+            let original = face_profile::testing_disc(0.0, 2).sketch(true).unwrap().0;
+            prove_blends(
+                &mut mapping,
+                replay_chain,
+                matching,
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+                |history, _, _| {
+                    if ambiguous {
+                        Ok(matching(history, infer::MEASURE_BUDGET))
+                    } else {
+                        Err(NO_RESULT_AFTER.to_owned())
+                    }
+                },
+            );
+            assert_eq!(mapping.features[2].status, FeatureStatus::Blocked);
+            let reason = mapping.features[2].reason.as_deref().unwrap();
+            assert!(reason.contains(if ambiguous {
+                "ambiguous"
+            } else {
+                NO_RESULT_AFTER
+            }));
+            if let Ok(history) = &mapping.result {
+                if let Some(sketch) = history.features.iter().find(|f| f["id"] == 2) {
+                    assert_eq!(sketch, &original);
+                }
+            }
+        }
     }
 }
