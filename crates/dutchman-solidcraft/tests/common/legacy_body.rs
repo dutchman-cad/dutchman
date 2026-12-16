@@ -48,7 +48,12 @@ pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
             .as_array()?,
         _ => return None,
     };
-    Some(pick(kind, ids))
+    let mut selected = pick(kind, ids);
+    // Final faces are current geometry, never evidence of input membership.
+    if kind == "face" && v["kind"] != "historical" {
+        selected["at"] = json!({"kind":"current"});
+    }
+    Some(selected)
 }
 fn transformation(translation: Option<&Value>, rotation: Option<&Value>) -> Option<Value> {
     let mut steps = Vec::new();
@@ -92,7 +97,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let tools = match tool.get("kind")?.as_str()? {
                 "plane" => pick("feature_result", &[tool.pointer("/value/plane")?.clone()]),
                 "body" => selection(tool.get("value")?, "body")?,
+                // A partially resolved selection names a face the input does not hold.
+                "faces" if tool.pointer("/value/kind") == Some(&json!("historical_partial")) => {
+                    pick("face", &[json!("test:model:face#unresolved")])
+                }
                 "faces" => selection(tool.get("value")?, "face")?,
+                "path" => pick("edge", &[json!("test:model:edge#tool")]),
                 "sketch" => pick("sketch", &[tool.get("value")?.clone()]),
                 _ => return None,
             };

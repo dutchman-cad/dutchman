@@ -32,7 +32,7 @@ class PluginSize(unittest.TestCase):
         self.assertFalse(failed)
 
     def test_workflows_share_shipping_commands(self):
-        for workflow in ("ci.yml", "release.yml"):
+        for workflow in ("ci.yml", "release-build.yml"):
             self.assertIn("bash scripts/build-shipping-plugin.sh",
                           (ROOT / ".github/workflows" / workflow).read_text())
         script = (ROOT / "scripts/build-shipping-plugin.sh").read_text()

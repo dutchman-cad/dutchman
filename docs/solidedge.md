@@ -108,3 +108,22 @@ letter case), then searches the project and additional search folders with the u
 limits. Directories saved on another machine are not used. Keep linked files beside the
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
+
+For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
+negative angles by reversing the proven sweep direction. Zero angles, turns beyond
+a full revolution, and signed two-sided ends without a proven angular start retain
+the stored geometry. Chamfer reference
+faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
+selector by identity or point: `flip` switches between the face facing most upward
+and the other face. A stated source reference face therefore retains a named
+refusal rather than being discarded.
+
+Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
+including maps on referenced sheet rules. Dutchman reports that the options were not
+read and requires the rebuilt geometry to match the original before showing it.
+Opaque source settings on these constructions and their referenced rules use the
+same check, with an Info note that counts unread keys without exposing values.
+Typed thickness, bend radius, neutral factor, relief, and side operands still must
+be supported and unambiguous. Constructions without this check retain their named refusals;
+cuts across bends and cuts normal to the flat remain unsupported.
