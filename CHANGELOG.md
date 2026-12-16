@@ -112,7 +112,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 - Add `version --json` for build, report schema, and input format discovery, and document the stable conversion report contract.
 - Return exit code 3, not 1, for partial conversions with unplaced parts; successful conversions retain code 0.
 - Clean pending atomic output files on handled cancellation, keeping incomplete designs out of the destination path.
-- The SolidCraft plugin now offers its own updates in SolidCraft. Plugins from 0.5.2 and earlier need one manual reinstall first.
+- The SolidCraft plugin now offers its own updates in SolidCraft. Plugins from 0.5.2 and earlier need one manual reinstall first. The package for SolidCraft 0.52–0.54 is updated by hand.
 - Convert for SolidCraft 0.61 through 0.65; 0.65 is the newest supported release.
 - docs/: describe the supported SolidCraft target range.
 - Fix watch and sync watching stopping before their first event because a shutdown handler was already installed. Preserve graceful shutdown and saved watch state.
