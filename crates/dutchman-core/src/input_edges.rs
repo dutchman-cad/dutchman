@@ -126,7 +126,10 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
             cadmpeg_ir::geometry::placement::placed_curve(transform, curve.geometry.solved()?)
                 .and_then(|curve| serde_json::to_value(curve).ok())
         {
-            sample["carrier"] = json!({"curve": carrier, "range": [a, b]});
+            sample.as_object_mut()?.insert(
+                "carrier".to_owned(),
+                json!({"curve": carrier, "range": [a, b]}),
+            );
         }
         ctx.finish_session().ok()?;
         Some(sample)
