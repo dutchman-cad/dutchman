@@ -115,6 +115,9 @@ single stored dependency evaluation contains that exact edge. Dutchman still che
 the sampled geometry against the rebuilt body; missing or ambiguous matches keep
 the final imported shape and explain which binding could not be established.
 
+Dutchman 0.5.0 to 0.6.0 keep only the shape of FreeCAD fillets and chamfers. They aren't
+editable there. The report names each one.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts
