@@ -78,11 +78,19 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
     }
     let text = String::from_utf8_lossy(strip_bom(bytes)).into_owned();
     let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let last_line = text.trim_end().lines().count();
     let (result, skipped) = evaluate(text, root)?;
     let document = result.map_err(|error| {
+        let cut_off = cut_off_message(&error.message, error.span.line >= last_line);
+        let advice = if cut_off.is_some() {
+            "Check that line and save the complete script from OpenSCAD, then convert it again."
+        } else {
+            "Fix that line, or export a STEP file from OpenSCAD and convert that."
+        };
+        let message = cut_off.unwrap_or_else(|| error.message.trim_end_matches('.').to_owned());
         Error::Decode(format!(
-            "OpenSCAD script, line {}, column {}: {}. Fix that line, or export a STEP file from OpenSCAD and convert that.",
-            error.span.line, error.span.column, error.message
+            "OpenSCAD script, line {}, column {}: {message}. {advice}",
+            error.span.line, error.span.column
         ))
     })?;
     for (code, detail) in skipped {
@@ -133,6 +141,19 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         merge_bodies: false,
         openscad: Some(Arc::new(document)),
     })
+}
+
+/// What to say when a script looks cut off: a block, string, or comment that never ends (the
+/// reader names the line where it starts), or an error on the last line. `None` for a syntax error
+/// in the middle, which keeps the reader's own message.
+fn cut_off_message(message: &str, on_last_line: bool) -> Option<String> {
+    if let Some(what) = message.strip_prefix("unterminated ") {
+        return Some(format!(
+            "the {what} that starts here never ends; the file may be incomplete"
+        ));
+    }
+    (on_last_line && message.starts_with("expected "))
+        .then(|| "the script stops here; the file may be incomplete".to_owned())
 }
 
 /// The loss code for one of the reader's construct names: `openscad/` and the name in
@@ -631,6 +652,53 @@ mod tests {
                 model.map(|_| ())
             );
         }
+    }
+
+    // These scripts are synthetic and deliberately stop in unfinished statements.
+    #[test]
+    fn truncated_scripts_name_the_line_and_suggest_a_complete_file() {
+        for (name, text, line) in [
+            ("brace", "module peg() {\n  cube(2);\n", 1),
+            ("string", "cube(2);\nlabel = \"unfinished", 2),
+            ("call", "module peg(h) { cube(h); }\npeg(\n  h =", 3),
+        ] {
+            let mut report = Report::default();
+            let result = read(Path::new("truncated.scad"), text.as_bytes(), &mut report);
+            let Err(Error::Decode(message)) = result else {
+                panic!("{name}: expected a readable decoding error");
+            };
+            assert!(
+                message.contains(&format!("line {line},")),
+                "{name}: {message}"
+            );
+            assert!(
+                message.contains("file may be incomplete"),
+                "{name}: {message}"
+            );
+            assert!(
+                message.contains("save the complete script"),
+                "{name}: {message}"
+            );
+            assert!(
+                !message.to_ascii_lowercase().contains("invalid"),
+                "{name}: {message}"
+            );
+            assert!(!message.contains("Eof"), "{name}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_syntax_error_in_the_middle_is_not_called_incomplete() {
+        let mut report = Report::default();
+        let text = "cube(2);\nsphere(3 4);\ncube(5);\ncube(6);\n";
+        let Err(Error::Decode(message)) =
+            read(Path::new("middle.scad"), text.as_bytes(), &mut report)
+        else {
+            panic!("expected a readable decoding error");
+        };
+        assert!(message.contains("line 2,"), "{message}");
+        assert!(!message.contains("may be incomplete"), "{message}");
+        assert!(message.contains("Fix that line"), "{message}");
     }
 
     #[test]
