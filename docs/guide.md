@@ -1791,3 +1791,19 @@ Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
 Tool-library ZIP readers retain their 1,000-member limit and check the directory
 before allocating its member table. A refusal identifies the count or size limit
 and asks you to choose a smaller archive or export it again.
+
+
+### SolidCraft discovery on Linux
+
+An explicit desktop `solidcraft_cli` setting, `--solidcraft`, or `SOLIDCRAFT_CLI`
+takes precedence. Otherwise Dutchman chooses the newest CLI from PATH and install
+folders, then falls back to Flatpak. It probes `io.tangencylabs.solidcraft` before
+`ai.storyteller.solidcraft`, with a three-second deadline per probe. When both are
+installed it chooses the newest CLI version, preferring the newer app ID on a tie.
+Doctor and the desktop version window identify the Flatpak and its app ID.
+
+Verification and replay run through `flatpak run --command=solidcraft-cli <id>`.
+Dutchman stages scratch files in the app’s private cache and checks filesystem
+permissions for other files. If access is unavailable, the message names the path
+and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
+only for folders you want to share, then retry. Dutchman does not change overrides.

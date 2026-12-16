@@ -3629,6 +3629,11 @@ impl App {
                 self.set_solidcraft_cli(None);
             }
         });
+        if let Ok(cli) = &self.checker {
+            if let Some(id) = dutchman_solidcraft::flatpak_app_of(cli) {
+                ui.label(format!("SolidCraft Flatpak ({id})"));
+            }
+        }
         if let Some(why) = &self.solidcraft_cli_error {
             let danger = theme::palette(ui).danger;
             ui.label(RichText::new(why).color(danger));
