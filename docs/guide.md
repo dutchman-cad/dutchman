@@ -1,5 +1,8 @@
 # Getting started
 
+Use `dutchman --help` to list commands and `dutchman <command> --help`
+to read the command’s arguments and options.
+
 When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
 or opaque edge pick, the conversion report names the missing construction or geometry.
 The original geometry remains available when that history cannot be replayed.
