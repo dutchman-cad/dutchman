@@ -4672,6 +4672,13 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    let picks: Vec<String> = ir
+        .design
+        .features
+        .iter()
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    crate::after_state::carry(source, &mut ir, &picks, &kept)?;
     let _ = slices;
     ir.set_scope(source.scope());
     Ok(ir)

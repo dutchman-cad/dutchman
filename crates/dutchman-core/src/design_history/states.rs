@@ -655,6 +655,28 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     found
 }
 
+/// The unique evaluation immediately after a feature in its active design scope.
+/// Ambiguous evaluations are refused rather than selected by arena order.
+pub(crate) fn evaluation_after<'a>(
+    ir: &'a CadIr,
+    feature: &str,
+) -> Result<Option<&'a Evaluation>, String> {
+    let outputs = OutputIndex::new(ir);
+    let Some(place) = outputs.places.get(feature) else {
+        return Ok(None);
+    };
+    let mut found = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.scope == place.scope.definition
+            && evaluation.configuration == place.scope.active_configuration
+            && evaluation.of == Evaluated::State(place.after.clone())
+    });
+    let first = found.next();
+    if found.next().is_some() {
+        return Err("its stored result is ambiguous in the active scope".to_owned());
+    }
+    Ok(first)
+}
+
 /// Final bodies first appearing in the stored state after this feature. These are
 /// ordinary output bindings, rather than historical bodies requiring an import.
 #[cfg(test)]
