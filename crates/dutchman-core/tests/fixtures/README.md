@@ -513,6 +513,7 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
 The Unicode name regressions in `dutchman/tests/unicode_names.rs` and
 `dutchman-solidcraft/tests/history.rs` rename the synthetic cube in memory using
 invented non-Latin, emoji, and combining-mark names. No external designs are used.

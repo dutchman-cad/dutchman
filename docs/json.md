@@ -1952,6 +1952,7 @@ The complete doctor report fields are:
 | `planning_failed` | Number of planning errors. |
 | `budget` | Worker limits: `jobs`, `memory_bytes` (total bytes), and `per_worker_bytes`. |
 | `findings` | Grouped failures or degradation: `signature`, `count`, and `occurrences`. Each occurrence has `file` and nullable `part` numbers. The signature's `error` object contains `outcome`, `stage`, `kind`, and `codes`; see `dutchman.signature/1`. |
+| `network_checks` | Local-only check status: `status` is `skipped`, with a plain `reason`. |
 | `summary` | Human-readable completion and privacy guidance. |
 | `version` | Dutchman build version. |
 | `commit` | Short build hash, or `unknown`. |
@@ -1960,8 +1961,7 @@ The complete doctor report fields are:
 | `arch` | CPU architecture identifier. |
 
 The last five fields describe the environment at the top level. Doctor does not
-currently emit an `environment` object or `network_checks`; it performs local checks
-without network requests.
+currently emit an `environment` object; it performs local checks without network requests.
 
 Each object in `files` has these fields, including nullable checks:
 
@@ -2686,3 +2686,9 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+Human-readable reports shorten the current home directory to `~`. JSON remains unchanged:
+input and output paths, diagnostic report locations, progress events, and paths embedded
+in error messages retain their original values, including absolute paths when supplied
+or resolved by the command. Tools can continue opening these paths without expanding `~`.
+Treat JSON reports and diagnose's private `local-key.json` as private.

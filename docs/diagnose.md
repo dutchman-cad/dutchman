@@ -232,6 +232,6 @@ whole multipart upload must fit 25 MiB, including metadata and framing. Bundles
 reserve 64 KiB below that cap; those that will not fit stay local for private sending.
 
 Durations in `report.txt` use seconds with tenths below a minute (for example,
-`0.2 s` or `59.9 s`), minutes and seconds below an hour (`1 min 1 s`), and hours
-and minutes for longer runs (`3 h`). Console progress uses the same format.
+`0.2 s` or `59.9 s`). Below an hour they use minutes and seconds (`1 min 1 s`).
+Longer runs use hours with minutes (`3 h`). Console progress uses the same format.
 JSON reports retain their exact numeric durations in the documented units.

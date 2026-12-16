@@ -20,6 +20,7 @@ pub mod drawings;
 pub mod dxf;
 pub mod features;
 pub mod formats;
+pub mod human_paths;
 pub mod identity;
 pub mod inputs;
 pub mod investigate;

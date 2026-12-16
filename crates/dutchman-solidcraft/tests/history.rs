@@ -29107,7 +29107,8 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
 
 #[test]
 fn unicode_feature_names_survive_the_sc_container() {
-    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"] {
+    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"]
+    {
         let mut model = cube_with_history(10.0, first_profile(), None);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["name"] = json!(name);

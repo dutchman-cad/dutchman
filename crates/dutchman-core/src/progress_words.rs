@@ -152,10 +152,7 @@ fn running_text(step: &RunningStep, show_name: bool) -> String {
         };
         return format!("{verb}{detail}: {}", crate::elapsed_ms(step.elapsed_ms));
     }
-    format!(
-        "{verb} {target}: {}",
-        crate::elapsed_ms(step.elapsed_ms)
-    )
+    format!("{verb} {target}: {}", crate::elapsed_ms(step.elapsed_ms))
 }
 
 /// Consequences follow the writer's history retention policy.

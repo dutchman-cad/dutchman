@@ -52,9 +52,10 @@ fn assert_documented_fields(value: &Value, path: &str) {
             for (key, value) in fields {
                 let field_path = format!("{path}.{key}");
                 assert!(
-                    docs.split('`').skip(1).step_by(2).any(|field| {
-                        field == key || field.ends_with(&format!(".{key}"))
-                    }),
+                    docs.split('`')
+                        .skip(1)
+                        .step_by(2)
+                        .any(|field| { field == key || field.ends_with(&format!(".{key}")) }),
                     "Document {field_path} in docs/json.md"
                 );
                 assert_documented_fields(value, &field_path);
@@ -170,6 +171,64 @@ printf '{"bodies":[{"name":"private-cli-name","volume_mm3":%s,"area_mm2":600,"bb
         true
     );
     assert!(!anonymous.to_string().contains("private"));
+}
+
+/// Version skew must remain actionable even when the CLI cannot replay a design.
+#[cfg(unix)]
+#[test]
+fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let newer = format!("{major}.{}.0", minor + 1);
+    let range = format!("0.18.2 through {major}.{minor}.x");
+    for version in ["0.18.1", newer.as_str()] {
+        let cli = dir.path().join(format!("solidcraft-cli-{version}"));
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; exit 0; fi\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for doctor in [false, true] {
+            let out = dir.path().join(format!("output-{version}-{doctor}"));
+            let mut cmd = command();
+            cmd.env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .arg(if doctor { "doctor" } else { "convert" })
+                .arg(fixture());
+            if doctor {
+                cmd.arg("--out").arg(&out).args(["--jobs", "1", "--json"]);
+            } else {
+                cmd.arg(out.with_extension("sc"));
+            }
+            let output = cmd
+                .arg("--solidcraft")
+                .arg(&cli)
+                .args(["--verify", "--no-memory-check", "--preset", "fast"])
+                .output()
+                .unwrap();
+            let text = if doctor {
+                let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+                value["files"][0]["solidcraft_notice"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            } else {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            };
+            assert!(text.contains(version), "{text}");
+            assert!(text.contains(&range), "{text}");
+            assert!(
+                text.contains("choose") || text.contains("Install"),
+                "{text}"
+            );
+        }
+    }
 }
 
 #[test]

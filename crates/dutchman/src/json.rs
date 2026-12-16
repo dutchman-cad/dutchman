@@ -641,7 +641,7 @@ pub fn full_log(report: &Value, line: &str) -> String {
         out.push_str(next);
         out.push('\n');
     }
-    out
+    crate::human_paths::text(&out)
 }
 
 /// What the text reports say once when they cut a note short.
@@ -1798,18 +1798,19 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
     }
-    let found =
-        dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
+    let installed = report.pointer("/solidcraft/found")?.as_str()?;
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let range = format!("0.18.2 through {major}.{minor}.x");
     match report.pointer("/solidcraft/status")?.as_str()? {
         "newer" => Some(format!(
-            "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
+            "Found SolidCraft {installed}, newer than the supported range {range}. Update Dutchman, or choose a solidcraft-cli in that range. Designs are written for {target}."
         )),
         "older_than_target" => dutchman_solidcraft::target_version_notice(
             report_target_version(target)?,
             report.pointer("/solidcraft/found")?.as_str()?,
         ),
-        "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+        "too_old" => Some(format!("Found SolidCraft {installed}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
@@ -1946,6 +1947,30 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[allow(clippy::indexing_slicing)]
 mod tests {
     #[test]
+    fn conversion_losses_repeat_in_json_and_text() {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let dir = tempfile::tempdir().unwrap();
+        let writer = dutchman_solidcraft::SolidCraftWriter::new()
+            .verification(dutchman_solidcraft::Verification::Off);
+        let convert = |name: &str| {
+            let report = dutchman_core::convert(&input, &dir.path().join(name), &writer).unwrap();
+            let rows = losses(&report);
+            assert!(rows.as_array().unwrap().len() > 1);
+            (report.losses().to_vec(), json!({"losses": rows}))
+        };
+        let (first_losses, first) = convert("first.solidcraft");
+        let (second_losses, second) = convert("second.solidcraft");
+        assert_eq!(first_losses, second_losses);
+        assert_eq!(first, second);
+        assert_eq!(listed_losses(&first, true), listed_losses(&second, true));
+        assert_eq!(
+            full_log(&first, "converted"),
+            full_log(&second, "converted")
+        );
+    }
+
+    #[test]
     fn text_report_ends_with_loss_next_step_only_when_losses_exist() {
         for level in ["Info", "Degraded", "Dropped"] {
             let report = serde_json::json!({"ok": true, "losses": [
@@ -2017,7 +2042,7 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.66.0"), "newer", Some("SolidCraft 0.66 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.66.")),
+            (Some("0.66.0"), "newer", Some("Found SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Update Dutchman, or choose a solidcraft-cli in that range. Designs are written for 0.60.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
@@ -2025,8 +2050,8 @@ mod tests {
             (Some("0.63.0"), "current", None),
             (Some("0.64.0"), "current", None),
             (Some("0.65.0"), "current", None),
-            (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+            (Some("0.17.9"), "too_old", Some("Found SolidCraft 0.17.9, older than the supported range 0.18.2 through 0.65.x. Install SolidCraft in that range and choose its solidcraft-cli.")),
+            (Some("0.18.1"), "too_old", Some("Found SolidCraft 0.18.1, older than the supported range 0.18.2 through 0.65.x. Install SolidCraft in that range and choose its solidcraft-cli.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
