@@ -176,11 +176,6 @@
   },
   {
     "path": "docs/mcp.md",
-    "text": ", `30s` or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/mcp.md",
     "text": ", use `bearer_token_file` or ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
@@ -262,21 +257,6 @@
   {
     "path": "docs/testing-your-library.md",
     "text": ", call report_preview and ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/translations.md",
-    "text": ", too large or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/translations.md",
-    "text": ", done or ",
-    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
-  },
-  {
-    "path": "docs/translations.md",
-    "text": ", times out or ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
   },
   {
