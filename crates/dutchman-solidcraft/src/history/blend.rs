@@ -2859,6 +2859,10 @@ fn distance(a: V3, b: V3) -> f64 {
     dot(d, d).sqrt()
 }
 
+pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
+    order::diagnostics(feature, ctx)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -5717,8 +5721,4 @@ mod tests {
         let from_carrier = super::edge_circle(&measured).unwrap();
         assert_eq!(from_carrier, carrier);
     }
-}
-
-pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
-    order::diagnostics(feature, ctx)
 }

@@ -2946,6 +2946,8 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
                 },
                 verdict: Verdict::Mapped,
             }],
