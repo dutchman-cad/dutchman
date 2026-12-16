@@ -111,7 +111,8 @@ Whole-sketch hole placements exclude construction geometry, including reference 
 points. Explicit entity selections can still use construction points or circle centers.
 
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
-before the blend.
+before the blend. FreeCAD 1.1.4 native picks without a stored name or witness also
+bind when their resolved edge identifies exactly one stored input edge.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts
 straight edges and open circular arcs only when their midpoint identifies exactly one edge
 on SolidCraft's replay at that step, with matching ends and length. An ambiguous pick, a
