@@ -603,7 +603,7 @@ names alone still do not supply a boundary and remain unsupported.
 
 Measured inference also considers a region whose outer boundary and holes together use
 all the sketch's loops. It compares that explicit selection against the source body;
-unknown checks, mismatches and ambiguous matches still refuse the feature.
+unknown checks, mismatches, and ambiguous matches still refuse the feature.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
