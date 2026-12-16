@@ -35,13 +35,20 @@ fn changed_fixture(fixture: &[u8], mut edit: impl FnMut(&mut Value)) -> Vec<u8> 
 
 fn read(bytes: &[u8]) -> (Value, Report) {
     let mut report = Report::default();
+    // Exercise the same codec-first dispatch as a user's conversion.
     let model = crate::read_bytes(
         Format::OnshapeBundle,
         std::path::Path::new("synthetic.onshape-bundle"),
         bytes,
         &mut report,
     )
-    .unwrap();
+    .unwrap_or_else(|error| {
+        let fallback = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
+        panic!("public Onshape decode failed: {error}; fallback marker: {fallback:?}");
+    });
     let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
     wire["features"]
         .as_array_mut()
@@ -102,7 +109,40 @@ fn kinds(wire: &Value) -> Vec<&str> {
 
 #[test]
 fn real_shaped_synthetic_bundle_resolves_plane_and_selected_region() {
-    let (wire, report) = read(FIXTURE);
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, new_body, sketch_id, square_sketch,
+    };
+    let (sketch, entities) = square_sketch(1, 1);
+    // The codec supplies resolved design-region picks. One full-span fragment
+    // on each line retains the explicitly trimmed consumer boundary.
+    let outer: Vec<_> = entities
+        .iter()
+        .map(|entity| {
+            json!({
+                "entity":entity["id"],"fragment":{"index":0,"count":1}
+            })
+        })
+        .collect();
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = json!({"at":{"kind":"input"},
+    "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{
+        "sketch":sketch_id(1),"region":{"outer":outer,"holes":[]}
+    }}}]}});
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Extrude", operation),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let (mut wire, projected) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0, "{:?}", report.losses());
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f["ordinal"].as_u64());
     assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
     assert!(
         report.losses().iter().all(|loss| !loss
@@ -194,8 +234,11 @@ fn several_regions_keep_their_boundaries_and_never_expand_to_the_whole_sketch() 
     let (wire, report) = read(&bytes);
     assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
     let profile = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"];
-    assert_eq!(profile["kind"], "sketch_regions");
-    assert_eq!(profile["value"]["regions"].as_array().unwrap().len(), 2);
+    assert_eq!(profile["kind"], "sketch_profiles");
+    assert_eq!(profile["value"]["profiles"], json!([0, 1]));
+    for boundary in wire["sketches"][0]["profiles"].as_array().unwrap() {
+        assert_eq!(boundary.as_array().unwrap().len(), 4);
+    }
 }
 
 #[test]
@@ -304,14 +347,23 @@ fn design_curve(name: &str, kind: &str, value: Value) -> Value {
         "roles":[],"native_options":{},"source_settings":{}})
 }
 
-fn design_edge(name: &str, reversed: bool) -> Value {
-    json!({"entity":format!("test:design:sketch-entity#{name}"),"reversed":reversed})
+fn design_edge(name: &str) -> Value {
+    // CurveRef stores the carrier identity; direction is recovered from the ring.
+    json!({"entity":format!("test:design:sketch-entity#{name}")})
 }
 
-fn projected_regions(wire: &Value) -> &Vec<Value> {
-    wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]["regions"]
-        .as_array()
-        .unwrap()
+fn projected_regions(wire: &Value) -> Vec<Value> {
+    let profile = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"];
+    if profile["kind"] == "sketch_profiles" {
+        return profile["value"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|index| json!({"kind":"loops","outer":index,"holes":[]}))
+            .collect();
+    }
+    assert_eq!(profile["kind"], "sketch_regions");
+    profile["value"]["regions"].as_array().unwrap().clone()
 }
 
 fn projected_boundary<'a>(wire: &'a Value, region: &Value) -> &'a Vec<Value> {
@@ -332,9 +384,7 @@ fn a_selected_region_excludes_other_closed_geometry_of_its_sketch() {
         }
     }
     entities.extend(other);
-    let outer: Vec<_> = (0..4)
-        .map(|n| design_edge(&format!("1{n}"), false))
-        .collect();
+    let outer: Vec<_> = (0..4).map(|n| design_edge(&format!("1{n}"))).collect();
     let wire = design_regions(entities, vec![json!({"outer":outer,"holes":[]})]);
     let boundary = projected_boundary(&wire, &projected_regions(&wire)[0]);
     assert_eq!(wire["sketch_entities"].as_array().unwrap().len(), 8);
@@ -359,7 +409,7 @@ fn a_region_can_keep_an_outer_circle_and_an_inner_hole() {
     let wire = design_regions(
         entities,
         vec![json!({
-        "outer":[design_edge("outer",false)],"holes":[[design_edge("inner",true)]]})],
+        "outer":[design_edge("outer")],"holes":[[design_edge("inner")]]})],
     );
     let region = &projected_regions(&wire)[0];
     assert!(projected_boundary(&wire, region)[0]["entity"]
@@ -429,9 +479,14 @@ fn adjacent_regions_keep_the_shared_edge_in_each_directed_boundary() {
     let regions = [
         ["bottom-left", "divider", "top-left", "left"],
         ["bottom-right", "right", "top-right", "divider"],
-    ].into_iter().enumerate().map(|(index, names)| json!({
-        "outer":names.into_iter().map(|name| design_edge(name,index==1 && name=="divider")).collect::<Vec<_>>(),
-        "holes":[]})).collect();
+    ]
+    .into_iter()
+    .map(|names| {
+        json!({
+        "outer":names.into_iter().map(design_edge).collect::<Vec<_>>(),
+        "holes":[]})
+    })
+    .collect();
     let wire = design_regions(entities, regions);
     let regions = projected_regions(&wire);
     assert_eq!(regions.len(), 2);
@@ -741,25 +796,60 @@ fn origin_coincidence_and_midpoint_keep_explicit_point_relations() {
     );
 }
 
+// The codec resolves source expressions; core projects their typed caches and bindings.
+pub(super) fn design_parameter(n: u32, name: &str, value: f64, angle: bool) -> Value {
+    json!({"id":format!("test:design:parameter#{n}"),
+        "scope":"test:design:product-definition#1", "name":name,
+        "kind":{"kind":"quantity","value":{"length":if angle {0} else {1},"mass":0,
+            "angle":if angle {1} else {0},"time":0}},
+        "unit":[{"symbol":if angle {"rad"} else {"mm"},"power":1}],
+        "definition":{"kind":"driven"},"value":{"kind":"number","value":value},
+        "native_options":{},"source_settings":{}})
+}
+
+fn design_expression(parameter: &mut Value, before: &str, after: &str) {
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"source","value":{
+        "dialect":{"kind":"fusion"},"tokens":[
+            {"kind":"text","value":before},
+            {"kind":"reference","value":{"target":{"kind":"parameter","value":"test:design:parameter#1"}}},
+            {"kind":"text","value":after}],"unplaced":[]}}});
+}
+
+fn parameter_design(operation: Value, parameters: Vec<Value>) -> (Value, Report) {
+    use crate::design_history::tests::{
+        design_with_parameters, feature, native, sketch_id, square_sketch,
+    };
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "Variable", native("test:tree_node")),
+            feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(3, "Consumer", operation),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+        parameters,
+    );
+    let mut report = Report::default();
+    let (_, projected) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0, "{:?}", report.losses());
+    let mut model = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    model["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
+    (model, report)
+}
+
 #[test]
 fn variables_keep_dependencies_and_drive_a_symmetric_extrusion() {
-    let bytes = changed(|response| {
-        let rows = response["features"].as_array_mut().unwrap();
-        rows[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|p| p["parameterId"] == "depth")
-            .unwrap()["expression"] = json!("2 * (#span + 1 mm)");
-        rows[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"parameterId":"symmetric","value":true}));
-        rows.insert(0,json!({"featureId":"spacing-variable","featureType":"assignVariable","parameters":[
-            {"parameterId":"mode","value":"ASSIGNED"},{"parameterId":"variableType","value":"LENGTH"},
-            {"parameterId":"name","value":"span"},{"parameterId":"lengthValue","expression":"3 mm"}]}));
-    });
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{extrude, feature_id, new_body};
+    let variable = design_parameter(1, "span", 3.0, false);
+    let mut distance = design_parameter(2, "TotalDistance", 8.0, false);
+    distance["owner"] = json!({"kind":"feature","value":feature_id(3)});
+    design_expression(&mut distance, "2 * (", " + 1 mm)");
+    let span = json!({"kind":"symmetric","amount":{"kind":"parameter","value":"test:design:parameter#2"},"measure":"total"});
+    let (wire, report) =
+        parameter_design(extrude(1, Some(span), new_body()), vec![variable, distance]);
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "extrude"],
@@ -773,20 +863,20 @@ fn variables_keep_dependencies_and_drive_a_symmetric_extrusion() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| {
-            p.pointer("/properties/source_kind").and_then(Value::as_str) == Some("TotalDistance")
-        })
+        .find(|p| p["owner"] == feature_id(3))
         .unwrap();
+    assert_eq!(owned["name"], "TotalDistance");
     assert_eq!(owned["value"]["value"], 8.0);
     assert!(!report
         .losses()
         .iter()
         .any(|l| l.code.as_deref() == Some("onshape/history.variable-evaluated")));
+    assert_eq!(owned["dependencies"], json!(["test:design:parameter#1"]));
+    assert_eq!(owned["expression"], "2 * (span + 1 mm)");
     assert_eq!(
-        owned["dependencies"],
-        json!([id("parameter", "spacing-variable")])
+        wire["features"][2]["source_properties"]["bound_parameter"],
+        "TotalDistance"
     );
-    assert!(owned["expression"].as_str().unwrap().contains("span"));
 }
 
 #[test]
@@ -816,24 +906,49 @@ fn variable_arithmetic_refuses_forward_references_wrong_units_and_excessive_nest
 
 #[test]
 fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
-    let bytes = changed(|response| {
-        let sketch = response["features"][0]["featureId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        response["features"][0]["entities"].as_array_mut().unwrap().extend([
-            json!({"btType":"BTMSketchPoint-158","entityId":"chosen-point","x":0.002,"y":0.003}),
-            json!({"btType":"BTMSketchPoint-158","entityId":"other-point","x":0.004,"y":0.003})]);
-        let mut query = json!({});
-        replace_query(
-            &mut query,
-            &json!({"entityType":"VERTEX","historyType":"CREATION","queryType":"SKETCH_ENTITY", "operationId":[format!("{sketch}.wireOp")],"sketchEntityId":"chosen-point"}),
-        );
-        response["features"].as_array_mut().unwrap().push(json!({"featureId":"hole","featureType":"hole","parameters":[
-            {"parameterId":"locations","queries":[query]}, {"parameterId":"style","value":"SIMPLE"},
-            {"parameterId":"endStyle","value":"THROUGH"},{"parameterId":"holeDiameter","expression":"1 mm"}]}));
-    });
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    };
+    let source = json!({"entityType":"VERTEX","historyType":"CREATION","queryType":"SKETCH_ENTITY",
+        "operationId":["profile.wireOp"],"sketchEntityId":"chosen-point"});
+    let mut query = json!({});
+    replace_query(&mut query, &source);
+    let decoded = query::resolved(&query).unwrap();
+    assert_eq!(decoded, source);
+    let selected = decoded["sketchEntityId"].as_str().unwrap();
+    let (sketch, mut entities) = square_sketch(1, 1);
+    for (name, u) in [("chosen-point", 2.0), ("other-point", 4.0)] {
+        entities.push(design_curve(name, "point", json!({"u":u,"v":3.0})));
+    }
+    let selected_id = format!("test:design:sketch-entity#{selected}");
+    let operation = json!({"kind":"hole","value":{
+        "positions":{"kind":"points","value":{"points":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":selected_id}}]}}}},
+        "direction":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}},
+        "shape":{"kind":"bore","diameter":{"kind":"literal","value":1.0}},
+        "extent":{"kind":"through_all"},"series":[],"native_options":{},"source_settings":{}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Plate", extrude(1, Some(blind(5.0)), new_body())),
+            feature(3, "Hole", operation),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
+    let mut report = Report::default();
+    crate::design_history::project(&ir, &mut report).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
     assert_eq!(
         kinds(&wire),
         ["sketch", "extrude", "hole"],
@@ -847,6 +962,20 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         .as_str()
         .unwrap()
         .ends_with("chosen-point"));
+    assert_eq!(wire["features"][2]["dependencies"], json!([feature_id(1)]));
+    let entities = wire["sketch_entities"].as_array().unwrap();
+    assert_eq!(entities.len(), 6);
+    assert!(entities
+        .iter()
+        .any(|entity| entity["id"].as_str().unwrap().ends_with("other-point")));
+    assert_eq!(
+        wire["features"][2]["definition"]["value"]["value"]["shape"]["diameter"],
+        1.0
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
 }
 
 #[test]
@@ -1231,19 +1360,41 @@ fn repeated_ellipse_intersections_refuse_ties_and_unsolved_endpoints() {
 
 #[test]
 fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero() {
+    use crate::design_history::tests::{extrude, feature, feature_id, new_body, sketch_id};
     for (expression, expected) in [
         ("3/8 in", 9.525),
         ("(3/8) in", 9.525),
         ("(2 + 1) / 4 mm", 0.75),
     ] {
-        let bytes = changed(|response| {
-            response["features"][1]["parameters"][4]["expression"] = json!(expression);
-            response["features"][1]["parameters"][4]["value"] = json!(0.0);
-        });
-        let (wire, report) = read(&bytes);
-        assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
+        // The codec resolves source units and expression precedence. Core consumes
+        // the canonical millimetre cache; the old REST numeric default has no role
+        // in the typed design dimension.
+        // Keep the numeric-default regression on the retained quantity adapter too.
+        let resolved = super::features::quantity(
+            &json!({"expression":expression,"value":0.0}),
+            false,
+            &History::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!((resolved - expected).abs() < 1e-12);
+        let mut parameter = design_parameter(1, "Depth", resolved, false);
+        parameter["owner"] = json!({"kind":"feature","value":feature_id(2)});
+        parameter["definition"] = json!({"kind":"expression","value":{"kind":"source","value":{
+            "dialect":{"kind":"fusion"},"tokens":[{"kind":"text","value":expression}],"unplaced":[]}}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+        let (wire, report) = super::review::projected_parameter_design(
+            vec![
+                feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Extrude", extrude(1, Some(span), new_body())),
+            ],
+            vec![parameter],
+        );
+        let model = &wire["model"];
+        assert_eq!(kinds(model), ["sketch", "extrude"], "{:?}", report.losses());
         assert!(
-            (wire["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
+            (model["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
                 ["length"]
                 .as_f64()
                 .unwrap()
@@ -1251,6 +1402,20 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
                 .abs()
                 < 1e-12
         );
+        let parameters = model["parameters"].as_array().unwrap();
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(parameters[0]["expression"], expression);
+        assert_eq!(parameters[0]["owner"], feature_id(2));
+        assert_eq!(parameters[0]["value"]["kind"], "length");
+        assert!((parameters[0]["value"]["value"].as_f64().unwrap() - expected).abs() < 1e-12);
+        assert_eq!(
+            model["features"][1]["source_properties"]["bound_parameter"],
+            "Depth"
+        );
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
     }
 }
 
@@ -1399,29 +1564,63 @@ fn a_part_binds_to_the_feature_that_made_it_by_its_unique_name() {
 
 #[test]
 fn a_spline_segment_maps_only_over_its_whole_knot_domain() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, native, new_body, sketch_id, square_sketch,
+    };
     for (end, whole) in [(2.0, true), (1.5, false)] {
-        let bytes = changed(|response| {
-            response["features"][0]["entities"].as_array_mut().unwrap().push(json!({
-                "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
-                "startParam":0.0,"endParam":end,
-                "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
-                    "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
-                    "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}}));
-        });
-        let (wire, report) = read(&bytes);
+        let source = json!({
+            "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
+            "startParam":0.0,"endParam":end,
+            "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
+                "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
+                "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}});
+        // Retain source-domain admission coverage on the existing adapter; the
+        // reader's old REST-history path is no longer core's projection input.
+        let geometry = super::sketch::geometry(&source);
+        let (features, sketches) = if whole {
+            let geometry = geometry.unwrap();
+            let (sketch, mut entities) = square_sketch(1, 1);
+            entities.push(design_curve("wave", "nurbs", geometry["curve"].clone()));
+            (
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Extrude", extrude(1, Some(blind(5.0)), new_body())),
+                ],
+                vec![(sketch, entities)],
+            )
+        } else {
+            assert!(geometry
+                .unwrap_err()
+                .contains("trimmed sketch splines are not supported yet"));
+            // Rejected source geometry is carried as an opaque design operation,
+            // never misrepresented as an untrimmed editable spline.
+            (vec![feature(1, "Sketch", native("onshape:Sketch"))], vec![])
+        };
+        let ir = design_only(features, sketches, None);
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+        wire["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
         if whole {
-            assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-            assert!(wire["sketch_entities"]
+            assert_eq!(kinds(&wire), ["sketch", "extrude"]);
+            let curve = wire["sketch_entities"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["geometry"]["kind"] == "nurbs"));
+                .find(|e| e["geometry"]["kind"] == "nurbs")
+                .unwrap();
+            assert_eq!(
+                curve["geometry"]["curve"]["knots"],
+                source["geometry"]["knots"]
+            );
+            assert_eq!(
+                curve["geometry"]["curve"]["poles"]["points"][3],
+                json!({"u":15.0,"v":35.0})
+            );
         } else {
             assert_eq!(kinds(&wire)[0], "native");
-            assert!(report.losses().iter().any(|l| {
-                l.detail
-                    .contains("trimmed sketch splines are not supported yet")
-            }));
+            assert!(wire["sketch_entities"].as_array().is_none_or(Vec::is_empty));
         }
     }
 }
@@ -1473,9 +1672,9 @@ fn basic_sketch_constraint_kinds_keep_their_neutral_relations() {
             {"constraintType":"COINCIDENT","entityId":"corner","parameters":[
                 {"parameterId":"localFirst","value":"line0.end"},{"parameterId":"localSecond","value":"line1.start"}]},
             {"constraintType":"LENGTH","entityId":"length","parameters":[
-                {"parameterId":"localFirst","value":"outline.side0"},{"parameterId":"length","expression":"20 mm"}]},
+                {"parameterId":"localFirst","value":"outline.side0"},{"parameterId":"length","expression":"20 mm","value":20.0,"units":"mm"}]},
             {"constraintType":"DIAMETER","entityId":"diameter","parameters":[
-                {"parameterId":"localFirst","value":"round"},{"parameterId":"length","expression":"14 mm"}]},
+                {"parameterId":"localFirst","value":"round"},{"parameterId":"length","expression":"14 mm","value":14.0,"units":"mm"}]},
             {"constraintType":"MIDPOINT","entityId":"middle-relation","parameters":[
                 {"parameterId":"localMidpoint","value":"middle"},{"parameterId":"localEntity1","value":"line0.start"},{"parameterId":"localEntity2","value":"line0.end"}]}
         ]);
@@ -1534,88 +1733,16 @@ fn a_dropped_constraint_names_its_kind_even_when_an_operand_is_missing() {
     }));
 }
 
-/// `fixture` with `variables` placed before its features. Every later feature moves down by
-/// as many rollback positions, so the body details captured at those rollbacks move with it.
-fn with_variables(
-    fixture: &[u8],
-    variables: Vec<Value>,
-    mut edit: impl FnMut(&mut Value),
-) -> Vec<u8> {
-    let shift = variables.len() as u64;
-    let mut archive = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
-    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for i in 0..archive.len() {
-        let mut member = archive.by_index(i).unwrap();
-        let mut name = member.name().unwrap().into_owned();
-        let mut bytes = Vec::new();
-        member.read_to_end(&mut bytes).unwrap();
-        if name.ends_with("features.json") {
-            let mut response: Value = serde_json::from_slice(&bytes).unwrap();
-            edit(&mut response);
-            let rows = response["features"].as_array_mut().unwrap();
-            for (at, row) in variables.iter().enumerate() {
-                rows.insert(at, row.clone());
-            }
-            bytes = serde_json::to_vec(&response).unwrap();
-        } else if name.ends_with("bodydetails/index.json") {
-            let indices: Vec<u64> = serde_json::from_slice(&bytes).unwrap();
-            let moved: Vec<u64> = indices.iter().map(|i| i + shift).collect();
-            bytes = serde_json::to_vec(&moved).unwrap();
-        } else if let Some((folder, file)) = name.rsplit_once("bodydetails/") {
-            let index: u64 = file.strip_suffix(".json").unwrap().parse().unwrap();
-            name = format!("{folder}bodydetails/{}.json", index + shift);
-        }
-        output
-            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
-            .unwrap();
-        output.write_all(&bytes).unwrap();
-    }
-    output.finish().unwrap().into_inner()
-}
-
-fn variable(feature: &str, name: &str, kind: &str, key: &str, expression: &str) -> Value {
-    json!({"featureId":feature,"featureType":"assignVariable","parameters":[
-        {"parameterId":"mode","value":"ASSIGNED"},{"parameterId":"variableType","value":kind},
-        {"parameterId":"name","value":name},{"parameterId":key,"expression":expression}]})
-}
-
 #[test]
 fn a_variable_revolve_angle_becomes_a_parameter_the_revolve_owns() {
-    let bytes = with_variables(
-        include_bytes!("../../tests/fixtures/onshape-revolve.onshape-bundle"),
-        vec![variable(
-            "turn-variable",
-            "turn",
-            "ANGLE",
-            "angleValue",
-            "180 deg",
-        )],
-        |response| {
-            let native = response["features"][0]["featureId"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            response["features"][0]["entities"].as_array_mut().unwrap().push(json!({"btType":"BTMSketchCurveSegment-155","entityId":"angle-axis","isConstruction":true,"geometry":{"btType":"BTCurveGeometryLine-117","dirY":1.0},"startParam":0.0,"endParam":0.015}));
-            let query = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":"angle-axis"});
-            let axis = response["features"][1]["parameters"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|p| p["parameterId"] == "axis")
-                .unwrap();
-            replace_query(&mut axis["queries"][0], &query);
-            let parameters = response["features"][1]["parameters"]
-                .as_array_mut()
-                .unwrap();
-            for p in parameters.iter_mut() {
-                if p["parameterId"] == "revolveType" {
-                    p["value"] = json!("ONE_DIRECTION");
-                }
-            }
-            parameters.push(json!({"parameterId":"angle","expression":"#turn / 2"}));
-        },
-    );
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{feature_id, revolve};
+    let variable = design_parameter(1, "turn", std::f64::consts::PI, true);
+    let mut angle = design_parameter(2, "AlongAngle", std::f64::consts::FRAC_PI_2, true);
+    angle["owner"] = json!({"kind":"feature","value":feature_id(3)});
+    design_expression(&mut angle, "(", " / 2)");
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#2"}}});
+    let (wire, report) = parameter_design(revolve(1, span), vec![variable, angle]);
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "revolve"],
@@ -1626,48 +1753,122 @@ fn a_variable_revolve_angle_becomes_a_parameter_the_revolve_owns() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| {
-            p.pointer("/properties/source_kind").and_then(Value::as_str) == Some("AlongAngle")
-        })
+        .find(|p| p["owner"] == feature_id(3))
         .unwrap();
+    assert_eq!(owned["name"], "AlongAngle");
     assert!(
         (owned["value"]["value"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12
     );
     assert_eq!(owned["expression"], "(turn / 2)");
+    assert_eq!(owned["dependencies"], json!(["test:design:parameter#1"]));
+    let projected = &wire["features"][2]["definition"]["value"]["value"]["construction"]["value"];
     assert_eq!(
-        owned["dependencies"],
-        json!([id("parameter", "turn-variable")])
+        projected["extent"]["termination"]["angle"],
+        std::f64::consts::FRAC_PI_2
     );
+    assert_eq!(
+        wire["features"][2]["source_properties"]["bound_parameter"],
+        "AlongAngle"
+    );
+}
+
+// A resolved literal fillet and its evaluated input state, independent of source
+// variable assignment records. Source warning admission is checked separately.
+fn variable_fillet_design(suppress_variable: bool, suppress_fillet: bool) -> (Value, Report) {
+    use crate::design_history::tests::{
+        blind, design_with_parameters, extrude, feature, feature_id, native, new_body, sketch_id,
+        square_sketch,
+    };
+    let mut variable = feature(1, "Variable", native("test:tree_node"));
+    variable["suppressed"] = json!({"kind":"literal","value":suppress_variable});
+    let parameters = if suppress_variable {
+        Vec::new()
+    } else {
+        vec![design_parameter(1, "round", 1.0, false)]
+    };
+    let ir = design_with_parameters(
+        vec![
+            variable,
+            feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(3, "Plate", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+        parameters,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let edge = wire["geometry"]["edges"][0]["id"].clone();
+    let edges = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":feature_id(3)},
+        "resolved":[{"kind":"edge","value":edge}]}]}});
+    let mut fillet = feature(
+        4,
+        "Rounding",
+        json!({"kind":"fillet","value":{
+        "sets":[{"kind":"edges","edges":edges,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},"hold":[null,null]}],
+        "controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}}}),
+    );
+    fillet["suppressed"] = json!({"kind":"literal","value":suppress_fillet});
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(fillet);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(4)}));
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#fillet-input","scope":"test:design:product-definition#1","status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(3)}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"].clone(),
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+    }]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
+    let mut report = Report::default();
+    let (_, projection) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projection.unprojected, 0, "{:?}", report.losses());
+    let mut model = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    model["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
+    (model, report)
+}
+
+fn variable_radius_source() -> Value {
+    json!({"featureId":"rounding","featureType":"fillet","name":"Rounding",
+        "parameters":[{"parameterId":"radius","expression":"#round"}]})
 }
 
 #[test]
 fn suppressed_features_and_variables_do_not_report_variable_loss() {
     for suppression in ["suppressed", "parentSuppressed"] {
         for suppress_variable in [false, true] {
-            let mut round = variable("round-variable", "round", "LENGTH", "lengthValue", "1 mm");
-            round[suppression] = json!(suppress_variable);
-            let bytes = with_variables(
-                include_bytes!("../../tests/fixtures/onshape-plate-fillet.onshape-bundle"),
-                vec![round],
-                |response| {
-                    let fillet = &mut response["features"][2];
-                    fillet[suppression] = json!(true);
-                    for p in fillet["parameters"].as_array_mut().unwrap() {
-                        if p["parameterId"] == "radius" {
-                            p["expression"] = json!("#round");
-                        }
-                    }
-                },
-            );
-            let (wire, report) = read(&bytes);
+            let mut source_variable = json!({});
+            source_variable[suppression] = json!(suppress_variable);
+            let variable_state = super::suppression(&source_variable).unwrap();
+            assert_eq!(variable_state, suppress_variable);
+            let mut source_fillet = variable_radius_source();
+            source_fillet[suppression] = json!(true);
+            let fillet_state = super::suppression(&source_fillet).unwrap();
+            assert!(fillet_state);
+            // A suppressed source consumer never enters variable-expression warning
+            // admission. The companion active-consumer test exercises that adapter.
+            let (wire, report) = variable_fillet_design(variable_state, fillet_state);
             assert_eq!(wire["features"][0]["suppressed"], suppress_variable);
             assert_eq!(wire["features"][3]["suppressed"], true);
             assert_eq!(
                 wire["parameters"]
                     .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|p| { p["id"] == id("parameter", "round-variable") }),
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["id"] == "test:design:parameter#1"),
                 !suppress_variable
             );
             assert!(
@@ -1684,27 +1885,13 @@ fn suppressed_features_and_variables_do_not_report_variable_loss() {
 
 #[test]
 fn a_variable_value_no_parameter_drives_is_a_named_loss() {
-    let bytes = with_variables(
-        include_bytes!("../../tests/fixtures/onshape-plate-fillet.onshape-bundle"),
-        vec![variable(
-            "round-variable",
-            "round",
-            "LENGTH",
-            "lengthValue",
-            "1 mm",
-        )],
-        |response| {
-            for p in response["features"][2]["parameters"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if p["parameterId"] == "radius" {
-                    p["expression"] = json!("#round");
-                }
-            }
-        },
-    );
-    let (wire, report) = read(&bytes);
+    let (wire, mut report) = variable_fillet_design(false, false);
+    super::features::report_evaluated_variables(
+        &variable_radius_source(),
+        &History::default(),
+        &mut report,
+    )
+    .unwrap();
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "extrude", "fillet"],
@@ -1714,12 +1901,20 @@ fn a_variable_value_no_parameter_drives_is_a_named_loss() {
     let losses: Vec<_> = report
         .losses()
         .iter()
-        .filter(|l| l.code.as_deref() == Some("onshape/history.variable-evaluated"))
+        .filter(|loss| loss.code.as_deref() == Some("onshape/history.variable-evaluated"))
         .collect();
     assert_eq!(losses.len(), 1, "{:?}", report.losses());
+    assert_eq!(losses[0].subject, "Rounding");
     assert!(losses[0]
         .detail
         .starts_with("radius uses Part Studio variables"));
+    assert!(wire["features"][3]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+    assert_eq!(
+        wire["features"][3]["definition"]["value"]["value"]["groups"][0]["radius"]["radius"],
+        1.0
+    );
 }
 
 #[test]
@@ -1791,13 +1986,16 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             result.report().losses()
         );
         if case == "nested" {
-            assert_eq!(
-                feature["value"]["profile"]["value"]["value"]["regions"][0]["hole_boundaries"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                1
-            );
+            let region = &feature["value"]["profile"]["value"]["value"]["regions"][0];
+            assert_eq!(region["kind"], "loops");
+            let holes = region["holes"].as_array().unwrap();
+            assert_eq!(holes.len(), 1);
+            let outer = region["outer"].as_u64().unwrap() as usize;
+            let hole = holes[0].as_u64().unwrap() as usize;
+            assert_ne!(outer, hole);
+            let profiles = wire["model"]["sketches"][0]["profiles"].as_array().unwrap();
+            assert_eq!(profiles[outer].as_array().unwrap().len(), 4);
+            assert_eq!(profiles[hole].as_array().unwrap().len(), 4);
         } else {
             assert!(result
                 .report()
@@ -1856,23 +2054,47 @@ fn face_plane_tangential_origins_and_rotated_local_geometry_keep_attachment_nati
 
 #[test]
 fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
+    use crate::design_history::tests::{design_only, feature, native, sketch_id, square_sketch};
     for datum in ["present", "absent", "contradictory", "off-plane"] {
-        let bytes = super::review::edit(
-            &face_sketch_bundle([0.0, 0.0, 1.0], true),
-            |path, response| {
-                if !path.ends_with("features.json") || datum == "absent" {
-                    return;
-                }
-                response["features"][2]["plane"] = json!({
+        let mut source = json!({});
+        if datum != "absent" {
+            source["plane"] = json!({
                 "origin":{"x":0.04,"y":0.07,"z":if datum=="off-plane" {0.006} else {0.005}},
                 "normal":{"x":0.0,"y":0.0,"z":1.0},
                 "x":if datum=="contradictory" {json!({"x":0.0,"y":0.0,"z":1.0})} else {json!({"x":0.0,"y":1.0,"z":0.0})}});
-            },
+        }
+        let support = json!({"origin":{"x":0.,"y":0.,"z":5.},
+            "normal":{"x":0.,"y":0.,"z":1.}});
+        let admitted = super::sketch::attachment_frame(&source, &support, None);
+        let (mut sketch, entities) = square_sketch(1, 1);
+        if datum == "present" {
+            let frame = admitted.unwrap();
+            assert_eq!(frame["origin"], topology::point([40.0, 70.0, 5.0]));
+            sketch["plane"]["resolved"] = json!({"origin":frame["origin"],
+                "x_axis":frame["u_axis"],"y_axis":{"x":-1.,"y":0.,"z":0.},
+                "z_axis":frame["normal"]});
+        } else {
+            // Keep the named source refusal on its admission boundary. Core
+            // receives an opaque source operation, not contradictory axes.
+            assert!(admitted.unwrap_err().contains("attachment"), "{datum}");
+        }
+        let (operation, sketches) = if datum == "present" {
+            (
+                json!({"kind":"sketch","value":sketch_id(1)}),
+                vec![(sketch, entities)],
+            )
+        } else {
+            (native("onshape:Sketch"), vec![])
+        };
+        let ir = design_only(
+            vec![feature(1, "Attached sketch", operation)],
+            sketches,
+            None,
         );
-        let result = super::review::decode(&bytes);
-        let wire = super::review::wire(&result);
+        let mut report = Report::default();
+        let (wire, _) = crate::design_history::project(&ir, &mut report).unwrap();
         assert_eq!(
-            wire["model"]["features"][2]["definition"]["value"]["kind"],
+            wire["features"][0]["definition"]["value"]["kind"],
             if datum == "present" {
                 "sketch"
             } else {
@@ -1882,19 +2104,28 @@ fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
         );
         if datum == "present" {
             assert_eq!(
-                wire["model"]["sketches"]
-                    .as_array()
-                    .unwrap()
-                    .last()
-                    .unwrap()["placement"]["frame"]["origin"],
+                wire["sketches"][0]["placement"]["frame"]["origin"],
                 topology::point([40.0, 70.0, 5.0])
             );
+            assert_eq!(
+                wire["sketches"][0]["placement"]["frame"]["u_axis"],
+                topology::point([0., 1., 0.])
+            );
+            assert!(!report
+                .losses()
+                .iter()
+                .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
         } else {
-            assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && l.detail.contains("attachment")));
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)),
+                "{datum}"
+            );
         }
-        super::review::validate(result);
+        // Both accepted geometry and source-native fallback survive serialization.
+        crate::ir_wire::from_value(crate::ir_wire::to_value(&ir).unwrap()).unwrap();
     }
 }
 
@@ -1998,7 +2229,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             wire["model"]["features"][2]["definition"]["value"]["kind"], "native",
             "{missing}"
         );
-        assert!(result.ir().design.features.is_empty());
+        super::review::assert_typed_native_fallback(&result, 2);
         assert!(
             result
                 .report()
@@ -2293,19 +2524,56 @@ fn sketch_information_missing_ambiguous_or_malformed_frames_keep_named_loss_and_
     }
 }
 
-#[test]
-fn sketch_information_microversion_must_match_the_bundle() {
+// Optional-member admission is separate from typed geometry projection. A refused
+// sketch-information member must not remove independent history or the STEP export.
+fn assert_sketch_information_refusal(bytes: &[u8], reason: &str) {
+    use cadmpeg_core::decode::{DecodeArena, DecodeContext};
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).unwrap();
+    let mut bundle = archive::Bundle::open(&ctx, bytes).unwrap();
+    let mid = bundle.json("manifest.json").unwrap()["document"]["microversion"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    bundle.validate_microversions(&mid);
+    bundle.admit_topology(&ctx).unwrap();
+    bundle.admit_records();
     let mut report = Report::default();
-    let result = crate::read_bytes(
-        Format::OnshapeBundle,
-        std::path::Path::new("synthetic.onshape-bundle"),
-        &sketch_information_bundle("wrong-microversion", false, false),
-        &mut report,
-    );
-    assert!(result.is_ok());
+    bundle.report_losses(&mut report);
+    let path = "partstudios/studio/sketches.json";
+    assert!(bundle.json(path).is_err());
+    assert!(bundle.bytes(path).is_ok());
+    assert!(bundle.json("partstudios/studio/features.json").is_ok());
     assert!(report.losses().iter().any(|loss| loss.code.as_deref()
         == Some("onshape/member.not-supported")
-        && loss.detail.contains("microversion")));
+        && loss.subject == path
+        && loss.detail.contains(reason)));
+    let result = crate::read_bytes(
+        Format::Step,
+        std::path::Path::new("synthetic.step"),
+        bundle.bytes("partstudios/studio/export.step").unwrap(),
+        &mut report,
+    );
+    assert!(result.is_ok(), "{:?}", report.losses());
+    let model = result.unwrap();
+    assert!(!model.ir.geometry.bodies.is_empty());
+    let typed = crate::ir_wire::from_value(serde_json::to_value(&model.ir).unwrap()).unwrap();
+    assert_eq!(typed.geometry, model.ir.geometry);
+    let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
+}
+
+#[test]
+fn sketch_information_microversion_must_match_the_bundle() {
+    assert_sketch_information_refusal(
+        &sketch_information_bundle("wrong-microversion", false, false),
+        "microversion",
+    );
 }
 
 #[test]
@@ -2319,17 +2587,7 @@ fn sketch_information_row_count_is_bounded() {
             );
         },
     );
-    let mut report = Report::default();
-    let result = crate::read_bytes(
-        Format::OnshapeBundle,
-        std::path::Path::new("synthetic.onshape-bundle"),
-        &bytes,
-        &mut report,
-    );
-    assert!(result.is_ok());
-    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
-        == Some("onshape/member.not-supported")
-        && loss.detail.contains("row limit")));
+    assert_sketch_information_refusal(&bytes, "row limit");
 }
 
 // Source assets are part of the design reader's output. A changed source member

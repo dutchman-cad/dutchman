@@ -15,6 +15,48 @@ use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
 
+/// Keep parameter bindings from the design itself even when the projected parameter table
+/// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
+/// of the identity. Follow parameter expressions too, without copying unrelated parameters.
+pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
+    if source.parameters.len() > 100_000 {
+        return Err("the design has too many parameter records".into());
+    }
+    let parameters: BTreeMap<_, _> = source
+        .parameters
+        .iter()
+        .map(|parameter| (parameter.id.as_str(), parameter))
+        .collect();
+    let mut kept: BTreeSet<String> = slice
+        .parameters
+        .iter()
+        .map(|parameter| parameter.id.as_str().to_owned())
+        .collect();
+    let mut pending = vec![serde_json::to_value(&*slice).map_err(|err| err.to_string())?];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::String(id) => {
+                if let Some(parameter) = parameters.get(id.as_str()) {
+                    if kept.insert(id) {
+                        pending
+                            .push(serde_json::to_value(parameter).map_err(|err| err.to_string())?);
+                    }
+                }
+            }
+            Value::Array(values) => pending.extend(values),
+            Value::Object(values) => pending.extend(values.into_values()),
+            _ => {}
+        }
+    }
+    slice.parameters = source
+        .parameters
+        .iter()
+        .filter(|parameter| kept.contains(parameter.id.as_str()))
+        .cloned()
+        .collect();
+    Ok(())
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 

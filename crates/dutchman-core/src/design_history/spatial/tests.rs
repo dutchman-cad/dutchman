@@ -18,12 +18,11 @@ fn preserves_solved_line_coordinates() {
 }
 
 #[test]
-fn refuses_regions_unknown_construction_and_unresolved_include() {
-    for case in ["region", "construction", "include", "roles", "duplicate"] {
+fn refuses_regions_and_unresolved_include() {
+    for case in ["region", "include", "roles", "duplicate"] {
         let mut design = design();
         match case {
             "region" => design["spatial_sketches"][0]["profiles"] = json!([{}]),
-            "construction" => design["spatial_sketch_entities"][0]["construction"] = Value::Null,
             "include" => {
                 design["spatial_sketch_entities"][0]["definition"] = json!({"kind":"include"})
             }
@@ -104,4 +103,65 @@ fn an_unread_native_curve_keeps_its_identity_and_the_solved_neighbors() {
         entities[1]["geometry"],
         json!({"kind":"native","native_kind":"Helix"})
     );
+}
+
+#[test]
+fn unknown_construction_is_profile_when_picked_and_construction_when_unused() {
+    for selected in [None, Some("other"), Some("e"), Some("s")] {
+        let mut d = design();
+        d["spatial_sketch_entities"][0]["construction"] = Value::Null;
+        d["features"] = json!([{"definition":{"operation":{"kind":"sweep","value":{"path":{"picks":{"kind":"named","value":selected.into_iter().map(|id| json!({"target":{"kind":"spatial_sketch_entity","value":id}})).collect::<Vec<_>>()}}}}}}]);
+        let result = project(&d, "s");
+        if matches!(selected, Some("e" | "s")) {
+            let (sketch, entities, _) = result.unwrap();
+            assert_eq!(entities[0]["construction"], false);
+            assert_eq!(sketch["construction_stated"], false);
+            assert!(sketch["construction_notes"].as_array().unwrap().is_empty());
+        } else {
+            let (sketch, entities, _) = result.unwrap();
+            assert_eq!(entities[0]["construction"], true);
+            assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn refused_spatial_carriers_name_the_curve_kind() {
+    for family in ["ellipse", "parabola", "hyperbola", "nurbs"] {
+        let source = json!({"kind":"bounded","value":{
+            "carrier":{"kind":family},"range":[0.,1.]}});
+        let reason = curve(&source).unwrap_err();
+        assert!(reason.contains(family), "{reason}");
+        assert!(reason.contains("bounded"), "{reason}");
+    }
+}
+
+#[test]
+fn spatial_construction_unknown_is_profile_geometry() {
+    for state in [Value::Null, json!(false), json!(true)] {
+        let mut source = design();
+        source["spatial_sketch_entities"][0]["construction"] = state.clone();
+        source["features"] = json!([{"selected":"e"}]);
+        let (sketch, entities, _) = project(&source, "s").unwrap();
+        assert_eq!(entities[0]["construction"], json!(state == json!(true)));
+        assert_eq!(sketch.get("construction_stated").is_some(), state.is_null());
+    }
+}
+
+#[test]
+fn mixed_unstated_entities_keep_unused_helpers_and_mark_the_picked_sketch() {
+    let mut source = design();
+    source["spatial_sketch_entities"][0]["construction"] = Value::Null;
+    let mut helper = source["spatial_sketch_entities"][0].clone();
+    helper["id"] = json!("helper");
+    source["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(helper);
+    source["features"] = json!([{"selected":"e"}]);
+    let (sketch, entities, _) = project(&source, "s").unwrap();
+    assert_eq!(entities[0]["construction"], false);
+    assert_eq!(entities[1]["construction"], true);
+    assert_eq!(sketch["construction_stated"], false);
+    assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
 }

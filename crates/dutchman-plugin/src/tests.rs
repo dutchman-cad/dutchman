@@ -507,18 +507,48 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
             .filter_map(|loss| loss["reason"].as_str())
             .collect();
         for loss in read.losses() {
+            // The host report carries every reader loss through its public
+            // plain-language rendering, including removal of archive paths.
+            let expected = crate::notice::plain(&loss.detail);
+            assert!(!expected.is_empty(), "{name}: empty reader loss");
             assert!(
-                reasons.iter().any(|reason| reason.contains(&loss.detail)),
-                "{name}: {} missing from {report:#}",
-                loss.detail
+                reasons.iter().any(|reason| reason.contains(&expected)),
+                "{name}: {expected} missing from {report:#}"
             );
+        }
+        if name == "plate.onshape-bundle" {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(
+                    "rollbackIndex is absent; stated the rollback bar after the last feature"
+                )),
+                "{report:#}"
+            );
+            assert!(reasons
+                .iter()
+                .all(|reason| !reason.contains("partstudios/")));
         }
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
-    assert!(
-        report.to_string().contains("onshape/history.not-supported"),
-        "{report:#}"
-    );
+    // The reader retains the typed native operation; projection reports its gap.
+    let mut source_report = dutchman_core::Report::default();
+    let source = dutchman_core::read_bytes(
+        dutchman_core::Format::OnshapeBundle,
+        Path::new("custom.onshape-bundle"),
+        CUSTOM,
+        &mut source_report,
+    )
+    .unwrap();
+    let features = serde_json::to_value(&source.ir.design.features).unwrap();
+    assert!(features.as_array().unwrap().iter().any(|feature| feature
+        .pointer("/definition/operation/kind")
+        .and_then(serde_json::Value::as_str)
+        == Some("native")));
+    let code = dutchman_core::design_history::CODE_FEATURE;
+    assert!(source_report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(code)));
+    assert!(report.to_string().contains(code), "{report:#}");
 }
 
 #[test]
@@ -905,7 +935,6 @@ fn plugin_dialog_catalog_selects_german_without_changing_options() {
         "broken",
         r#"{"locale":42}"#,
         r#"{"locale":"fr-FR"}"#,
-        r#"{"locale":"en-US"}"#,
         r#"{"locale":"deutsch"}"#,
     ] {
         assert_eq!(
@@ -968,14 +997,41 @@ fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
             }
         }
     }
-    for (source, translated) in english["fields"]["up_axis"]["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(german["fields"]["up_axis"]["oneOf"].as_array().unwrap())
-    {
-        assert_eq!(source["const"], translated["const"]);
+    // Compare the whole tree: zip alone misses a choice at the end, and checking only
+    // field presence misses empty labels or untranslated choice titles.
+    fn bilingual(source: &Value, translated: &Value, path: &str) {
+        match source {
+            Value::Object(object) => {
+                let other = translated.as_object().expect(path);
+                assert_eq!(object.len(), other.len(), "{path}");
+                for (key, value) in object {
+                    let next = format!("{path}.{key}");
+                    let translation = other.get(key).expect(&next);
+                    if key == "const" {
+                        assert_eq!(value, translation, "{next}");
+                    } else {
+                        bilingual(value, translation, &next);
+                    }
+                }
+            }
+            Value::Array(array) => {
+                let other = translated.as_array().expect(path);
+                assert_eq!(array.len(), other.len(), "{path}");
+                for (index, (value, translation)) in array.iter().zip(other).enumerate() {
+                    bilingual(value, translation, &format!("{path}.{index}"));
+                }
+            }
+            Value::String(text) => {
+                assert!(!text.trim().is_empty(), "{path}");
+                assert!(
+                    translated.as_str().is_some_and(|s| !s.trim().is_empty()),
+                    "{path}"
+                );
+            }
+            _ => assert_eq!(source, translated, "{path}"),
+        }
     }
+    bilingual(&english, &german, "catalog");
 }
 
 #[test]
@@ -1155,5 +1211,16 @@ fn a_refused_folder_says_the_app_reads_folders_itself() {
     ] {
         says_use_the_app(&text);
         assert!(text.contains("SolidCraft said:"), "{text}");
+    }
+}
+
+#[test]
+fn plugin_dialog_can_switch_back_to_english() {
+    use crate::settings::field_updates;
+    let english: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    for locale in ["en", "en-US", "en_GB", "EN-ca"] {
+        let context = serde_json::json!({"locale": locale}).to_string();
+        let patch: Value = serde_json::from_str(&field_updates(None, &context)).unwrap();
+        assert_eq!(patch["fields"], english["fields"]);
     }
 }

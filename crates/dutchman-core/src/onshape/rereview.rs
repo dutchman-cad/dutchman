@@ -56,6 +56,26 @@ fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
             .unwrap();
         zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
     }
+    // Body-detail snapshots are history witnesses, not final geometry. The design
+    // reader also needs a geometry export. Reuse only the STEP member of the public,
+    // synthetic plate fixture; the per-test history and snapshots stay independent.
+    let mut source = zip::ZipArchive::new(Cursor::new(
+        include_bytes!("../../tests/fixtures/onshape-default-plane-regions.onshape-bundle")
+            .as_slice(),
+    ))
+    .unwrap();
+    let mut step = Vec::new();
+    source
+        .by_name("partstudios/studio/export.step")
+        .unwrap()
+        .read_to_end(&mut step)
+        .unwrap();
+    zip.start_file(
+        "partstudios/studio/export.step",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&step).unwrap();
     zip.finish().unwrap().into_inner()
 }
 fn selection(key: &str, selected: &str) -> Value {
@@ -246,13 +266,36 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
     assert!(model.features.is_empty() && model.sketch_entities.is_empty());
     let result = decode(&bundle(vec![feature], &[]));
     assert_eq!(kind(&wire(&result), 0), "sketch");
-    assert_eq!(
-        wire(&result)["model"]["sketch_entities"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
+    // The design reader retains two explicit endpoint points for each line.
+    // Keep the original four lines and midpoint, and account for all eight
+    // endpoint records rather than comparing the legacy five-row wire layout.
+    let typed = crate::ir_wire::from_value(serde_json::to_value(result.ir()).unwrap()).unwrap();
+    assert_eq!(typed.design, result.ir().design);
+    let (projected, _) =
+        crate::design_history::project(&typed, &mut crate::Report::default()).unwrap();
+    let entities = projected["sketch_entities"].as_array().unwrap();
+    let lines: Vec<_> = entities
+        .iter()
+        .filter(|entity| entity["geometry"]["kind"] == "line")
+        .collect();
+    let points: Vec<_> = entities
+        .iter()
+        .filter(|entity| entity["geometry"]["kind"] == "point")
+        .collect();
+    assert_eq!(entities.len(), 13);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(points.len(), 9);
+    for line in &lines {
+        for end in ["start", "end"] {
+            assert!(
+                points
+                    .iter()
+                    .any(|point| point["geometry"]["position"] == line["geometry"][end]),
+                "line endpoint {end} is missing: {line}"
+            );
+        }
+    }
+    assert_eq!(projected["sketch_constraints"].as_array().unwrap().len(), 9);
     assert_eq!(
         wire(&result)["model"]["sketch_constraints"]
             .as_array()
@@ -265,46 +308,41 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
 
 #[test]
 fn one_malformed_feature_keeps_the_other_features_and_one_named_loss() {
-    let mut broken = extrude("broken", "profile");
-    broken["parameters"] = json!("missing operands");
-    let bytes = bundle(
-        vec![sketch("profile"), broken, extrude("good", "profile")],
-        &[],
+    use crate::design_history::tests::{blind, extrude, feature, native, new_body, sketch_id};
+    // The codec retains a malformed source feature as an unsupported design operation.
+    // Supply that typed boundary directly, with an explicit end-of-timeline rollback
+    // state, so this regression checks isolation from independent valid history.
+    let (wire, report) = super::review::projected_parameter_design(
+        vec![
+            feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Broken extrude", native("onshape:unresolved_extrude")),
+            feature(3, "Good extrude", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        Vec::new(),
     );
-    // This STEP was generated from elementary geometry by the fixture recipe.
-    let mut source = zip::ZipArchive::new(Cursor::new(
-        include_bytes!("../../tests/fixtures/onshape-plate-fillet.onshape-bundle").as_slice(),
-    ))
-    .unwrap();
-    let mut step = Vec::new();
-    source
-        .by_name("partstudios/studio/export.step")
-        .unwrap()
-        .read_to_end(&mut step)
-        .unwrap();
-    let bytes = super::review::members(&bytes, |members| {
-        members.insert("partstudios/studio/export.step".into(), step);
-    });
-    let result = decode(&bytes);
-    assert_eq!(result.ir().geometry.bodies.len(), 1);
-    assert_eq!(kind(&wire(&result), 1), "native");
-    assert_eq!(kind(&wire(&result), 2), "extrude");
+    assert_eq!(wire["geometry"]["bodies"].as_array().unwrap().len(), 1);
+    assert_eq!(kind(&wire, 0), "sketch");
+    assert_eq!(kind(&wire, 1), "native");
+    assert_eq!(kind(&wire, 2), "extrude");
     assert_eq!(
-        result
-            .report()
-            .losses()
-            .iter()
-            .filter(|loss| loss
-                .code
-                .as_deref()
-                .is_some_and(|code| code.starts_with("onshape/")))
-            .count(),
-        1,
-        "{:?}",
-        result.report().losses()
+        wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length"],
+        2.0
     );
-    assert!(loss(&result, "onshape/history.not-supported"));
-    validate(result);
+    let refusals: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{:?}", report.losses());
+    assert_eq!(refusals[0].subject, "Broken extrude");
+    assert!(refusals[0]
+        .detail
+        .contains("not projected from the design layer yet"));
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread")));
 }
 
 #[test]
