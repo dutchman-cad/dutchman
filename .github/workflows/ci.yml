@@ -1160,6 +1160,7 @@ jobs:
         solidcraft:
           - version: "0.18.2"
             sha256: 9d0c922ac72204f34ad22ca7a171be78016ab002e304ace3c07d34d187d830ff
+          - version: "0.54"
           - version: newest
     env:
       SOLIDCRAFT_VERSION: ${{ matrix.solidcraft.version }}
@@ -1234,7 +1235,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.65); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.66); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }

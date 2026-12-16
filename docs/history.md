@@ -843,3 +843,8 @@ empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
 representation, preserves the 0.18.2 floor and the default target at 0.60, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
+
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+Six public designs written for 0.60 and one for 0.65 measure the same in
+0.65 and 0.66. No command we write changed.

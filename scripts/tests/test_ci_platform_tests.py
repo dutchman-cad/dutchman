@@ -113,4 +113,5 @@ class PlatformTests(unittest.TestCase):
                                  event == 'push' or (event == 'pull_request' and selected))
                 roundtrip = workflow.split('  solidcraft-roundtrip:\n', 1)[1].split('  placements:', 1)[0]
                 self.assertIn('- version: "0.18.2"', roundtrip)
+                self.assertIn('- version: "0.54"', roundtrip)
                 self.assertIn('- version: newest', roundtrip)
