@@ -102,8 +102,9 @@ A separate add-in, [Dutchman's Inventor exporter](https://github.com/dutchman-ca
 SolidCraft design with its feature history. Dutchman Convert reads the saved `.ipt` or `.iam` file
 instead. Try the add-in when a converted file keeps the shape but loses features you want to edit.
 
-You need Inventor and SolidCraft 0.61 or newer on the same computer, with Windows 10 or newer. The add-in is made for Inventor 2016.
-It should also install on Inventor 2017 to 2024; if it can't, it says why and changes nothing.
+You need Inventor and SolidCraft 0.61 or newer on the same computer, with Windows 10 or newer. The add-in is
+an early test: it needs more testing with more Inventor versions. It should install on Inventor 2016 to 2024;
+if it can't, it says why and changes nothing.
 Inventor 2025 and newer aren't supported yet.
 
 1. Close Inventor.
