@@ -3711,6 +3711,8 @@ fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
 
 #[test]
 fn fetch_http_failures_explain_the_outcome_and_next_step() {
+    // A reply that holds a key is refused earlier, with its own message.
+    const REPLY: &str = "reply text that is not repeated";
     for (status, hint) in [
         (401, "API keys"),
         (403, "read your own document"),
@@ -3725,11 +3727,11 @@ fn fetch_http_failures_explain_the_outcome_and_next_step() {
         mock.replies
             .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
         mock.replies
-            .push_back(response(status, json!({"message": SECRET})));
+            .push_back(response(status, json!({"message": REPLY})));
         let error = run(&mut mock, &dir, PS, 50).err().unwrap();
         assert!(error.message.contains(&format!("HTTP {status}")), "{error}");
         assert!(error.message.contains(hint), "{error}");
-        assert!(!error.to_string().contains(SECRET));
+        assert!(!error.to_string().contains(REPLY));
         assert!(!dir.path().join("test.onshape-bundle").exists());
     }
 }
