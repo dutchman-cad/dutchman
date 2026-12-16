@@ -191,12 +191,10 @@ fn dwg_version(version: &str) -> Option<&'static str> {
 }
 
 /// What to tell a user whose drawing is recognized but whose sheets are not read yet. The
-/// message also states the limitation for callers that display it without the result card.
+/// result card shows it under the line that says the sheets are not supported yet, and above
+/// the help steps that ask for a PDF or DXF export, so it says only what was not done.
 pub fn not_decoded_message(format: Format) -> String {
-    format!(
-        "{}: no drawing was written. Reading its sheets is not supported yet.",
-        format.name()
-    )
+    format!("{}: no drawing was written.", format.name())
 }
 
 /// One view to draw.

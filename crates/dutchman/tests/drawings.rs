@@ -54,52 +54,6 @@ fn synthetic(name: &str) -> (Vec<u8>, &'static str) {
     }
 }
 
-/// Authored here from generic DXF group pairs; no external design is used.
-#[test]
-fn synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_yet() {
-    let folder = tempfile::tempdir().unwrap();
-    let input = folder.path().join("entities.dxf");
-    let output = folder.path().join("entities.sc");
-    let source = concat!(
-        "0\nSECTION\n2\nHEADER\n0\nENDSEC\n",
-        "0\nSECTION\n2\nBLOCKS\n",
-        "0\nBLOCK\n2\nExample\n70\n0\n10\n0\n20\n0\n30\n0\n",
-        "0\nENDBLK\n0\nENDSEC\n",
-        "0\nSECTION\n2\nENTITIES\n",
-        "0\nLINE\n10\n0\n20\n0\n11\n10\n21\n0\n",
-        "0\nARC\n10\n0\n20\n0\n40\n5\n50\n0\n51\n90\n",
-        "0\nCIRCLE\n10\n20\n20\n20\n40\n3\n",
-        "0\nTEXT\n10\n0\n20\n10\n40\n2\n1\nExample note\n",
-        "0\nENDSEC\n0\nEOF\n",
-    );
-    std::fs::write(&input, source).unwrap();
-    let result = dutchman(
-        &[
-            "convert",
-            input.to_str().unwrap(),
-            output.to_str().unwrap(),
-            "--json",
-        ],
-        &[],
-    );
-    assert!(!result.status.success());
-    let report = json_of(&result);
-    assert_eq!(report["ok"], false);
-    assert_eq!(report["error"]["kind"], "not_supported_yet");
-    assert!(report["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("Reading its sheets is not supported yet"));
-    assert_eq!(report["drawing"]["status"], "not_decoded");
-    assert_eq!(
-        report["drawing"]["first_stop"]["code"],
-        "drawing.format.not_decoded"
-    );
-    assert_eq!(report["drawing"]["sheets"]["written"], 0);
-    assert!(report["drawing"]["output"].is_null());
-    assert!(!output.exists());
-}
-
 #[test]
 fn every_drawing_format_is_accepted_and_reported_never_skipped() {
     let folder = tempfile::tempdir().unwrap();

@@ -580,10 +580,6 @@ inches (25.4 mm), and an unspecified length unit. No external design is used.
 The test reads the embedded STEP payload back through cadmpeg and checks its extent
 in millimeters. Unit reporting is not asserted until the STEP reader exposes the
 declared unit and any default assumption.
-The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_yet`
-(`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
-pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
-external design.
 
 The STEP no-solids conversion regression authors a product, point, and optional line
 in code and uses a recording writer. It adds no external design or fixture.
@@ -593,3 +589,6 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
+The missing OpenSCAD dependency tests in `src/openscad.rs` and
+`crates/dutchman/tests/cli.rs` generate scripts in code with a missing
+`include` or `use` on line 3 and a generic cube. No external designs are used.
