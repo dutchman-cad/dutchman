@@ -1006,7 +1006,7 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     }
     if let Some(length) = thread.get("length") {
         let depth = match kind(length) {
-            Some("full") => None,
+            Some("full") => Some(json!({"kind": "hole_depth"})),
             Some("blind") => {
                 Some(json!({"kind": "blind", "depth": binder.number(payload(length))?}))
             }
