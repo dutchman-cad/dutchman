@@ -114,7 +114,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         })
     }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
     {
-        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.53.0; kept the final geometry".to_owned());
+        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
     }
     let (mut angle, symmetric) = sweep(extent)?;
     let mut bound = None;

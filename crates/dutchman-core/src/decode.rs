@@ -2816,8 +2816,12 @@ mod tests {
                 let mut operation = extrude(1, Some(blind(2.0)), new_body());
                 if n == 3 {
                     let source = cadmpeg_ir::examples::unit_cube().unwrap();
-                    operation["value"]["profile"]["picks"]["value"][0]["target"] =
-                        json!({"kind":"face","value":source.geometry.faces[0].id});
+                    // A pick targets a structured name; the face it stands on is
+                    // its resolved identity.
+                    operation["value"]["profile"]["picks"]["value"][0] = json!({
+                        "target":{"kind":"entity","value":{"kind":"generated","value":{
+                            "kind":"face","feature":feature_id(2)}}},
+                        "resolved":[{"kind":"face","value":source.geometry.faces[0].id}]});
                     operation["value"]["profile"]["at"] = json!({"kind":"pinned","value":{
                     "kind":"after","value":{"kind":"feature","value":feature_id(2)}}});
                 }
@@ -2900,9 +2904,13 @@ mod tests {
             .faces
             .iter()
             .take(3)
-            .map(|face| {
+            .enumerate()
+            .map(|(index, face)| {
+                // A pick targets a structured name (distinct per pick); the face is
+                // its resolved identity.
                 json!({
-            "target":{"kind":"face","value":face.id},
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"face","feature":feature_id(4),"index":index}}},
             "resolved":[{"kind":"face","value":face.id}]})
             })
             .collect();
@@ -2971,7 +2979,8 @@ mod tests {
     fn document_wide_history_error_still_uses_geometry_only_retry() {
         use crate::design_history::tests::{design_only, feature, native, square_sketch};
         let mut ir = design_only(
-            vec![feature(1, "Step", native("unknown"))],
+            // A native kind is spelled `codec:name` on the wire.
+            vec![feature(1, "Step", native("test:unknown"))],
             vec![square_sketch(1, 1)],
             None,
         );
@@ -3343,6 +3352,33 @@ mod tests {
             members.push(("Spare.f3d", &cube));
         }
         archive("Root.f3d", &members, zip::CompressionMethod::Deflated)
+    }
+
+    #[test]
+    fn archive_links_use_resolved_occurrence_placements() {
+        let mut report = Report::default();
+        let model = crate::read_bytes(
+            Format::FusionMultiDocument,
+            Path::new("synthetic.f3z"),
+            &referencing_archive(false),
+            &mut report,
+        )
+        .unwrap();
+        // Exercise the resolved archive tree independently of native decoder findings.
+        // Explicit placement refusals are covered by unproven_positions_are_not_counted_as_placed.
+        let mut report = Report::default();
+        let components = crate::assembly::local(
+            &model,
+            &Default::default(),
+            1,
+            crate::PartPositions::FirstPlaced,
+            &mut report,
+        );
+        let crate::assembly::Components::Assembly(assembly) = components else {
+            panic!("expected the synthetic archive's assembly");
+        };
+        assert!(assembly.completeness().is_complete());
+        assert!(assembly.completeness().placed >= 3);
     }
 
     #[test]

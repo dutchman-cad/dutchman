@@ -180,9 +180,15 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                     let safe = ["input is required", "input must be a path", "out is required", "out must be a path",
                         "part is required", "part must be a whole number of at least 1",
                         "feature must be a whole number of at least 0", "feature number is beyond this part's history",
-                        "time_limit must be a duration",
+                        crate::diagnose::TIME_LIMIT_HELP,
                         "the time limit is too large; use a smaller number of seconds", "memory_limit_mb must be a whole number of at least 1",
-                        "memory_limit_mb is too large", "neighbors must be true or false", "neighbours must be true or false"];
+                        "memory_limit_mb is too large",
+                        "memory_mb must be a whole number of at least 1",
+                        "memory_mb must be at least 256",
+                        "Choose memory_mb or memory_limit_mb, not both",
+                        "memory_mb is too large; choose a smaller limit",
+                        "memory_limit_mb is too large; choose a smaller limit",
+                        "neighbors must be true or false", "neighbours must be true or false"];
                     let message = if safe.contains(&message.as_str()) { &message } else {
                         "The diagnostic step could not finish. Check the arguments and local diagnose folder, then retry; no file was sent."
                     };
@@ -422,7 +428,7 @@ fn tools() -> Value {
         "input": input, "out": {"type": "string", "description": "Local checkpoint folder; keep private."},
         "step_path": {"type": "string", "description": "Matching STEP export; otherwise an adjacent same-name STEP is found."},
         "part": {"type": "integer", "minimum": 1, "description": "Anonymous report target."},
-        "time_limit": {"type": ["integer", "string"], "description": "Positive whole seconds or a duration such as 30s or 5m."},
+        "time_limit": {"type": ["number", "string"], "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed."},
         "memory_mb": {"type": "integer", "minimum": 256, "description": "Converter memory budget in MiB."},
         "jobs": {"type": "integer", "minimum": 1, "description": "Doctor only: maximum concurrent designs."},
         "narrow": {"type": "boolean", "description": "Diagnose only: narrow a conversion failure."}
@@ -553,11 +559,10 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         settings.time_limit = if let Some(text) = value.as_str() {
             crate::diagnose::parse_duration(text)?
         } else {
-            let seconds = value
-                .as_u64()
-                .filter(|n| *n > 0)
-                .ok_or("time_limit must be a duration")?;
-            crate::diagnose::parse_duration(&seconds.to_string())?
+            if !value.is_number() {
+                return Err(crate::diagnose::TIME_LIMIT_HELP.to_owned());
+            }
+            crate::diagnose::parse_duration(&value.to_string())?
         };
     }
     if arguments.get("memory_mb").is_some_and(|v| !v.is_null())
@@ -576,11 +581,10 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         if key == "memory_mb" && mb.get() < 256 {
             return Err("memory_mb must be at least 256".into());
         }
-        settings.memory_limit = Some(
-            (mb.get() as u64)
-                .checked_mul(1 << 20)
-                .ok_or("memory_limit_mb is too large")?,
-        );
+        let bytes = (mb.get() as u64)
+            .checked_mul(1 << 20)
+            .ok_or_else(|| format!("{key} is too large; choose a smaller limit"))?;
+        settings.memory_limit = Some(bytes);
     }
     if arguments.get("step_path").is_some_and(|v| !v.is_null()) {
         settings.step_path = Some(path(arguments, "step_path")?);
@@ -1110,6 +1114,57 @@ mod tests {
     }
 
     #[test]
+    fn memory_limits_reject_bad_numbers() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            for value in [
+                json!(0),
+                json!(-1),
+                json!(1.5),
+                json!(u64::MAX),
+                json!(1e100),
+            ] {
+                let arguments = Arguments::from_iter([(key.to_owned(), value)]);
+                let error = diagnostic_settings(&arguments).err().unwrap();
+                assert!(error.contains(key), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn memory_limits_preserve_large_ceilings_and_reject_alias_conflicts() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            // Well above installed RAM: a limit is a ceiling, not an allocation.
+            let arguments = Arguments::from_iter([(key.to_owned(), json!(1_u64 << 40))]);
+            let settings = diagnostic_settings(&arguments).unwrap();
+            assert_eq!(settings.memory_limit, Some(1_u64 << 60));
+        }
+        for arguments in [
+            json!({"memory_mb": 512, "memory_limit_mb": 1024}),
+            json!({"memory_mb": 512, "memory_limit_mb": 512}),
+            json!({"memory_mb": 512, "memory_limit_mb": -1}),
+            json!({"memory_mb": 0, "memory_limit_mb": 1024}),
+        ] {
+            let error = diagnostic_settings(arguments.as_object().unwrap())
+                .err()
+                .unwrap();
+            assert_eq!(error, "Choose memory_mb or memory_limit_mb, not both");
+        }
+        for (arguments, bytes) in [
+            (
+                json!({"memory_mb": null, "memory_limit_mb": 1024}),
+                1024 << 20,
+            ),
+            (
+                json!({"memory_mb": 512, "memory_limit_mb": null}),
+                512 << 20,
+            ),
+        ] {
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.memory_limit, Some(bytes));
+        }
+    }
+
+    #[test]
     fn diagnostic_limits_preserve_both_argument_styles() {
         for arguments in [
             json!({"time_limit": "30s", "memory_limit_mb": 512}),
@@ -1119,13 +1174,34 @@ mod tests {
             assert_eq!(settings.time_limit, std::time::Duration::from_secs(30));
             assert_eq!(settings.memory_limit, Some(512 << 20));
         }
-        for arguments in [
-            json!({"time_limit": u64::MAX}),
-            json!({"memory_mb": 512, "memory_limit_mb": 512}),
-            json!({"memory_mb": 255}),
-        ] {
+        for arguments in [json!({"time_limit": u64::MAX}), json!({"memory_mb": 255})] {
             assert!(diagnostic_settings(arguments.as_object().unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn diagnostic_time_limits_share_duration_validation() {
+        for value in [json!("1.5m"), json!(" 1.5 M "), json!(90), json!(90.0)] {
+            let arguments = json!({"time_limit": value});
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.time_limit, std::time::Duration::from_secs(90));
+        }
+        for value in [
+            json!(0),
+            json!(-1),
+            json!("0"),
+            json!("-1m"),
+            json!("1e300h"),
+            json!("garbage"),
+            json!(true),
+        ] {
+            let arguments = json!({"time_limit": value});
+            let error = diagnostic_settings(arguments.as_object().unwrap()).unwrap_err();
+            assert!(error.contains("1.5m"), "{error}");
+        }
+        let arguments = json!({"time_limit": 0.5});
+        let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+        assert_eq!(settings.time_limit, std::time::Duration::from_millis(500));
     }
 
     #[test]
@@ -1560,7 +1636,7 @@ fn diagnostic_tools() -> Vec<Value> {
             properties.insert("neighbours".into(), json!({"type": "boolean", "default": false, "description": "Accepted spelling of neighbors."}));
         }
         if !matches!(name, "make_report" | "verify_repro") {
-            properties.insert("time_limit".into(), json!({"type": ["string", "integer"], "description": "Time per trial, such as 30s or 5m, or positive whole seconds."}));
+            properties.insert("time_limit".into(), json!({"type": ["string", "number"], "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed."}));
             properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1}));
         }
         if matches!(name,"diagnose" | "diagnose_narrow") {
@@ -1765,3 +1841,8 @@ mod pace_options_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[path = "mcp_docs_tests.rs"]
+mod docs_tests;

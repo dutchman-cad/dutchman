@@ -127,6 +127,8 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
     // target feature; an unresolved selection still needs the helper and must be refused.
     if users.iter().all(|user| match super::operation_kind(user) {
         Some("sketch") => resolved_sketch(user, ctx),
+        // A projected primitive states its resolved frame.
+        Some("block" | "primitive" | "sphere" | "torus") => !contains(operation(user), &ids),
         Some("pattern") => !contains(operation(user), &ids) && !unresolved(operation(user)),
         Some("datum_plane" | "datum_coordinate_system" | "datum_frame") => {
             operation(user).get("frame").is_some_and(Value::is_object)
@@ -422,6 +424,23 @@ mod tests {
                     resolved
                 );
             }
+        }
+    }
+
+    #[test]
+    fn primitives_carry_the_placement_of_a_used_datum() {
+        for kind in ["block", "primitive", "sphere", "torus"] {
+            let datum = helper(json!({"kind":"datum_point","value":{}}));
+            let wire = json!({"features":[datum.clone(), user(json!({"kind":kind,"value":{}}))]});
+            let mut report = Report::default();
+            assert!(
+                map(&datum, &Context::testing(&wire), &mut report).is_ok(),
+                "{kind}"
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("carried by the features that use it")));
         }
     }
 
