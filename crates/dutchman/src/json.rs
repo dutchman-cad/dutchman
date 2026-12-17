@@ -3095,11 +3095,40 @@ mod compact_loss_tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["bodies"][0]["name"] = json!("Block");
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        wire["model"]["parameters"] = json!([{
-            "id": "synthetic:model:parameter#1", "ordinal": 0,
-            "name": "width", "expression": "7 mm",
-            "value": {"kind": "length", "value": 7.0},
-            "dependencies": [], "properties": {}
+        // The parameter is stated in the design layer, in the scope of one product definition.
+        let scope = "synthetic:design:product-definition#1";
+        let timeline = "synthetic:design:container#1";
+        let feature = "synthetic:design:feature#1";
+        let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+        if !definitions
+            .iter()
+            .any(|definition| definition["id"] == scope)
+        {
+            definitions.push(json!({"id": scope, "storage": {"kind": "embedded"},
+                "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []}));
+        }
+        let resolved = json!({"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let design = &mut wire["design"];
+        design["scopes"] = json!([{"definition": scope, "roots": [timeline], "active_arrangements": [],
+            "occurrences": {}, "current": [], "unproduced": []}]);
+        design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
+            "members": [{"kind": "feature", "value": feature}],
+            "folders": [], "rollback": {"kind": "end"}}}]);
+        design["features"] = json!([{"id": feature, "name": "Base",
+            "definition": {"operation": {"kind": "datum", "value": {
+                "element": {"kind": "plane", "value": {"inputs": [], "after": [],
+                    "resolved_in": {}, "resolved": resolved}},
+                "native_options": {}, "source_settings": {}}}}}]);
+        design["parameters"] = json!([{
+            "id": "synthetic:design:parameter#1", "scope": scope, "name": "width",
+            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+            "unit": [{"symbol": "mm", "power": 1}],
+            "definition": {"kind": "expression", "value": {"kind": "source", "value": {
+                "dialect": {"kind": "fusion"}, "tokens": [{"kind": "text", "value": "7 mm"}],
+                "unplaced": []}}},
+            "value": {"kind": "number", "value": 7.0},
+            "native_options": {}, "source_settings": {}
         }]);
         let model = Model {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap(),

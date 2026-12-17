@@ -33,6 +33,11 @@ the same reader and the same report. It stays offline too: the plugin asks for n
 access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
 SolidCraft.
 
+If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
+or directory. A bundle without its manifest reports `manifest.json is missing`.
+Download the bundle again with `dutchman onshape fetch` using the same Part Studio
+link, then convert the new bundle.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json`, and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
@@ -849,6 +854,10 @@ native body pick names the sole earlier extrusion and its sketch point and plane
 prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
 planes that do not establish an inward drilling direction remain unsupported.
 
+Onshape API-key JSON config diagnostics name the file, line, and key and describe
+what value is expected, without printing credential values. Unknown keys produce a
+warning and are ignored; existing API-key settings continue to work.
+
 Fetch troubleshooting:
 
 - **401 / 403 (`onshape/auth`)**: Onshape refused authentication or document access.
@@ -871,3 +880,10 @@ Fetch troubleshooting:
   its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
+
+### Incomplete bundles
+
+If a derived Part Studio is missing or a Part Studio response is truncated,
+Dutchman names the missing or unreadable data in the conversion report. Parts
+available in the final STEP export still convert; unavailable history is reported
+as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
