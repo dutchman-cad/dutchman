@@ -551,6 +551,9 @@ source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
 `--settle 0` for files already uploaded.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
@@ -786,6 +789,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman diagnose` | Rank parts and isolate a conversion failure. |
 | `dutchman watch` | Convert settled files from an inbox. |
 | `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
+| `dutchman addin status` | Show whether each export add-in is installed. |
+| `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

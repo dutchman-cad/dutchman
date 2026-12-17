@@ -657,6 +657,12 @@ The desktop app uses one combined update check and prompt for Dutchman, the Elec
 module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
+**Settings > Export from inside Fusion and Inventor** installs the export add-ins that run inside
+those programs: each row says whether the program and its add-in were found, and **Install Fusion
+add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
+See [Export from inside Fusion](fusion.md#export-from-inside-fusion) and
+[Export from inside Inventor](inventor.md#export-from-inside-inventor).
+
 **Settings > Privacy** has the one switch for the optional daily conversion counts, which are
 off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
@@ -761,6 +767,9 @@ This page used to hold everything. Each part now has its own page:
 ### Dutchman Web, in a browser
 
 [Dutchman Web, in a browser](install.md#dutchman-web-in-a-browser)
+
+If an upload exceeds the server’s limit, the message names the limit and gives a local
+conversion command. See [upload limits](web.md#uploads).
 
 ### SolidCraft (optional, recommended)
 
@@ -1534,6 +1543,10 @@ Link records normally name the source relative to the output folder. When the pa
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
 
+When both the source and destination design change, Sync names the design and confirms
+that neither copy was overwritten. Its message explains how to keep the destination or
+replace it from the source; see [Keep designs up to date](keep-up-to-date.md).
+
 Dutchman Sync keeps failure reports in `sync-reports` beside its shared
 `sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
 action opens that report. Reports use a hashed design path and are removed after a
@@ -1813,6 +1826,11 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+For MCP clients, optionally set `DUTCHMAN_MCP_ROOT` in the server environment to
+an existing folder. Supplied input, output, and auxiliary paths must resolve inside
+that folder; refusals name the root. Without the setting, path behavior is unchanged.
+See [MCP documentation](mcp.md) for scope and limitations.
+
 When a STEP file ends before reading finishes, Dutchman says the file looks
 incomplete and asks you to export it again from the source application. The
 message keeps cadmpeg's explanation, including the line where reading stopped
@@ -1908,6 +1926,10 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Assembly summaries include every omitted placement in the left-out total, including
+unreadable positions, with counts for each reason below it. Missing linked designs
+are listed once each, with copy counts; at most ten design names are shown.
 
 If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart

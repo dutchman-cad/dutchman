@@ -439,7 +439,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `history.features[].source`, `category`, `upstream`, `reason_raw` | Present only on a feature SolidCraft itself refused when it replayed the history. `source` is `solidcraft`; `reason` then reads `SolidCraft refused feature "X": ...` without SolidCraft's internal site number, and `reason_raw` keeps the original text. For a fillet or chamfer too wide for the faces beside its edges, `reason` says so in plain words, with the largest size that fits when SolidCraft reports one. `category` is `solidcraft-refused` for a refusal not yet recognized, or a specific name such as `fillet-overflows-neighboring-face` (the blend is larger than the neighboring faces; older reports spell it `fillet-overflows-neighbouring-face`). `upstream` is the link to the SolidCraft issue that tracks a known category, else `null`. Absent for Dutchman's own mapping limits. |
 | `history.parts` | For an assembly written as SolidCraft components: each part's history, in the order written. `name`; `status` and `reason` as in `verification` (`not_applicable` when the part has no source features, else `flattened` with its first blocker, including features held only in its design layer, `partial`, `unverified` or `verified`; the design's own independent sketches, listed as `<design> independent sketches`, are `not_applicable` when SolidCraft checks the design: they have no bodies to compare, and the final opening check replays them; without that check they are `unverified`, saying why). The design-level `unverified`, `partial` and `flattened` reasons name the parts concerned, grouped by reason, listing at most 3 names per reason and 3 reasons, and counting the rest; `mapped`, `total`, `rebuilt`, `needing`, and `reapplied` as in `history`. A part placed several times is listed once. Absent for a single part. |
 | `completeness` | For an assembly or a single design with unreadable local occurrence positions: `placed` counts placements with geometry and assembly holders of children; `placed_empty` counts placements of leaf parts with no bodies. Empty leaves no longer inflate `placed`. `unplaced` maps part names to occurrence counts whose positions were assumed or could not be decoded, including children that depend on such a parent. These do not count in `placed` or `placed_empty`. `placements` is `placed + placed_empty + sum(unplaced values) + sum(left_out.count)`. Such conversions use `verification.status: "partial"` with a plain explanation; `ok` is `false` when parts are unplaced, even though output was written. Counts include every recorded placement through placed sub-assemblies, each as often as placed. `left_out` lists those not placed by cause, most first: `file` (the file placed, or `null`), `reason`, `stage`, and `count`. Absent for a single part without unreadable local occurrences. For a flattened single design, overlapping reader counts use the largest count under `Local components with unreadable positions`; this is a conservative count because the reader cannot bind those carriers to distinct occurrences. Decoded bodies absent from every written component occurrence appear in `left_out` at stage `map`, counted once per body, with loss code `dutchman/assembly.bodies-without-occurrences`. |
-| `missing_linked_components` | Present only when the design places linked or inserted components whose designs the file doesn't contain: `count` (how many), `names` (up to 200 known component names in source order; empty when unknown), and `message`, the same sentence as the Dropped `linked components` loss, such as "2 linked components aren't in this file (Pin, Bracket). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it". It is set even when the design's own bodies make no assembly and `completeness` is absent; such a result is never `verified`, and the command line, the app card and the batch line call it incomplete. |
+| `missing_linked_components` | Present only when the design places linked or inserted components whose designs the file doesn't contain: `count` (how many), `names` (up to 200 known component names in source order; empty when unknown), `designs` (up to 200 distinct known designs in source order, each with `name` and complete `copies` count), `design_count` (the number of distinct known designs before the cap), and `message`, the same sentence as the Dropped `linked components` loss, such as "2 linked components aren't in this file (Pin, Bracket). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it". It is set even when the design's own bodies make no assembly and `completeness` is absent; such a result is never `verified`, and the command line, the app card and the batch line call it incomplete. |
 | `reason` | Present when `ok` is `false` and there is no `error`: the conversion wrote output but is incomplete. `stage` (`project`), `kind` (`incomplete`), `code`, and `message`. `code` is `unplaced_parts` (parts whose archive positions could not be read) or `missing_linked_components` (linked components that are not in the file; `message` is the `missing_linked_components` sentence, followed by the unplaced-parts sentence when both apply). The app's "Error: …" line in a message to support shows this `code`, never `unknown`. |
 | `joints` | For an assembly whose joints were written: how many of each kind, `{"revolute": 5, "rigid": 1}` (kinds `revolute`, `slider`, `rigid`). Grounded joints count as `rigid`, fixing their occurrence to the design at its stored placement. Absent when none were. |
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters, and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
@@ -1029,13 +1029,30 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].shown_by_default` | boolean | Whether default views show the note. | For every loss. |
 | `losses[].stage` | string | Stage of loss. | For every loss. |
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
+| `losses[].summary` | string | Plain display summary. | For every loss. |
+| `losses[].upstream` | string or null | Upstream owner. | For every loss. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
-| `losses[].summary` | string | Plain display summary. | For every loss. |
-| `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `missing_geometry.parts[]` | object | One part with missing geometry. | For each affected part. |
+| `missing_geometry.parts[].bodies` | unsigned integer | Source body count. | For each affected part. |
+| `missing_geometry.parts[].bodies_missing` | unsigned integer | Source bodies absent from the result. | For each affected part. |
+| `missing_geometry.parts[].checked` | boolean | Whether SolidCraft opened the result. | For each affected part. |
+| `missing_geometry.parts[].edges_unread` | unsigned integer | Edges whose curves could not be read. | For each affected part. |
+| `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
+| `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
+| `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
+| `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
+| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
+| `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |
+| `missing_geometry.parts[].solids_without_volume` | unsigned integer | Closed source solids without a measurable volume in the result. | For each affected part. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
+| `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
+| `missing_linked_components.designs` | array | Missing designs with copy counts, at most ten. | When missing links are recorded. |
+| `missing_linked_components.designs[]` | object | One missing design. | When missing links are recorded. |
+| `missing_linked_components.designs[].copies` | unsigned integer | Placements of that design. | When missing links are recorded. |
+| `missing_linked_components.designs[].name` | string | Design name. | When missing links are recorded. |
 | `missing_linked_components.message` | string | Explanation and next step. | When missing links are recorded. |
 | `missing_linked_components.names` | array of strings | Missing component names. | When missing links are recorded. |
 | `mode` | string | history, partial_history, or import. | When an outcome is recorded. |
@@ -1566,6 +1583,25 @@ only SolidCraft can confirm named rather than run. Where a feature needs SolidCr
 reports `mapped` or `blocked` from what it can tell without running SolidCraft, and a blocked
 one stops the features after it; `contents` names the check and goes on mapping the rest. A failure (an unreadable file, an unknown format) is the usual
 `{"ok": false, "error": …}` report with this schema.
+
+## Sync events: `dutchman.sync-event/1`
+
+`dutchman sync DIR --json` streams newline-delimited JSON, one object per
+checked link record, in path order. There is no enclosing array or final summary.
+With `--watch`, subsequent checks emit events as sources change.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"dutchman.sync-event/1"` |
+| `event` | `"unchanged"`, `"updated"`, `"failed"`, `"source_missing"`, `"changed"`, or `"onshape"` |
+| `path` | Design path relative to DIR, using platform path separators; an unreadable record is named by its record path instead |
+| `elapsed_ms` | Unsigned milliseconds spent checking and, when needed, updating this design |
+| `message` | Empty when no explanation is needed; otherwise the failure, missing-source, change, or Onshape refresh explanation |
+| `report` | The `dutchman.convert/1` result when a conversion produced one; otherwise null |
+
+`changed` means the source changed but automatic updating is off. Missing sources
+leave the previous design and record in place. Paths and messages can contain private
+local locations; these events are not anonymous reports.
 
 ## Watch events: `dutchman.watch-event/1`
 
@@ -2426,6 +2462,31 @@ For example, a split row can contain `"output_ids": [12, 8], "output_match": "em
 ids follow timeline order rather than numeric order. A dropped row contains
 `"output_ids": [], "output_match": "no_output"`.
 
+## Export add-ins: `dutchman.addin/1`
+
+`dutchman addin status [fusion|inventor] --json` prints one document with an `addins` array, one
+object per program:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.addin/1`. |
+| `addins[].program` | `fusion` or `inventor`. |
+| `addins[].state` | `not_available` (no build for this computer), `program_not_found`, `not_installed`, or `installed`. |
+| `addins[].version` | The installed release, or the add-in's own version when Dutchman did not install it; null otherwise. |
+
+`dutchman addin install fusion|inventor --json` prints one document and exits 0 only when the
+add-in was installed:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.addin/1`. |
+| `ok` | True when the add-in was installed. |
+| `program` | `fusion` or `inventor`. |
+| `state` | `installed` when `ok`; otherwise the program's state, as above. |
+| `version` | When `ok`: the release installed. |
+| `next_step` | When `ok`: what to do in the program to start the add-in. |
+| `message` | When not `ok`: why nothing was installed, and what to do. |
+
 ## Preflight
 
 `dutchman preflight <file> --json` returns `dutchman.preflight/1`.
@@ -2824,6 +2885,13 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+MCP calls refused by `DUTCHMAN_MCP_ROOT` return a tool error with schema
+`dutchman.mcp-path/1`, `ok: false`, a null `input`, and the standard failure
+message naming the allowed root. Validation happens before tool execution, including
+for anonymous diagnostic tools. Calls without this environment setting are unchanged.
+
+The plugin readable report also includes `assembly.summary`, the shared placement headline.
 
 Human report messages use singular or plural nouns according to their counts; JSON field
 names and structured counts are unchanged.
