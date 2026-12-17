@@ -1,3 +1,3 @@
 ### Reports
 
-- We count every omitted assembly placement in the summary and group missing linked designs with their copy counts.
+- Count every missing placement in the assembly summary, and name each missing linked design once, with its number of copies.
