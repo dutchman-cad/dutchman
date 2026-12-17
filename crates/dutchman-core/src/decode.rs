@@ -548,6 +548,11 @@ fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Repo
 /// geometry in features cadmpeg does not resolve yet, so they point to a STEP export.
 pub(crate) fn no_geometry_message(format: Format) -> String {
     let mut message = format!("no geometry could be read from this {} file", format.name());
+    if format == Format::SolidWorksPart {
+        message.push_str(
+            ". This SolidWorks file looks incomplete or its geometry is not supported yet. Open the original in SolidWorks, save it again, and convert the saved copy. If it still cannot be read, export a STEP file and convert that instead",
+        );
+    }
     if format == Format::AlibrePart {
         message.push_str(
             "; no usable ACIS body was found. Export a STEP file from Alibre Design and convert that instead",
@@ -2323,18 +2328,20 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     );
     let solid_edge_input_failure =
         recovery || matches!(&err, DecodeFailure::Codec(CodecError::InvalidInput(_)));
+    let cause = match &err {
+        DecodeFailure::Codec(CodecError::Malformed(cause) | CodecError::WrongFormat(cause)) => {
+            cause.clone()
+        }
+        other => other.to_string(),
+    };
     if format == Format::Rhino && recovery {
         return Error::Decode(format!(
-            "This Rhino file looks incomplete; open the original in Rhino and save it again. {err}"
+            "This Rhino file looks incomplete; open the original in Rhino and save it again. Reader detail: {cause}"
         ));
     }
     if recovery && format == Format::CatiaPart {
         return catia_incomplete_error();
     }
-    let cause = match err {
-        DecodeFailure::Codec(err) => err.to_string(),
-        other => other.to_string(),
-    };
     if format == Format::AlibrePart && recovery {
         return Error::Decode(format!(
             "This Alibre file looks incomplete. Open the original in Alibre Design, save it again, \
@@ -2370,7 +2377,7 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     if recovery {
         Error::Decode(format!(
             "This file may be incomplete or not a {} file; download or copy it again, \
-             or re-export it from {}. If the original opens in {}, report it with the file's \
+             check its extension, or re-export it from {}. If the original opens in {}, report it with the file's \
              anonymous report: {FILE_DID_NOT_CONVERT}. Details: {cause}",
             format.name(),
             format.family(),
@@ -2524,6 +2531,19 @@ mod tests {
     }
 
     #[test]
+    fn solidworks_without_geometry_keeps_the_reason_and_recovery_advice() {
+        let message = no_geometry_message(Format::SolidWorksPart);
+        assert!(
+            message.starts_with("no geometry could be read"),
+            "{message}"
+        );
+        assert!(message.contains("looks incomplete"), "{message}");
+        assert!(message.contains("not supported yet"), "{message}");
+        assert!(message.contains("save it again"), "{message}");
+        assert!(message.contains("export a STEP file"), "{message}");
+    }
+
+    #[test]
     fn step_shape_scan_tells_empty_from_geometry() {
         let head = "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1 = PRODUCT('a','a','',());\n";
         let tail = "ENDSEC;\nEND-ISO-10303-21;\n";
@@ -2584,12 +2604,18 @@ mod tests {
             CodecError::Malformed("ZIP end record is absent".to_owned()),
             CodecError::WrongFormat("not a Fusion archive".to_owned()),
         ] {
-            let details = format!("Details: {cause}");
+            let details = match &cause {
+                CodecError::Malformed(text) | CodecError::WrongFormat(text) => {
+                    format!("Details: {text}")
+                }
+                _ => unreachable!(),
+            };
             let message = decode_failure(Format::FusionArchive, cause.into());
             assert_eq!(message.stage(), Stage::Decode);
             assert_eq!(message.upstream(), Some("cadmpeg"));
             let message = message.to_string();
             assert!(message.contains("download or copy it again"), "{message}");
+            assert!(message.contains("check its extension"), "{message}");
             assert!(message.ends_with(&details), "{message}");
             assert!(
                 message.contains("If the original opens in Fusion"),
