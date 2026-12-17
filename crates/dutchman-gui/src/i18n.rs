@@ -1075,7 +1075,6 @@ texts! {
     AddinsInstallInventor => "addins.install_inventor",
     AddinsReinstall => "addins.reinstall",
     AddinsInstalling => "addins.installing",
-    AddinsDone => "addins.done" [version],
     AddinsNextFusion => "addins.next_fusion",
     AddinsNextInventor => "addins.next_inventor",
     AddinsNoRelease => "addins.no_release",
@@ -1083,7 +1082,7 @@ texts! {
     AddinsChecksum => "addins.checksum",
     AddinsPackage => "addins.package" [detail],
     AddinsWriteFailed => "addins.write_failed" [detail],
-    AddinsInUse => "addins.in_use",
+    AddinsInUse => "addins.in_use" [program],
     AddinsScript => "addins.script" [detail],
 
     Activity => "activity.title",

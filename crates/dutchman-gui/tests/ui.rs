@@ -875,11 +875,12 @@ fn addin_install_screenshots() {
                 .state_mut()
                 .preview_addins(states.clone(), running, outcomes.clone());
             harness.run_steps(8);
-            let heading = match language.as_str() {
-                "de" => "Aus Fusion und Inventor exportieren",
-                _ => "Export from inside Fusion and Inventor",
+            // The last row, so both rows and the heading above them are in view.
+            let last_row = match language.as_str() {
+                "de" => "Inventor-Add-in (früher Test)",
+                _ => "Inventor add-in (early test)",
             };
-            harness.get_by_label(heading).scroll_to_me();
+            harness.get_by_label(last_row).scroll_to_me();
             harness.run_steps(8);
             if language == "en" && state == "3-installed" {
                 harness.get_by_label(Program::Fusion.next_step());

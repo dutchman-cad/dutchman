@@ -3447,10 +3447,6 @@
     "source": "Downloading and installing…",
     "text": "Wird heruntergeladen und installiert …"
   },
-  "addins.done": {
-    "source": "Installed {version}.",
-    "text": "{version} installiert."
-  },
   "addins.next_fusion": {
     "source": "In Fusion, open Utilities > Add-Ins, select DutchmanExport, and press Run.",
     "text": "Öffne in Fusion Dienstprogramme > Add-Ins, wähle DutchmanExport aus und klicke auf Ausführen."
@@ -3480,8 +3476,8 @@
     "text": "Das Add-in konnte nicht geschrieben werden: {detail}."
   },
   "addins.in_use": {
-    "source": "The program is using the old add-in. Close it and try again.",
-    "text": "Das Programm verwendet noch das alte Add-in. Schließe es und versuche es erneut."
+    "source": "{program} is using the old add-in. Close {program} and try again.",
+    "text": "{program} verwendet noch das alte Add-in. Schließe {program} und versuche es erneut."
   },
   "addins.script": {
     "source": "The add-in's installer stopped: {detail}",

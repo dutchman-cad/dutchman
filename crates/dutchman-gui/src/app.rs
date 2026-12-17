@@ -1076,6 +1076,7 @@ impl App {
         outcomes: Vec<(dutchman::addins::Program, crate::addins_panel::Outcome)>,
     ) {
         self.updater.addins = crate::addins_panel::Panel::preview(states, running, outcomes);
+        self.updater.combined.locale = crate::i18n::current_locale();
         self.updater.open_settings_for_test();
     }
 

@@ -861,7 +861,6 @@
   "addins.install_inventor": "Install Inventor add-in",
   "addins.reinstall": "Reinstall",
   "addins.installing": "Downloading and installing…",
-  "addins.done": "Installed {version}.",
   "addins.next_fusion": "In Fusion, open Utilities > Add-Ins, select DutchmanExport, and press Run.",
   "addins.next_inventor": "Start Inventor. If the add-in isn't loaded, open Tools > Add-Ins, select Dutchman Export to SolidCraft, and check Loaded.",
   "addins.no_release": "No release of the add-in has a download for this computer yet.",
@@ -869,6 +868,6 @@
   "addins.checksum": "The download does not match the release's checksum, so nothing was installed. Try again later.",
   "addins.package": "The download is not an add-in package Dutchman can install ({detail}).",
   "addins.write_failed": "The add-in could not be written: {detail}.",
-  "addins.in_use": "The program is using the old add-in. Close it and try again.",
+  "addins.in_use": "{program} is using the old add-in. Close {program} and try again.",
   "addins.script": "The add-in's installer stopped: {detail}"
 }

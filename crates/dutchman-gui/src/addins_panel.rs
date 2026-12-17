@@ -153,12 +153,7 @@ impl Panel {
                 }
                 if let Some((_, outcome)) = self.outcomes.iter().find(|(p, _)| *p == program) {
                     match outcome {
-                        Outcome::Installed(version) => {
-                            ui.label(i18n::format(
-                                locale,
-                                Text::AddinsDone,
-                                &[("version", version)],
-                            ));
+                        Outcome::Installed(_) => {
                             ui.label(
                                 egui::RichText::new(t(match program {
                                     Program::Fusion => Text::AddinsNextFusion,
@@ -216,7 +211,7 @@ fn problem_text(locale: Locale, program: Program, problem: &Problem) -> String {
         Problem::Checksum => i18n::text(locale, Text::AddinsChecksum).to_owned(),
         Problem::Package(why) => with(Text::AddinsPackage, why),
         Problem::Write(why) => with(Text::AddinsWriteFailed, why),
-        Problem::InUse => i18n::text(locale, Text::AddinsInUse).to_owned(),
+        Problem::InUse => i18n::format(locale, Text::AddinsInUse, &[("program", program.name())]),
         Problem::Script(why) => with(Text::AddinsScript, why),
     }
 }
@@ -257,7 +252,7 @@ mod tests {
             }
         }
         // The English words are the command line's, so both front ends say the same thing.
-        for problem in &problems[2..] {
+        for problem in problems[2..].iter().filter(|p| **p != Problem::InUse) {
             assert_eq!(
                 problem_text(Locale::En, Program::Fusion, problem),
                 problem.to_string()
