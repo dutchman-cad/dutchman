@@ -603,22 +603,6 @@ fn header_screenshots() {
     }
 }
 
-#[test]
-#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn activity_header_screenshots() {
-    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-    std::fs::create_dir_all(&dir).unwrap();
-    for (width, name) in [(1280.0, "1280"), (760.0, "narrow")] {
-        let mut h = header_harness(width, ThemePreference::Light, false);
-        h.state_mut().preview_solidcraft(Some("0.57.0"));
-        h.run_steps(8);
-        h.render()
-            .unwrap()
-            .save(dir.join(format!("activity-header-{name}-light.png")))
-            .unwrap();
-    }
-}
-
 /// The baseline of a one-line label: its bottom edge, less the font's descent below the baseline.
 fn baseline_of(h: &Harness<'_, App>, label: &str, style: egui::TextStyle) -> f32 {
     let rect = h.get_by_label(label).rect();

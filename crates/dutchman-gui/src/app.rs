@@ -10198,6 +10198,38 @@ mod activity_screenshots {
             }
         });
     }
+
+    /// The main window's header row at the widths where its buttons must stay on the title row.
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn activity_header_screenshots() {
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        for (width, name) in [(1280.0, "1280"), (760.0, "narrow")] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| {
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(Some("0.57.0"));
+                    app
+                });
+            harness.ctx.set_theme(egui::Theme::Light);
+            harness.run_steps(16);
+            harness
+                .render()
+                .unwrap()
+                .save(directory.join(format!("activity-header-{name}-light.png")))
+                .unwrap();
+        }
+    }
 }
 
 mod format_expectations;
