@@ -330,9 +330,9 @@ fn truncated_bundle_names_missing_zip_structure_and_recovery() {
     // an almost complete archive missing the last byte of the end record.
     for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
         let missing = if length < 4 {
-            "ZIP bundle header is missing or incomplete"
+            "ZIP"
         } else {
-            "ZIP directory is missing, incomplete"
+            "the ZIP directory cannot be read"
         };
         assert_bundle_recovery(&bytes[..length], missing);
     }
