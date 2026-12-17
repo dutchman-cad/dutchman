@@ -329,9 +329,8 @@ that state a reference face map when both faces of each picked edge are planes t
 topology proves and the reference face is exactly one of them: the first distance goes on the
 reference face (on the other face when the chamfer is flipped), and the order must still match the
 source's final body. Edges of one chamfer that need different sides, or a reference face that is
-not proven, keep the refusal. Variable fillets lack a proven
-chain direction. Their radius positions need a binding to an ordered, directed input chain;
-carrier sample order alone does not establish that binding. A fillet with several radius
+not proven, keep the refusal. Variable fillets need a stated
+chain start (below); carrier sample order alone does not establish a direction. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -543,6 +542,10 @@ an `Info` note. Unsupported functions, conditionals, ambiguous references, and c
 available scalar values with a specific reason. See [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions)
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
+
+When a typed thin extrusion disagrees with its model-history projection, its refusal
+names the field (for example, profile/curves, direction, span/extent, boolean, or
+options). The final geometry is kept when that disagreement prevents editable history.
 
 ## Sheet metal
 
@@ -886,3 +889,42 @@ the default target at 0.60, and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
+
+An extrude or a directed hole can start on part of a split planar face when the
+source explicitly supplies that face’s plane in the feature’s own input topology.
+The start uses the plane and preserves the stated offset. A nonplanar face or a
+face without a stated plane still receives a named refusal; the original shape
+is retained. Existing complete-face history mappings keep their current behavior.
+
+SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
+`solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
+empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
+representation, preserves the 0.18.2 floor and the default target at 0.60, and
+keeps all existing writer gates and history refusals. The release's STEP shell
+and face-operation fixes do not require a writer command change.
+
+
+A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
+fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
+keep their source geometry until one does. One edge of the chain is written, with `radius` at
+the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
+stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
+`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
+corner. The selected edges are ordered from the start by their ends and tangents, whatever
+their stored directions, and SolidCraft's replay must show no other edge running on from them.
+
+We keep the original geometry and name the reason when:
+
+- no start is stated, or it does not resolve to a vertex of the input edges;
+- the start is not an end of the chain;
+- the edges are not one open tangent chain (they are closed, branched, separate, or turn a
+  corner), or take only part of a tangent chain;
+- a station is outside the chain, is not placed as a fraction of the whole chain, is out of
+  order, or the ends have no station;
+- a radius is zero anywhere but one end;
+- the interpolation is not stated or is neither linear nor smooth;
+- the target is older than SolidCraft 0.60.
+
+A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
+along single edges or at constructed points are not converted. Each radius set stays its own
+SolidCraft fillet.
