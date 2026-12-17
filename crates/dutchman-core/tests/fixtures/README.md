@@ -520,3 +520,8 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
+`../freecad_omissions.rs` builds minimal FreeCAD ZIP documents in memory from
+Document.xml strings authored for issue #919. They cover sketch references,
+spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
+CAD file supplies their contents.
