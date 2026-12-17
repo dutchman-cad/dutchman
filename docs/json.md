@@ -1029,11 +1029,23 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].shown_by_default` | boolean | Whether default views show the note. | For every loss. |
 | `losses[].stage` | string | Stage of loss. | For every loss. |
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
+| `losses[].summary` | string | Plain display summary. | For every loss. |
+| `losses[].upstream` | string or null | Upstream owner. | For every loss. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
-| `losses[].summary` | string | Plain display summary. | For every loss. |
-| `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `missing_geometry.parts[]` | object | One part with missing geometry. | For each affected part. |
+| `missing_geometry.parts[].bodies` | unsigned integer | Source body count. | For each affected part. |
+| `missing_geometry.parts[].bodies_missing` | unsigned integer | Source bodies absent from the result. | For each affected part. |
+| `missing_geometry.parts[].checked` | boolean | Whether SolidCraft opened the result. | For each affected part. |
+| `missing_geometry.parts[].edges_unread` | unsigned integer | Edges whose curves could not be read. | For each affected part. |
+| `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
+| `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
+| `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
+| `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
+| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
+| `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |
+| `missing_geometry.parts[].solids_without_volume` | unsigned integer | Closed source solids without a measurable volume in the result. | For each affected part. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
 | `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
@@ -1571,6 +1583,25 @@ only SolidCraft can confirm named rather than run. Where a feature needs SolidCr
 reports `mapped` or `blocked` from what it can tell without running SolidCraft, and a blocked
 one stops the features after it; `contents` names the check and goes on mapping the rest. A failure (an unreadable file, an unknown format) is the usual
 `{"ok": false, "error": …}` report with this schema.
+
+## Sync events: `dutchman.sync-event/1`
+
+`dutchman sync DIR --json` streams newline-delimited JSON, one object per
+checked link record, in path order. There is no enclosing array or final summary.
+With `--watch`, subsequent checks emit events as sources change.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"dutchman.sync-event/1"` |
+| `event` | `"unchanged"`, `"updated"`, `"failed"`, `"source_missing"`, `"changed"`, or `"onshape"` |
+| `path` | Design path relative to DIR, using platform path separators; an unreadable record is named by its record path instead |
+| `elapsed_ms` | Unsigned milliseconds spent checking and, when needed, updating this design |
+| `message` | Empty when no explanation is needed; otherwise the failure, missing-source, change, or Onshape refresh explanation |
+| `report` | The `dutchman.convert/1` result when a conversion produced one; otherwise null |
+
+`changed` means the source changed but automatic updating is off. Missing sources
+leave the previous design and record in place. Paths and messages can contain private
+local locations; these events are not anonymous reports.
 
 ## Watch events: `dutchman.watch-event/1`
 
@@ -2829,6 +2860,11 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+MCP calls refused by `DUTCHMAN_MCP_ROOT` return a tool error with schema
+`dutchman.mcp-path/1`, `ok: false`, a null `input`, and the standard failure
+message naming the allowed root. Validation happens before tool execution, including
+for anonymous diagnostic tools. Calls without this environment setting are unchanged.
 
 The plugin readable report also includes `assembly.summary`, the shared placement headline.
 
