@@ -610,6 +610,15 @@ Outside-cut bounds regressions also construct selected-loop profiles and two-sid
 in code using the same generic block fixture; no CAD files are added.
 
 
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
 The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
 by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
 synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range
@@ -626,3 +635,12 @@ public synthetic plate STEP only as a verification transport. Their typed design
 rows build a 20 by 10 mm rectangle or a radius 5 mm circle, a 2 mm extrusion,
 and one-sided, symmetric, or unequal wall thicknesses directly in code. The circle
 replay compares the kernel volume with the analytic annulus volume.
+
+The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
+an unclosed module body, an unterminated string, and a call ending after an argument's
+equals sign. No external designs or files are used.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.
