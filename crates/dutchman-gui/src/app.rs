@@ -9993,6 +9993,49 @@ mod tests {
     }
 
     #[test]
+    fn onshape_not_found_screenshots() {
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
+        let refused = "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it.";
+        for (locale, tag) in [
+            (crate::i18n::Locale::En, "en"),
+            (crate::i18n::Locale::De, "de"),
+        ] {
+            for (message, name) in [(gone, "404"), (refused, "403")] {
+                let why =
+                    crate::onshape::name_account(message.into(), Some("Synthetic user"), locale);
+                let mut h = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| {
+                        let mut app = App::new(cc);
+                        app.onshape_locale = locale;
+                        app.out_dir = Some(PathBuf::from("/tmp/demo"));
+                        app.rows.push(Row {
+                            input: PathBuf::from("Bracket"),
+                            output: None,
+                            status: Status::Failed,
+                            progress: None,
+                            job: None,
+                            size: None,
+                            report: Some(json!({"ok": false,
+                                "error": {"code": "desktop/download", "message": why}})),
+                        });
+                        app.notice = Some(why.clone());
+                        app
+                    });
+                h.run_steps(8);
+                h.render()
+                    .unwrap()
+                    .save(dir.join(format!("onshape-{name}-{tag}.png")))
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn onshape_step_screenshots() {
         use egui_kittest::kittest::Queryable;
         use std::io::Write;
