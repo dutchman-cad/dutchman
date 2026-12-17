@@ -1411,8 +1411,8 @@ fn screenshots() {
     );
     let note = work.path().join("notes.txt");
     std::fs::write(&note, "not a design").unwrap();
-    let drawing = work.path().join("drawing.dwg");
-    std::fs::write(&drawing, "not a design").unwrap();
+    let photo = work.path().join("photo.png");
+    std::fs::write(&photo, "not a design").unwrap();
     for (theme, name) in [
         (ThemePreference::Light, "light"),
         (ThemePreference::Dark, "dark"),
@@ -1428,7 +1428,7 @@ fn screenshots() {
             name,
             "Nothing added yet: the results area says what to do.",
         );
-        drop_on_window(&mut harness, &[&note, &drawing]);
+        drop_on_window(&mut harness, &[&note, &photo]);
         harness.run_steps(8);
         harness.get_by_label(
             "notes.txt and 1 more are not supported designs, so they were not added.",
@@ -1439,7 +1439,7 @@ fn screenshots() {
             &mut index,
             "dropped-unsupported",
             name,
-            "A .txt and a .dwg dropped on the window: named, and left out of the list.",
+            "A .txt and a .png dropped on the window: named, and left out of the list.",
         );
     }
     for (theme, name) in [
