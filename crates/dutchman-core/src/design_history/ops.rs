@@ -220,13 +220,15 @@ pub(super) fn project(
                         None => text(row, "id") == Some(scoped.as_str()),
                     }
                 });
-                let parameter = owned.next().ok_or("unresolved latest binding: the variable assignment has no parameter")?;
-                if owned.next().is_some() {
-                    return Err("unresolved latest binding: the variable assignment is ambiguous".into());
+                // An assignment the decoder did not admit has no parameter; its consumers carry the refusal.
+                if let Some(parameter) = owned.next() {
+                    if owned.next().is_some() {
+                        return Err("unresolved latest binding: the variable assignment is ambiguous".into());
+                    }
+                    let id = text(parameter, "id").ok_or("unresolved latest binding: the variable has no identity")?;
+                    super::parameters::bound(&plan.design, &json!({"kind":"parameter","value":id}))
+                        .map_err(|reason| format!("unresolved latest binding: {reason}"))?;
                 }
-                let id = text(parameter, "id").ok_or("unresolved latest binding: the variable has no identity")?;
-                super::parameters::bound(&plan.design, &json!({"kind":"parameter","value":id}))
-                    .map_err(|reason| format!("unresolved latest binding: {reason}"))?;
             }
             Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
         }

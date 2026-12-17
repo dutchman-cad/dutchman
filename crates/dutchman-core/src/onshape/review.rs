@@ -234,13 +234,17 @@ fn latest_refused_variable_binding_blocks_later_consumers() {
             validate(result);
             continue;
         }
-        assert_eq!(kind(&wire, 2), "native", "{replacement}");
+        // An assignment the decoder admits but cannot bind refuses itself; one it does not
+        // admit stays a tree node. Either way the consumer must not take a stale value.
+        if replacement == "unsupported(2 mm)" {
+            assert_eq!(kind(&wire, 2), "native", "{replacement}");
+            assert!(result
+                .report()
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("unresolved latest binding")));
+        }
         assert_eq!(kind(&wire, 3), "native", "{replacement}");
-        assert!(result
-            .report()
-            .losses()
-            .iter()
-            .any(|l| l.detail.contains("unresolved latest binding")));
         assert!(
             loss(&result, "onshape/history.not-supported")
                 || loss(&result, crate::design_history::CODE_FEATURE)
