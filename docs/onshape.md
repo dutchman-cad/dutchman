@@ -691,8 +691,8 @@ at most three retries. A requested wait over ten minutes returns an actionable
 error without retrying early. Interrupted GET downloads retry up to twice, waiting one
 second between attempts and keeping the minimum call interval. A download counts as
 interrupted when no data arrives for two minutes, when the connection closes early, or after
-15 minutes in all. If the download still cannot finish, Dutchman says why and how much had
-arrived, and asks you to check the connection and retry using the cache.
+15 minutes in all. If the download still cannot finish, the error names the reason. It also
+states how many bytes had arrived. Check the connection, then retry using the cache.
 Every retry consumes the budget; reaching the limit reports how many calls were made
 and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
