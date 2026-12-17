@@ -570,7 +570,6 @@ fn diagnostic_tools_use_guarded_workers_and_do_not_return_local_paths() {
 }
 
 #[test]
-#[cfg(feature = "freecad")]
 fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"))
@@ -585,7 +584,9 @@ fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
         child,
         next_id: 1,
     };
-    let original = fixture("design_history.FCStd");
+    // The history of this design is cut by the design editor, as the command line narrowing tests
+    // on it show; the first failing feature is the one the injected fault names.
+    let original = fixture("onshape-revolve.onshape-bundle");
     let result = client.call(
         "diagnose_narrow",
         json!({"input": original, "out": dir.path()}),
@@ -603,7 +604,7 @@ fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
         std::fs::read_to_string(dir.path().join("diagnose/kit/next-steps.md")).unwrap();
     assert!(next_steps.contains(recipe));
     // Repack a synthetic fixture, giving it different bytes without adding any CAD source.
-    let small = dir.path().join("private-small.FCStd");
+    let small = dir.path().join("private-small.onshape-bundle");
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&original).unwrap()).unwrap();
     let mut copy = zip::ZipWriter::new(std::fs::File::create(&small).unwrap());
     copy.set_comment("synthetic rebuilt file").unwrap();
@@ -628,7 +629,7 @@ fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
         let text = value.to_string();
         assert!(!text.contains("private-small"));
         assert!(!text.contains(dir.path().to_str().unwrap()));
-        assert!(!text.contains("design_history"));
+        assert!(!text.contains("onshape-revolve"));
     }
     client.finish();
 }

@@ -4404,7 +4404,9 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
             "--part",
             "1",
             "--stop-at-feature",
-            "3",
+            // The design layer states this history as two features, a sketch and its
+            // extrusion: cutting after the last one keeps all of it.
+            "2",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", "64000000000,64000000000")],
