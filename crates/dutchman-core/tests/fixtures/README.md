@@ -510,6 +510,10 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
 The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
 SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
 synthetic future container format, plain text named `.sc`, and Unicode paths.
@@ -525,3 +529,8 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.
