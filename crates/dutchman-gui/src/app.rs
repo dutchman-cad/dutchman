@@ -1297,6 +1297,7 @@ impl App {
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
         self.intake.min_interval = self.onshape.min_interval;
+        self.intake.onshape_user = self.onshape.user().map(str::to_owned);
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.

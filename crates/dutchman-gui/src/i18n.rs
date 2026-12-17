@@ -397,6 +397,8 @@ texts! {
     OnshapeSave => "onshape.save",
     /// After Test connection; `{user}` is the Onshape account's own name.
     OnshapeKeysWork => "onshape.keys_work" [user],
+    /// After a fetch Onshape answered 404 or 403; `{user}` is the connected account's own name.
+    OnshapeSignedInAs => "onshape.signed_in_as" [user],
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",
