@@ -757,14 +757,14 @@ impl Updater {
             self.settings = true;
         }
     }
-    /// `top` is the bottom edge of the header, so the update window opens below its controls.
-    #[cfg(feature = "test-support")]
     /// Opens the Settings window (UI tests and screenshots only).
     #[cfg(feature = "test-support")]
     pub(crate) fn open_settings_for_test(&mut self) {
         self.settings = true;
     }
 
+    /// `top` is the bottom edge of the header, so the update window opens below its controls.
+    #[cfg(feature = "test-support")]
     pub fn preview_current(&mut self) {
         // A deterministic release-build preview: no automatic request can run.
         self.allowed = true;

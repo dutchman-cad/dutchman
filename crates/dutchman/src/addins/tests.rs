@@ -1,6 +1,5 @@
 use super::*;
 use std::collections::BTreeMap;
-use std::io::Write as _;
 
 /// Serves fixed bodies by URL and records what was asked for.
 struct Fake {
