@@ -722,13 +722,17 @@ pub struct Command {
 #[derive(Subcommand)]
 pub enum Action {
     /// Show whether each export add-in is installed.
+    #[command(verbatim_doc_comment)]
     Status {
         /// Only this program.
+        #[arg(verbatim_doc_comment)]
         program: Option<Program>,
     },
     /// Download the newest release of an export add-in, check it, and install it (again).
+    #[command(verbatim_doc_comment)]
     Install {
         /// Fusion or Inventor.
+        #[arg(verbatim_doc_comment)]
         program: Program,
     },
 }
