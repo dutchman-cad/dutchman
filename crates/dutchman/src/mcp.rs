@@ -67,11 +67,12 @@ fn serve_with(
                 if read == 0 {
                     return Ok(());
                 }
-                if line.len() > MAX_MESSAGE && line.last() != Some(&b'\n') {
+                let too_long = line.len() > MAX_MESSAGE && line.last() != Some(&b'\n');
+                if too_long {
                     skip_line(&mut input)?;
                 }
                 let text = String::from_utf8_lossy(&line).into_owned();
-                if text.trim().is_empty() {
+                if !too_long && text.trim().is_empty() {
                     continue;
                 }
                 let request = serde_json::from_str::<Value>(&text).ok();
@@ -1785,8 +1786,8 @@ mod tests {
                 "Prepare the report",
             ),
             (
-                "inspect",
-                json!({"input": unsupported, "layers": "x"}),
+                "convert",
+                json!({"input": unsupported, "dry_run": true, "layers": "x"}),
                 "layers must be a list",
             ),
         ] {

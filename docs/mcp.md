@@ -944,6 +944,25 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].category` | Refusal category. |
 | `history.features[].upstream` | Project responsible for the refusal. |
 | `history.features[].reason_raw` | Original refusal explanation. |
+| `part_positions` | Assembly placement outcome; present when part positions were read. |
+| `part_positions.mode` | Placement mode used: `smart`, `last-shown`, or `first-placed`. |
+| `part_positions.total` | Occurrences considered, each counted once. |
+| `part_positions.displayed` | Occurrences placed from a displayed pose. |
+| `part_positions.current` | Occurrences placed from a native current pose. |
+| `part_positions.first_placed` | Occurrences placed from a stored first placement. |
+| `part_positions.derived_holders` | Displayed holders whose pose came from agreeing displayed children. |
+| `part_positions.holder_conflicts` | Holders whose displayed children disagree on a pose. |
+| `part_positions.bound_displayed` | Displayed occurrences with a directly bound pose. |
+| `part_positions.fallbacks` | Counts of why placement fell back to a first placement. |
+| `part_positions.fallbacks.no_current_pose` | No current pose was available. |
+| `part_positions.fallbacks.ambiguous` | A carrier did not identify one occurrence. |
+| `part_positions.fallbacks.unsupported` | A pose was not rigid or its frame could not be established. |
+| `part_positions.fallbacks.joints` | A touching joint did not close or could not be checked. |
+| `part_positions.fallbacks.bounds` | Geometry bounds could not be established or were exceeded. |
+| `part_positions.fallbacks.instances` | Copies of an inserted design did not keep their relative placement. |
+| `part_positions.assumed` | Parts placed on an assumption. |
+| `part_positions.assumed[].part` | Part name. |
+| `part_positions.assumed[].reason` | `identity`, `later_pose_unused`, or `only_stored_pose`. |
 | `losses` | Conversion losses and informational notes. |
 | `losses[].level` | `Info`, `Degraded`, or `Dropped`. |
 | `losses[].code` | Stable loss code, or null. |

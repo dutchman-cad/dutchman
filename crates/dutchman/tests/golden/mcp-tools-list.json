@@ -425,7 +425,7 @@
           },
           "threads": {
             "default": 0,
-            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available memory.",
+            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
             "minimum": 0,
             "type": "integer"
           },
@@ -728,7 +728,7 @@
           },
           "threads": {
             "default": 0,
-            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available memory.",
+            "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory.",
             "minimum": 0,
             "type": "integer"
           },

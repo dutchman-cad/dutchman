@@ -673,6 +673,9 @@ async fn run_conversion(
     }
     report::mark_failures(&mut report, &salt);
     report::for_browser(&mut report, job, &in_dir, &out_dir);
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert("job".to_owned(), json!(job));
+    }
     let saved = serde_json::to_vec(&report).map_err(|err| server_error(&err))?;
     tokio::fs::write(dir.join(REPORT_FILE), saved)
         .await
