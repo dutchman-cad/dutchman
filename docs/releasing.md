@@ -68,7 +68,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 65]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 66]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -121,7 +121,10 @@ them the newest or the default. Published changelog entries are not checked.
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
    a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
+4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+   against the best result any release reached. A file that does worse blocks the tag unless
+   `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
+   Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
@@ -190,8 +193,8 @@ builds, since it publishes nothing.
 | Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for green CI on the exact release commit (`scripts/require-green-ci.py`, described below), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
 | Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
-| Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
+| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
+| Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips, the `wasm` builds) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
 | Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
@@ -368,12 +371,18 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `1dab55aa135a966d1ba5b6417237de71568fa1d7`: tag
+Dutchman pins `raykholo/cadmpeg` at `ca79146b3a0394d3db1ff1950dc46290d88b9d21`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
 stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore, and placements are unchanged. The tag
+before the pin, and the public corpus, RailCore, and placements are unchanged. Two sets of
+commits are added. The Solid Edge set reads geometry from files saved by more Solid Edge versions,
+solves swept surfaces with a stated scale, and reports what it can't read instead of refusing the
+whole file (https://github.com/cadmpeg/cadmpeg/pull/3649,
+https://github.com/cadmpeg/cadmpeg/pull/3706, https://github.com/cadmpeg/cadmpeg/pull/3746). The
+FreeCAD commit resolves fillet and chamfer edge picks in the stored shape each one starts from
+(https://github.com/cadmpeg/cadmpeg/pull/3039). The tag
 `dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
 decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
 revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion

@@ -22,7 +22,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted).
+State at the cadmpeg commit pinned in `Cargo.toml` (`ca79146b3a`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry and FreeCAD edge fixes added).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -280,3 +280,16 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.

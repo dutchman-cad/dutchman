@@ -112,6 +112,71 @@ def rust_text(source: str):
         start, end = match.span(1)
         yield 1 + source.count("\n", 0, start), start, end, True
 
+def rust_literals(source: str):
+    """Yield production text, excluding test items and machine-readable tokens.
+
+    Mask lexical trivia before balancing items so braces in messages and comments
+    cannot end a test module. Keep offsets intact for diagnostics.
+    """
+    literals = list(string_literals(source))
+    masked = list(source)
+    for _, a, b in literals:
+        masked[a:b] = " " * (b - a)
+    # Strings have already been hidden, so comment markers in them are harmless.
+    code = "".join(masked)
+    i = 0
+    while i < len(code):
+        start = i
+        if code.startswith("//", i):
+            end = code.find("\n", i)
+            i = len(code) if end < 0 else end
+        elif code.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < len(code) and depth:
+                if code.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif code.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        else:
+            char = re.match(r"'(?:\\.|[^'\\])'", code[i:i + 12])
+            if char:
+                i += len(char.group())
+            else:
+                i += 1
+                continue
+        masked[start:i] = " " * (i - start)
+    code = "".join(masked)
+    tests = []
+    for match in re.finditer(r"#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]", code):
+        # Attributes belong to the following item (module, function, or import).
+        opening = re.search(r"[;{]", code[match.end():])
+        if opening is None:
+            continue
+        end = match.end() + opening.end()
+        if opening.group() == "{":
+            balance = 1
+            while end < len(code) and balance:
+                balance += (code[end] == "{") - (code[end] == "}")
+                end += 1
+        tests.append((match.start(), end))
+    for number, a, b in literals:
+        if any(start <= a < end for start, end in tests):
+            continue
+        text = source[a:b]
+        # Bare tokens are usually JSON keys, format keywords, paths, or IDs.
+        # Short visible labels still need checking at their message/UI sinks.
+        if re.fullmatch(r"[\w./:#-]+", text):
+            prefix = code[max(0, a - 160):a - 1]
+            if not re.search(
+                r"(?:message|reason|label|title|description|help|heading|button|"
+                r"checkbox|radio_value|selectable_label|tooltip|context|bail|anyhow|"
+                r"println|eprintln|warn|error|info)(?:!|\s)*[(:]\s*(?:r\#*)?$",
+                prefix,
+            ):
+                continue
+        yield number, a, b
 
 def text_files():
     for name in sorted(p.name for p in ROOT.iterdir() if p.suffix == ".md" or p.name == "NOTICE"):
@@ -148,7 +213,17 @@ def hits():
     for path in sorted((ROOT / "crates").glob("*/**/*.rs")):
         rel = path.relative_to(ROOT).as_posix()
         source = path.read_text(encoding="utf-8")
+        found_here = []
+        # Comments and test function names are checked in every Rust file.
         for number, a, b, identifier in rust_text(source):
+            if identifier or source.startswith(("//", "/*"), a):
+                found_here.append((number, a, b, identifier))
+        # Production string literals follow the message rules; test items are skipped.
+        if "src" in path.relative_to(ROOT).parts and not (
+            path.stem in {"test", "tests"} or "tests" in path.parts
+        ):
+            found_here += [(n, a, b, False) for n, a, b in rust_literals(source)]
+        for number, a, b, identifier in found_here:
             text = source[a:b]
             checked = text.replace("_", " ") if identifier else text
             found += [(rel, number + text.count("\n", 0, s), w, text, s, e) for s, e, w in spans(checked)]
