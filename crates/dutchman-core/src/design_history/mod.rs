@@ -50,6 +50,8 @@ mod plane;
 mod primitive;
 #[cfg(feature = "onshape")]
 mod reference;
+#[doc(hidden)]
+pub mod resolution_cache;
 pub mod retention;
 mod shape_binder;
 mod sheet;
@@ -301,12 +303,21 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
-    project_design(ir, &design, report)
+    resolution_cache::with_document(ir, "projection", || {
+        resolution_cache::projection(ir, report, |report, reverse| {
+            let design = serde_json::to_value(&ir.design).ok()?;
+            project_design(ir, &design, report, reverse)
+        })
+    })
 }
 
 /// Project the serialized design through the same timeline and operation gates.
-fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+fn project_design(
+    ir: &CadIr,
+    design: &Value,
+    report: &mut Report,
+    reverse: bool,
+) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -332,10 +343,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     let outputs_index = states::StateIndex::new(ir);
-    plan.datum_inputs = plan
-        .order
-        .members
+    // A new projection has a new local StateIndex. Alternate the internal scan
+    // on recomputation so the previous sweep's LRU tail is consumed first.
+    let mut scan: Vec<&String> = plan.order.members.iter().collect();
+    if reverse {
+        scan.reverse();
+    }
+    plan.datum_inputs = scan
         .iter()
+        .copied()
         .filter(|id| {
             plan.features
                 .get(*id)
@@ -352,10 +368,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
         .collect();
     // The faces and edges a pick can only name in the state just before its feature.
-    plan.input_topologies = plan
-        .order
-        .members
+    plan.input_topologies = scan
         .iter()
+        .copied()
         .filter(|id| plan.reads_input_topology(id))
         .filter_map(|id| {
             if plan
@@ -371,6 +386,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         })
         .collect();
+    if reverse {
+        // Operation readers and output JSON retain the original timeline order.
+        plan.input_topologies.reverse();
+    }
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
     for id in &plan.order.members {
@@ -428,10 +447,23 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
-    let mut design = design.clone();
+    let linked_planes = json::rows(design, "features").any(|feature| {
+        feature
+            .pointer("/definition/operation/value/link")
+            .is_some()
+    });
+    let mut design = if linked_planes {
+        std::borrow::Cow::Owned(design.clone())
+    } else {
+        std::borrow::Cow::Borrowed(design)
+    };
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
-    if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
+    if let Some(features) = linked_planes
+        .then(|| design.to_mut())
+        .and_then(|design| design.get_mut("features"))
+        .and_then(Value::as_array_mut)
+    {
         for feature in features {
             if feature
                 .pointer("/definition/operation/value/link")
@@ -463,7 +495,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let binder = parameters::Binder::new(&design);
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
-    let sketch_owners: BTreeSet<&str> = json::rows(&plan.design, "sketches")
+    let sketch_owners: BTreeSet<&str> = json::rows(plan.design, "sketches")
         .filter_map(|sketch| text(sketch, "owner"))
         .collect();
     for id in &plan.order.members {
@@ -618,8 +650,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 }
 
 /// The history the design states, ahead of any row.
-struct Plan {
-    design: Value,
+struct Plan<'a> {
+    design: &'a Value,
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
@@ -643,8 +675,8 @@ struct Plan {
     owners: BTreeMap<String, Option<String>>,
 }
 
-impl Plan {
-    fn new(design: &Value) -> Result<Self, String> {
+impl<'a> Plan<'a> {
+    fn new(design: &'a Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
@@ -710,7 +742,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
-            design: design.clone(),
+            design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
@@ -774,7 +806,7 @@ impl Plan {
                     .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
             })
             && self.owned.get(id).is_none_or(Vec::is_empty)
-            && !json::rows(&self.design, "evaluations").any(|evaluation| {
+            && !json::rows(self.design, "evaluations").any(|evaluation| {
                 contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
             })
             && !self.features.iter().any(|(other, feature)| {
@@ -883,7 +915,7 @@ impl Plan {
                     payload(operation)
                         .as_str()
                         .ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned())
-                        .and_then(|id| spatial::project(&self.design, id))
+                        .and_then(|id| spatial::project(self.design, id))
                 },
                 Err,
             );
@@ -947,7 +979,7 @@ impl Plan {
             out.sketch_feature(header, built, report);
             // The solved frame does not replace its construction provenance:
             // binders picked by the sketch are still used helpers.
-            if let Some(plane) = json::rows(&self.design, "sketches")
+            if let Some(plane) = json::rows(self.design, "sketches")
                 .find(|row| text(row, "id") == Some(sketch))
                 .and_then(|row| row.get("plane"))
             {
@@ -1462,7 +1494,7 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let constraints = sketch::constraints(&plan.design, &self.sketches);
+        let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
@@ -1694,5 +1726,59 @@ fn input_references(value: &Value, id: &str) -> bool {
             (key == "inputs" && contains_reference(value, id)) || input_references(value, id)
         }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod scan_order_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn reverse_internal_scan_preserves_projected_rows_and_messages() {
+        let mut ir = tests::design_only(
+            (1..=4)
+                .map(|n| {
+                    tests::feature(
+                        n,
+                        "Extrude",
+                        tests::extrude(n, Some(tests::blind(5.0)), tests::new_body()),
+                    )
+                })
+                .collect(),
+            (1..=4).map(|n| tests::square_sketch(n, n)).collect(),
+            None,
+        );
+        let scope = ir.design.scopes.first().unwrap().definition.clone();
+        for n in 1..=4 {
+            let delta = cadmpeg_ir::design::evaluation::StateDelta {
+                records: ir.geometry.clone(),
+                ..Default::default()
+            };
+            ir.design.evaluations.push(serde_json::from_value(json!({
+                "id":format!("test:evaluation#{n}"),"scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":tests::feature_id(n)}}},
+                "content":{"base":{"kind":"empty"},"delta":delta}
+            })).unwrap());
+        }
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let mut forward_report = Report::default();
+        let forward = project_design(&ir, &design, &mut forward_report, false);
+        let mut reverse_report = Report::default();
+        let reverse = project_design(&ir, &design, &mut reverse_report, true);
+        assert_eq!(forward, reverse);
+        assert_eq!(
+            format!("{:?}", forward_report.losses()),
+            format!("{:?}", reverse_report.losses())
+        );
+        let rows = &forward.as_ref().unwrap().0;
+        assert!(
+            rows.get("feature_input_topologies")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len()
+                >= 2,
+            "compare several sampled inputs so the row-order check is meaningful"
+        );
     }
 }

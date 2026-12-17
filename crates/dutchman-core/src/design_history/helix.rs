@@ -14,12 +14,12 @@ pub(super) fn project(
     if operation.get("section").and_then(kind) == Some("generated") {
         return super::coil::project(operation, feature, plan, binder);
     }
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let _entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let _entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = sketches_rows

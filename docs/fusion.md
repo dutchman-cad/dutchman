@@ -1221,6 +1221,26 @@ the feature in the design's global timeline order, including evaluations stored
 in another stream or scope. An unevaluated intervening feature does not hide that
 state. A pinned `at` anchor uses exactly its stated position; it does not fall back
 to a nearby evaluation. Missing input geometry remains a refusal.
+Projection borrows its serialized design for planning and copies it for sketch datum updates
+only when linked construction data needs patching. Body-to-face comparisons are computed once while each stored state is live; later projection
+visits retain only the body identities and comparison results.
+Repeated picks of the same stored evaluation reuse its sampled input topology, including
+sampling refusals. Empty output inventories do not require resolving a predecessor solely
+for output binding. Stored-state chain composition remains handled by cadmpeg.
+During a conversion, decode, history projection and writer preparation share stored-state
+reads for unchanged documents. Writer preparation can reuse the completed projection and
+its report messages. Count-only queries retain compact counts instead of copying topology.
+Full resolved states and derived projection summaries share a 256 MiB serialized-size budget, with
+a defensive ceiling of 8192 entries, and one projected-history result under a 128 MiB
+serialized-size budget; oversized
+results are used without retention. Evicted full states can require another resolution.
+These budgets describe retained serialized size, rather than a limit on total process RSS.
+
+When a completed projection must be recomputed, it reuses sampled inputs, body identities,
+face-comparison flags and generated names extracted during the first visit. Full topology is
+fetched only when geometry is explicitly needed. Projection scans stay in timeline order.
+Oversized derived summaries are not retained; profiling counters report these refusals.
+
 
 Typed design combines retain their existing body and pinned-producer selection
 paths, including tool naming, retention, and target-version checks. A previously

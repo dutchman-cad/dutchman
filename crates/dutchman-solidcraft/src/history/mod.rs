@@ -261,7 +261,12 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let state = dutchman_core::design_history::states::resolved_evaluation_state(
+        ir,
+        &evaluation.id,
+        &limits,
+    )
+    .ok()?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -4113,8 +4118,12 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
             continue;
         }
         let (Ok(input), Ok(output)) = (
-            ir.resolved_evaluation_state(&input.id, &limits),
-            ir.resolved_evaluation_state(&output.id, &limits),
+            dutchman_core::design_history::states::resolved_evaluation_state(
+                ir, &input.id, &limits,
+            ),
+            dutchman_core::design_history::states::resolved_evaluation_state(
+                ir, &output.id, &limits,
+            ),
         ) else {
             continue;
         };
@@ -4274,7 +4283,9 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+        let Ok(state) = dutchman_core::design_history::states::resolved_evaluation_state(
+            ir, &cache.id, &limits,
+        ) else {
             continue;
         };
         if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
@@ -4380,7 +4391,11 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        let Ok(state) = dutchman_core::design_history::states::resolved_evaluation_state(
+            ir,
+            &evaluation.id,
+            &limits,
+        ) else {
             continue;
         };
         if let [body] = state.records().bodies.as_slice() {
