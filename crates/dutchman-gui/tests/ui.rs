@@ -1409,6 +1409,39 @@ fn screenshots() {
         "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
+    let note = work.path().join("notes.txt");
+    std::fs::write(&note, "not a design").unwrap();
+    let drawing = work.path().join("drawing.dwg");
+    std::fs::write(&drawing, "not a design").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = screenshot_harness(theme);
+        harness.set_size(egui::vec2(1280.0, 800.0));
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "empty-results",
+            name,
+            "Nothing added yet: the results area says what to do.",
+        );
+        drop_on_window(&mut harness, &[&note, &drawing]);
+        harness.run_steps(8);
+        harness.get_by_label(
+            "notes.txt and 1 more are not supported designs, so they were not added.",
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "dropped-unsupported",
+            name,
+            "A .txt and a .dwg dropped on the window: named, and left out of the list.",
+        );
+    }
     for (theme, name) in [
         (ThemePreference::Light, "light"),
         (ThemePreference::Dark, "dark"),
