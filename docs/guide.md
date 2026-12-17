@@ -1,5 +1,8 @@
 # Getting started
 
+Use `dutchman --help` to list commands and `dutchman <command> --help`
+to read the command’s arguments and options.
+
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
 imports are labeled **Rest of the design**. Source names and hashes in
@@ -238,7 +241,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) and the
+The current release is v0.6.0. See the [v0.6.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -256,8 +259,8 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
+- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the [v0.6.0 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-bin-0.6.0-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.0-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
@@ -268,7 +271,6 @@ If one part alone is too large, simplify it in the source application and conver
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
 converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
-The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.65 is in development and not part of v0.5.1.
 
 ## Your first conversion
 
@@ -376,9 +378,9 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 History checks stay on by default and fit themselves to free memory. If a second build
-will not fit after reading the design, conversion still saves a usable original shape
-with retained history unverified; the card and report say
-`History check skipped: needs about N GB, M GB free`. Peak estimates include checking.
+will not fit after reading the design, the built file is still written and verification
+is reported incomplete with `History check skipped: needs about N GB, M GB free`.
+The computer's load never selects a shorter written history. Peak estimates include checking.
 The runtime guard uses the same calibrated extra check figure as the desktop estimate,
 without multiplying the memory already held by the decoded design.
 Geometry-only conversions also check the converted shape by default. Their allowance is
@@ -652,6 +654,51 @@ automatic-update switch. See [Desktop updates](desktop.md#updates).
 off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
 [Privacy and network traffic](privacy.md).
+
+## Supported formats
+
+Run `dutchman formats --json` for the formats this build knows. **Reads** describes
+what can be read; **Converts** describes what the output can keep.
+
+<!-- formats: generated from dutchman formats --markdown -->
+| Format | Files | Reads | Level | Converts |
+|---|---|---|---|---|
+| Fusion archive | `.f3d` | Reads geometry | L5 | Geometry; feature history when every feature maps; components and mapped joints |
+| Fusion multi-document archive | `.f3z` | Reads geometry | L5 | As a Fusion archive, with referenced designs merged in by cadmpeg |
+| Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
+| Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks part | `.sldprt` | Reads geometry | L3 | Geometry; feature history editable up to the first feature that doesn't map yet |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
+| FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
+| CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
+| NX part | `.prt` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+| OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+| Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Fusion drawing | `.f2d` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DWG drawing | `.dwg` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DXF drawing | `.dxf` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
+
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+
+Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
+
+Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
+<!-- /formats -->
 
 ## Where next
 
@@ -947,7 +994,7 @@ a notice and still converts. Desktop result cards show or copy their own run's l
 
 ### Presets and estimates
 
-[Presets and estimates](presets.md#presets-and-estimates)
+[Presets and estimates](presets.md#choosing-what-to-keep)
 
 Anonymous diagnostic logs include timed decoder preparation phases and, on failure, the
 failure stage and error category. Model check failures add check-code counts and available
@@ -1163,7 +1210,7 @@ Parts whose archive positions could not be read appear under `completeness.unpla
 in the JSON report and do not count as placed. The CLI, app, and plugin say
 “N parts couldn't be placed (their position in the archive couldn't be read).”
 The result is incomplete, with `verification.status` set to `partial`. Output is
-still written; JSON `ok` is `false` and the CLI returns exit status 1
+still written; JSON `ok` is `false` and the CLI returns exit code 3
 when parts are unplaced. That report has no `error`; its `reason` object (`stage`, `kind`,
 `code: "unplaced_parts"`, `message`, such as “47 of 49 parts placed: 2 parts couldn't be
 placed …”) says why, in batch results and in `failed.json`. This also covers single designs whose local components
@@ -1388,7 +1435,9 @@ resort: `geometry/import-failed` says the body geometry is **MISSING** and names
 and reason. A combined import may leave out the whole part. Review these losses before using
 the result. If a named failure cannot be removed, conversion stops without writing it. An
 evaluator error or nonzero exit without named failed features means verification is
-unavailable: the design is still written, marked unverified, with the reason. Verification
+unavailable: the design is still written, marked unverified, with the reason. A transport
+timeout or memory stop ends only verification: the built design is written unchanged,
+and the report names the unfinished step and remaining features not checked. Verification
 turned off remains unchecked.
 
 The final opening check also reports SolidCraft warnings that say an imported solid was
@@ -1482,6 +1531,11 @@ problem privately. It starts the desktop app or hands the file to the running ap
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
 record lookup rules.
 
+If the file cannot be read as a SolidCraft design, check its location, read permissions,
+and that it was saved as a design in SolidCraft, then send it again. If its container
+format is not supported yet, update Dutchman, and then send the design again. Paths with
+spaces and non-ASCII characters are supported.
+
 Dutchman Sync follows the app's Day, Night, or System appearance. An explicit app
 appearance choice stays selected until the shared appearance changes; folder
 status updates do not reset it. Quitting Sync
@@ -1492,6 +1546,8 @@ the next check.
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
 find their source at its original location; keep that source available when updating.
+If Dutchman cannot read the SolidCraft version in a link record, convert the source file
+again to recreate the record before updating the design.
 
 On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
 `~/Applications`, as well as `/Applications` and the command's own app bundle.
@@ -1536,7 +1592,7 @@ Undecoded native timeline operations are reported as partial history while the
 independent sketches remain editable.
 
 A part that holds only sketches, or only the wire bodies of its sketches (edges, no faces),
-is written the same way, and the report says: "This part has only sketches; Dutchman wrote
+is written the same way, also beside reference images, which build no geometry, and the report says: "This part has only sketches; Dutchman wrote
 them as sketches." A part that holds no bodies, features, or sketches is empty, not a failure:
 Dutchman writes no design for it and reports "This part is empty: it holds no bodies,
 features or sketches." In a folder run it counts as converted, and the desktop app shows the
@@ -1608,7 +1664,7 @@ prefix evaluations instead. This reduces process launches without changing conve
 
 On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
 diagnostics through a measured document inspection. Incomplete answers use the full
-evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation path with the same per-call timeout. A transport timeout ends the saved-file check without changing the built archive. Empty or sketch-only designs keep full
 evaluation so that sketch failures remain visible. Older and unidentified releases retain
 the existing evaluation path.
 
@@ -1671,13 +1727,30 @@ Matching STEP recovery replaces an unchanged partial native design automatically
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
 
+The conversion estimate includes the SolidCraft check when checking is enabled and a
+checking duration is available. It uses the format's size-based loading and history
+replay model; complex surfaces and a busy machine can take substantially longer.
+When the checking duration cannot be estimated, the estimate says so explicitly.
+The desktop shows conversion time separately from an unknown check duration, with
+localized memory and duration estimates in English and German.
+During checking, the terminal and desktop receive progress every five seconds with
+elapsed time. `--json` sends progress events on stderr; the final JSON report on stdout
+is unchanged. `--no-verify` skips the SolidCraft check, saving time but leaving the
+converted design unchecked.
+
 When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.65 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Before a design is imported, the conversion report names closed shells in the written
+STEP with edges used once or more than twice; these may import open or as separate bodies.
+The report also counts multi-coedge bounds with unstated edge endpoints. Their decoded
+order is retained: endpoints are not evaluated from the edge curve. These diagnostics
+do not change the STEP geometry or repair the source topology.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -1713,6 +1786,62 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+Historical sketch profile recovery examines at most seven retained loop subsets. Each
+candidate receives the same counted proof allowance; earlier candidates do not consume
+the work available to later candidates. A unique complete shape match is required.
+
+History inference uses fixed work limits instead of elapsed-time search allowances.
+Starting-face inference examines at most eight planes, and region and edge inference
+examine at most 24 candidates. Retained historical profiles have at most seven candidates.
+A 120-second proof allowance corresponds to 240 evaluator calls at a fixed calibration
+of 0.5 seconds per call; this conversion is never calibrated on your computer.
+Prefix repair permits 64 replay attempts. Exhaustion names the proof work limit.
+Geometry selection and repairs finish as counted construction work before the final
+saved-file check. Construction requests have no verification deadline. Transport timeouts
+and memory stops end only that final check: the archive is written as built. Completed
+checkpoint batches stay checked; remaining written features are `not_checked`, never
+refused or dropped because checking stopped. The report names the limit and check step.
+Actual decoding or construction failures still stop conversion if no completed archive
+can be produced. Failed CLI version probes are retried on the
+next request, and memory pressure in an earlier conversion does not disable later checks.
+
+### Saved desktop settings
+
+The desktop app remembers the following choices between launches. The names in
+backticks are the saved field names; use the app's controls to change them.
+Defaults below apply before you make a choice. See also the [desktop guide](desktop.md).
+
+| Field | What it does and default |
+| --- | --- |
+| `preset` | Chooses conversion detail; Standard by default. |
+| `custom` | Remembers whether you customized the conversion choices; off by default. |
+| `import_only` | Keeps geometry without rebuilding feature history; off by default. |
+| `no_sketches` | Leaves sketches out of the converted design; off by default. |
+| `no_joints` | Leaves assembly joints out; off by default. |
+| `no_verify` | Turns off checking the result in SolidCraft; off by default, so checking is enabled. |
+| `part_positions` | Chooses how assembly parts are positioned; Smart by default. |
+| `up_axis` | Chooses the output's up direction; Auto by default, standing up sources that declare Y-up and keeping other axes. |
+| `copper` | Chooses board copper layers; the outer layers by default. |
+| `board_mask` | Chooses the board's solder mask shape; conformal (following copper) by default. |
+| `board_bodies` | Chooses component bodies; uses models from the file, filling missing models with stand-ins, by default. Saved only after an explicit choice. |
+| `models_dir` | Adds a folder to search for board component models; no folder by default. |
+| `solidcraft_cli` | Remembers a manually selected SolidCraft command-line program; absent by default, which uses automatic discovery. |
+| `onshape_min_interval` | Sets the minimum spacing between Onshape requests in seconds; zero by default. |
+| `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
+| `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
+| `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
+| `update` | Groups the remembered update and header-link choices below. |
+| `update.automatic` | Checks for updates automatically; on by default. |
+| `update.skipped` | Remembers a skipped app release; empty by default. |
+| `update.remind_at` | Remembers when an app update reminder may reappear; zero (no delay) by default. |
+| `update.show_donate` | Shows the donation link in the header; on by default. |
+| `update.show_discord` | Shows the Discord link in the header; on by default. |
+| `report_policy` | Caches reporting instructions so reporting can use the bundled policy before a refresh. |
+| `report_policy.text` | Stores fetched reporting instructions; none by default, using the bundled instructions. |
+| `report_policy.etag` | Remembers the server's cache tag for reporting instructions; none by default. |
+| `report_policy.next` | Remembers when reporting instructions may refresh; zero (no delay) by default. |
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
@@ -1721,3 +1850,48 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+When cadmpeg's model checks identify failing bodies, we leave out those bodies
+and convert the rest only if the retained design passes the checks again. Each omitted
+body is named in a loss with the failed check. Failures without a body attribution, or
+failures affecting every body, still stop conversion. Designs that pass the checks are
+unchanged. A decoder failure before a model is available still stops conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.
+
+ZIP metadata readers accept at most 10,000 members and 16 MiB of directory data.
+Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds these
+limits, choose a smaller archive or export it again; optional metadata is omitted
+when its archive cannot be read within the limits.
+
+Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Tool-library ZIP readers retain their 1,000-member limit and check the directory
+before allocating its member table. A refusal identifies the count or size limit
+and asks you to choose a smaller archive or export it again.
+
+### When geometry is missing
+
+When faces or bodies of the source are missing from the result, we still write the design, and
+we say so: "5 of 27 faces are missing from "Cover"; it opens as an open surface, not a solid."
+The result is partial, and the command line exits with code 3. The same holds when a solid
+opens as an open surface, or when SolidCraft can't measure a volume for it.
+
+With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
+we couldn't read. Faces that SolidCraft merges are not missing.
+
+A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
+code. The result line then starts with "incomplete" and names the part.

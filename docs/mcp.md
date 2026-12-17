@@ -97,6 +97,39 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
 
+## Complete MCP parameter inventory
+
+This table lists every accepted input parameter, including optional parameters and
+aliases. It is checked against the server's `tools/list` registration. Omission
+from this table means a parameter is not accepted. `layers[].source` and
+`layers[].role` name fields inside each layer mapping, rather than top-level arguments.
+See the descriptions and examples below for required inputs, defaults, and safety rules.
+
+<!-- mcp-parameters:start -->
+| Tool | Accepted parameters |
+| --- | --- |
+| `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
+| `contents` | `input`, `project`, `search` |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
+| `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
+| `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `formats` | none |
+| `inspect` | `input`, `project`, `search` |
+| `make_report` | `input`, `out` |
+| `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
+| `read_report` | `input` |
+| `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
+| `report_submit` | `choice`, `explicit_yes`, `folder`, `public_test` |
+| `repro` | `include_local_key`, `input`, `out` |
+| `same_failure` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `stop_at_feature` | `feature`, `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `verify_repro` | `folder` |
+<!-- mcp-parameters:end -->
+
 ## OpenSCAD scripts
 
 `inspect`, `convert`, and `convert_all` accept `.scad` files. A script's variables become
@@ -338,7 +371,10 @@ past the 4096-path limit.
 
 Both `convert` and `convert_all` accept `threads`, a whole number at least zero.
 `0` (default) selects at most two workers for assembly parts; `1`
-uses the serial path. Part count and available memory cap the actual worker count.
+uses the serial path. Positive requests are clamped to available CPU cores (one if
+core availability cannot be determined). Part count and available memory further cap
+the actual worker count. Non-integers, strings, negative values, and integers beyond
+the platform’s unsigned pointer-sized integer range are refused.
 Component slices prepare independently and identical empty holders share a model.
 SolidCraft parts also prepare independently, including checks in separate temporary folders,
 and enter the design in their original order. Designs and ordered reports are identical
@@ -376,11 +412,13 @@ Geometry-only conversion also checks the converted shape by default, using a sep
 calibrated check allowance; `verify: false` keeps either kind of checking off.
 A report whose history check ran also carries `verification_tolerances`: the numbers that
 check used, the same as the CLI's `--json` ([json.md](json.md)).
-If it cannot fit, the successful report includes `history_check_skipped` with
-`needed_bytes`, `available_bytes`, and `reason`:
-`History check skipped: needs about N GB, M GB free`. The original shape stays usable
-and retained editable history stays unverified. This applies to `convert` and each
-`convert_all` result, as in the CLI, desktop, and web. `verify: false` always keeps checking
+If it cannot fit, the built file is still written and checking ends with incomplete
+verification and `History check skipped: needs about N GB, M GB free`. A transport timeout
+also ends only checking, with its step and time-limit reason. Written feature IDs and
+geometry stay unchanged; features after the checking cut are `not_checked`, not refused.
+This applies to `convert` and each `convert_all` result, as in the CLI, desktop, and web.
+See the `saved_design_replay` entry in `verification_checks` for completed checkpoint
+batches and remaining features. `verify: false` always keeps checking
 off; `no_memory_check: true` forces requested checks. Automatic part work uses at most two
 workers and budgets each detailed part's temporary peak and the retained preparation queue.
 
@@ -653,7 +691,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.60). The rolling 14-day window
-is currently 0.46–0.65; older targets down to 0.18.2 get simplified features.
+is currently 0.54–0.66; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -714,12 +752,12 @@ change replay order: the neutral ordinal controls it.
 
 | Tool | Arguments | Returns | Writes |
 |---|---|---|---|
-| `inspect` | `input`, and optionally `project`, `search` | `dutchman.inspect/1` | nothing |
-| `contents` | `input`, and optionally `project`, `search` | `dutchman.contents/1` | nothing |
-| `convert` | `input`, `output` (optional for `dry_run`), and optionally `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `dry_run`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert/1` | the `output` file and required linked-design companions |
-| `convert_all` | `inputs`, `out_dir`, and optionally `jobs`, `timeout`, `max_memory_mb`, `journal`, `report_anon`, `report_salt`, `report_key`, `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
+| `inspect` | `input`, `project`, `search` | `dutchman.inspect/1` | nothing |
+| `contents` | `input`, `project`, `search` | `dutchman.contents/1` | nothing |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` | `dutchman.convert/1` | the `output` file and required linked-design companions |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
 | `formats` | none | `dutchman.formats/1` | nothing |
-| `read_report` | `input` (saved report or its design) | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
+| `read_report` | `input` | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
 
 The formats report includes each reader's status and cadmpeg's published headline
 `level` (`L0`–`L9`, or `null` when none is published). The level supplements the status.
@@ -1074,7 +1112,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.65 patches are current; 0.66 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.66 patches are current; 0.67 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1560,6 +1598,11 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
