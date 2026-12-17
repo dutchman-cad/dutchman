@@ -1465,6 +1465,7 @@ mod tests {
             );
         }
         let batch = json!({"results": results});
+        let started = std::time::Instant::now();
         let (anon, _) = report(
             &batch,
             &[PathBuf::from("/library")],
@@ -1472,7 +1473,8 @@ mod tests {
             &Salt::random().unwrap(),
             &Run::default(),
         );
-        // Check every anonymized value below rather than benchmarking the runner.
+        let took = started.elapsed();
+        assert!(took.as_secs() < 60, "{took:?}");
         let mut text = String::new();
         all_text(&anon, &mut text);
         assert!(!text.contains("Customer"), "{text}");
