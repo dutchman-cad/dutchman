@@ -47,6 +47,7 @@ mod thin;
 mod thread;
 mod wire;
 
+pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -98,6 +99,7 @@ pub(crate) struct History {
     pub(crate) pattern_replay_required: bool,
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
+    pub(crate) native_loft_replay_required: bool,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -480,6 +482,11 @@ fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>>
         min.get(2)? * 0.5 + max.get(2)? * 0.5,
     ];
     Some(vec![crate::verify::StoredBody {
+        lengths: Some([
+            max.first()? - min.first()?,
+            max.get(1)? - min.get(1)?,
+            max.get(2)? - min.get(2)?,
+        ]),
         center,
         exact: true,
         volume: None,
@@ -534,6 +541,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
                 .map(|value| value.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
                 .collect::<Option<_>>()?;
             Some(crate::verify::StoredBody {
+                lengths: None,
                 center: <[f64; 3]>::try_from(point).ok()?,
                 exact: exact.contains(id.trim()),
                 volume: None,
@@ -1172,6 +1180,7 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
+    native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1275,6 +1284,7 @@ impl<'a> Context<'a> {
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
+            native_loft_replay_required: false,
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
@@ -2010,6 +2020,9 @@ fn map_into(
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;
+    // The JSON history view projects with a temporary report. Keep source-option
+    // diagnostics in the conversion report as well as the projected operands.
+    let _ = dutchman_core::design_history::project(&model.ir, report);
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;
@@ -2460,6 +2473,7 @@ fn map_into(
                         extra: None,
                         trimmed: false,
                         path: false,
+                        chain: false,
                     });
                 }
 
@@ -2690,6 +2704,7 @@ fn map_into(
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
+    history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
     Ok(history)
 }
@@ -3030,7 +3045,7 @@ pub(crate) fn prove_blends(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    mut result: impl FnMut(&History, u64, bool) -> infer::Fit,
+    mut result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3061,20 +3076,31 @@ pub(crate) fn prove_blends(
     let mut first = None;
     let mut inserted = 0usize;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
-        let proven = match (marker, &replayed) {
-            (None, _) => Err(if pending.path {
-                "no feature before it builds a body carrying its path".to_owned()
-            } else {
-                "no feature before it builds a body to blend".to_owned()
-            }),
-            (Some(_), Err(why)) => Err(format!(
-                "its input edges are found only on SolidCraft's replay of the history before \
-                 it, and there is none: {why}"
-            )),
-            (Some(_), Ok(bodies)) => {
-                let at = bodies.get(step);
+        let outside = history
+            .features
+            .get(pending.feature.saturating_add(inserted))
+            .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
+        let proven = if outside {
+            if marker.is_some() {
                 step = step.saturating_add(1);
-                match at {
+            }
+            Ok(Proven::Sketch(None))
+        } else {
+            match (marker, &replayed) {
+                (None, _) => Err(if pending.path {
+                    "no feature before it builds a body carrying its path".to_owned()
+                } else {
+                    "no feature before it builds a body to blend".to_owned()
+                }),
+                (Some(_), Err(why)) => Err(if !pending.path && !pending.edges.is_empty() {
+                    format!("its stored input edges cannot be matched to the rebuilt body because SolidCraft replay is unavailable: {why}")
+                } else {
+                    format!("its input edges are found only on SolidCraft's replay of the history before it, and there is none: {why}")
+                }),
+                (Some(_), Ok(bodies)) => {
+                    let at = bodies.get(step);
+                    step = step.saturating_add(1);
+                    match at {
                     Some(Ok(before)) => match &pending.face {
                         None => blend::prove(pending, &before.bodies, &before.faces).and_then(
                             |selections| {
@@ -3139,6 +3165,7 @@ pub(crate) fn prove_blends(
                     None => {
                         Err("SolidCraft's replay of the history before it is missing".to_owned())
                     }
+                }
                 }
             }
         };
@@ -3313,6 +3340,7 @@ pub(crate) fn prove_blends(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
+            fields.remove(extrude::OUTSIDE_RESULT);
         }
         let shape_result = history
             .features
@@ -3327,13 +3355,24 @@ pub(crate) fn prove_blends(
                     .get(at)
                     .and_then(|f| f.get("id"))
                     .and_then(Value::as_u64);
+                let final_result = final_state && history.stop.is_none();
                 let fit = id
-                    .map(|id| result(history, id, final_state && history.stop.is_none()))
-                    .unwrap_or(infer::Fit::Unknown);
-                let why = match fit {
-                    infer::Fit::Matches(_) => None,
-                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
-                    infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                    .map(|id| result(history, id, final_result, outside))
+                    .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
+                let why = if outside {
+                    match fit {
+                        Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
+                            "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
+                        )),
+                        Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
+                    }
+                } else {
+                    match fit {
+                    Ok(infer::Fit::Matches(_)) => None,
+                    Ok(infer::Fit::Differs(why)) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    Ok(infer::Fit::Unknown) | Err(_) => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                }
                 };
                 if let Some(why) = why {
                     if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
@@ -3343,6 +3382,10 @@ pub(crate) fn prove_blends(
                     first.get_or_insert((pending.outcome, why));
                 }
             }
+        }
+        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+            fields.remove(extrude::OUTSIDE_BOUNDS);
+            fields.remove(extrude::OUTSIDE_TARGETS);
         }
         let result_proof = history
             .features
@@ -4381,12 +4424,56 @@ fn unchanged_geometry(feature: &Value) -> bool {
 }
 
 /// One source feature as a SolidCraft feature, or why it cannot be.
+/// CADIR supplies placed tessellations, rather than a separate mesh transform.
+fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("tessellations").unwrap_or(&Value::Null);
+    if selection.get("kind").and_then(Value::as_str) != Some("tessellations") {
+        return Err(
+            "mesh import needs resolved tessellations; this selection is not supported yet"
+                .to_owned(),
+        );
+    }
+    let ids = selection
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or("mesh import needs resolved tessellation IDs")?;
+    let source = ctx
+        .source
+        .ok_or("mesh import needs decoded mesh geometry")?;
+    let bodies = crate::mesh::bodies(source, ctx.target_version);
+    let mut meshes = Vec::new();
+    for id in ids {
+        let body = bodies.iter().find(|body| Some(body.source_id.as_str()) == id.as_str())
+            .ok_or("mesh import's tessellation is not available as a decoded mesh body; replay is not supported yet")?;
+        meshes.push(json!({"name": body.name, "positions": body.positions,
+            "triangles": body.triangles, "corner_normals": body.corner_normals,
+            "color": body.color}));
+    }
+    if meshes.is_empty() {
+        return Err("mesh import has no decoded mesh bodies to insert".to_owned());
+    }
+    let id = ctx.id();
+    ctx.builds = true;
+    Ok(
+        json!({"id": id, "name": name(feature).unwrap_or("Base Mesh Feature"),
+        "type": "mesh_import", "suppressed": false, "file": "mesh",
+        "meshes": meshes}),
+    )
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    if operation(feature)
+        .get("unread_sheet_options")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ctx.topological_replay_required = true;
+    }
     if let Some(reference) = operation(feature).get("profile").map(profile::planar) {
         if reference.get("kind").and_then(Value::as_str) == Some("sketch_regions") {
             let value = reference.get("value").unwrap_or(&Value::Null);
@@ -4472,7 +4559,44 @@ fn map_feature(
     if helpers::is_helper(feature) {
         return helpers::map(feature, ctx, report);
     }
+    if operation_kind(feature) != Some("mesh_import") {
+        {
+            let ids: BTreeSet<&str> = ctx
+                .arena("features")
+                .iter()
+                .filter(|row| operation_kind(row) == Some("mesh_import"))
+                .flat_map(|row| {
+                    operation(row)
+                        .pointer("/tessellations/value")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            row.get("outputs")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            fn uses_mesh(value: &Value, ids: &BTreeSet<&str>) -> bool {
+                match value {
+                    Value::String(id) => ids.contains(id.as_str()),
+                    Value::Array(values) => values.iter().any(|v| uses_mesh(v, ids)),
+                    Value::Object(values) => values.values().any(|v| uses_mesh(v, ids)),
+                    _ => false,
+                }
+            }
+            if uses_mesh(definition, &ids) {
+                return Err(
+                    "an operation using a mesh body as an operand is not supported yet".to_owned(),
+                );
+            }
+        }
+    }
     match operation_kind(feature) {
+        Some("mesh_import") => map_mesh(feature, definition, ctx).map(Mapped::Feature),
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.
         Some("tree_node") => Ok(Mapped::Nothing),
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
@@ -5693,13 +5817,13 @@ mod tests {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["design"]["containers"][0]["value"]["members"] = json!([
             {"kind":"feature","value":design::feature_id(1)},
-            {"kind":"container","value":"synthetic:group"},
+            {"kind":"container","value":"synthetic:design:container#group"},
             {"kind":"feature","value":design::feature_id(3)}]);
         wire["design"]["containers"]
             .as_array_mut()
             .unwrap()
             .push(json!({
-            "kind":"unordered","value":{"id":"synthetic:group","kind":"group",
+            "kind":"unordered","value":{"id":"synthetic:design:container#group","kind":"group",
                 "members":[{"kind":"feature","value":design::feature_id(2)}]}}));
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mapping = map(
@@ -5776,7 +5900,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Component Insert 1\": the source states only its own kind"
+            "feature \"Component Insert 1\": the source states only its own kind (\"test:insert_component\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5821,7 +5945,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"CopyPaste 1\": the source states only its own kind"
+            "feature \"CopyPaste 1\": the source states only its own kind (\"test:component_transfer\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5870,7 +5994,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Earlier\": the source states only its own kind"
+            "feature \"Earlier\": the source states only its own kind (\"test:Mystery\")"
         );
     }
 
@@ -5891,10 +6015,10 @@ mod tests {
             crate::SolidCraftVersion::default(),
         );
         // This synthetic native row has no proven no-op transition. The
-        // plain-language refusal names the feature once, without a codec tag.
+        // refusal names the feature once and includes its typed kind.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Reference\": the source states only its own kind"
+            "feature \"Reference\": the source states only its own kind (\"test:Canvas\")"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
@@ -5954,7 +6078,7 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert!(reason.ends_with("the source states only its own kind"));
+        assert!(reason.ends_with("the source states only its own kind (\"test:Mystery\")"));
     }
 
     #[test]
@@ -5977,7 +6101,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Flat Pattern\": the source states only its own kind"
+            "feature \"Flat Pattern\": the source states only its own kind (\"test:FlatPattern\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
@@ -6002,7 +6126,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Flat Pattern 2\": the source states only its own kind"
+            "feature \"Flat Pattern 2\": the source states only its own kind (\"test:FlatPatternSomethingElse\")"
         );
     }
 
@@ -6199,12 +6323,14 @@ mod tests {
             stored_body_centers(&feature),
             Some(vec![
                 crate::verify::StoredBody {
+                    lengths: None,
                     center: [0.0, 0.0, 10.0],
                     exact: true,
                     volume: None,
                     faces: None,
                 },
                 crate::verify::StoredBody {
+                    lengths: None,
                     center: [5.0, 0.0, 20.0],
                     exact: false,
                     volume: None,
@@ -6224,12 +6350,14 @@ mod tests {
             stored_body_centers(&feature),
             Some(vec![
                 crate::verify::StoredBody {
+                    lengths: None,
                     center: [0.0, 0.0, 10.0],
                     exact: true,
                     volume: None,
                     faces: None,
                 },
                 crate::verify::StoredBody {
+                    lengths: None,
                     center: [5.0, 0.0, 20.0],
                     exact: false,
                     volume: None,

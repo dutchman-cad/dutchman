@@ -737,8 +737,8 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
         let consumer = feature_id(if constraint_consumer { 1 } else { 4 });
         assert!(wire["model"]["parameters"]
             .as_array()
-            .unwrap()
-            .iter()
+            .into_iter()
+            .flatten()
             .all(|p| p["owner"].as_str() != Some(consumer.as_str())));
         if constraint_consumer {
             let constraints = wire["model"]["sketch_constraints"].as_array().unwrap();

@@ -2208,7 +2208,7 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
     let native = json!({"kind": "native", "value": {"kind": "test:Sketch", "native_options": {}, "source_settings": {}}});
     let sketch = |id: &str, owner: &str| {
         json!({"id": id, "owner": owner, "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}},
-            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}})
+            "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}})
     };
     let design = &mut wire["design"];
     design["scopes"] = json!([

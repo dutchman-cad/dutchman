@@ -326,9 +326,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = edges
                 .as_array()
                 .or_else(|| edges.get("edges")?.as_array())?;
+            // Each selected edge is a distinct named member. Repeating the same
+            // feature-result target makes a multi-edge flange an ambiguous member list.
             let picks: Vec<_> = edges
                 .iter()
-                .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
+                .enumerate()
+                .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
@@ -483,6 +486,7 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             if arena=="spatial_sketches" {
                 let id=row.get("id")?;
                 let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;
+                // Only planar sketches list their loops.
                 out=json!({"id":id,"owner":owner,"solve":{"status":"current"}});
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
@@ -704,6 +708,30 @@ mod tests {
             row["value"]["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"],
             "test:geometry:edge#1"
         );
+    }
+
+    #[test]
+    fn input_flange_members_keep_two_distinct_resolved_edges() {
+        let edges = json!([
+            "test:sheet:historical-edge#front",
+            "test:sheet:historical-edge#back"
+        ]);
+        let row = operation(
+            "sheet_metal_edge_flange",
+            &json!({"edges":{"kind":"historical","value":{"edges":edges}},
+                "height":{"kind":"distance","value":30.0},"angle":1.5,"bend_radius":2.0}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        let selection = &row["value"]["kind"]["value"]["edges"];
+        assert_eq!(selection["at"], json!({"kind":"input"}));
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks.len(), 2);
+        assert_ne!(picks[0]["target"], picks[1]["target"]);
+        for (pick, edge) in picks.iter().zip(edges.as_array().unwrap()) {
+            assert_eq!(pick["resolved"], json!([{"kind":"edge","value":edge}]));
+        }
     }
 
     #[test]

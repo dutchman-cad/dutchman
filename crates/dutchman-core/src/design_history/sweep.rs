@@ -2,7 +2,7 @@
 use super::json::{kind, number, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -342,6 +342,85 @@ fn native_options(op: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Project explicit, unoriented bodies at the feature input. "All" omits the
+/// list because an unscoped SolidCraft sweep acts on every body at that step.
+fn targets(value: &Value) -> Result<Option<Value>, String> {
+    let refusal = "its sweep target form is not supported yet";
+    if kind(value) == Some("all") {
+        return Ok(None);
+    }
+    if kind(value) != Some("selected") {
+        return Err(refusal.into());
+    }
+    match value.pointer("/at/kind").and_then(Value::as_str) {
+        Some("input") => {}
+        Some("pinned") => {
+            return Err("its sweep targets at a pinned position are not supported yet".into());
+        }
+        Some("current") => {
+            return Err("its sweep targets at the current state are not supported yet".into());
+        }
+        Some("native") => {
+            return Err("its sweep targets at a native state are not supported yet".into());
+        }
+        _ => return Err("its sweep target state is not resolved".into()),
+    }
+    if value.get("native").is_some() {
+        return Err(
+            "its sweep targets with a native selection record are not supported yet".into(),
+        );
+    }
+    match value.get("picks").and_then(kind) {
+        Some("named") => {}
+        Some("unread") => return Err("its sweep target members are not read yet".into()),
+        Some("rule") => return Err("its sweep target selection rule is not supported yet".into()),
+        _ => return Err("its sweep target members are not resolved".into()),
+    }
+    let picks = value
+        .get("picks")
+        .filter(|p| kind(p) == Some("named"))
+        .and_then(|p| payload(p).as_array())
+        .filter(|p| !p.is_empty())
+        .ok_or("its sweep target body list is empty or unreadable")?;
+    let mut bodies = Vec::new();
+    let mut seen = BTreeSet::new();
+    for pick in picks {
+        if pick.as_object().is_none_or(|p| {
+            p.keys()
+                .any(|key| !matches!(key.as_str(), "target" | "resolved"))
+        }) {
+            return Err("its sweep target pick qualifiers are not supported yet".into());
+        }
+        let target = pick
+            .get("target")
+            .ok_or("its sweep target pick is not an explicit body")?;
+        let id = if super::body::topology_target(target, "body") {
+            let resolved = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() == 1)
+                .and_then(|rows| rows.first())
+                .filter(|row| kind(row) == Some("body"))
+                .ok_or("its sweep target body identity is not readable")?;
+            payload(resolved).as_str()
+        } else if kind(target) == Some("body") {
+            // Retain the legacy projection form for existing callers.
+            if pick.get("resolved").is_some() {
+                return Err("its sweep target pick qualifiers are not supported yet".into());
+            }
+            payload(target).as_str()
+        } else {
+            return Err("its sweep target pick is not an explicit body".into());
+        }
+        .filter(|id| !id.is_empty())
+        .ok_or("its sweep target body identity is not readable")?;
+        if seen.insert(id) {
+            bodies.push(id);
+        }
+    }
+    Ok(Some(json!({"kind":"bodies","value":bodies})))
+}
+
 fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let section = op
         .get("section")
@@ -369,15 +448,14 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
+    let targets = boolean.get("targets").map(targets).transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => {
-            match boolean.get("op").and_then(kind) {
-                Some(k @ ("join" | "cut" | "intersect")) => k,
-                _ => return Err("its sweep combination is not supported yet".into()),
-            }
-        }
-        _ => return Err("its sweep targets are not supported yet".into()),
+        Some("apply") => match boolean.get("op").and_then(kind) {
+            Some(k @ ("join" | "cut" | "intersect")) => k,
+            _ => return Err("its sweep combination is not supported yet".into()),
+        },
+        _ => return Err("its sweep combination form is not supported yet".into()),
     };
     let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;
     let mut row =
@@ -385,6 +463,9 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let fields = row
         .as_object_mut()
         .ok_or("a sweep row could not be built")?;
+    if let Some(Some(targets)) = targets {
+        fields.insert("targets".into(), targets);
+    }
     if let Some(extent) = op.get("extent") {
         fields.insert("path_extent".into(), extent_row(extent)?);
     }
@@ -598,5 +679,23 @@ mod native_edge_regressions {
             .read(&selection, "path")
             .unwrap_err()
             .contains("ambiguous"));
+    }
+}
+
+#[cfg(test)]
+mod all_target_tests {
+    use super::*;
+
+    #[test]
+    fn all_sweep_targets_use_the_unscoped_boolean() {
+        assert_eq!(targets(&json!({"kind":"all"})).unwrap(), None);
+    }
+
+    #[test]
+    fn unsupported_sweep_target_form_keeps_named_refusal() {
+        assert_eq!(
+            targets(&json!({"kind":"native"})).unwrap_err(),
+            "its sweep target form is not supported yet"
+        );
     }
 }

@@ -299,8 +299,8 @@ impl<'a> StateIndex<'a> {
                                 && state.records().faces.len() <= SAMPLED_EDGES
                                 && state.names().len() <= SAMPLED_EDGES
                         })
-                        .filter_map(|(entity, entry)| {
-                            Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
+                        .map(|(entity, entry)| {
+                            json!({"entity": entity, "name": entry.name, "native": entry.native})
                         })
                         .collect(),
                 }))
@@ -442,6 +442,30 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// A unique join witnessed by adjacent stored states: one body gains faces
+    /// while retaining an earlier face, and every other body's face inventory stays put.
+    pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, before, input) = bodies(self, place.scope, &place.before)?;
+        let (_, after, output) = bodies(self, place.scope, &place.after)?;
+        if before.is_empty() || !before.keys().eq(after.keys()) {
+            return None;
+        }
+        let mut target = None;
+        for id in before.keys() {
+            let old = faces(&input, id);
+            let new = faces(&output, id);
+            if old == new {
+                continue;
+            }
+            if target.is_some() || old.is_disjoint(&new) || new.difference(&old).next().is_none() {
+                return None;
+            }
+            target = Some(id.clone());
+        }
+        target
+    }
+
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
@@ -861,6 +885,11 @@ fn input_topology_in(
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    // Which vertex each sampled end is, for selections that name a vertex.
+                    if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
+                    {
+                        fields.insert("ends_vertices".to_owned(), ends.clone());
+                    }
                 }
                 sampled.push(sample);
             }
