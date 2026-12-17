@@ -160,6 +160,15 @@ fn assert_header_fits(h: &Harness<'_, App>, width: f32, update: bool, theme: &st
     let mut rects = Vec::new();
     for label in labels {
         let rect = h.get_by_label(label).rect();
+        if width == 1280.0 && !update {
+            assert!(
+                rect.top() < name.bottom() && rect.bottom() > name.top(),
+                "{label} must share the title's row at 1280: {rect:?}, title {name:?}"
+            );
+        }
+        if width <= 760.0 && label == "Settings" {
+            assert!(rect.top() >= title.bottom(), "{width}: controls must wrap");
+        }
         assert!(
             !rect.intersects(title),
             "{width}: {label} {rect:?} overlaps title {title:?}"
@@ -556,7 +565,7 @@ fn header_controls_share_one_height_and_the_buttons_one_shape() {
 #[test]
 fn header_controls_fit_without_overlapping_the_title() {
     for width in [
-        520.0, 600.0, 760.0, 913.0, 914.0, 1000.0, 1100.0, 1180.0, 1263.0, 1264.0, 1400.0,
+        520.0, 600.0, 760.0, 913.0, 914.0, 1000.0, 1100.0, 1180.0, 1263.0, 1264.0, 1280.0, 1400.0,
     ] {
         for update in [false, true] {
             for (theme, label) in [
@@ -591,6 +600,22 @@ fn header_screenshots() {
                 .save(dir.join(format!("header-{width}-{label}.png")))
                 .unwrap();
         }
+    }
+}
+
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn activity_header_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (width, name) in [(1280.0, "1280"), (760.0, "narrow")] {
+        let mut h = header_harness(width, ThemePreference::Light, false);
+        h.state_mut().preview_solidcraft(Some("0.57.0"));
+        h.run_steps(8);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("activity-header-{name}-light.png")))
+            .unwrap();
     }
 }
 

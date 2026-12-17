@@ -3181,7 +3181,7 @@ impl App {
         } else {
             0.0
         };
-        let needed = if compact { 1176.0 } else { 1292.0 } + update_room;
+        let needed = if compact { 1100.0 } else { 1216.0 } + update_room;
         let two_rows = width < 1000.0 || width < needed;
         // The wide title includes a subtitle, so it needs more room than the compact title.
         if two_rows {
