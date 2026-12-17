@@ -438,7 +438,7 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
         Severity::Info,
         "suppressed components",
         format!(
-            "{} component(s) the source suppresses are placed hidden, at their position ({}{}); \
+            "{} {word_component} the source suppresses {verb_component} placed hidden, at their position ({}{}); \
              show them in SolidCraft to use them",
             suppressed.len(),
             shown.join(", "),
@@ -446,8 +446,9 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
                 ", ..."
             } else {
                 ""
-            }
-        ),
+            },
+                word_component = if suppressed.len() == 1 { "component" } else { "components" },
+                verb_component = if suppressed.len() == 1 { "is" } else { "are" }),
     );
 }
 
@@ -1434,7 +1435,7 @@ fn local_components_in_document(
             Severity::Degraded,
             "components",
             format!(
-                "cadmpeg does not say which bodies belong to {} component(s) ({}{}); they stay \
+                "cadmpeg does not say which bodies belong to {} {word_component} ({}{}); they stay \
                  as named empty components and any bodies of theirs are placed with the \
                  design's own, at their stored position",
                 names.len(),
@@ -1443,8 +1444,8 @@ fn local_components_in_document(
                     ", ..."
                 } else {
                     ""
-                }
-            ),
+                },
+                word_component = if names.len() == 1 { "component" } else { "components" }),
         );
     }
     let mut parts = std::mem::take(&mut tree.parts);

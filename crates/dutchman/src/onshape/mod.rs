@@ -6,6 +6,8 @@ mod http;
 pub mod oauth;
 mod store;
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use auth::Auth;
 pub use auth::{BearerToken, Credentials, FetchAuth};
 use http::Session;
@@ -249,6 +251,7 @@ fn response_error(call: Call, problem: Problem) -> Error {
     let hint = match problem {
         Problem::Status(_, Body::Html) | Problem::NotJson(Body::Html | Body::Text | Body::Other | Body::Unlabeled) => "something between this computer and Onshape answered instead of Onshape: turn off a VPN or an antivirus or company proxy that scans HTTPS, or try another network, then retry",
         Problem::Status(400 | 404, _) => "check that the link's tab exists in this workspace or version, update Dutchman, and retry",
+        Problem::Status(409, _) => "Onshape reported a conflict; stop editing the document and retry, or fetch an immutable version link (/v/) instead of the workspace link (/w/)",
         Problem::Status(500..=599, _) => "Onshape server error, retry later",
         Problem::NotJson(_) => "retry, and report it if it repeats",
         Problem::Size => "fetch a smaller element, update Dutchman, and retry",
@@ -276,8 +279,8 @@ fn id(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
-/// Guidance shared by link parsing and desktop feedback for links without a Part Studio.
-pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
+/// Guidance shared by link parsing and desktop feedback for links without an element.
+pub const LINK_HELP: &str = "Dutchman needs the Part Studio’s own address or the Assembly tab’s address: open that tab in Onshape and copy the address from your browser (it contains /e/ followed by the tab’s ID).";
 
 pub const DEFAULT_HOST: &str = "cad.onshape.com";
 pub const HOST_HELP: &str = "Use cad.onshape.com or your company's <company>.onshape.com address, optionally as an https URL.";
@@ -392,34 +395,43 @@ impl DocumentUrl {
 #[derive(clap::Args, Clone)]
 pub struct FetchOptions {
     /// HTTPS cad.onshape.com or <company>.onshape.com document link to your Part Studio or assembly.
+    #[arg(verbatim_doc_comment)]
     pub document_url: String,
     /// Bundle file (default: "<document name> - <tab name>.onshape-bundle" in the current
     /// folder, or <element-id>.onshape-bundle when no name is known).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub out: Option<PathBuf>,
     /// Immutable Onshape version ID, overriding the URL's workspace/version.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub version: Option<String>,
     /// Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub bearer_token_file: Option<PathBuf>,
     /// Maximum HTTP attempts, including metadata, polling, retries and downloads. Without it
     /// the limit grows with the document's elements and parts, up to a fixed ceiling.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub max_calls: Option<u32>,
     /// Fetch without asking when the estimate is above 50 calls. Onshape's Free plan
     /// allows 2,500 API calls a year.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub yes: bool,
     /// Print the same structured report as the MCP tool.
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub json: bool,
     /// Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes).
     #[arg(long)]
+    #[arg(verbatim_doc_comment)]
     pub assembly_step: bool,
     /// Least seconds between Onshape API calls in a fetch, and between fetches one after
     /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
     #[arg(long, default_value_t = 0.0, value_name = "SECONDS")]
+    #[arg(verbatim_doc_comment)]
     pub min_interval: f64,
 }
 
@@ -500,7 +512,7 @@ pub fn bundle_title(document: &str, tab: Option<&str>) -> Option<String> {
 /// The document id and root element a bundle's manifest names; `None` for anything else.
 pub fn bundle_design(path: &Path) -> Option<(String, String)> {
     let file = std::fs::File::open(path).ok()?;
-    let mut zip = zip::ZipArchive::new(file).ok()?;
+    let mut zip = crate::choices::checked_archive(file, MAX_READER_MEMBERS).ok()?;
     let entry = zip.by_name("manifest.json").ok()?;
     let mut bytes = Vec::new();
     entry.take(MAX_RESPONSE).read_to_end(&mut bytes).ok()?;
@@ -3256,5 +3268,20 @@ mod reference_queue_tests {
             "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly."
         );
         assert_eq!(queue.len(), MAX_ELEMENTS - 1);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.onshape-bundle");
+        std::fs::write(&input, bytes).unwrap();
+        assert!(bundle_design(&input).is_none());
     }
 }

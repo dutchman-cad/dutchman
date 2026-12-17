@@ -158,7 +158,9 @@ For archives whose root places other designs, a copy of the cube gains a synthet
 `RedirectionsStream.dat` with authored `XREF` rows to two unchanged leaf cubes, following
 cadmpeg `8460f16`'s public `test_support/assembly_fixture.rs` recipe; the names, identifiers
 and lineage strings are placeholders. No archive is written to disk or added to the
-repository.
+repository. The archive link placement regression reuses this synthetic archive to
+check that resolved member occurrences remain placed when their original link records
+do not repeat a pose; separate placement tests retain explicit decoder refusals.
 
 The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
 archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic
@@ -235,7 +237,9 @@ unchanged through File > Open; they add no new fixture.
 `onshape.py`'s synthetic OpenAPI-shaped sketch/feature helpers and SolidCraft 0.44.1
 for elementary STEP references. It contains a 20 × 10 × 2 mm plate, a second studio's
 10 × 5 × 4 mm tool, a whole-studio Derived insert and a cut (300 mm³ remaining).
-The cut stores its explicit `keepTools: false` choice. Repeated-digit
+The Derived reference stores document/version/element IDs directly on its Part Studio
+parameter, matching the cadmpeg 0.7.8 reader. The cut stores its explicit
+`keepTools: false` choice. Repeated-digit
 document/version/element identifiers are invented. No account,
 network request, owner design, private dimensions or third-party CAD file is used.
 Regenerate only this fixture with `python3 onshape-derived.py --cli /path/to/solidcraft-cli`.
@@ -604,3 +608,33 @@ outward, both-sided, and unstated shell directions; no native file is copied.
 
 Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
 in code using the same generic block fixture; no CAD files are added.
+
+
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
+The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
+by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
+synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range
+crossing its carrier domain. No private design is used. Version strings alone are
+normalized. Refresh with `DUTCHMAN_UPDATE_GOLDEN=1` when running that test.
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.
+
+The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
+an unclosed module body, an unterminated string, and a call ending after an argument's
+equals sign. No external designs or files are used.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.

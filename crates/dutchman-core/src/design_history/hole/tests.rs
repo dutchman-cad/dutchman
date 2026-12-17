@@ -244,6 +244,25 @@ fn a_tapped_hole_keeps_its_designation_hand_class_and_thread_length() {
 }
 
 #[test]
+fn a_full_tapped_length_stays_distinct_from_an_unstated_thread_length() {
+    for length in [None, Some(json!({"kind":"full"}))] {
+        let row = hole_row(hole(bore(5.0), |hole| {
+            hole["thread"] = json!({"standard":{"standard":"ISO","size":lit(json!("M6"))},
+                "modeled":lit(json!(false))});
+            if let Some(value) = &length {
+                hole["thread"]["length"] = value.clone();
+            }
+        }));
+        let spec = &row["value"]["shape"]["construction"]["value"]["specification"];
+        if length.is_some() {
+            assert_eq!(spec["depth"], json!({"kind":"hole_depth"}));
+        } else {
+            assert!(spec.get("depth").is_none());
+        }
+    }
+}
+
+#[test]
 fn tapped_holes_keep_the_selected_standard_and_its_designation_together() {
     for own_standard in [false, true] {
         let row = hole_row(hole(bore(5.0), |hole| {
@@ -623,7 +642,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
                 "value":"test:design:sketch-entity#21"}}]}}});
         v["targets"] = json!({"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"native",
-                "within":{"kind":"feature","value":feature_id(1)}},
+                "value":{"within":{"kind":"feature","value":feature_id(1)}}},
                 "native":{"codec":"onshape","value":{"kind":"text","value":"body"}}}]}});
     });
     let project = |plan: &super::Plan, operation: &Value| {
@@ -642,12 +661,12 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         row["value"]["profile"]["value"]["entities"],
         json!(["test:design:sketch-entity#21"])
     );
-    operation["value"]["targets"]["picks"]["value"][0]["target"]["within"]["value"] =
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(2));
     assert!(project(&plan, &operation)
         .unwrap_err()
         .contains("unique earlier"));
-    operation["value"]["targets"]["picks"]["value"][0]["target"]["within"]["value"] =
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(1));
     plan.features.insert(
         feature_id(3),

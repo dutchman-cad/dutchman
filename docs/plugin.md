@@ -31,19 +31,24 @@ design; the plugin never modifies the active design. `wit/craft-plugin.wit` is a
 SolidCraft's `crates/craft-plugin/wit/plugin.wit` (change it there first). No host checkout is
 needed to build or test this component, or to run its unit tests.
 
-Released SolidCraft refuses this package at install: a component's WIT imports are static, so
+SolidCraft releases older than the package's minimum refuse it at install: a component's WIT imports are static, so
 `folders` and `user-storage` cannot be optional, and a release without them (and without the
 `min_host_version` and `file_first` manifest fields) reports the capability or field it lacks.
-`min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
+The legacy package's `min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
 that includes #20425, and 0.52.0 the first that serves `craft:host/limits` (capability `host@0.1`,
 a copy of the WIT in `wit/deps/craft-host/`). The previous package, built against
 `craft:plugin@0.1.0`, is what SolidCraft 0.44 to 0.49.1 can install, and the 0.4.0 package is
 what 0.50.x and 0.51.x can install. This floor is the plugin's own; the writer's 0.18.2
 opens-in floor is separate and unchanged.
 
-SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is registered as
-`onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
-`x.onshapebundle`; Dutchman reads both names as the same format.
+SolidCraft 0.55 and newer register both `.onshape-bundle` and `.onshapebundle`.
+SolidCraft 0.52 and 0.54 reject the entire manifest containing a hyphenated extension
+(confirmed with each release's `solidcraft-cli plugin check`). Packaging also produces
+`dutchman-plugin[-X.Y.Z]-solidcraft-0.52-0.54.zip`, using the same component and a
+manifest with minimum host 0.52.0 and only the `onshapebundle` alias. Install that
+package on 0.52–0.54 and rename the download to `.onshapebundle`. It names no update
+repository, so those releases are not offered the 0.55 package as an update. The main package
+requires 0.55.0; no runtime capability changes.
 
 Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
@@ -336,8 +341,8 @@ All generated guest and harness bindings are in `src/adapter.rs`, from
   checked before each member read, each history check and before the design is written;
   mapping runs without host calls, so Cancel takes effect at the next of those steps.
 - The result is the loss report below. Errors: a file that is not supported yet or cannot be read
-  is `invalid-input` with field `file` (`options` and `entry` for bad options or entry
-  names); size budgets are `limit-exceeded`; an error returned by a host import is passed
+  is `invalid-input` with field `file` (`options` and `entry` when options or entry
+  names cannot be used); size budgets are `limit-exceeded`; an error returned by a host import is passed
   back unchanged. A member read, size, or resolution failure aborts the whole conversion,
   even when other members are readable; no further input calls or output writes follow it.
   A missing member (`source.resolve` returns none) remains an ordinary assembly loss.
@@ -412,12 +417,12 @@ The return value is UTF-8 JSON under 1 MiB, in the shape SolidCraft shows to the
 | Field | Shape and meaning |
 |---|---|
 | `summary` | One line, at most 240 bytes, such as `Partly converted; Losses: 2 Info, 1 Degraded` |
-| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (source order within each severity). One per retained Dutchman loss: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
+| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (geometry/body losses first within each severity, then features/history, then parameters, with source order within each group). One per retained Dutchman loss, except for grouped technical reader notes: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. Degraded or informational reader codes containing `/` without a plain-language row are grouped into one degraded item after dropped losses: “N technical notes from the file reader,” with counts by code family and a pointer to Details. Dropped losses are never grouped. Every original loss stays in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
 | `details` | The `dutchman.plugin.report/2` report below. When the whole result exceeds 1 MiB, its `losses` array is left out; items are reduced further if needed, retaining the severity priority. |
 
 When losses exceed the item or byte limit, a reserved final item has code
 `dutchman.report.truncated`, title `Conversion report shortened`, severity `info`, and
-subject `report`. Its message says how many losses are omitted from items and whether
+subject `report`. Its message says how many visible rows are omitted from items (the reader-note group counts as one row) and whether
 full loss details were omitted. The notice counts toward the 4096-item limit. A
 `details.truncation` object records `omitted_items` (a nonnegative count) and
 `details_losses_omitted` (a boolean). This additive field is absent in complete reports.
@@ -536,3 +541,11 @@ about description, but the current hook can patch only fields: SolidCraft must
 support localized manifest descriptions before that text can change. Until those
 host changes land, existing hosts continue showing English. No new capability or
 minimum host version is required by the preparation in Dutchman.
+
+Onshape preflight now uses the sum of expanded ZIP member sizes, including feature
+JSON and STEP exports, from the bounded index. It applies the existing provisional
+Onshape memory/time coefficients, without Fusion's fuel formula or native decoding.
+The 1 GiB input budget and assembly part checks remain in force. Synthetic 100 KB,
+2 MB and 20 MB contents exercise the size check; 50 MB contents exceed the fallback
+1,700 MB memory budget with editable history. These are estimates, not measurements
+of conversion memory or proof of the cause of a particular download's refusal.
