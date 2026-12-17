@@ -3062,7 +3062,9 @@ impl App {
             && self.diagnosis.is_none()
             && !self.fusion_export.update_busy()
             && !self.updater.combined.installing();
-        self.updater.windows(ctx, can_restart, self.header_bottom);
+        if self.updater.windows(ctx, can_restart, self.header_bottom) {
+            self.activity_open = true;
+        }
         // Usage statistics go out only while every kind of work is idle.
         let idle = !self.running()
             && self.diagnosis.is_none()
@@ -3352,12 +3354,6 @@ impl App {
             }
         }
         self.solidcraft_pill(ui, narrow);
-        // Right to left: Activity sits immediately to the right of Settings.
-        if theme::header_button(ui, crate::i18n::current_text(crate::i18n::Text::Activity))
-            .clicked()
-        {
-            self.activity_open = true;
-        }
         self.updater.header(ui, narrow);
         if links {
             self.title_links(ui);
@@ -10121,6 +10117,7 @@ mod replace_screenshots {
 mod activity_screenshots {
     use super::*;
     use dutchman_core::activity::{self, Event};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
@@ -10159,6 +10156,27 @@ mod activity_screenshots {
             assert_eq!(fixed.lines().count(), 3);
             std::fs::write(&log, &fixed).unwrap();
             for (name, theme) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+                let mut settings = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(1280.0, 800.0))
+                    .build_eframe(|cc| {
+                        let mut app = App::new(cc);
+                        app.sync_state_path = None;
+                        app.preview_solidcraft(Some("0.57.0"));
+                        app.updater.preview_settings();
+                        app
+                    });
+                settings.ctx.set_theme(theme);
+                settings.run_steps(16);
+                settings.get_by_label("Activity");
+                settings
+                    .render()
+                    .unwrap()
+                    .save(directory.join(format!("activity-settings-{name}.png")))
+                    .unwrap();
+                settings.get_by_label("Activity").click_accesskit();
+                settings.run_steps(8);
+                assert!(settings.state().activity_open);
+
                 let mut harness = egui_kittest::Harness::builder()
                     .with_size(egui::vec2(1280.0, 800.0))
                     .build_eframe(|cc| {
