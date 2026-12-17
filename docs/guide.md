@@ -1826,6 +1826,9 @@ version, supported range, and recovery steps. Install a supported SolidCraft for
 an older CLI. Designs still open in a newer SolidCraft; if a check fails there, update
 Dutchman or choose a supported CLI.
 The advisory does not change the selected output target or block a newer CLI.
+In the desktop app, the SolidCraft version window also says which copy it is using and where
+it came from (`Using: <path> (from PATH)`), and when the version is outside the supported
+range it lists the places searched, marking the one that held the copy as `found <version>`.
 
 ### Saved desktop settings
 
