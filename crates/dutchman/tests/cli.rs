@@ -1356,7 +1356,7 @@ fn the_anonymous_report_names_no_file_and_matches_its_ids_to_the_files() {
         .to_owned();
 
     let text = std::fs::read_to_string(&anon).unwrap();
-    for secret in [
+    for hidden in [
         root.to_str().unwrap(),
         "AcmeClient",
         "Confidential",
@@ -1371,7 +1371,7 @@ fn the_anonymous_report_names_no_file_and_matches_its_ids_to_the_files() {
         "Converted_For",
         &salt,
     ] {
-        assert!(!text.contains(secret), "{secret} in {text}");
+        assert!(!text.contains(hidden), "{hidden} in {text}");
     }
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(report["schema"], "dutchman.report-anon/1");

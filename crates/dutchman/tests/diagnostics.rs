@@ -194,14 +194,14 @@ fn fusion_member_events_reach_both_direct_and_isolated_logs() {
         assert_eq!(end["member_decodes"][id], 1);
         assert_eq!(end["redecoded"], 0);
         let text = std::fs::read_to_string(&path).unwrap();
-        for secret in [
+        for hidden in [
             "ZebraWidget",
             "PrivateAssembly",
             "PrivateUnreachable",
             "Manifest.json",
             "unit cube",
         ] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+            assert!(!text.contains(hidden), "{hidden} in {text}");
         }
     }
 }

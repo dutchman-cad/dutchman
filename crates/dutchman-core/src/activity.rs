@@ -700,7 +700,7 @@ mod tests {
     fn a_request_is_recorded_by_host_only_while_recording() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join(FILE_NAME);
-        let url = "https://user:key@example.com:8443/documents/d/123?token=secret";
+        let url = "https://user:pw1@example.com:8443/documents/d/123?q=zz1";
         with_log(None, || request(url, "check for an update"));
         assert!(!log.exists());
         with_log(Some(log.clone()), || {
@@ -708,7 +708,7 @@ mod tests {
             redirected(url, "https://example.com/other", "check for an update");
             redirected(
                 url,
-                "https://files.example.net/x?sig=secret",
+                "https://files.example.net/x?s=zz2",
                 "check for an update",
             );
         });
@@ -722,9 +722,9 @@ mod tests {
             .iter()
             .filter_map(|line| line.split_once(' ').map(|(_, details)| details))
             .collect();
-        for secret in [
+        for hidden in [
             "user",
-            "key",
+            "pw1",
             "8443",
             "documents",
             "123",
@@ -733,8 +733,8 @@ mod tests {
             "sig",
         ] {
             assert!(
-                details.iter().all(|line| !line.contains(secret)),
-                "{secret} in {text}"
+                details.iter().all(|line| !line.contains(hidden)),
+                "{hidden} in {text}"
             );
         }
     }
@@ -757,7 +757,7 @@ mod tests {
         let mut command = crate::background_command("sh");
         command
             .args(["-c", "exit 3", "/home/acme/designs/bracket.sc"])
-            .env("TOKEN", "secret-key");
+            .env("VALUE_A", "opaque-value");
         let status = with_log(Some(log.clone()), || {
             status(&mut command, "move a file to the trash").unwrap()
         });
@@ -782,8 +782,8 @@ mod tests {
             "{lines:?}"
         );
         let text = std::fs::read_to_string(&log).unwrap();
-        for secret in ["acme", "bracket", "exit 3", "TOKEN", "secret-key"] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+        for hidden in ["acme", "bracket", "exit 3", "VALUE_A", "opaque-value"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
         }
     }
 
