@@ -8363,6 +8363,97 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn solidcraft_range_notice_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let older = if floor_patch > 0 {
+            format!("{floor_major}.{floor_minor}.{}", floor_patch - 1)
+        } else if floor_minor > 0 {
+            format!("{floor_major}.{}.0", floor_minor - 1)
+        } else {
+            format!("{}.0.0", floor_major.checked_sub(1).unwrap())
+        };
+        for (case, found, relation, width, theme, name) in [
+            (
+                "newer",
+                &newer,
+                "newer",
+                1280.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+            (
+                "newer",
+                &newer,
+                "newer",
+                1280.0,
+                egui::ThemePreference::Dark,
+                "dark",
+            ),
+            (
+                "older",
+                &older,
+                "older",
+                1280.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+            (
+                "older",
+                &older,
+                "older",
+                1280.0,
+                egui::ThemePreference::Dark,
+                "dark",
+            ),
+            (
+                "narrow",
+                &newer,
+                "newer",
+                760.0,
+                egui::ThemePreference::Light,
+                "light",
+            ),
+        ] {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(App::new);
+            harness.ctx.set_theme(theme);
+            harness.state_mut().preview_solidcraft(Some(found));
+            harness.run_steps(8);
+            let minor = dutchman_solidcraft::solidcraft_minor(found).unwrap();
+            let label = if width < 850.0 {
+                minor
+            } else {
+                format!("SolidCraft {minor}")
+            };
+            harness.get_by_label(&label).click_accesskit();
+            harness.run_steps(8);
+            let notice =
+                format!("Found SolidCraft {found}, {relation} than the supported range {range}");
+            let rect = harness.get_by_label_contains(&notice).rect();
+            if case == "narrow" {
+                assert!(rect.height() > 40.0, "The notice must wrap: {rect:?}");
+                assert!(rect.left() >= 0.0 && rect.right() <= width);
+            }
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!("version-notice-{case}-{name}.png")))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn narrow_report_screenshots() {
         use egui_kittest::kittest::Queryable;
