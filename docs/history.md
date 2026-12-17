@@ -163,7 +163,7 @@ The advisory body comparison behind `dutchman diagnose` uses its own, looser num
 volume and area, 0.1 mm to 0.5 mm for position) and does not decide whether a history verifies.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -172,6 +172,19 @@ For a flattened design, one Info line reports `sketches: kept N sketches for ref
 with `; M left out` when any sketches did not map or their planes did not resolve.
 `--import-only` leaves out history while retaining reference sketches when the preset
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
+
+A part with a live history starts with its source-hidden sketches hidden. A sketch the source
+states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
+take only what the file states.
+
+When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
+is built on belong to features the imported shape holds. They go into one timeline folder named
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
+reports the count. Folders keep no description or open state in the design, so the line carries
+the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
+feature converts.
 
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
@@ -182,7 +195,7 @@ does not move with the component.
 Assemblies with multiple top-level designs put each design's features in a uniquely named
 timeline folder, including the root's own features when present. Feature order stays the
 same, and joints stay outside folders. Each folder added produces an Info note with subject
-`timeline folders`: `"Name": N feature(s) grouped`. Parts and assemblies with one top-level
+`timeline folders`: `"Name": N features grouped`. Parts and assemblies with one top-level
 design get no folders.
 Root-owned bodies and adjacent root reference sketches share a folder. If another design's
 features separate them, they use numbered folders so timeline order stays unchanged.
@@ -190,7 +203,7 @@ features separate them, they use numbered folders so timeline order stays unchan
 When the design is written as geometry, the same `solidcraft-cli` opens it too. Faces it
 cannot mesh, bodies inside out, solids without volume, and timeline errors still produce a
 `Degraded: geometry: …` loss, such as
-`Degraded: geometry: solid 'unit cube': 3 face(s) could not be meshed and are not shown`.
+`Degraded: geometry: solid 'unit cube': 3 faces could not be meshed and are not shown`.
 Look over those bodies in SolidCraft before relying on them. SolidCraft can merge faces that
 share a surface, so a face-count difference alone produces no loss. The history comparison
 uses position, box, area, and volume, so an open-shell warning there produces no loss when
@@ -862,3 +875,7 @@ empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
 representation, preserves the 0.18.2 floor and the default target at 0.60, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
+
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
