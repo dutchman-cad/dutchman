@@ -913,6 +913,10 @@ impl App {
     pub fn preview_solidcraft(&mut self, found: Option<&str>) {
         self.solidcraft_preview = true;
         self.found_version = found.map(str::to_owned);
+        if found.is_some() {
+            // Match a real successful search, replacing any earlier missing-install note.
+            self.search_note.clear();
+        }
         self.detected_version = found.and_then(|v| v.parse().ok()).unwrap_or_default();
         self.detected_version = self.detected_version.min(Default::default());
         self.options.solidcraft_version = Some(self.detected_version);
@@ -10042,8 +10046,11 @@ mod replace_screenshots {
                     crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
                     let mut app = App::new(cc);
                     app.sync_state_path = None;
+                    app.preview_search_for_test(&[("Flatpak", "not_found")]);
+                    assert!(!app.search_note.is_empty());
                     app.preview_solidcraft(Some("0.60.0"));
                     app.checker = Ok(cli);
+                    assert!(app.search_note.is_empty());
                     app.solidcraft_open = true;
                     app
                 });
