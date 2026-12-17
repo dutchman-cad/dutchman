@@ -1,6 +1,6 @@
 //! Code-built bundles: no account, stored design or private identifiers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
-use super::review::{decode, kind, loss, parameter, validate, wire};
+use super::review::{decode, kind, kind_of, loss, parameter, validate, wire};
 use super::History;
 use serde_json::{json, Value};
 use std::{
@@ -173,7 +173,12 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
             "unknown",
         ] {
             let mut operation = match target {
-                "extrude" => extrude("scoped", "profile"),
+                "extrude" => {
+                    // A NEW body has no scope to read; the scope belongs to a merging extrude.
+                    let mut operation = extrude("scoped", "profile");
+                    parameter(&mut operation, "operationType")["value"] = json!("ADD");
+                    operation
+                }
                 "revolve" => json!({"featureType":"revolve","featureId":"scoped","parameters":[
                     {"parameterId":"bodyType","value":"SOLID"},{"parameterId":"operationType","value":"ADD"},
                     {"parameterId":"entities","queries":[{"btType":"BTMIndividualSketchRegionQuery-140","featureId":"profile"}]},
@@ -211,8 +216,14 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
             ));
             let good = matches!(datum, "empty" | "present");
             assert_eq!(
-                kind(&wire(&result), 2),
-                if good { target } else { "native" },
+                kind_of(&wire(&result), "scoped"),
+                // An extrude or revolve whose scope cannot be read keeps its operation with
+                // the scope unread; the loss below names it.
+                if good || target != "hole" {
+                    target
+                } else {
+                    "native"
+                },
                 "{target}/{datum}: {:?}; decoded boundary: {}",
                 result.report().losses(),
                 decoded_boundary(&result)
@@ -384,7 +395,9 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
         let output = wire(&result);
         assert_eq!(
             kind(&output, 2),
-            if datum.starts_with("missing") {
+            // A missing tapped-through flag is Onshape's default (off), so the depth is the
+            // stated blind one; a missing depth has nothing to state.
+            if datum == "missing-depth" {
                 "native"
             } else {
                 "hole"
@@ -393,21 +406,21 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
             result.report().losses(),
             decoded_boundary(&result)
         );
-        if datum.starts_with("missing") {
+        if datum == "missing-depth" {
             assert!(loss(&result, "onshape/history.not-supported"));
         } else {
             let construction = &output["model"]["features"][2]["definition"]["value"]["value"]
                 ["shape"]["construction"]["value"]["specification"];
             assert_eq!(
                 construction["depth"]["kind"],
-                if datum == "finite" {
+                if matches!(datum, "finite" | "missing-flag") {
                     "blind"
                 } else {
                     "hole_depth"
                 },
                 "{construction}"
             );
-            if datum == "finite" {
+            if matches!(datum, "finite" | "missing-flag") {
                 assert_eq!(construction["depth"]["depth"], json!(5.0));
             }
         }
@@ -447,6 +460,24 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
             };
             members.insert(format!("partstudios/studio/{path}"), bytes);
         });
+        if datum == "step" {
+            // The design layer reads the history over the stored geometry: with no readable
+            // STEP export there is no design to state, and the file says so instead of
+            // stating a history over nothing.
+            let error = crate::read_bytes(
+                crate::Format::OnshapeBundle,
+                std::path::Path::new("synthetic.onshape-bundle"),
+                &bytes,
+                &mut crate::Report::default(),
+            )
+            .err()
+            .map(|error| error.to_string());
+            assert!(
+                error.is_some_and(|error| error.contains("no geometry could be read")),
+                "an unreadable STEP export is refused"
+            );
+            continue;
+        }
         let result = decode(&bytes);
         assert_eq!(
             kind(&wire(&result), 0),
@@ -464,10 +495,13 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
                 l.code.as_deref() == Some("decode/record.undecoded")
                     && l.detail.contains("bodydetails/1.json")
                     && l.detail.contains("topology exceeds the row limit")
+            } else if datum == "index" {
+                l.code.as_deref() == Some("onshape/record.malformed")
+                    && l.detail.contains("bodydetails index")
             } else {
                 l.code.as_deref() == Some("onshape/member.not-supported")
             }
-        });
+        }) || matches!(datum, "body" | "sketch"); // no feature reads these members: nothing is lost
         if !reported {
             failures.push(format!("{datum}: {:?}", result.report().losses()));
         }
@@ -522,7 +556,7 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
     assert_eq!(
         features
             .iter()
-            .find(|feature| feature["ordinal"] == 3)
+            .find(|feature| feature["id"] == super::id("feature", "round"))
             .unwrap()["definition"]["value"]["kind"],
         "native",
         "decoded boundary: {}",
@@ -531,7 +565,7 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
     assert_eq!(
         features
             .iter()
-            .find(|feature| feature["ordinal"] == 4)
+            .find(|feature| feature["id"] == super::id("feature", "independent"))
             .unwrap()["definition"]["value"]["kind"],
         "extrude"
     );
@@ -545,15 +579,14 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
                 .as_deref()
                 .is_some_and(|code| code.starts_with("onshape/")))
             .count(),
-        2,
+        // The design reader keeps the earlier feature and states the repeat once.
+        1,
         "{:?}",
         result.report().losses()
     );
-    assert!(result
-        .report()
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("ambiguous")));
+    assert!(result.report().losses().iter().any(|loss| loss
+        .detail
+        .contains("repeats an earlier feature with the same id")));
     validate(result);
 }
 

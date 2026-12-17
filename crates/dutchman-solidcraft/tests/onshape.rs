@@ -1100,13 +1100,31 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         .iter()
         .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
         .collect();
-    wire["design"]["features"] = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
+    let id = feature["id"].clone();
+    let definition = json!({"operation":{"kind":"extrude","value":{
         "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
         "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
         "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
-        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
+        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}});
+    // The model rows are projected from the design, so the typed extrude replaces the
+    // design record of that feature and the sketch it draws on stays in the design.
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == id)
+        .unwrap()["definition"] = definition;
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
+}
+/// The design record of the typed extrude `neutral_thin` wrote.
+fn typed_extrude(wire: &mut Value) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == "extrude")
+        .unwrap()
 }
 fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
     let (model, report) = synthetic_bundle(|value| {
@@ -1150,32 +1168,12 @@ fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
 
 #[test]
 fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
-    for (side, direction_mismatch) in [
-        ("outside", false),
-        ("inside", false),
-        ("left", false),
-        ("outside", true),
-    ] {
+    // The model rows are projected from the typed record, so they cannot disagree with it:
+    // the typed side alone decides the wall.
+    for side in ["outside", "inside", "left"] {
         let (mut model, mut report) = thin_bundle(false, false, 0.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let feature = wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|f| f["definition"]["value"]["kind"] == "extrude")
-            .unwrap();
-        // The planar wrapper contains a sketch-entities profile with its own payload.
-        let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["value"]["sketch"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        feature["definition"]["value"]["value"]["profile"] =
-            json!({"kind":"planar","value":{"kind":"sketch","value":sketch}});
-        if direction_mismatch {
-            feature["definition"]["value"]["value"]["direction"] =
-                json!({"kind":"reversed_profile_normal"});
-        }
-        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]
+        typed_extrude(&mut wire)["definition"]["operation"]["value"]["output"]["body"]
             ["thickness"]["value"]["side"]["kind"] = json!(side);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic_latest(&model, &mut report);
@@ -1184,9 +1182,7 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "extrude");
-        // The typed record alone decides: a model row that disagrees on the
-        // direction does not block the thin feature. A left wall along the chain is
-        // SolidCraft's inside wall.
+        // A left wall along the chain is SolidCraft's inside wall.
         let thin = &extrude.unwrap()["thin"];
         assert_eq!(thin["side"], if side == "left" { "inside" } else { side });
         assert_eq!(thin["thickness"], "1 mm");
@@ -1201,7 +1197,7 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     // allowed to supply output semantics to a different model projection.
     let (model, _) = thin_bundle(false, false, 0.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
+    typed_extrude(&mut wire)["definition"]["operation"]["value"]["profile"]["picks"] =
         json!({"kind":"named","value":[]});
     let model = Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),

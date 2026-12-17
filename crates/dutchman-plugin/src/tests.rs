@@ -548,7 +548,13 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
         .losses()
         .iter()
         .any(|loss| loss.code.as_deref() == Some(code)));
-    assert!(report.to_string().contains(code), "{report:#}");
+    // The conversion report states the gap in words, not by its loss code.
+    assert!(
+        report
+            .to_string()
+            .contains("is not projected from the design layer yet"),
+        "{report:#}"
+    );
 }
 
 #[test]

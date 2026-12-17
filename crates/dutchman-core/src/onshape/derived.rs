@@ -31,7 +31,7 @@ pub(super) fn reference(value: &Value, depth: usize) -> Mapping<Option<(&str, &s
         if let Some(object) = value.as_object() {
             for (key, value) in object {
                 match key.as_str() {
-                    "documentId" | "versionId" | "elementId" | "btType" => {},
+                    "documentId" | "versionId" | "elementId" | "btType" | "parameterId" => {},
                     "configuration" if value.as_str() == Some("") => {},
                     _ => return Err(format!("derived reference field {key} is not supported yet; its configuration and placement must be resolved")),
                 }

@@ -40,6 +40,17 @@ pub(super) fn loss(result: &ResultModel, code: &str) -> bool {
 pub(super) fn kind(wire: &Value, ordinal: usize) -> &Value {
     &wire["model"]["features"][ordinal]["definition"]["value"]["kind"]
 }
+/// The kind of the model feature made from Onshape feature `native`, wherever the history
+/// states it.
+pub(super) fn kind_of<'a>(wire: &'a Value, native: &str) -> &'a Value {
+    let id = super::id("feature", native);
+    wire["model"]["features"]
+        .as_array()
+        .and_then(|features| features.iter().find(|feature| feature["id"] == id))
+        .map_or(&Value::Null, |feature| {
+            &feature["definition"]["value"]["kind"]
+        })
+}
 pub(crate) fn members(bytes: &[u8], edit: impl FnOnce(&mut BTreeMap<String, Vec<u8>>)) -> Vec<u8> {
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut members = BTreeMap::new();
