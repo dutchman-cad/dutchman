@@ -1131,6 +1131,31 @@ mod tests {
     }
 
     #[test]
+    fn a_count_bound_to_an_integer_parameter_places_a_circular_run() {
+        let counted = |kind: &str, value: Value| {
+            json!({"parameters": [{"id": "n", "scope": "part", "name": "Occurrences",
+                "kind": {"kind": kind}, "definition": {"kind": "driven"},
+                "value": value}]})
+        };
+        let bound = json!({"kind": "parameter", "value": "n"});
+        let fit = json!({"kind": "fit", "value": {"count": bound}});
+        let placed = |design: &Value| {
+            let binder = Binder::new(design);
+            super::run(&run(fit.clone()), &binder, "angular")
+        };
+        let integer = counted("integer", json!({"kind": "integer", "value": 6}));
+        assert!(matches!(placed(&integer), Ok(Placed::Fit(6))));
+        let number = json!({"parameters": [{"id": "n", "scope": "part", "name": "Occurrences",
+            "kind": {"kind": "quantity", "value": {"length":0,"mass":0,"angle":0,"time":0}},
+            "definition": {"kind": "driven"}, "value": {"kind": "number", "value": 6.0}}]});
+        assert!(matches!(placed(&number), Ok(Placed::Fit(6))));
+        let text = counted("text", json!({"kind": "text", "value": "six"}));
+        assert!(placed(&text)
+            .unwrap_err()
+            .contains("does not state a number"));
+    }
+
+    #[test]
     fn a_mirror_states_its_plane_and_a_composite_keeps_its_stages() {
         let plane = construction(
             json!({"origin": xyz([1.0, 2.0, 3.0]), "normal": xyz([1.0, 0.0, 0.0]), "x_axis": xyz([0.0, 1.0, 0.0])}),
