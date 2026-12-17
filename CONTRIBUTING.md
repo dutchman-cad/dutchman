@@ -231,6 +231,15 @@ To build against a commit of cadmpeg's `main` instead of a local checkout, run
 `scripts/use-cadmpeg-main.sh <cadmpeg commit sha>`. It moves every pin to that commit and
 updates `Cargo.lock`; do not commit what it changes either.
 
+### Update the conversion text report golden
+
+The conversion text report golden is in
+`crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
+built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
+normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+it after an intentional report change, run the same command with
+`DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
+
 ### Check one file quickly
 
 A `--release` build takes a long time, and a plain debug build converts a large design too
@@ -306,7 +315,8 @@ number to set for unused allowances.
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
-  `get()` and checked arithmetic. Every call into cadmpeg is guarded against panics.
+  `get()` and checked arithmetic. Compile-time helpers follow the same rule; keep lint
+  allowances scoped to `#[cfg(test)]` code. Every call into cadmpeg is guarded against panics.
 - **Treat file contents as hostile.** Cap sizes and loop counts that come from a file.
 - **Messages are for people.** Say what happened and what to do next, plainly, in sentence
   case. Say "not supported yet" for a gap in Dutchman or cadmpeg; don't call the user's file
