@@ -29,6 +29,8 @@ tempfile.workspace = true
 zip.workspace = true
 
 [features]
+# Expose the legacy reader for design-layer comparison tests.
+design-port-tests = ["onshape"]
 # Every input format but FreeCAD. A build may name only the formats it reads (as a
 # sandboxed importer does), so it links only those cadmpeg codecs.
 default = ["formats", "source-reader"]
