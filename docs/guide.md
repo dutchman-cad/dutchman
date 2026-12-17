@@ -1972,3 +1972,12 @@ Dutchman stages scratch files in the app’s private cache and checks filesystem
 permissions for other files. If access is unavailable, the message names the path
 and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
 only for folders you want to share, then retry. Dutchman does not change overrides.
+
+## Activity log
+
+Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
+Dutchman appends its timestamped process, file, and network activity. Command-line
+recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folder runs
+use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
+The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
+saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
