@@ -28,9 +28,7 @@ as well as the visible final shape.
 
 A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.
 If either cannot be read, the message names it and asks you to open the original
-in FreeCAD and save a new `.FCStd` copy. When a referenced `.brp` shape file is
-missing, the conversion report names the missing shape; shapes that are present
-still convert.
+in FreeCAD and save a new `.FCStd` copy.
 
 ## What converts
 
