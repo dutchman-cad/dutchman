@@ -13194,33 +13194,18 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
 
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
-    for case in ["too many states", "absent member", "too many faces"] {
+    // The state-count limit is exercised directly on its reader
+    // (`face_profile::tests::a_boundary_read_refuses_more_input_states_than_the_limit`): a
+    // typed design has one state per position, so it takes 10,001 features to reach it end to
+    // end, and building them through the adapter costs far more than the limit check does.
+    for case in ["absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let mut extra_features = Vec::new();
         let states = wire["model"]["feature_input_topologies"]
             .as_array_mut()
             .unwrap();
         let face = states[0]["faces"][0].clone();
         let reason = match case {
-            "too many states" => {
-                for i in 0..10_000 {
-                    let mut other = states[0].clone();
-                    other["id"] = json!(format!("test:ring:feature-input#extra-{i}"));
-                    let consumer = format!("test:ring:feature#extra-{i}");
-                    other["input_of"] = json!(consumer);
-                    // A typed design has one authoritative state per position.
-                    // Exercise the inventory limit with distinct positions rather
-                    // than duplicate snapshots of the same consumer.
-                    extra_features.push(json!({"id":consumer,"ordinal":3+i,
-                        "name":"Extra state position","outputs":[],
-                        // Only a feature that can pick from its input gets a state.
-                        "definition":{"kind":"operation","value":{"kind":"datum_principal_plane",
-                            "value":{"plane":"top"}}}}));
-                    states.push(other);
-                }
-                "exceeds the face resolution limit"
-            }
             "absent member" => {
                 states[0]["faces"] = json!([]);
                 "not a unique member"
@@ -13234,10 +13219,6 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                 "not planar"
             }
         };
-        wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(&model, &trim_extent_writer());
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");

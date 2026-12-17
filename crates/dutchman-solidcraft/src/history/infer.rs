@@ -1097,11 +1097,13 @@ mod tests {
 
     #[test]
     fn region_candidate_work_exhaustion_is_independent_of_host_speed() {
-        let mut model = crate::historical_profiles::tests::model();
+        let mut model = crate::testing::square_history(3);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let sketch = wire["model"]["sketches"][0]["id"].clone();
-        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{"sketch":sketch,"selections":["synthetic opaque region"]}});
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let cut = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+        cut["op"] = serde_json::json!("cut");
+        cut["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{"sketch":sketch,"selections":["synthetic opaque region"]}});
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {

@@ -156,35 +156,7 @@ impl SolidCraftEvaluator for DeadlineHost {
 
 #[test]
 fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features() {
-    let mut model = historical_profiles::tests::model();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    // Repeated joins of the same square leave one 10 mm cube throughout.
-    // Remove the historical-profile fixture's unused concentric circles.
-    wire["model"]["sketches"][0]["profiles"]
-        .as_array_mut()
-        .unwrap()
-        .truncate(1);
-    wire["model"]["sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|entity| entity["geometry"]["kind"] != "circle");
-    let base = wire["model"]["features"][1].clone();
-    wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .truncate(2);
-    for i in 3..=70 {
-        let mut feature = base.clone();
-        feature["definition"]["value"]["value"]["op"] = serde_json::json!("join");
-        feature["id"] = serde_json::json!(format!("synthetic:model:feature#{i}"));
-        feature["ordinal"] = serde_json::json!(i - 1);
-        feature["name"] = serde_json::json!(format!("Synthetic block {i}"));
-        wire["model"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .push(feature);
-    }
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let model = crate::testing::square_history(70);
     let mut baseline = None;
     for slow in [false, true] {
         let host = Arc::new(DeadlineHost {
