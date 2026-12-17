@@ -10168,12 +10168,13 @@ mod activity_screenshots {
                 settings.ctx.set_theme(theme);
                 settings.run_steps(16);
                 settings.get_by_label("Activity");
+                settings.get_by_label("What Dutchman ran, wrote, and downloaded on this computer.");
                 settings
                     .render()
                     .unwrap()
                     .save(directory.join(format!("activity-settings-{name}.png")))
                     .unwrap();
-                settings.get_by_label("Activity").click_accesskit();
+                settings.get_by_label("Show activity").click_accesskit();
                 settings.run_steps(8);
                 assert!(settings.state().activity_open);
 

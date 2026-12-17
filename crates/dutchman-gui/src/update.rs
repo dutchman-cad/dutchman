@@ -974,8 +974,13 @@ impl Updater {
                 let updates_on = crate::telemetry_send::updates_allowed(self.automatic);
                 self.privacy.settings_ui(ui, updates_on);
                 ui.add_space(12.0);
+                // Its own heading, so the button doesn't read as a privacy control.
+                ui.heading(crate::i18n::current_text(crate::i18n::Text::Activity));
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::ActivityExplain,
+                ));
                 if ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::Activity))
+                    .button(crate::i18n::current_text(crate::i18n::Text::ShowActivity))
                     .clicked()
                 {
                     activity_requested = true;

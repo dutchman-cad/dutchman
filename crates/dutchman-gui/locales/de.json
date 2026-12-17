@@ -3303,6 +3303,14 @@
     "source": "Open activity.log",
     "text": "activity.log öffnen"
   },
+  "activity.explain": {
+    "source": "What Dutchman ran, wrote, and downloaded on this computer.",
+    "text": "Was Dutchman auf diesem Computer ausgeführt, geschrieben und heruntergeladen hat."
+  },
+  "activity.show": {
+    "source": "Show activity",
+    "text": "Aktivität anzeigen"
+  },
   "check.summary": {
     "source": "{count} designs need {memory} of memory at peak.",
     "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze."
