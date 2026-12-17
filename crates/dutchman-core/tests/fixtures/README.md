@@ -610,6 +610,11 @@ Outside-cut bounds regressions also construct selected-loop profiles and two-sid
 in code using the same generic block fixture; no CAD files are added.
 
 
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
 The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
 by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
 synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range

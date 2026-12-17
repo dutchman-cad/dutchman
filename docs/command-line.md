@@ -278,8 +278,8 @@ Stage ids are `input` (opening the input and finding part files), `decode` (read
 The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
-A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual
-time it reads **Still checking Bracket: 1 min 1 s**. This is elapsed time,
+A running step reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**. Once it takes longer than its usual
+time it reads **Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)**. This is elapsed time,
 not an estimate of time left. With parallel workers the oldest current step is shown;
 a check takes the place of preparation on its worker until it ends. Completed-read counts
 can stay unchanged while parts are prepared or checked.
@@ -296,6 +296,9 @@ stages, including a named whole-design read or preparation. A whole-file estimat
 assigned to each assembly part or selected-part conversion. Without a matching estimate,
 usual-time thresholds are 10 s for opening, checking the decoded model, and writing;
 30 s for reading a design or preparing a part; and 60 s for a target-application check.
+SolidCraft progress reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**.
+Later notices use **Still checking** and show elapsed time once, followed by a sentence
+with the designs read when batch counts exist. The skip hint disappears after a timeout.
 These per-step thresholds apply when the existing whole-file estimates cannot describe an
 individual part or subprocess. They are notices, not deadlines.
 
@@ -306,8 +309,8 @@ history)**, so a fresh clock identifies the next evaluation. Blend proofs, retai
 history and converted geometry also identify their check. Blend proofs
 share that budget across their two runs; retained-prefix checking shares it across repair
 attempts. Past a limit the line names the consequence, for example:
-**Bracket took longer than the 2 min check limit: the check stopped, and the history is kept
-unverified.** Writers configured to hide unverified history keep it hidden beside the
+**Bracket: SolidCraft's check passed its 2 min limit and stopped; the history is kept,
+unverified and hidden, beside the imported geometry.** Writers configured to hide unverified history keep it hidden beside the
 visible import. A pattern that needs replay proof falls back to imported geometry, with
 any retained history kept separately. A timed-out blend proof
 leaves the unproven feature out of the editable history. A timed-out prefix check keeps
@@ -575,7 +578,10 @@ a conversion are skipped without recording that hash, then settled again on a la
 
 `convert`, `convert-all`, and `watch` accept `--threads N` for assembly part work.
 `0` (the default) uses at most two workers; `1` runs the serial path. A positive number
-requests a larger limit. The actual count is limited by the number of leaf parts and
+requests a larger limit, clamped to the available CPU cores (one if core availability
+cannot be determined), even for very large values. Non-numbers, negative values, and
+integers larger than the platform’s unsigned pointer-sized integer are refused.
+The actual count is further limited by the number of leaf parts and
 free memory, using CADIR entity counts as well as body counts to estimate each part's
 temporary peak, with a floor for mapping and a SolidCraft check process. Preparation
 falls back to serial work when its retained results would use more than half of free memory.
@@ -728,7 +734,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
@@ -794,6 +800,8 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
 | `--board-mask` | Solder mask shape: conformal or flat. |
 | `--board-variant` | Convert a named circuit board variant. |
+| `--byte-limit` | `preflight`: the most bytes it reads from the source, and per decode (default 64 MiB). |
+| `--feature-limit` | `preflight`: the most features it counts before it stops (default 10,000). For `preflight`, `--time-limit` is a number of milliseconds (default 750). |
 | `--folder` | Folder holding prepared.json, or a fresh folder for a summary-only report. |
 | `--host` | Company Onshape host or HTTPS address (Enterprise only). |
 | `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |
