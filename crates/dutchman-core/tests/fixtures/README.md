@@ -625,3 +625,7 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
