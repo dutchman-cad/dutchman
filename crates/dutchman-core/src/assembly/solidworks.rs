@@ -4,10 +4,12 @@ use super::*;
 type LoadedPart = Result<(usize, std::rc::Rc<Model>), (Stage, String)>;
 
 /// Select resolved occurrence geometry before constructing the component tree.
-pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &mut Report) {
-    let Some(selected) = model.configuration_geometry.get(requested) else {
-        return;
-    };
+pub(super) fn select_configuration(
+    model: &Model,
+    requested: &str,
+    report: &mut Report,
+) -> Option<Model> {
+    let selected = model.configuration_geometry.get(requested)?;
     let mut selected = selected.as_ref().clone();
     let Some(requested_id) = selected
         .design
@@ -18,7 +20,7 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
         })
         .map(|configuration| configuration.id.clone())
     else {
-        return;
+        return None;
     };
     // The history writer does not accept configuration feature/parameter overrides yet.
     // Preserve saved history only when this is already the saved active state.
@@ -45,8 +47,17 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
     if saved {
         crate::design_history::project(&selected, report);
     }
-    model.ir = selected;
-    model.name = format!("{} [{requested}]", model.name);
+    Some(Model {
+        ir: selected,
+        name: format!("{} [{requested}]", model.name),
+        fidelity: model.fidelity.clone(),
+        source_file: model.source_file.clone(),
+        assembly: model.assembly.clone(),
+        source_step: model.source_step.clone(),
+        merge_bodies: model.merge_bodies,
+        openscad: model.openscad.clone(),
+        configuration_geometry: model.configuration_geometry.clone(),
+    })
 }
 
 /// A scope names one active configuration; that proves identity only when exactly one scope does.
@@ -173,7 +184,6 @@ pub(super) fn resolve(
                                     reads,
                                     configuration,
                                 )
-                                .map(std::rc::Rc::new)
                                 .map_err(|err| (err.stage(), err.to_string()));
                                 report.append_prefixed(part_report, file.unwrap_or(stored));
                                 if let Err(error) = &loaded {
@@ -388,6 +398,43 @@ mod tests {
                 }
             })
             .collect();
+    }
+
+    #[test]
+    fn selecting_a_configuration_keeps_the_cached_source_unchanged() {
+        let mut part = cube();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &[],
+        );
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        let original_name = part.name.clone();
+        let original_body = part.ir.geometry.bodies[0].id.clone();
+        let mut reads = SolidWorksReads::new();
+        let decode = |_, _: &Path, _: &mut Report| Ok(part.clone());
+        let finder = Finder::new(&PartSearch::default());
+        let mut load = |configuration| {
+            read_cached(
+                Format::SolidWorksPart,
+                Path::new("synthetic-cache.sldprt"),
+                &mut Report::default(),
+                &decode,
+                &finder,
+                &mut Vec::new(),
+                &mut reads,
+                configuration,
+            )
+            .unwrap()
+        };
+        let base = load(None);
+        let selected = load(Some("Tall"));
+        assert_ne!(selected.ir.geometry.bodies[0].id, original_body);
+        assert_eq!(base.ir.geometry.bodies[0].id, original_body);
+        assert_eq!(base.name, original_name);
+        assert!(std::rc::Rc::ptr_eq(&base, &load(None)));
+        assert!(std::rc::Rc::ptr_eq(&selected, &load(Some("Tall"))));
     }
 
     #[test]
