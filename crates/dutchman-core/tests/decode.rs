@@ -803,7 +803,7 @@ fn incomplete_step_cut_off_mid_data_requests_a_new_export() {
     let message = read_bytes(
         Format::Step,
         Path::new("incomplete.step"),
-        text[..cut].as_bytes(),
+        &text.as_bytes()[..cut],
         &mut Report::default(),
     )
     .unwrap_err()
