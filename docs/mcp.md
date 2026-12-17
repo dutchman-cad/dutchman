@@ -963,6 +963,14 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `part_positions.assumed` | Parts placed on an assumption. |
 | `part_positions.assumed[].part` | Part name. |
 | `part_positions.assumed[].reason` | `identity`, `later_pose_unused`, or `only_stored_pose`. |
+| `up_axis` | Source orientation and the policy applied; present when the orientation is worth stating. |
+| `up_axis.mode` | Requested orientation policy. |
+| `up_axis.found` | Source up axis, or `unknown`. |
+| `up_axis.applied` | `stood_up` or `kept_axes`. |
+| `up_axis.origin` | Where the axis evidence came from. |
+| `up_axis.reason` | Why the axis is unknown, when known. |
+| `up_axis.disagreement` | How assembly parts disagree on the axis, when they do. |
+| `up_axis.summary` | Plain explanation of the orientation. |
 | `losses` | Conversion losses and informational notes. |
 | `losses[].level` | `Info`, `Degraded`, or `Dropped`. |
 | `losses[].code` | Stable loss code, or null. |

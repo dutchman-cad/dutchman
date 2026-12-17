@@ -320,10 +320,12 @@ async fn concurrent_uploads_keep_their_results_and_queue_the_third() {
         let (status, _, page) = finished_page(&app, &format!("/{location}")).await;
         assert_eq!(status, StatusCode::OK);
         let page = text(&page);
-        assert!(
-            page.contains(&format!("1 converted, 0 failed, {skipped} skipped")),
-            "{page}"
-        );
+        let summary = if skipped > 0 {
+            format!("1 converted, 0 failed, {skipped} skipped")
+        } else {
+            "1 converted, 0 failed</strong>".to_owned()
+        };
+        assert!(page.contains(&summary), "{page}");
         let (status, _, bytes) = send(&app, get(&format!("/{location}/report.json"))).await;
         assert_eq!(status, StatusCode::OK);
         let report: Value = serde_json::from_slice(&bytes).unwrap();
