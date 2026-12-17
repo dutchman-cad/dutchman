@@ -184,6 +184,10 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
     let newer = format!("{major}.{}.0", minor + 1);
     let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
     let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    // Doctor checks a folder, so the design goes in one of its own.
+    let folder = dir.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(fixture(), folder.join("design.f3d")).unwrap();
     for version in ["0.18.1", newer.as_str()] {
         let cli = dir.path().join(format!("solidcraft-cli-{version}"));
         std::fs::write(
@@ -197,7 +201,7 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
             let mut cmd = command();
             cmd.env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
                 .arg(if doctor { "doctor" } else { "convert" })
-                .arg(fixture());
+                .arg(if doctor { folder.clone() } else { fixture() });
             if doctor {
                 cmd.arg("--out").arg(&out).args(["--jobs", "1", "--json"]);
             } else {
