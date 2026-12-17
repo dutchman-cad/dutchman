@@ -3653,7 +3653,11 @@ impl App {
         });
         if let Ok(cli) = &self.checker {
             if let Some(id) = dutchman_solidcraft::flatpak_app_of(cli) {
-                ui.label(format!("SolidCraft Flatpak ({id})"));
+                ui.label(i18n::format(
+                    locale,
+                    i18n::Text::SolidCraftFlatpak,
+                    &[("id", &id)],
+                ));
             }
         }
         if let Some(why) = &self.solidcraft_cli_error {

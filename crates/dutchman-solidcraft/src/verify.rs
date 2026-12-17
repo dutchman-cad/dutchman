@@ -4155,7 +4155,7 @@ mod tests {
         let cli = discover_in(&sources, &|_| None).cli.unwrap();
         let input = dir.path().join("part.sc");
         std::fs::write(&input, "").unwrap();
-        let mut command = Command::new(&cli);
+        let mut command = dutchman_core::background_command(&cli);
         command.arg("eval").arg(&input);
         let message = check_flatpak_paths(&cli, &command).unwrap_err().to_string();
         assert!(message.contains("cannot reach"), "{message}");

@@ -840,5 +840,6 @@
   "estimate.under": "under {value}",
   "estimate.roughly": "roughly {value}",
   "estimate.up_to": "up to {value}",
-  "estimate.range": "{low} to {high}"
+  "estimate.range": "{low} to {high}",
+  "solidcraft.flatpak": "SolidCraft Flatpak ({id})"
 }
