@@ -13,14 +13,14 @@ pub fn jobs(text: &str) -> Result<std::num::NonZeroUsize, String> {
         .ok_or_else(message)
 }
 
-/// Parse --threads within its supported range.
+/// Parse --threads: 0 picks the number for this computer; larger values are capped to it later.
 pub fn threads(text: &str) -> Result<usize, String> {
-    let message = || "--threads must be in the range 0..=65536".to_owned();
-    let value: u64 = text.parse().map_err(|_| message())?;
-    if !(0..=65536).contains(&value) {
-        return Err(message());
-    }
-    usize::try_from(value).map_err(|_| message())
+    text.parse().map_err(|_| {
+        format!(
+            "--threads must be a whole number in the range 0..={} (0 picks one for this computer)",
+            usize::MAX
+        )
+    })
 }
 
 /// Parse --memory-mb within its supported range.
