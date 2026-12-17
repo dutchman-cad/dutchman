@@ -1140,19 +1140,20 @@ mod tests {
         let bound = json!({"kind": "parameter", "value": "n"});
         let fit = json!({"kind": "fit", "value": {"count": bound}});
         let placed = |design: &Value| {
-            let binder = Binder::new(design);
+            let binder = super::super::parameters::Binder::new(design);
             super::run(&run(fit.clone()), &binder, "angular")
         };
         let integer = counted("integer", json!({"kind": "integer", "value": 6}));
-        assert!(matches!(placed(&integer), Ok(Placed::Fit(6))));
+        assert!(matches!(placed(&integer), Ok(super::Placed::Fit(6))));
         let number = json!({"parameters": [{"id": "n", "scope": "part", "name": "Occurrences",
             "kind": {"kind": "quantity", "value": {"length":0,"mass":0,"angle":0,"time":0}},
             "definition": {"kind": "driven"}, "value": {"kind": "number", "value": 6.0}}]});
-        assert!(matches!(placed(&number), Ok(Placed::Fit(6))));
+        assert!(matches!(placed(&number), Ok(super::Placed::Fit(6))));
         let text = counted("text", json!({"kind": "text", "value": "six"}));
-        assert!(placed(&text)
-            .unwrap_err()
-            .contains("does not state a number"));
+        match placed(&text) {
+            Err(error) => assert!(error.contains("does not state a number"), "{error}"),
+            Ok(_) => panic!("a text parameter was accepted as a count"),
+        }
     }
 
     #[test]
