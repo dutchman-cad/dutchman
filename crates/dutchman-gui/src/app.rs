@@ -7568,7 +7568,7 @@ mod tests {
                     };
                     assert!(
                         docs.contains(&format!("`{path}`")),
-                        "Document saved setting {path}, its purpose, and its default in docs/guide.md or docs/desktop-app.md"
+                        "Document saved setting {path}, its purpose, and its default in docs/guide.md"
                     );
                     check(value, &path, docs);
                 }
