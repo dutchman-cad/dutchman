@@ -725,11 +725,22 @@ fn decode_unguarded(
             }
         }
         if format == Format::FreeCadDocument {
-            let details: Vec<_> = report.losses().iter()
-                .filter(|loss| loss.code.as_deref().is_some_and(|code| code.starts_with("freecad/")))
-                .map(|loss| loss.detail.as_str()).collect();
+            let details: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.starts_with("freecad/"))
+                })
+                .map(|loss| loss.detail.as_str())
+                .collect();
             if !details.is_empty() {
-                return Err(Error::Decode(format!("{}; {}", no_geometry_message(format), details.join("; "))));
+                return Err(Error::Decode(format!(
+                    "{}; {}",
+                    no_geometry_message(format),
+                    details.join("; ")
+                )));
             }
         }
         return Err(Error::Decode(no_geometry_message(format)));

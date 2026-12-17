@@ -11,23 +11,41 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         return;
     };
     for object in objects {
-        let name = object.field("name").and_then(|v| v.as_str().map(str::to_owned))
+        let name = object
+            .field("name")
+            .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| object.id().to_owned());
         let kind = object.field("type_name").unwrap_or(Value::Null);
-        let properties: Vec<_> = native.arenas().get("properties").into_iter().flatten()
+        let properties: Vec<_> = native
+            .arenas()
+            .get("properties")
+            .into_iter()
+            .flatten()
             .filter(|p| p.field("owner").as_ref().and_then(Value::as_str) == Some(object.id()))
             .collect();
-        let mut emit = |code: &str, detail: &str| report.push_coded(
-            Severity::Dropped, &name, code,
-            format!("{name}: {detail} left out; not supported yet"));
+        let mut emit = |code: &str, detail: &str| {
+            report.push_coded(
+                Severity::Dropped,
+                &name,
+                code,
+                format!("{name}: {detail} left out; not supported yet"),
+            )
+        };
         if kind.as_str() == Some("Spreadsheet::Sheet") {
-            emit("freecad/spreadsheet-layout", "spreadsheet grid, formatting, and text cells");
+            emit(
+                "freecad/spreadsheet-layout",
+                "spreadsheet grid, formatting, and text cells",
+            );
         }
         for property in properties {
             let property_name = property.field("name").unwrap_or(Value::Null);
             // Empty default properties do not imply an omitted relationship.
-            let populated = property.field("links").is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-                || property.field("values").is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            let populated = property
+                .field("links")
+                .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                || property
+                    .field("values")
+                    .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
             if !populated {
                 continue;
             }
