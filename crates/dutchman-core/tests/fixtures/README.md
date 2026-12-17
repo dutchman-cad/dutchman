@@ -560,6 +560,10 @@ files, authored STEP and ZIP header prefixes, an authored OLE signature for `.pa
 and 32-byte prefixes of `solidworks_cube.sldprt` and `synthetic_cube.ipt` above.
 These are generated in the test directory; no private designs are used.
 
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
 The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
 SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
 synthetic future container format, plain text named `.sc`, and Unicode paths.
