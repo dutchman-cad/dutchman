@@ -472,15 +472,15 @@ fn step_input_units_keep_their_size_in_mm() {
     let original = String::from_utf8(bytes).unwrap();
     assert!(original.contains("SI_UNIT(.MILLI.,.METRE.)"));
     for (name, declaration, extra, expected_mm) in [
-        ("millimeter", "SI_UNIT(.MILLI.,.METRE.)", "", 1.0),
-        ("meter", "SI_UNIT($,.METRE.)", "", 1000.0),
+        ("millimeter", "SI_UNIT(.MILLI.,.METRE.)", "", 10.0),
+        ("meter", "SI_UNIT($,.METRE.)", "", 10000.0),
         (
             "inch",
             "CONVERSION_BASED_UNIT('inch',#900001)",
             "#900000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#900001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#900000);\n",
-            25.4,
+            254.0,
         ),
-        ("no declared unit", "", "", 1.0),
+        ("no declared unit", "", "", 10.0),
     ] {
         let text = original
             .replace("SI_UNIT(.MILLI.,.METRE.)", declaration)

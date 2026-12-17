@@ -523,7 +523,9 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 The incomplete STEP tests in `tests/decode.rs` generate
 `cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
 in memory. They cut the resulting text halfway through DATA or immediately
-before `END-ISO-10303-21;`; no fixture file or external design is used.
+before `END-ISO-10303-21;` and check that main's permissive reader retains
+recoverable faces. Reader refusals and their recovery advice are covered separately
+by the cause-and-line unit test. No fixture file or external design is used.
 
 The Solid Edge incomplete-input tests in `../decode.rs` author their bytes entirely
 in memory: prefixes of the compound-file signature and a 512-byte version-3
@@ -531,8 +533,10 @@ compound-file header with independently damaged signature, byte order, or sector
 size. They contain no native design and use no external fixture.
 
 The SolidWorks incomplete-file tests in `tests/decode.rs` cut
-`solidworks_cube.sldprt` at several byte counts and damage storage-header bytes in
-memory. They use the generated fixture documented above and add no native files.
+`solidworks_cube.sldprt` at several byte counts. Storage-header damage tests use
+an authored 512-byte compound header with damaged signature, byte order, or sector
+size; the cube now uses a native envelope rather than compound storage. No native
+files are added.
 
 The Onshape bundle recovery tests in `src/onshape/tests.rs` build ZIP containers in
 memory with an empty JSON manifest or a text attachment, then cut off the archive
@@ -589,7 +593,7 @@ test generates STEP from `cadmpeg_ir::examples::unit_cube()` at runtime. It chan
 only synthetic unit declarations to exercise millimeters, meters, conversion-based
 inches (25.4 mm), and an unspecified length unit. No external design is used.
 The test reads the embedded STEP payload back through cadmpeg and checks its extent
-in millimeters. Unit reporting is not asserted until the STEP reader exposes the
+in millimeters, using the example cube's current 10 mm side length. Unit reporting is not asserted until the STEP reader exposes the
 declared unit and any default assumption.
 
 The STEP no-shapes conversion regression authors a product and a point

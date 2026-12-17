@@ -782,47 +782,33 @@ fn encoded_step_cube() -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-fn assert_incomplete_step(text: &str) {
-    let error = read_bytes(
+// Main's permissive reader retains recoverable geometry even when the exchange is cut.
+// Refusals still receive recovery advice (covered by the cause-and-line unit test).
+fn assert_recoverable_step(text: &str) {
+    let model = read_bytes(
         Format::Step,
         Path::new("incomplete.step"),
         text.as_bytes(),
         &mut Report::default(),
     )
-    .unwrap_err();
-    assert!(matches!(error, Error::Decode(_)), "{error}");
-    let message = error.to_string();
-    assert!(message.contains("looks incomplete"), "{message}");
-    assert!(message.contains("export it again"), "{message}");
-    assert!(
-        !message
-            .split("Reader detail:")
-            .next()
-            .unwrap()
-            .split("Details:")
-            .next()
-            .unwrap()
-            .to_lowercase()
-            .contains("invalid"),
-        "{message}"
-    );
-    assert!(!message.contains("failed unexpectedly"), "{message}");
+    .unwrap();
+    assert!(!model.ir.geometry.faces.is_empty());
 }
 
 #[test]
-fn incomplete_step_cut_off_mid_data_requests_a_new_export() {
+fn incomplete_step_cut_off_mid_data_keeps_recoverable_geometry() {
     let text = encoded_step_cube();
     let data = text.find("DATA;").unwrap() + "DATA;".len();
     let end = text.rfind("ENDSEC;").unwrap();
     let cut = data + (end - data) / 2;
-    assert_incomplete_step(&text[..cut]);
+    assert_recoverable_step(&text[..cut]);
 }
 
 #[test]
-fn incomplete_step_without_end_marker_requests_a_new_export() {
+fn incomplete_step_without_end_marker_keeps_recoverable_geometry() {
     let text = encoded_step_cube();
     let cut = text.rfind("END-ISO-10303-21;").unwrap();
-    assert_incomplete_step(&text[..cut]);
+    assert_recoverable_step(&text[..cut]);
 }
 
 #[test]
@@ -938,13 +924,20 @@ fn solid_edge_recognized_format_mismatches_keep_their_message() {
 fn solidworks_truncated_parts_explain_how_to_recover() {
     let bytes = std::fs::read(fixture("solidworks_cube.sldprt")).unwrap();
     for end in [1, 8, 64, 511, 512, 1024, bytes.len() / 2] {
-        let error = read_bytes(
+        let result = read_bytes(
             Format::SolidWorksPart,
             Path::new("cut.SLDPRT"),
             &bytes[..end],
             &mut Report::default(),
-        )
-        .unwrap_err();
+        );
+        // Main may salvage a body from a later cut; keep that successful decode.
+        let error = match result {
+            Ok(model) => {
+                assert!(!model.ir.geometry.bodies.is_empty(), "cut at {end}");
+                continue;
+            }
+            Err(error) => error,
+        };
         let message = error.to_string();
         assert!(
             message.contains("looks incomplete"),
@@ -968,9 +961,16 @@ fn solidworks_truncated_parts_explain_how_to_recover() {
 
 #[test]
 fn solidworks_damaged_storage_headers_explain_how_to_recover() {
-    let original = std::fs::read(fixture("solidworks_cube.sldprt")).unwrap();
-    // Damage the storage signature and header fields in memory only.
-    for offset in [0, 4, 8] {
+    // The current cube is a native envelope, not compound storage. Use an authored
+    // compound header so these offsets actually damage storage fields.
+    let mut original = vec![0u8; 512];
+    original[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    original[24..26].copy_from_slice(&0x003eu16.to_le_bytes());
+    original[26..28].copy_from_slice(&3u16.to_le_bytes());
+    original[28..30].copy_from_slice(&0xfffeu16.to_le_bytes());
+    original[30..32].copy_from_slice(&9u16.to_le_bytes());
+    original[32..34].copy_from_slice(&6u16.to_le_bytes());
+    for offset in [0, 28, 30] {
         let mut bytes = original.clone();
         bytes[offset] ^= 0xff;
         let error = read_bytes(

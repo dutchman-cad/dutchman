@@ -2421,7 +2421,13 @@ fn select_codec<'a>(
         Ok(ResolvedSource::Cadir | ResolvedSource::Unrecognized)
         | Err(ResolveSourceError::Ambiguous(_)) => {
             let forced = forced_input(codec_id).map_err(|err| Error::Decode(err.to_string()))?;
-            catalog.resolve_source(&ctx, View::over_retained(prefix), forced)
+            // A forced ZIP codec still needs the directory at the end of the file.
+            catalog.resolve_seekable_source(
+                &ctx,
+                View::over_retained(prefix),
+                &mut Cursor::new(bytes),
+                forced,
+            )
         }
         Err(err) => Err(err),
     };
