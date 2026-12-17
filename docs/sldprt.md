@@ -401,3 +401,16 @@ input body, when body names do not match the targets, or when the region is too 
 for a measured input body. A region that is too small is rebuilt from the measured
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.

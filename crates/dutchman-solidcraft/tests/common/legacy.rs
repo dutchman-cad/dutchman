@@ -496,6 +496,21 @@ fn to_design(wire: &mut Value) {
             {
                 continue;
             }
+            // An unused legacy sketch beside body history has no design owner.
+            // Do not invent one unless the source explicitly retained the sketch
+            // or assigned it to a product.
+            if has_history
+                && !original_design["sketches"]
+                    .as_array()
+                    .is_some_and(|sketches| sketches.iter().any(|sketch| sketch["id"] == id))
+                && !definitions.iter().any(|owner| {
+                    owner["sketches"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                })
+            {
+                continue;
+            }
             // Existing synthetic reference features must follow edits to product ownership too.
             let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
                 "ordinal": rows.len(), "name": sketch["name"],
