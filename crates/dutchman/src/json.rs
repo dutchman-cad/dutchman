@@ -1863,7 +1863,8 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
     let target = report.pointer("/solidcraft/target")?.as_str()?;
     let installed = report.pointer("/solidcraft/found")?.as_str()?;
     let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
-    let range = format!("0.18.2 through {major}.{minor}.x");
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     match report.pointer("/solidcraft/status")?.as_str()? {
         "newer" => Some(format!(
             "Found SolidCraft {installed}, newer than the supported range {range}. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range."
@@ -2064,8 +2065,18 @@ mod tests {
 
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let old_notice = |found| {
+            format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
+        };
+        let old_17 = old_notice("0.17.9");
+        let old_18 = old_notice("0.18.1");
         for (found, status, notice) in [
-            (Some("0.66.0"), "newer", Some("Found SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Designs are written for 0.60 and open fine in 0.66.0. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.")),
+            (Some(newer.as_str()), "newer", Some(newer_notice.as_str())),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
@@ -2073,8 +2084,8 @@ mod tests {
             (Some("0.63.0"), "current", None),
             (Some("0.64.0"), "current", None),
             (Some("0.65.0"), "current", None),
-            (Some("0.17.9"), "too_old", Some("Found SolidCraft 0.17.9, older than the supported range 0.18.2 through 0.65.x. Install SolidCraft in that range and choose its solidcraft-cli.")),
-            (Some("0.18.1"), "too_old", Some("Found SolidCraft 0.18.1, older than the supported range 0.18.2 through 0.65.x. Install SolidCraft in that range and choose its solidcraft-cli.")),
+            (Some("0.17.9"), "too_old", Some(old_17.as_str())),
+            (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -2093,7 +2104,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.65");
+            assert_eq!(report["solidcraft"]["known_newest"], format!("{major}.{minor}"));
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -2130,7 +2141,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2156,7 +2167,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());

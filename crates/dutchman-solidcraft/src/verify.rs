@@ -6173,6 +6173,8 @@ mod version_tests {
 
     #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
+        let [major, minor] = NEWEST_SOLIDCRAFT;
+        let newer = format!("{major}.{}.0", minor + 1);
         for (found, status) in [
             ("0.27.0", "older_than_target"),
             ("0.27.9", "older_than_target"),
@@ -6237,7 +6239,7 @@ mod version_tests {
             ("0.65.0", "current"),
             ("0.65.1", "current"),
             ("0.65.9", "current"),
-            ("0.66.0", "newer"),
+            (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

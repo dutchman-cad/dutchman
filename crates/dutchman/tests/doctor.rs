@@ -154,7 +154,8 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
     let newer = format!("{major}.{}.0", minor + 1);
-    let range = format!("0.18.2 through {major}.{minor}.x");
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     for version in ["0.18.1", newer.as_str()] {
         let cli = dir.path().join(format!("solidcraft-cli-{version}"));
         std::fs::write(
