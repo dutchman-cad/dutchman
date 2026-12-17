@@ -1,6 +1,6 @@
 # Desktop activity
 
-Open **Activity** from the desktop app's **Settings** at any time. The view lists actions
+Choose **Show activity** under **Activity** in the desktop app's **Settings** at any time. The view lists actions
 in time order, newest last, with UTC timestamps: helper programs and their purpose,
 process exits, input reads, file writes and replacements, and network hosts and purposes.
 Update checks and Onshape downloads use the same recorder as conversions.
