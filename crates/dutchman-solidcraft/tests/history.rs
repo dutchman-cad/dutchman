@@ -31389,3 +31389,106 @@ fn solidcraft_replays_variable_fillets_from_their_stated_start() {
         assert_eq!(x > 20.0, reversed, "{name}: {body}");
     }
 }
+
+// cadmpeg at the pinned revision states sheet-metal Cut as Extrude, with
+// sheet_cut absent. Exercise that typed record rather than inferring from a name.
+fn inventor_sheet_cut(depth: Option<f64>, later: bool) -> Model {
+    let mut plate = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(2.0)),
+        json!({"kind":"new_body"}),
+    );
+    let profile = plate["value"]["profile"].clone();
+    plate = json!({"kind":"sheet_metal","value":{
+        "kind":{"kind":"wall","value":{"profile":profile,
+            "thickness":{"kind":"literal","value":2.0},"side":"along"}},
+        "native_options":{},"source_settings":{}}});
+    let end = depth.map_or_else(|| json!({"kind":"through_all"}), design_amount);
+    let mut features = vec![
+        design_feature(1, "Plate", plate),
+        design_feature(
+            2,
+            "Cut",
+            design_extrude(
+                2,
+                design_span(json!({"kind":"at_origin"}), end),
+                json!({"kind":"apply","op":{"kind":"cut"}}),
+            ),
+        ),
+    ];
+    let mut sketches = vec![(1, 1), (2, 2)];
+    if later {
+        features.push(design_feature(
+            3,
+            "Later cut",
+            design_extrude(
+                3,
+                design_span(json!({"kind":"at_origin"}), design_amount(1.0)),
+                json!({"kind":"apply","op":{"kind":"cut"}}),
+            ),
+        ));
+        sketches.push((3, 3));
+    }
+    let mut model = design_cube(features, &sketches, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // Two disjoint 2 x 2 rectangles, wholly inside the 10 x 10 plate.
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        let offset = match entity["sketch"].as_str().unwrap() {
+            "se:design:sketch#2" => 1.0,
+            "se:design:sketch#3" => 6.0,
+            _ => continue,
+        };
+        for end in ["start", "end"] {
+            for axis in ["u", "v"] {
+                let coordinate = &mut entity["definition"]["value"]["value"][end][axis];
+                *coordinate = json!(offset + coordinate.as_f64().unwrap() / 5.0);
+            }
+        }
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn inventor_sheet_cuts_reuse_extrudes_and_allow_later_features() {
+    for depth in [None, Some(0.75)] {
+        for later in [false, true] {
+            let model = inventor_sheet_cut(depth, later);
+            let (doc, report) = projected(model.clone());
+            let cuts: Vec<_> = doc["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["operation"] == "cut")
+                .collect();
+            assert_eq!(cuts.len(), if later { 2 } else { 1 }, "{report:?}");
+            if depth.is_none() {
+                assert_eq!(cuts[0]["extent"]["through_all"], true);
+            } else {
+                assert_eq!(cuts[0]["extent"]["distance"], "0.75 mm");
+            }
+            if let Some(cli) = solidcraft() {
+                let actual: f64 = volumes(&cli, &written(&model).0).iter().sum();
+                let expected = 200.0 - 4.0 * depth.unwrap_or(2.0) - if later { 4.0 } else { 0.0 };
+                assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+            }
+        }
+    }
+}
+
+#[test]
+fn inventor_corner_seam_is_refused_by_its_typed_name() {
+    let operation = json!({"kind":"sheet_metal","value":{
+        "kind":{"kind":"native","value":"inventor:SheetMetalCornerSeam"},
+        "native_options":{},"source_settings":{}}});
+    let model = design_cube(
+        vec![design_feature(1, "Renamed seam", operation)],
+        &[],
+        None,
+    );
+    let (_, report) = projected(model);
+    assert!(
+        history_line(&report).contains("Inventor corner seams aren't supported yet"),
+        "{report:?}"
+    );
+}
