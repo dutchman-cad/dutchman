@@ -502,9 +502,10 @@ fn step_input_units_keep_their_size_in_mm() {
         let mut archive = ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
         let blob = archive
             .file_names()
+            .filter_map(Result::ok)
             .find(|name| name.ends_with(".step"))
             .unwrap()
-            .to_owned();
+            .into_owned();
         let mut payload = Vec::new();
         archive
             .by_name(&blob)
@@ -512,7 +513,7 @@ fn step_input_units_keep_their_size_in_mm() {
             .read_to_end(&mut payload)
             .unwrap();
         let model = read_bytes(
-            Format::Step,
+            dutchman_core::Format::Step,
             Path::new("output.step"),
             &payload,
             &mut Report::default(),
