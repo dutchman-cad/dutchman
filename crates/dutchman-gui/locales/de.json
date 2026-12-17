@@ -555,6 +555,10 @@
     "source": "Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.",
     "text": "Hast du eine Datei, die falsch konvertiert wird? Schick sie bitte per DM an Dutchy in unserem Discord; ein STEP-Export genau desselben Designs hilft auch, falls du einen hast."
   },
+  "pitch.any_program": {
+    "source": "CAD programs",
+    "text": "CAD-Programme"
+  },
   "header.theme_night": {
     "source": "Night",
     "text": "Nacht"

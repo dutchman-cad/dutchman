@@ -108,6 +108,7 @@ texts! {
     PitchOnshapeOnly => "pitch.onshape_only" [discord],
     PitchOnshapeAlso => "pitch.onshape_also",
     PitchWrongFile => "pitch.wrong_file",
+    PitchAnyProgram => "pitch.any_program",
     HeaderThemeNight => "header.theme_night",
     HeaderThemeDay => "header.theme_day",
     HeaderThemeSystem => "header.theme_system",
@@ -1614,6 +1615,26 @@ fn pitch_text_in(locale: Locale, source: &str) -> String {
     let mut out = String::new();
     for id in [Text::PitchOnshapeOnly, Text::PitchPrograms] {
         if let Some((values, after)) = take_template(en(id), rest) {
+            // A report that names no program says "CAD programs": a phrase to translate, not a name.
+            let (any_en, any) = (
+                en(Text::PitchAnyProgram),
+                text(locale, Text::PitchAnyProgram),
+            );
+            let owned: Vec<(String, String)> = values
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = if key == "programs" {
+                        value.replace(any_en, any)
+                    } else {
+                        value.to_owned()
+                    };
+                    (key, value)
+                })
+                .collect();
+            let values: Vec<(String, &str)> = owned
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str()))
+                .collect();
             out.push_str(&filled(locale, id, &values));
             rest = after;
             break;
@@ -1958,6 +1979,19 @@ mod tests {
             pitch_text_in(Locale::De, "Something else."),
             "Something else."
         );
+        // A report that names no program asks about "CAD programs", in German too.
+        let unnamed = json!({"ok": false, "input": {"format": "fusion_archive"}});
+        let pitch = dutchman::json::fixtures_pitch([&unnamed]).unwrap();
+        assert!(
+            pitch.contains(text(Locale::En, Text::PitchAnyProgram)),
+            "{pitch}"
+        );
+        let german = pitch_text_in(Locale::De, &pitch);
+        assert!(
+            german.contains("dass Dutchman CAD-Programme besser liest?"),
+            "{german}"
+        );
+        assert!(!german.contains("CAD programs"), "{german}");
     }
 
     #[test]

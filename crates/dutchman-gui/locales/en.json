@@ -715,6 +715,7 @@
   "pitch.onshape_only": "Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({discord}). ",
   "pitch.onshape_also": "Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ",
   "pitch.wrong_file": "Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.",
+  "pitch.any_program": "CAD programs",
   "header.theme_night": "Night",
   "header.theme_day": "Day",
   "header.theme_system": "System",

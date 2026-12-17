@@ -8532,11 +8532,9 @@ mod tests {
                     .count()
                     >= 2
             );
-            // The programs it names are the ones still short of test files, not this design's.
-            assert!(
-                h.query_all_by_label_contains("Möchtest du helfen, dass Dutchman ")
-                    .count()
-                    > 0
+            // This synthetic report names no program, so the invitation asks about CAD programs.
+            h.get_by_label_contains(
+                "Möchtest du helfen, dass Dutchman CAD-Programme besser liest?",
             );
             assert!(h
                 .query_by_label_contains("Want to help Dutchman read")
