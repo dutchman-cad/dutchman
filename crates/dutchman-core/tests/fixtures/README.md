@@ -604,3 +604,9 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
+
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.
