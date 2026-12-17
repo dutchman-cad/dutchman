@@ -20,10 +20,10 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
-pub use decode::mesh_only_refusal;
-#[cfg(feature = "onshape")]
+#[cfg(any(feature = "onshape", feature = "design-port-tests"))]
 #[doc(hidden)]
 pub use decode::read_onshape_in_tree;
+pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
 pub mod design_history;
 pub mod drawing;
 mod error;
@@ -66,6 +66,7 @@ mod source_version;
 mod test_products;
 pub mod time;
 mod up_axis;
+mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
@@ -207,8 +208,8 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, Mode, Outcome, OutputMatch,
-    PartHistory, Report, RestImported, Severity, SourceError, Stage,
+    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
+    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native

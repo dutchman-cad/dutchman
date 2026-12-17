@@ -748,7 +748,15 @@ pub(crate) fn imported_restated(
     report: &mut Report,
     name_all: bool,
 ) -> Result<History, dutchman_core::Error> {
-    if !name_all && model.ir.model.appearance_bindings.is_empty() {
+    if !name_all
+        && model.ir.model.appearance_bindings.is_empty()
+        && !model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.visible == Some(false))
+    {
         return Ok(History::default());
     }
     let wire = dutchman_core::ir_wire::to_value(&model.ir)
@@ -765,6 +773,7 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
+    let hidden_bodies = hidden_bodies(&ctx);
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -773,6 +782,7 @@ pub(crate) fn imported_restated(
         },
         looks: ctx.looks,
         face_looks,
+        hidden_bodies,
         default_bodies: ctx.default_bodies,
         ..History::default()
     })
@@ -2162,6 +2172,15 @@ fn map_into(
             final_body: false,
             inferred: None,
         };
+        if source_losses.iter().any(|loss| {
+            loss.code.as_deref() == Some("history/omitted-solid")
+                && feature.get("id").and_then(Value::as_str) == Some(loss.subject.as_str())
+        }) {
+            let reason = "it makes a solid that is left out";
+            refusal::report(feature, reason, report);
+            out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+            continue;
+        }
         if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
             report.push(
                 Severity::Info,
@@ -3362,6 +3381,7 @@ pub(crate) fn prove_blends(
                 let why = if outside {
                     match fit {
                         Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Exhausted(why)) => Some(why),
                         Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
                             "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
                         )),
@@ -3370,6 +3390,7 @@ pub(crate) fn prove_blends(
                 } else {
                     match fit {
                     Ok(infer::Fit::Matches(_)) => None,
+                    Ok(infer::Fit::Exhausted(why)) => Some(why),
                     Ok(infer::Fit::Differs(why)) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
                     Ok(infer::Fit::Unknown) | Err(_) => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
                 }
@@ -3412,6 +3433,7 @@ pub(crate) fn prove_blends(
                         deviation.max
                     ))
                 }
+                infer::Fit::Exhausted(why) => Some(why),
                 infer::Fit::Differs(why) => Some(format!(
                     "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
                 )),

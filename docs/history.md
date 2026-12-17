@@ -522,6 +522,8 @@ chain is not mapped yet: more edges in a section would make a different lofted s
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
+A loft section that is an open curve chain (a surface loft through arcs, for example) is not
+supported yet: SolidCraft lofts take closed profiles only.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -898,6 +900,9 @@ representation, preserves the 0.18.2 floor and the default target at 0.60, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
 
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
 fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files

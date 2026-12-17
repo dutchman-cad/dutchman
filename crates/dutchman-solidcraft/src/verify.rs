@@ -552,14 +552,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 65];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 66];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 55, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -637,6 +637,10 @@ pub enum VersionGate {
     /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
     /// 0.54.0 is the oldest release checked to take both.
     HoleSketchPointSide,
+    /// Directed through-all holes that keep their open side with the sketch-point side control.
+    /// New work, so it starts at the oldest release in the support window; older targets keep
+    /// SolidCraft's legacy single placement.
+    DirectedThroughHoleSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -663,6 +667,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_55_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -796,6 +801,8 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
+    /// Oldest release in the support window when directed through-all hole sides were added.
+    pub const V0_55_0: Self = Self([0, 55, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -1897,7 +1904,20 @@ pub(crate) fn body_set_deviation(
     design: &[u8],
     original: u64,
 ) -> Option<Result<Deviation, String>> {
-    let started = Instant::now();
+    let work = crate::work::Budget::calls(timeout, "body-set deviation");
+    body_set_deviation_work(cli, timeout, design, original, &work)
+}
+
+fn body_set_deviation_work(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    original: u64,
+    work: &crate::work::Budget,
+) -> Option<Result<Deviation, String>> {
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
     let inspect = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
     let replayed = cli
         .run(
@@ -1924,7 +1944,10 @@ pub(crate) fn body_set_deviation(
         return None;
     }
     let enable = serde_json::json!({"command":"timeline.suppress","params":{"feature":original,"suppressed":false}});
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let combined = cli
         .run(
             design,
@@ -2001,7 +2024,10 @@ pub(crate) fn body_set_deviation(
             "tolerance":0.001,"max_points":DEVIATION_POINTS
         }}));
     }
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let results = cli
         .run(design, &script, remaining, "extent surfaces")
         .ok()?;
@@ -2134,6 +2160,83 @@ mod extent_surface_tests {
                     Ok(results)
                 }
                 _ => Err("unexpected request".to_owned()),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct Delayed(Duration);
+    impl SolidCraftEvaluator for Delayed {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            design: &[u8],
+            commands: &[Value],
+            timeout: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Host(Fault::None).run(design, commands, timeout, label)
+        }
+    }
+
+    #[derive(Debug)]
+    struct EmptyTopology(Duration);
+    impl SolidCraftEvaluator for EmptyTopology {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Ok(if label == "bodies" {
+                vec![json!({}), json!({"bodies":[]})]
+            } else {
+                vec![json!({})]
+            })
+        }
+    }
+
+    #[test]
+    fn blend_proof_call_exhaustion_has_the_same_reason_with_a_slow_host() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(1, "blend proofs");
+                let host = EmptyTopology(delay);
+                let counted = crate::evaluator::Counted {
+                    evaluator: &host,
+                    work: &work,
+                };
+                let result =
+                    replay_edges(&counted, Duration::from_secs(5), &[], &[1], false, false);
+                assert_eq!(result.unwrap_err(), work.reason());
+                let result =
+                    replay_edges(&host, Duration::from_secs(5), &[], &[1], false, false).unwrap();
+                assert_eq!(result.len(), 1);
+                assert!(result.first().unwrap().as_ref().unwrap().bodies.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn body_set_work_exhaustion_is_repeatable_and_independent_of_evaluator_speed() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(2, "body-set deviation");
+                let result =
+                    body_set_deviation_work(&Delayed(delay), Duration::from_secs(5), &[], 5, &work);
+                assert_eq!(result, Some(Err(work.reason())));
+                let result = body_set_deviation(&Delayed(delay), Duration::from_secs(5), &[], 5)
+                    .unwrap()
+                    .unwrap();
+                assert!(result.within());
             }
         }
     }
@@ -2436,18 +2539,78 @@ pub(crate) fn check_import(
     timeout: Duration,
     design: &[u8],
     expected: Expected,
-) -> Shown {
+) -> (Shown, Option<Opened>) {
     let eval = match evaluate(cli, timeout, "import", design) {
         Ok(Evaluation::Done(eval)) => eval,
         Ok(Evaluation::Failed(why)) => {
-            return Shown::Unchecked(format!("SolidCraft could not evaluate it: {why}"))
+            let why = format!("SolidCraft could not evaluate it: {why}");
+            return (Shown::Unchecked(why), None);
         }
-        Err(why) => return Shown::Unchecked(why),
+        Err(why) => return (Shown::Unchecked(why), None),
     };
     if let Some(Outcome::Unverified(why)) = timeline_outcome(&eval) {
-        return Shown::Unchecked(why);
+        return (Shown::Unchecked(why), None);
     }
-    shown(&eval, expected)
+    (shown(&eval, expected), Some(Opened::of(&eval)))
+}
+
+/// What SolidCraft opens of a written design, without comparing it with anything; `None` when
+/// it can't say.
+pub(crate) fn opened(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+) -> Option<Opened> {
+    // The same run as the opening check of these bytes, which reuses its answer.
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "opening", design) else {
+        return None;
+    };
+    eval.errors.is_empty().then(|| Opened::of(&eval))
+}
+
+/// How much of a design SolidCraft opens.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Opened {
+    /// Its bodies, of any kind.
+    pub bodies: u64,
+    /// The bodies with a finite, positive volume.
+    pub with_volume: u64,
+    /// The bodies SolidCraft calls closed, but gives no valid volume.
+    pub closed_without_volume: u64,
+    /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
+    pub faces: Option<u64>,
+    /// The valid volumes together, in cubic millimetres.
+    pub volume: f64,
+    /// SolidCraft says that it left out or couldn't import some of the geometry.
+    pub omitted: bool,
+}
+
+impl Opened {
+    fn of(eval: &Eval) -> Self {
+        let mut opened = Self {
+            faces: Some(0),
+            omitted: eval.warnings.iter().any(|warning| {
+                ["not imported:", "left out:", "could not be meshed"]
+                    .iter()
+                    .any(|loss| warning.contains(loss))
+            }),
+            ..Self::default()
+        };
+        for body in &eval.bodies {
+            opened.bodies = opened.bodies.saturating_add(1);
+            if body.volume.is_finite() && body.volume > NO_VOLUME {
+                opened.with_volume = opened.with_volume.saturating_add(1);
+                opened.volume += body.volume;
+            } else if body.closed == Some(true) {
+                opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
+            }
+            opened.faces = opened
+                .faces
+                .zip(body.faces)
+                .map(|(all, faces)| all.saturating_add(faces));
+        }
+        opened
+    }
 }
 
 fn shown(eval: &Eval, expected: Expected) -> Shown {
@@ -2645,6 +2808,10 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
+    /// Whether its shell is closed, when SolidCraft says.
+    closed: Option<bool>,
+    /// How many faces it has, when SolidCraft says.
+    faces: Option<u64>,
     /// Its area, when SolidCraft gives it.
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
@@ -2878,9 +3045,9 @@ const REPLAY_EDGES: usize = 200_000;
 
 /// Replays `design` in SolidCraft and reports the bodies and their edges with the timeline
 /// rolled to just after each feature id in `after` (in that order): the bodies each later
-/// feature starts from. Two runs of the CLI in all, however many steps, within `timeout`
-/// together: one finds the bodies at every step, the next their edges. Closed circles
-/// optionally request a third pass for circular carriers within the same deadline. Each step is `Err`
+/// feature starts from. Two CLI calls, however many steps: one finds the bodies at
+/// every step, the next their edges. Each gets the same transport timeout. Closed circles
+/// optionally request a third pass for circular carriers. Each step is `Err`
 /// when a feature before it fails there; the whole is `Err` when SolidCraft gives no answer.
 pub(crate) fn replay_edges(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -2890,18 +3057,14 @@ pub(crate) fn replay_edges(
     faces: bool,
     circles: bool,
 ) -> Result<Vec<Result<Replay, String>>, String> {
-    let deadline = Instant::now() + timeout;
+    let work = crate::work::Budget::new(3, "blend topology replay");
+    work.charge()?;
     let roll = |id: u64| crate::replay::roll_commands(id)[0].clone();
     let mut script = Vec::new();
     for id in after {
         script.extend(crate::replay::roll_commands(*id));
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "bodies",
-    )?;
+    let results = cli.run(design, &script, timeout, "bodies")?;
     let mut steps = Vec::new();
     for (k, _) in after.iter().enumerate() {
         let inspect = results
@@ -2927,12 +3090,8 @@ pub(crate) fn replay_edges(
             }
         }
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "edges",
-    )?;
+    work.charge()?;
+    let results = cli.run(design, &script, timeout, "edges")?;
     let mut at = 0usize;
     for step in &mut steps {
         at = at.saturating_add(1);
@@ -2980,7 +3139,8 @@ pub(crate) fn replay_edges(
         }
     }
     if circles {
-        measure_circles(cli, deadline, design, after, &mut steps);
+        work.charge()?;
+        measure_circles(cli, timeout, design, after, &mut steps);
     }
     Ok(steps)
 }
@@ -2989,7 +3149,7 @@ pub(crate) fn replay_edges(
 /// cannot measure circular carriers. Only the new closed-circle proof then refuses.
 fn measure_circles(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    deadline: Instant,
+    timeout: Duration,
     design: &[u8],
     after: &[u64],
     steps: &mut [Result<Replay, String>],
@@ -3016,12 +3176,7 @@ fn measure_circles(
     if locations.is_empty() {
         return;
     }
-    let Ok(results) = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "circle carriers",
-    ) else {
+    let Ok(results) = cli.run(design, &script, timeout, "circle carriers") else {
         return;
     };
     for (s, b, e, at) in locations {
@@ -3194,10 +3349,22 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, unix))]
 pub(crate) fn run_script(
     cli: &Path,
     deadline: Instant,
+    dir: &Path,
+    name: &str,
+    design: &Path,
+    script: &[Value],
+) -> Result<Vec<Value>, String> {
+    run_script_until(cli, Some(deadline), dir, name, design, script)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_script_until(
+    cli: &Path,
+    deadline: Option<Instant>,
     dir: &Path,
     name: &str,
     design: &Path,
@@ -3272,7 +3439,7 @@ pub(crate) fn run_and_save(
             .stderr(Stdio::null());
     })
     .map_err(|err| launch_failure(cli, err))?;
-    let status = wait(&mut child, cli, deadline)?;
+    let status = wait(&mut child, cli, Some(deadline))?;
     let text = std::fs::read_to_string(&output);
     match text {
         Ok(text) => serde_json::from_str(&text).map_err(|err| format!("{CLI_NAME} result: {err}")),
@@ -3338,10 +3505,6 @@ const CHECK_MEMORY_FLOOR: u64 = 3 << 29;
 const CHECK_STOPPED_FOR_MEMORY: &str =
     "History check stopped: the computer was running low on memory";
 
-/// Set once a check stops for memory: the checks after it would only run out again.
-#[cfg(not(target_family = "wasm"))]
-static CHECKS_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Whether checks watch memory at all: on unless memory checks are turned off for the run.
 #[cfg(not(target_family = "wasm"))]
 static CHECKS_WATCH_MEMORY: std::sync::atomic::AtomicBool =
@@ -3362,6 +3525,9 @@ fn below_check_floor(available: Option<u64>) -> bool {
 /// Whether a running check should stop for memory, measuring it now.
 #[cfg(not(target_family = "wasm"))]
 fn check_must_stop() -> bool {
+    if constructing() {
+        return false;
+    }
     use std::sync::atomic::Ordering;
     #[cfg(debug_assertions)]
     {
@@ -3376,10 +3542,8 @@ fn check_must_stop() -> bool {
     if !CHECKS_WATCH_MEMORY.load(Ordering::Relaxed) {
         return false;
     }
-    if below_check_floor(dutchman_core::available_memory()) {
-        CHECKS_STOPPED.store(true, Ordering::Relaxed);
-    }
-    CHECKS_STOPPED.load(Ordering::Relaxed)
+    // A previous conversion's memory pressure must never poison this one.
+    below_check_floor(dutchman_core::available_memory())
 }
 
 /// Waits for `child` until `deadline`, killing it then.
@@ -3387,12 +3551,12 @@ fn check_must_stop() -> bool {
 fn wait(
     child: &mut Process,
     cli: &Path,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
@@ -3513,6 +3677,8 @@ fn parse(value: &Value) -> Result<Eval, String> {
             });
             Ok(Measured {
                 volume,
+                closed: body.get("closed").and_then(Value::as_bool),
+                faces: body.get("faces").and_then(Value::as_u64),
                 area: body.get("area_mm2").and_then(Value::as_f64),
                 size: size.filter(|size| size.is_finite()),
                 center,
@@ -4180,6 +4346,8 @@ mod tests {
             .iter()
             .map(|&volume| Measured {
                 volume,
+                closed: None,
+                faces: None,
                 area: None,
                 size: None,
                 center: None,
@@ -4191,6 +4359,8 @@ mod tests {
     fn body(volume: f64, area: f64, size: f64) -> Vec<Measured> {
         vec![Measured {
             volume,
+            closed: None,
+            faces: None,
             area: Some(area),
             size: Some(size),
             center: None,
@@ -4827,8 +4997,14 @@ mod cli_tests {
         assert!(!why.contains("did not answer"), "{why}");
         assert!(version_cache::timed_out(&cli));
         std::fs::write(cli.with_extension("ready"), "").unwrap();
-        // Automatic discovery keeps the timeout memo, even though the CLI is now ready.
-        assert_eq!(version_of(&cli), Ok(None));
+        // Automatic discovery retries as well; earlier timeouts cannot change a later design.
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
+        });
+        assert_eq!(
+            version_of(&cli),
+            Ok(Some("solidcraft-cli 0.48.0".to_owned()))
+        );
         version_cache::TEST_WAITS.with(|waits| {
             waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
         });
@@ -4960,6 +5136,46 @@ mod cli_tests {
     }
 
     #[test]
+    fn slow_solidcraft_emits_progress_while_the_child_runs() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_cli(dir.path(), "exec sleep 30");
+        let events = std::sync::Mutex::new(Vec::new());
+        let callback = |event| events.lock().unwrap().push(event);
+        let progress = dutchman_core::Progress::new(&callback);
+        progress.run(|| {
+            compare_with_progress(
+                &cli,
+                Duration::from_secs(6),
+                b"history",
+                b"original",
+                Expected::default(),
+                Some(&progress),
+                "Synthetic block",
+                dutchman_core::progress_words::history_limit(false, false),
+            )
+        });
+        let events = events.into_inner().unwrap();
+        let beats: Vec<_> = events
+            .iter()
+            .filter(|e| e.heartbeat && e.running.is_some())
+            .collect();
+        assert!(!beats.is_empty());
+        for event in beats {
+            let line = event.running_line();
+            let step = event.running.as_ref().unwrap();
+            if step.limit_ms.is_some_and(|limit| step.elapsed_ms >= limit) {
+                assert!(line.contains("limit and stopped;"));
+                assert!(!line.contains("--no-verify"));
+            } else {
+                assert!(line.contains("in SolidCraft:"));
+                assert!(line.ends_with("(--no-verify skips this step)"));
+            }
+            assert!(event.running.as_ref().unwrap().elapsed_ms >= 1000);
+        }
+    }
+
+    #[test]
     fn timeout_reports_the_part_and_the_unverified_outcome_before_step_ends() {
         let _turn = crate::testing::scripts();
         let dir = tempfile::tempdir().unwrap();
@@ -4986,7 +5202,7 @@ mod cli_tests {
                 && s.kind == dutchman_core::StepKind::CheckingOriginal
                 && s.elapsed_ms >= 20)
             && e.running_line().contains(
-                "the history is kept unverified and hidden beside the imported geometry."
+                "the history is kept, unverified and hidden, beside the imported geometry."
             )));
         assert!(events
             .last()
@@ -5194,6 +5410,35 @@ mod cli_tests {
                 ..Expected::default()
             },
         )
+        .0
+    }
+
+    #[test]
+    fn what_solidcraft_opens_is_counted_body_by_body() {
+        let eval = parse(&serde_json::json!({
+            "bodies": [
+                {"volume_mm3": 1000.0, "closed": true, "faces": 6},
+                {"volume_mm3": null, "closed": false, "faces": 5},
+                {"volume_mm3": null, "closed": true, "faces": 4},
+            ],
+            "timeline": [{"name": "Import", "error": null,
+                "warning": "solid #12: left out: face #9: synthetic edge failure"}],
+        }))
+        .unwrap();
+        assert_eq!(
+            super::Opened::of(&eval),
+            super::Opened {
+                bodies: 3,
+                with_volume: 1,
+                closed_without_volume: 1,
+                faces: Some(15),
+                volume: 1000.0,
+                omitted: true,
+            }
+        );
+        // An older SolidCraft that doesn't count faces leaves the count open.
+        let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
+        assert_eq!(super::Opened::of(&eval).faces, None);
     }
 
     #[test]
@@ -5234,6 +5479,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
+        assert_eq!(WINDOW_OLDEST, [0, 55, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -6178,6 +6424,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_066_keeps_065_writer_capabilities() {
+        // SolidCraft 0.66 saves format 93, but still opens our format 23 design.
+        let target: SolidCraftVersion = "0.66.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.65.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "older_than_target"),
@@ -6243,7 +6515,10 @@ mod version_tests {
             ("0.65.0", "current"),
             ("0.65.1", "current"),
             ("0.65.9", "current"),
-            ("0.66.0", "newer"),
+            ("0.66.0", "current"),
+            ("0.66.1", "current"),
+            ("0.66.9", "current"),
+            ("0.67.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(
@@ -6457,4 +6732,24 @@ mod outside_containment_tests {
         )
         .is_err());
     }
+}
+
+thread_local! {
+    static CONSTRUCTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn constructing() -> bool {
+    CONSTRUCTING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSTRUCTING.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(constructing());
+    CONSTRUCTING.with(|slot| slot.set(true));
+    run()
 }
