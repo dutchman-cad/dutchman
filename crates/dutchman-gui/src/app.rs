@@ -8532,7 +8532,15 @@ mod tests {
                     .count()
                     >= 2
             );
-            h.get_by_label_contains("Möchtest du helfen, dass Dutchman Fusion besser liest?");
+            // The programs it names are the ones still short of test files, not this design's.
+            assert!(
+                h.query_all_by_label_contains("Möchtest du helfen, dass Dutchman ")
+                    .count()
+                    > 0
+            );
+            assert!(h
+                .query_by_label_contains("Want to help Dutchman read")
+                .is_none());
             h.get_by_label(de(crate::i18n::Text::SendToAppReport));
             h.get_by_label(de(crate::i18n::Text::HeaderThemeNight));
             h.get_by_label(de(crate::i18n::Text::HeaderThemeDay));
