@@ -210,11 +210,14 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
                 .output()
                 .unwrap();
             let text = if doctor {
+                // The advice reaches the file's row either as its SolidCraft notice or, when the
+                // check itself stopped on the unsupported CLI, in that check's message.
                 let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-                value["files"][0]["solidcraft_notice"]
+                let row = &value["files"][0];
+                assert!(row.is_object(), "{value}");
+                row["solidcraft_notice"]
                     .as_str()
-                    .unwrap()
-                    .to_owned()
+                    .map_or_else(|| row.to_string(), str::to_owned)
             } else {
                 format!(
                     "{}{}",
