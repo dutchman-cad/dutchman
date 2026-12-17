@@ -761,6 +761,22 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_features(ir.model.features.len().max(ir.design.features.len()))?;
     }
+    // Permissive STEP decoding can retain only support geometry and opaque
+    // topology while still setting the transfer flag. Require usable topology
+    // when cadmpeg reports that the exchange ends early.
+    if format == Format::Step
+        && ir.geometry.bodies.is_empty()
+        && ir.geometry.faces.is_empty()
+        && ir.geometry.edges.is_empty()
+        && decode_report
+            .losses
+            .iter()
+            .any(|note| note.code.to_string() == "step/parse.envelope-incomplete")
+    {
+        return Err(Error::Decode(
+            "This STEP file looks incomplete; export it again from the source application and convert the new export".to_owned(),
+        ));
+    }
 
     // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)
     // write them, the others refuse it with `mesh_only_refusal`.

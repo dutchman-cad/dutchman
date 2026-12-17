@@ -782,8 +782,7 @@ fn encoded_step_cube() -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-// Main's permissive reader retains recoverable geometry even when the exchange is cut.
-// Refusals still receive recovery advice (covered by the cause-and-line unit test).
+// Missing envelope terminators can still leave all geometry readable.
 fn assert_recoverable_step(text: &str) {
     let model = read_bytes(
         Format::Step,
@@ -796,12 +795,24 @@ fn assert_recoverable_step(text: &str) {
 }
 
 #[test]
-fn incomplete_step_cut_off_mid_data_keeps_recoverable_geometry() {
+fn incomplete_step_cut_off_mid_data_requests_a_new_export() {
     let text = encoded_step_cube();
     let data = text.find("DATA;").unwrap() + "DATA;".len();
     let end = text.rfind("ENDSEC;").unwrap();
     let cut = data + (end - data) / 2;
-    assert_recoverable_step(&text[..cut]);
+    let message = read_bytes(
+        Format::Step,
+        Path::new("incomplete.step"),
+        text[..cut].as_bytes(),
+        &mut Report::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        message.contains("This STEP file looks incomplete"),
+        "{message}"
+    );
+    assert!(message.contains("convert the new export"), "{message}");
 }
 
 #[test]
