@@ -97,6 +97,28 @@ fn without_history(bytes: &[u8], drop: impl Fn(&str) -> bool) -> Vec<u8> {
 }
 
 /// The operation kinds of the design layer's features, in order.
+/// `geometry` as JSON with each identity's occurrence prefix (`<scope>@`) removed, so a
+/// part read inside an assembly compares with the same part read alone.
+fn unscoped_geometry(model: &Model) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if let Some((namespace, rest)) = text.split_once(':') {
+                    if let Some((_, local)) = rest.split_once('@') {
+                        *text = format!("{namespace}:{local}");
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Object(map) => map.values_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(&model.ir.geometry).unwrap();
+    strip(&mut value);
+    value
+}
+
 fn design_kinds(model: &Model) -> Vec<String> {
     serde_json::to_value(&model.ir.design.features)
         .unwrap()
@@ -285,7 +307,7 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     assert_eq!(assembly.placements[2].transform[0][3], -10.);
     assert!(assembly.joints.is_empty());
     for part in &assembly.parts {
-        assert_eq!(part.ir.geometry, single.ir.geometry);
+        assert_eq!(unscoped_geometry(part), unscoped_geometry(&single));
         assert_eq!(design_kinds(part), design_kinds(&single));
         assert_eq!(part.source_step, single.source_step);
     }
