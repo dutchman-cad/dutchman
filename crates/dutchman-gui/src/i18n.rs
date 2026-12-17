@@ -1085,6 +1085,11 @@ texts! {
     AddinsWriteFailed => "addins.write_failed" [detail],
     AddinsInUse => "addins.in_use",
     AddinsScript => "addins.script" [detail],
+
+    Activity => "activity.title",
+    OpenActivityLog => "activity.open_file",
+    ActivityExplain => "activity.explain",
+    ShowActivity => "activity.show",
 }
 
 /// A language the app has a catalog for.
