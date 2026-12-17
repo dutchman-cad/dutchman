@@ -215,7 +215,7 @@ fn read_body(mut reader: impl Read, deadline: Instant) -> Result<Vec<u8>> {
         }
         match reader.read(&mut chunk) {
             Ok(0) => return Ok(body),
-            Ok(read) => body.extend_from_slice(&chunk[..read]),
+            Ok(read) => body.extend(chunk.iter().take(read)),
             Err(error) => match error.kind() {
                 Io::Interrupted => {}
                 Io::TimedOut | Io::WouldBlock => break "Onshape stopped sending data".to_owned(),
@@ -739,7 +739,7 @@ mod bearer_tests {
             }
             thread::sleep(self.pause);
             self.left -= 1;
-            buffer[0] = b'x';
+            *buffer.first_mut().unwrap() = b'x';
             Ok(1)
         }
     }
