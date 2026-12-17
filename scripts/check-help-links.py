@@ -72,7 +72,7 @@ def source_links(root):
     for path in sorted((root / "crates").glob("*/src/**/*.rs")):
         if "tests" in path.parts or path.name in ("tests.rs",) or path.stem.endswith("_tests"):
             continue
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         for match in STRINGS.finditer(text):
             value = match.group()
             if value.startswith(("//", "/*")) and not value.startswith("///"):
@@ -80,7 +80,7 @@ def source_links(root):
             for link in links(value):
                 yield str(path.relative_to(root)), link
     for path in sorted((root / "crates").glob("*/templates/**/*.html")):
-        for link in links(path.read_text()):
+        for link in links(path.read_text(encoding="utf-8")):
             yield str(path.relative_to(root)), link
 
 
@@ -91,7 +91,7 @@ def check(root, references):
         path = root / page
         if not path.is_file():
             failures.append(f"{origin}: {link}: page does not exist")
-        elif fragment and unquote(fragment) not in anchors(path.read_text()):
+        elif fragment and unquote(fragment) not in anchors(path.read_text(encoding="utf-8")):
             failures.append(f"{origin}: {link}: heading does not exist")
     return failures
 
