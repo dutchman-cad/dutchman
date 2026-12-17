@@ -179,6 +179,19 @@ where `SOLIDCRAFT_CLI` points:
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
 
+### Refresh the formats JSON golden
+
+`crates/dutchman/tests/fixtures/formats.golden.json` records the complete stdout of
+`dutchman formats --json` in the default build. When a format is intentionally added or
+changed, regenerate it by running the test, and review the full diff:
+
+```sh
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+```
+
+Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
+test requires the `freecad` feature; builds without it retain the focused format checks.
+
 ### Build Dutchman against a local cadmpeg
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
@@ -423,6 +436,29 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Offline script tests
+
+The Python script tests use synthetic data and mocked HTTP responses. Run
+`python3 -m unittest discover -s scripts/tests -v` without network access; discovery
+must finish within two minutes. Subprocess checks have ten-second timeouts, and
+polling tests use a finite fake clock instead of waiting for wall time.
+
+On Linux, `sudo unshare --net -- bash scripts/test-scripts-offline.sh` runs every
+test file with a 60-second limit, then discovery with a 120-second limit. CI runs
+this audit and uploads per-file logs and `results.txt`, including exit codes and
+elapsed seconds. Exit code 124 identifies a timeout. Logs default to
+`.lane/script-tests/`. The HTTP tests mock transport, so they need no listening
+sockets or external services.
+
+### Check American English
+
+Run `python3 scripts/check-american-english.py` to check prose and production Rust
+strings under `crates/*/src`. The Rust check covers messages, report reasons, and
+desktop labels, including raw strings. It skips comments, test files, test-only
+items marked `#[cfg(test)]` or `#[test]`, and bare machine-readable tokens outside
+message and label calls. Keep quoted text from other programs verbatim; record
+those exceptions in `scripts/american-english-allowlist.txt` with a reason.
 
 ### Check message wording
 
