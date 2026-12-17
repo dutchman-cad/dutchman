@@ -14,6 +14,8 @@ modified; its dependency still follows the latest modification. Missing creation
 proof, unrelated producers, and IDs reused after disappearance remain refused.
 Every present scope query list is validated, while an empty list keeps implicit scope.
 Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
+An explicitly full thread length remains a hole-depth thread in the projected history;
+an unstated thread length remains unstated.
 A record the reader cannot convert becomes a named loss and the remaining records continue.
 Unreadable or oversized members use `onshape/member.not-supported`; malformed features
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
