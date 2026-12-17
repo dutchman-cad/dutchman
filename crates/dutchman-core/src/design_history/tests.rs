@@ -3381,6 +3381,13 @@ fn no_effect_options_preserve_projected_geometry() {
             json!({"start":lit(json!(0.0)), "end":lit(json!(0.0)), "neutral":"origin", "holes":{"kind":"with_region"}}),
         ),
     ] {
+        // The sketch the feature owns projects as a row of its own before the feature's row.
+        let feature_row = |ir: &CadIr| {
+            rows(ir)
+                .into_iter()
+                .find(|row| row["id"] == feature_id(1))
+                .unwrap()
+        };
         let stated = if name == "extrude" {
             extrude(1, Some(blind(5.0)), new_body())
         } else {
@@ -3402,8 +3409,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            operation(&feature_row(&ir)),
+            operation(&feature_row(&baseline)),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3424,10 +3431,13 @@ fn no_effect_options_preserve_projected_geometry() {
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
             assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
+                operation(&feature_row(&ir))["value"]["outside"],
                 lit(json!(true))
             );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_ne!(
+                operation(&feature_row(&ir)),
+                operation(&feature_row(&baseline))
+            );
         } else {
             assert_eq!(result.unprojected, 1);
         }
