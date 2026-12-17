@@ -91,6 +91,91 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
 }
 
 #[test]
+fn section_regions_retain_inner_loops_and_whole_sketches_keep_their_identity() {
+    let mut doc = document();
+    let original = operand(&doc).unwrap();
+    assert_eq!(
+        original["sections"][0]["value"],
+        json!({"kind":"sketch","value":"test:design:sketch#2"})
+    );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
+            "region":{"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]}}}}]}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["sections"][0]["value"],
+        json!({"kind":"sketch_regions","value":{
+        "sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+    );
+}
+
+#[test]
+fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
+    let doc = document();
+    let mut plan = Plan::new(&doc["design"]).unwrap();
+    plan.input_topologies = vec![json!({"id":"checkpoint","input_of":"loft","faces":["cap"]})];
+    let projected = Sketches::new(&doc["design"]);
+    let sketches = BTreeMap::new();
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::new();
+    let faces = |selection: &Value| super::super::body::historical(Some(selection), "loft", &plan);
+    let selections = Selections {
+        profile: &|_| Err("this document has no mapped profile".to_owned()),
+        faces: &faces,
+        projected: &projected,
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: 2,
+    };
+    let mut pick = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"face","value":"cap"}}]}});
+    let section = selections.selection(&pick, false).unwrap();
+    assert_eq!(section["kind"], "historical_faces");
+    assert_eq!(section["value"]["state"], "checkpoint");
+    assert_eq!(section["value"]["faces"], json!(["cap"]));
+    pick["picks"]["value"][0]["target"]["value"] = json!("missing");
+    assert!(selections
+        .selection(&pick, false)
+        .unwrap_err()
+        .contains("input topology"));
+    // Producer targets use the newer base's resolved topology identities.
+    pick["picks"]["value"][0] = json!({
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}},
+        "resolved":[{"kind":"face","value":"cap"}]
+    });
+    assert_eq!(selections.selection(&pick, false).unwrap(), section);
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("missing");
+    assert!(selections
+        .selection(&pick, false)
+        .unwrap_err()
+        .contains("input topology"));
+    pick["at"]["kind"] = json!("output");
+    assert!(selections.selection(&pick, false).is_err());
+}
+
+#[test]
+fn opaque_native_sections_keep_the_placeholder_and_mixed_region_sketches_stop() {
+    let mut doc = document();
+    let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]
+        ["form"];
+    *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"profile-name"}}}}]}});
+    assert_eq!(
+        operand(&doc).unwrap()["sections"][0]["value"],
+        json!({"kind":"native","value":"design native section"})
+    );
+    let region = |sketch| {
+        json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
+        "region":{"outer":[{"entity":"boundary"}],"holes":[]}}}})
+    };
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            region("test:design:sketch#1"), region("test:design:sketch#2")]}});
+    assert!(operand(&doc).unwrap_err().contains("crosses sketches"));
+}
+
+#[test]
 fn named_native_regions_reuse_the_extrude_profile_proof() {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     let (sketch, entities) = square_sketch(1, 1);
@@ -181,13 +266,8 @@ fn unresolved_selection_kinds_have_distinct_stops() {
 }
 
 #[test]
-fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
+fn selection_contexts_and_unproven_faces_still_stop() {
     let mut doc = document();
-    let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]
-        ["form"];
-    *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
-    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
     assert!(operand(&doc).unwrap_err().contains("selection contexts"));
