@@ -39,7 +39,7 @@ impl Default for Panel {
 }
 
 impl Panel {
-    pub fn new(places: Places) -> Self {
+    pub(crate) fn new(places: Places) -> Self {
         let (sender, receiver) = channel();
         Self {
             places,
@@ -55,7 +55,7 @@ impl Panel {
 
     /// Shows fixed states, for previews.
     #[cfg(feature = "test-support")]
-    pub fn preview(
+    pub(crate) fn preview(
         states: Vec<(Program, State)>,
         running: Option<Program>,
         outcomes: Vec<(Program, Outcome)>,
@@ -112,7 +112,7 @@ impl Panel {
     }
 
     /// Draws the section.
-    pub fn ui(&mut self, ui: &mut egui::Ui, locale: Locale) {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, locale: Locale) {
         self.receive();
         self.refresh();
         let t = |text: Text| i18n::text(locale, text);
