@@ -3394,9 +3394,5 @@
   "send_to_app.design_not_supported": {
     "source": "This SolidCraft container format is not supported yet. Update Dutchman, then send the design again.",
     "text": "Dieses SolidCraft-Dateiformat wird noch nicht unterstützt. Aktualisiere Dutchman und sende den Entwurf dann erneut."
-  },
-  "solidcraft.flatpak": {
-    "source": "SolidCraft Flatpak ({id})",
-    "text": "SolidCraft-Flatpak ({id})"
   }
 }

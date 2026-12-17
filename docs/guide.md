@@ -1965,7 +1965,8 @@ takes precedence. Otherwise Dutchman chooses the newest CLI from PATH and instal
 folders, then falls back to Flatpak. It probes `io.tangencylabs.solidcraft` before
 `ai.storyteller.solidcraft`, with a three-second deadline per probe. When both are
 installed it chooses the newest CLI version, preferring the newer app ID on a tie.
-Doctor and the desktop version window identify the Flatpak and its app ID.
+Doctor names the Flatpak and its app ID, and the desktop version window says
+`Using: flatpak run <id> (from Flatpak)`.
 
 Verification and replay run through `flatpak run --command=solidcraft-cli <id>`.
 Dutchman stages scratch files in the app’s private cache and checks filesystem

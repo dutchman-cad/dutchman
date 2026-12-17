@@ -618,10 +618,14 @@ fn places_note(report: &Value, found: Option<&str>) -> String {
                     || i18n::text(locale, Text::SolidCraftChosen).to_owned(),
                     str::to_owned,
                 );
+            // A Flatpak copy runs through a launcher Dutchman keeps in its cache: name the app it
+            // runs, not the launcher's path.
+            let shown = dutchman_solidcraft::flatpak_app_of(std::path::Path::new(cli))
+                .map_or_else(|| cli.to_owned(), |id| format!("flatpak run {id}"));
             i18n::format(
                 locale,
                 Text::SolidCraftUsing,
-                &[("path", cli), ("place", &place)],
+                &[("path", &shown), ("place", &place)],
             )
         })
         .unwrap_or_default();
@@ -3755,15 +3759,6 @@ impl App {
                 self.set_solidcraft_cli(None);
             }
         });
-        if let Ok(cli) = &self.checker {
-            if let Some(id) = dutchman_solidcraft::flatpak_app_of(cli) {
-                ui.label(i18n::format(
-                    locale,
-                    i18n::Text::SolidCraftFlatpak,
-                    &[("id", &id)],
-                ));
-            }
-        }
         if let Some(why) = &self.solidcraft_cli_error {
             let danger = theme::palette(ui).danger;
             ui.label(RichText::new(why).color(danger));
@@ -10301,7 +10296,8 @@ mod replace_screenshots {
             harness.ctx.set_theme(theme);
             harness.run_steps(16);
             if found {
-                harness.get_by_label("SolidCraft Flatpak (io.tangencylabs.solidcraft)");
+                harness
+                    .get_by_label_contains("flatpak run io.tangencylabs.solidcraft (from Flatpak)");
             }
             let image = harness.render().unwrap();
             assert_eq!(image.dimensions(), (1280, 800));
