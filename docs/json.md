@@ -1036,6 +1036,11 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
+| `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
+| `missing_linked_components.designs` | array | Missing designs with copy counts, at most ten. | When missing links are recorded. |
+| `missing_linked_components.designs[]` | object | One missing design. | When missing links are recorded. |
+| `missing_linked_components.designs[].copies` | unsigned integer | Placements of that design. | When missing links are recorded. |
+| `missing_linked_components.designs[].name` | string | Design name. | When missing links are recorded. |
 | `missing_linked_components.message` | string | Explanation and next step. | When missing links are recorded. |
 | `missing_linked_components.names` | array of strings | Missing component names. | When missing links are recorded. |
 | `mode` | string | history, partial_history, or import. | When an outcome is recorded. |

@@ -2626,7 +2626,11 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
+            json!({
+                "count": 2, "message": sentence, "names": ["Pin", "Bracket"],
+                "designs": [{"name": "Pin", "copies": 1}, {"name": "Bracket", "copies": 1}],
+                "design_count": 2
+            })
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);
