@@ -1799,6 +1799,11 @@ fn diagnose(
     };
     let show = !as_json && !quiet;
     let on_event = move |event: Event| {
+        // A failed read is an error, not progress: --quiet keeps it on stderr.
+        if matches!(event, Event::ReadFailed { .. }) && !as_json {
+            eprintln!("dutchman: the design could not be read");
+            return;
+        }
         if !show {
             return;
         }
@@ -1809,9 +1814,7 @@ fn diagnose(
                 if parts == 1 { "" } else { "s" },
                 dutchman_core::elapsed(ms / 1000)
             ),
-            Event::ReadFailed { .. } => {
-                eprintln!("dutchman: the design could not be read")
-            }
+            Event::ReadFailed { .. } => {}
             Event::Part {
                 done,
                 total,
