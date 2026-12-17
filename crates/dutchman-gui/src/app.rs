@@ -8445,7 +8445,7 @@ mod tests {
         };
         // Isolate the process language from other tests, as the de-DE batch shots do.
         if std::env::var_os("DUTCHMAN_RESULT_ROW_DE_CHILD").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = dutchman_core::background_command(std::env::current_exe().unwrap())
                 .args(["--exact", "app::tests::result_row_german_screenshots"])
                 .env("DUTCHMAN_RESULT_ROW_DE_CHILD", "1")
                 .env("DUTCHMAN_LANGUAGE", "de-DE")
