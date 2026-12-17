@@ -268,7 +268,7 @@ pub fn run_if_worker() -> Option<ExitCode> {
     // depending on the decoder's speed. Release builds never consult this hook.
     #[cfg(debug_assertions)]
     if std::env::var_os("DUTCHMAN_TEST_STALL_INPUT")
-        .is_some_and(|input| PathBuf::from(input) == parsed.input)
+        .is_some_and(|input| parsed.input.as_os_str() == input)
     {
         eprintln!("{STAGE_MARK}decode");
         std::thread::sleep(Duration::from_secs(120));
