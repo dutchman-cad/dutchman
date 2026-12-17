@@ -128,11 +128,16 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+The offline documentation check verifies relative file links and GitHub heading anchors in
+`README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
+`python3 scripts/check-doc-anchors.py` after editing those documents.
 
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
@@ -165,6 +170,19 @@ where `SOLIDCRAFT_CLI` points:
 ```sh
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
+
+### Refresh the formats JSON golden
+
+`crates/dutchman/tests/fixtures/formats.golden.json` records the complete stdout of
+`dutchman formats --json` in the default build. When a format is intentionally added or
+changed, regenerate it by running the test, and review the full diff:
+
+```sh
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+```
+
+Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
+test requires the `freecad` feature; builds without it retain the focused format checks.
 
 ### Build Dutchman against a local cadmpeg
 
@@ -212,6 +230,15 @@ your commits: do not stage them, or run
 To build against a commit of cadmpeg's `main` instead of a local checkout, run
 `scripts/use-cadmpeg-main.sh <cadmpeg commit sha>`. It moves every pin to that commit and
 updates `Cargo.lock`; do not commit what it changes either.
+
+### Update the conversion text report golden
+
+The conversion text report golden is in
+`crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
+built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
+normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+it after an intentional report change, run the same command with
+`DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
 
 ### Check one file quickly
 
@@ -280,10 +307,16 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
+`scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
+are removed, or remove the entry when the count reaches zero. The check reports the exact
+number to set for unused allowances.
+
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
-  `get()` and checked arithmetic. Every call into cadmpeg is guarded against panics.
+  `get()` and checked arithmetic. Compile-time helpers follow the same rule; keep lint
+  allowances scoped to `#[cfg(test)]` code. Every call into cadmpeg is guarded against panics.
 - **Treat file contents as hostile.** Cap sizes and loop counts that come from a file.
 - **Messages are for people.** Say what happened and what to do next, plainly, in sentence
   case. Say "not supported yet" for a gap in Dutchman or cadmpeg; don't call the user's file
@@ -302,7 +335,7 @@ artifact has lost its executable bit, so `chmod +x` the programs.
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
    describes changes. Desktop app text that is in the catalogs changes there; see
    [docs/translations.md](docs/translations.md).
-4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
+4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`. Fragment names use lowercase letters and digits separated by single hyphens or dots (such as `solidcraft-0.64.md`), and no two fragments may repeat a bullet; `python3 scripts/changelog.py check` checks both.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
@@ -400,6 +433,29 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Offline script tests
+
+The Python script tests use synthetic data and mocked HTTP responses. Run
+`python3 -m unittest discover -s scripts/tests -v` without network access; discovery
+must finish within two minutes. Subprocess checks have ten-second timeouts, and
+polling tests use a finite fake clock instead of waiting for wall time.
+
+On Linux, `sudo unshare --net -- bash scripts/test-scripts-offline.sh` runs every
+test file with a 60-second limit, then discovery with a 120-second limit. CI runs
+this audit and uploads per-file logs and `results.txt`, including exit codes and
+elapsed seconds. Exit code 124 identifies a timeout. Logs default to
+`.lane/script-tests/`. The HTTP tests mock transport, so they need no listening
+sockets or external services.
+
+### Check American English
+
+Run `python3 scripts/check-american-english.py` to check prose and production Rust
+strings under `crates/*/src`. The Rust check covers messages, report reasons, and
+desktop labels, including raw strings. It skips comments, test files, test-only
+items marked `#[cfg(test)]` or `#[test]`, and bare machine-readable tokens outside
+message and label calls. Keep quoted text from other programs verbatim; record
+those exceptions in `scripts/american-english-allowlist.txt` with a reason.
 
 ### Check message wording
 

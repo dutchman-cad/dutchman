@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, `dutchman-pin-2026-12-09` with two Fusion commits reverted):
+State at the cadmpeg commit pinned in `Cargo.toml` (`ca79146b3a`, `dutchman-pin-2026-12-09` with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry and FreeCAD edge fixes added):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
@@ -151,6 +151,30 @@ When a share needs login, has expired, disables downloads, or exposes no public 
 Dutchman asks you to download the design in Fusion and drop the file into the app.
 Downloads stay on allowlisted Autodesk HTTPS hosts, with a 200 MB cap and two-minute
 timeout. See [Public share links](guide.md#public-share-links) for limits and cleanup.
+
+## Export from inside Fusion
+
+A separate add-in, [Dutchman's Fusion exporter](https://github.com/dutchman-cad/dutchman-export-fusion)
+(preview), reads the timeline of the design you have open in Fusion and saves it as a SolidCraft
+design with its feature history. Dutchman Convert reads the saved `.f3d` file instead. Try the
+add-in when a converted file keeps the shape but loses features you want to edit.
+
+You need Fusion on Windows, or on a Mac with Apple silicon, and SolidCraft 0.61 or newer on the same computer.
+
+1. Start Fusion once, so its add-ins folder exists.
+2. Download the zip for your system from the
+   [release page](https://github.com/dutchman-cad/dutchman-export-fusion/releases/tag/v0.1.0-preview.2)
+   and unzip it.
+3. Open a terminal in the unzipped folder and run:
+   - Windows: `.\bin\dutchman-export-fusion.exe install-addin`
+   - Mac: `xattr -dr com.apple.quarantine . && ./bin/dutchman-export-fusion install-addin`
+4. In Fusion, open **Utilities > Add-Ins**, select **DutchmanExport**, and press **Run**.
+5. Open a design, choose **Utilities > Add-Ins > Export to SolidCraft...**, and pick where to save.
+6. Open the saved `.sc` file in SolidCraft.
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet. This add-in is not the one **Export from Fusion** uses
+below: that one downloads many designs from your account as files.
 
 ## Export from Fusion
 
@@ -301,7 +325,8 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
 | A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. We require a unique stored body linked to the Base Feature for this replay; several candidate history bodies are not supported yet. When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
 | A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
-| A thin extrude whose wall thickness cadmpeg keeps in the native record (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", rather than writing it as a solid extrude that fills the wall. |
+| A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans, starts, and joins come from that typed record. Unsupported options and unresolved selections still stop the history with a named reason; older targets keep the final geometry. |
+| A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |
 | A Canvas: a reference image placed in the design, including a native `Canvas` operation retained by older decoders. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
 | Stored geometry from any format (`stored_geometry`) with output bodies, solids, and sheets. | The same Import, holding exactly the bodies it outputs. |
 | A mesh body whose container cadmpeg cannot decode. | Leaves it out and reports it as an undecoded mesh body. |
@@ -313,7 +338,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Fusion fillet and chamfer option defaults audited at cadmpeg
-`1dab55aa135a966d1ba5b6417237de71568fa1d7`:
+`ca79146b3a0394d3db1ff1950dc46290d88b9d21`:
 
 | Blend | Exact option key | Accepted default | Other decoded values |
 | --- | --- | --- | --- |
@@ -910,7 +935,9 @@ transform, and each component as a product definition.
 
 `.f3z` multi-document archives (a design with the designs it references) convert like `.f3d`:
 cadmpeg merges the referenced designs into the root design with their placements, as
-components.
+components. Links resolved inside the archive use their occurrence transforms, even when
+the original link record does not repeat the pose; explicit unreadable-placement findings
+still report the affected parts as unplaced.
 
 While reading an `.f3z`, Dutchman shows the current stage and elapsed time with a five-second
 still-working heartbeat. cadmpeg owns member discovery and composition; decode attempts
