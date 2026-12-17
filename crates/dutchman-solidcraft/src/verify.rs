@@ -2021,7 +2021,20 @@ pub(crate) fn body_set_deviation(
     design: &[u8],
     original: u64,
 ) -> Option<Result<Deviation, String>> {
-    let started = Instant::now();
+    let work = crate::work::Budget::calls(timeout, "body-set deviation");
+    body_set_deviation_work(cli, timeout, design, original, &work)
+}
+
+fn body_set_deviation_work(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    original: u64,
+    work: &crate::work::Budget,
+) -> Option<Result<Deviation, String>> {
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
     let inspect = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
     let replayed = cli
         .run(
@@ -2048,7 +2061,10 @@ pub(crate) fn body_set_deviation(
         return None;
     }
     let enable = serde_json::json!({"command":"timeline.suppress","params":{"feature":original,"suppressed":false}});
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let combined = cli
         .run(
             design,
@@ -2125,7 +2141,10 @@ pub(crate) fn body_set_deviation(
             "tolerance":0.001,"max_points":DEVIATION_POINTS
         }}));
     }
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let results = cli
         .run(design, &script, remaining, "extent surfaces")
         .ok()?;
@@ -2258,6 +2277,83 @@ mod extent_surface_tests {
                     Ok(results)
                 }
                 _ => Err("unexpected request".to_owned()),
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct Delayed(Duration);
+    impl SolidCraftEvaluator for Delayed {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            design: &[u8],
+            commands: &[Value],
+            timeout: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Host(Fault::None).run(design, commands, timeout, label)
+        }
+    }
+
+    #[derive(Debug)]
+    struct EmptyTopology(Duration);
+    impl SolidCraftEvaluator for EmptyTopology {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Ok(if label == "bodies" {
+                vec![json!({}), json!({"bodies":[]})]
+            } else {
+                vec![json!({})]
+            })
+        }
+    }
+
+    #[test]
+    fn blend_proof_call_exhaustion_has_the_same_reason_with_a_slow_host() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(1, "blend proofs");
+                let host = EmptyTopology(delay);
+                let counted = crate::evaluator::Counted {
+                    evaluator: &host,
+                    work: &work,
+                };
+                let result =
+                    replay_edges(&counted, Duration::from_secs(5), &[], &[1], false, false);
+                assert_eq!(result.unwrap_err(), work.reason());
+                let result =
+                    replay_edges(&host, Duration::from_secs(5), &[], &[1], false, false).unwrap();
+                assert_eq!(result.len(), 1);
+                assert!(result.first().unwrap().as_ref().unwrap().bodies.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn body_set_work_exhaustion_is_repeatable_and_independent_of_evaluator_speed() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(2, "body-set deviation");
+                let result =
+                    body_set_deviation_work(&Delayed(delay), Duration::from_secs(5), &[], 5, &work);
+                assert_eq!(result, Some(Err(work.reason())));
+                let result = body_set_deviation(&Delayed(delay), Duration::from_secs(5), &[], 5)
+                    .unwrap()
+                    .unwrap();
+                assert!(result.within());
             }
         }
     }
@@ -2994,9 +3090,9 @@ const REPLAY_EDGES: usize = 200_000;
 
 /// Replays `design` in SolidCraft and reports the bodies and their edges with the timeline
 /// rolled to just after each feature id in `after` (in that order): the bodies each later
-/// feature starts from. Two runs of the CLI in all, however many steps, within `timeout`
-/// together: one finds the bodies at every step, the next their edges. Closed circles
-/// optionally request a third pass for circular carriers within the same deadline. Each step is `Err`
+/// feature starts from. Two CLI calls, however many steps: one finds the bodies at
+/// every step, the next their edges. Each gets the same transport timeout. Closed circles
+/// optionally request a third pass for circular carriers. Each step is `Err`
 /// when a feature before it fails there; the whole is `Err` when SolidCraft gives no answer.
 pub(crate) fn replay_edges(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -3006,18 +3102,14 @@ pub(crate) fn replay_edges(
     faces: bool,
     circles: bool,
 ) -> Result<Vec<Result<Replay, String>>, String> {
-    let deadline = Instant::now() + timeout;
+    let work = crate::work::Budget::new(3, "blend topology replay");
+    work.charge()?;
     let roll = |id: u64| crate::replay::roll_commands(id)[0].clone();
     let mut script = Vec::new();
     for id in after {
         script.extend(crate::replay::roll_commands(*id));
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "bodies",
-    )?;
+    let results = cli.run(design, &script, timeout, "bodies")?;
     let mut steps = Vec::new();
     for (k, _) in after.iter().enumerate() {
         let inspect = results
@@ -3043,12 +3135,8 @@ pub(crate) fn replay_edges(
             }
         }
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "edges",
-    )?;
+    work.charge()?;
+    let results = cli.run(design, &script, timeout, "edges")?;
     let mut at = 0usize;
     for step in &mut steps {
         at = at.saturating_add(1);
@@ -3096,7 +3184,8 @@ pub(crate) fn replay_edges(
         }
     }
     if circles {
-        measure_circles(cli, deadline, design, after, &mut steps);
+        work.charge()?;
+        measure_circles(cli, timeout, design, after, &mut steps);
     }
     Ok(steps)
 }
@@ -3105,7 +3194,7 @@ pub(crate) fn replay_edges(
 /// cannot measure circular carriers. Only the new closed-circle proof then refuses.
 fn measure_circles(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    deadline: Instant,
+    timeout: Duration,
     design: &[u8],
     after: &[u64],
     steps: &mut [Result<Replay, String>],
@@ -3132,12 +3221,7 @@ fn measure_circles(
     if locations.is_empty() {
         return;
     }
-    let Ok(results) = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "circle carriers",
-    ) else {
+    let Ok(results) = cli.run(design, &script, timeout, "circle carriers") else {
         return;
     };
     for (s, b, e, at) in locations {
@@ -3310,10 +3394,22 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, unix))]
 pub(crate) fn run_script(
     cli: &Path,
     deadline: Instant,
+    dir: &Path,
+    name: &str,
+    design: &Path,
+    script: &[Value],
+) -> Result<Vec<Value>, String> {
+    run_script_until(cli, Some(deadline), dir, name, design, script)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_script_until(
+    cli: &Path,
+    deadline: Option<Instant>,
     dir: &Path,
     name: &str,
     design: &Path,
@@ -3388,7 +3484,7 @@ pub(crate) fn run_and_save(
             .stderr(Stdio::null());
     })
     .map_err(|err| launch_failure(cli, err))?;
-    let status = wait(&mut child, cli, deadline)?;
+    let status = wait(&mut child, cli, Some(deadline))?;
     let text = std::fs::read_to_string(&output);
     match text {
         Ok(text) => serde_json::from_str(&text).map_err(|err| format!("{CLI_NAME} result: {err}")),
@@ -3456,10 +3552,6 @@ const CHECK_MEMORY_FLOOR: u64 = 3 << 29;
 const CHECK_STOPPED_FOR_MEMORY: &str =
     "History check stopped: the computer was running low on memory";
 
-/// Set once a check stops for memory: the checks after it would only run out again.
-#[cfg(not(target_family = "wasm"))]
-static CHECKS_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Whether checks watch memory at all: on unless memory checks are turned off for the run.
 #[cfg(not(target_family = "wasm"))]
 static CHECKS_WATCH_MEMORY: std::sync::atomic::AtomicBool =
@@ -3480,6 +3572,9 @@ fn below_check_floor(available: Option<u64>) -> bool {
 /// Whether a running check should stop for memory, measuring it now.
 #[cfg(not(target_family = "wasm"))]
 fn check_must_stop() -> bool {
+    if constructing() {
+        return false;
+    }
     use std::sync::atomic::Ordering;
     #[cfg(debug_assertions)]
     {
@@ -3494,10 +3589,8 @@ fn check_must_stop() -> bool {
     if !CHECKS_WATCH_MEMORY.load(Ordering::Relaxed) {
         return false;
     }
-    if below_check_floor(dutchman_core::available_memory()) {
-        CHECKS_STOPPED.store(true, Ordering::Relaxed);
-    }
-    CHECKS_STOPPED.load(Ordering::Relaxed)
+    // A previous conversion's memory pressure must never poison this one.
+    below_check_floor(dutchman_core::available_memory())
 }
 
 /// Waits for `child` until `deadline`, killing it then.
@@ -3505,12 +3598,12 @@ fn check_must_stop() -> bool {
 fn wait(
     child: &mut Process,
     cli: &Path,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
@@ -4982,8 +5075,14 @@ mod cli_tests {
         assert!(!why.contains("did not answer"), "{why}");
         assert!(version_cache::timed_out(&cli));
         std::fs::write(cli.with_extension("ready"), "").unwrap();
-        // Automatic discovery keeps the timeout memo, even though the CLI is now ready.
-        assert_eq!(version_of(&cli), Ok(None));
+        // Automatic discovery retries as well; earlier timeouts cannot change a later design.
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
+        });
+        assert_eq!(
+            version_of(&cli),
+            Ok(Some("solidcraft-cli 0.48.0".to_owned()))
+        );
         version_cache::TEST_WAITS.with(|waits| {
             waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
         });
@@ -6530,4 +6629,24 @@ pub fn cached_solidcraft_version(_: &Verification) -> Option<String> {
 #[cfg(target_family = "wasm")]
 fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
     None
+}
+
+thread_local! {
+    static CONSTRUCTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn constructing() -> bool {
+    CONSTRUCTING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSTRUCTING.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(constructing());
+    CONSTRUCTING.with(|slot| slot.set(true));
+    run()
 }
