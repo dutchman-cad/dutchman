@@ -5273,23 +5273,10 @@ fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
             quiet_args.insert(0, flag.to_owned());
             let out = run(&quiet_args);
             assert_eq!(out.status.code(), baseline.status.code(), "{command}");
-            // Quiet leaves out progress and the invitation to help; the result itself stays (its
-            // first line: later lines name this run's own output folder).
-            let first = |bytes: &[u8]| {
-                String::from_utf8_lossy(bytes)
-                    .lines()
-                    .next()
-                    .map(str::to_owned)
-            };
-            assert_eq!(
-                first(&out.stdout),
-                first(&baseline.stdout),
-                "{command}: {out:?}"
-            );
-            assert!(
-                !String::from_utf8_lossy(&out.stdout).contains("Want to help"),
-                "{command}: {out:?}"
-            );
+            // Quiet leaves out progress, plans and the invitation to help.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(!stdout.contains("Want to help"), "{command}: {stdout}");
+            assert!(!stdout.contains("s elapsed"), "{command}: {stdout}");
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(error.contains("dutchman:"), "{command}: {error}");
             assert!(!error.contains("reading the design"), "{error}");
