@@ -611,7 +611,13 @@ fn decode_onshape(
         return routed;
     };
     let Some(reason) = refusal else {
-        return Err(error);
+        return Err(match error {
+            // A bundle that is cut off or missing a member is fixed by fetching it again.
+            Error::Decode(message) if message.contains("Onshape bundle:") => Error::Decode(
+                format!("{message}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"),
+            ),
+            error => error,
+        });
     };
     report.push_coded_at(
         Stage::Decode,
