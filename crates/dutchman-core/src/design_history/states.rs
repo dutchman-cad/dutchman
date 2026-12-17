@@ -921,12 +921,18 @@ fn input_topology_in(
         face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
-    Some(json!({
+    let mut state = json!({
         "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],
-    }))
+    });
+    // The feature whose end state is the input the consumer reads, so a pick pinned
+    // to that state is recognized as an input pick.
+    if let (None, Position::After(Member::Feature(previous))) = (pinned, &place.before) {
+        state["input_after"] = json!(previous.as_str());
+    }
+    Some(state)
 }
 
 #[cfg(test)]

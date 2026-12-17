@@ -1,5 +1,5 @@
 //! Dress-up operands projected onto their own stored input topology.
-use super::json::{kind, payload};
+use super::json::{at_input, kind, payload, state_input_after};
 use super::ops::refuse_stated;
 use super::parameters::Binder;
 use serde_json::{json, Value};
@@ -265,7 +265,10 @@ fn selection_ids(
     feature: &str,
 ) -> Result<Value, String> {
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-    if selection.get("at").and_then(kind) != Some("input") {
+    if !selection
+        .get("at")
+        .is_some_and(|at| at_input(at, state_input_after(topology)))
+    {
         return Err("its dress-up selection is not at the input state".into());
     }
     let picks = selection
