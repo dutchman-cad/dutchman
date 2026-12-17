@@ -598,7 +598,9 @@ fn places_note(report: &Value, found: Option<&str>) -> String {
     let locale = i18n::current_locale();
     let outside = found.is_some_and(|version| {
         matches!(
-            dutchman::json::solidcraft_values(None, Some(version.to_owned()))["status"].as_str(),
+            dutchman::json::solidcraft_values(None, Some(version.to_owned()))
+                .get("status")
+                .and_then(Value::as_str),
             Some("too_old" | "newer")
         )
     });
