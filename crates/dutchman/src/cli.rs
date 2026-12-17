@@ -2145,7 +2145,17 @@ fn inspect(
             if as_json {
                 print_json(&json::error(json::INSPECT, json::input(input), &err));
             } else {
-                eprintln!("dutchman: {err}");
+                match &err {
+                    dutchman_core::Error::NotSupportedYet { format } => eprintln!(
+                        "dutchman: {}: not supported yet. {err} See `dutchman formats` or docs/formats.md for supported formats.",
+                        format.name()
+                    ),
+                    dutchman_core::Error::UnknownFormat { .. } => eprintln!(
+                        "dutchman: {}: this file type is not supported yet. See `dutchman formats` or docs/formats.md for supported formats.",
+                        input.display()
+                    ),
+                    _ => eprintln!("dutchman: {err}"),
+                }
             }
             return ExitCode::FAILURE;
         }
@@ -2610,6 +2620,7 @@ mod output_tests {
             for version in [
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+                "0.66.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);

@@ -1860,18 +1860,20 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
     }
-    let found =
-        dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
+    let installed = report.pointer("/solidcraft/found")?.as_str()?;
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     match report.pointer("/solidcraft/status")?.as_str()? {
         "newer" => Some(format!(
-            "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
+            "Found SolidCraft {installed}, newer than the supported range {range}. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range."
         )),
         "older_than_target" => dutchman_solidcraft::target_version_notice(
             report_target_version(target)?,
             report.pointer("/solidcraft/found")?.as_str()?,
         ),
-        "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+        "too_old" => Some(format!("Found SolidCraft {installed}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
@@ -2016,6 +2018,201 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[allow(clippy::indexing_slicing)]
 mod tests {
     #[test]
+    fn full_conversion_report_fields_match_documentation() {
+        use dutchman_core::*;
+        use std::collections::BTreeSet;
+
+        // Synthetic facts only: exercise conditional serializer branches without a CAD
+        // file, installed evaluator, network, or machine-dependent discovery.
+        let mut report = Report::default();
+        report.set_result_note("Synthetic conversion");
+        report.board_bodies = Some("file".into());
+        report.board_summary = Some("One synthetic component".into());
+        report.board_mask = Some("flat".into());
+        report.board_variant = Some("test".into());
+        report.board_variants = vec!["test".into()];
+        report.board_source_inputs = vec![BoardInput {
+            path: "board.kicad_pcb".into(),
+            sha256: "0".repeat(64),
+        }];
+        report.board_model_details = json!({
+            "board_model_sources": {"embedded":1,"file":0,"project":0,"kicad":0,
+                "user":0,"standard":0,"board":0,"missing":1},
+            "board_missing_models":[{"designator":"R1","footprint":"test",
+                "link":"test.step","fallback":"standard","partial":true}],
+            "kicad_install_found":true,"kicad_version_used":"test"
+        })
+        .as_object()
+        .cloned();
+        report.record_source_version("1.2.3".into());
+        report.set_threads(0, 1);
+        report.record_up_axis(
+            UpAxisFinding::unknown(UpAxisOrigin::None, "Synthetic unknown axis"),
+            Some("Synthetic disagreement".into()),
+        );
+        report.record_orientation(Orientation::KeepAxes, false);
+        report.skip_history_check(1024, 512);
+        report.set_verification_tolerances(dutchman_solidcraft::verification_tolerances());
+        report.record_verification_checks(json!({"part":"test"}));
+        report.record_source_errors(
+            vec![SourceError {
+                name: "Feature1".into(),
+                label: "Test".into(),
+                message: Some("Test error".into()),
+            }],
+            1,
+        );
+        report.record_missing_links(&["linked.ipt".into()]);
+        report.set_completeness(Completeness {
+            placed: 1,
+            placed_empty: 0,
+            unplaced: BTreeMap::new(),
+            left_out: vec![LeftOutGroup {
+                file: Some("linked.ipt".into()),
+                reason: "Not included".into(),
+                stage: Stage::Project,
+                count: 1,
+            }],
+        });
+        report.set_joints(BTreeMap::from([("fixed".into(), 1)]));
+        report.record_part_positions(PartPositions::Smart, PartPositionCounts::default());
+        report.saw("Test");
+        report.push(Severity::Info, "test", "Synthetic note");
+        let mut mapped = feature("extrude", FeatureStatus::Mapped);
+        mapped.source_id = Some("feature-1".into());
+        mapped.selected_face_ids = vec!["face-1".into()];
+        mapped.profile_unverified = true;
+        mapped.reapplied = true;
+        mapped.final_body = true;
+        mapped.inferred = Some(Inferred {
+            selection: InferredSelection::ProfileRegion,
+            candidates: 2,
+            matches: 1,
+            against: InferredAgainst::OriginalShape,
+            deviation_nm: Some(1),
+        });
+        let mut blocked = feature("fillet", FeatureStatus::Blocked);
+        blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
+        report.set_outcome(Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("Synthetic stop".into()),
+            features: vec![mapped, blocked],
+        });
+        report.push_part(PartHistory {
+            name: "Test".into(),
+            check: Check::Verified,
+            mapped: 1,
+            total: 2,
+            rebuilt: 0,
+            needing: 2,
+            reapplied: 1,
+        });
+        let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
+        full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["choices"] = placement_choices(
+            &crate::ConvertOptions::default(),
+            crate::ConvertOptions::default().choices(),
+        );
+        full["verify"] = json!(false);
+        full["estimate"] = estimate(None);
+        // Round-trip the actual report representation before walking its field paths.
+        let serialized = serde_json::to_string(&full).expect("serialize synthetic report");
+        let full: Value = serde_json::from_str(&serialized).expect("read synthetic report");
+        let mut actual = BTreeSet::new();
+        let mut pending = vec![(String::new(), &full)];
+        while let Some((path, value)) = pending.pop() {
+            if !path.is_empty() {
+                actual.insert(path.clone());
+            }
+            // These payloads have dynamic keys or their own detailed contracts below.
+            if matches!(
+                path.as_str(),
+                "joints"
+                    | "completeness.unplaced"
+                    | "verification_checks"
+                    | "verification_tolerances"
+                    | "estimate"
+            ) {
+                continue;
+            }
+            match value {
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        let child = if path.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{path}.{key}")
+                        };
+                        pending.push((child, value));
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        if item.is_object() {
+                            pending.push((format!("{path}[]"), item));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let docs = include_str!("../../../docs/json.md");
+        let inventory = docs
+            .split("<!-- conversion-fields:start -->")
+            .nth(1)
+            .expect("conversion field inventory")
+            .split("<!-- conversion-fields:end -->")
+            .next()
+            .expect("inventory end");
+        let documented: BTreeSet<String> = inventory
+            .lines()
+            .filter_map(|line| line.strip_prefix("| `"))
+            .map(|line| line.split('`').next().expect("field path").to_owned())
+            .collect();
+        let missing: Vec<_> = actual.difference(&documented).collect();
+        let stale: Vec<_> = documented.difference(&actual).collect();
+        assert!(missing.is_empty() && stale.is_empty(),
+            "Update docs/json.md and the synthetic fixture together. Missing: {missing:?}; stale: {stale:?}");
+    }
+
+    #[test]
+    fn conversion_schema_matches_docs_and_has_changelog_entry() {
+        let docs = include_str!("../../../docs/json.md");
+        let documented_schema = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Current conversion report schema: `"))
+            .and_then(|line| line.strip_suffix("`."))
+            .expect("docs/json.md must declare the current conversion report schema");
+        assert_eq!(
+            CONVERT, documented_schema,
+            "Update docs/json.md with CONVERT"
+        );
+
+        let report = success(CONVERT, Value::Null, &Report::default());
+        assert_eq!(report["schema"], documented_schema);
+        let error = failure(CONVERT, Value::Null, "Could not read the input file.");
+        assert_eq!(error["schema"], documented_schema);
+
+        let changelog = docs
+            .split_once("### Conversion schema changelog\n")
+            .expect("docs/json.md must include the conversion schema changelog")
+            .1
+            .split("\n##")
+            .next()
+            .expect("schema changelog section");
+        let row_prefix = format!("| `{documented_schema}` | ");
+        assert!(
+            changelog.lines().any(|line| {
+                line.strip_prefix(&row_prefix)
+                    .and_then(|changes| changes.strip_suffix('|'))
+                    .is_some_and(|changes| !changes.trim().is_empty())
+            }),
+            "Add a changelog row for {documented_schema} in docs/json.md"
+        );
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();
@@ -2063,8 +2260,18 @@ mod tests {
 
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let old_notice = |found| {
+            format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
+        };
+        let old_17 = old_notice("0.17.9");
+        let old_18 = old_notice("0.18.1");
         for (found, status, notice) in [
-            (Some("0.66.0"), "newer", Some("SolidCraft 0.66 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.66.")),
+            (Some(newer.as_str()), "newer", Some(newer_notice.as_str())),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
@@ -2072,8 +2279,9 @@ mod tests {
             (Some("0.63.0"), "current", None),
             (Some("0.64.0"), "current", None),
             (Some("0.65.0"), "current", None),
-            (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+            (Some("0.66.0"), "current", None),
+            (Some("0.17.9"), "too_old", Some(old_17.as_str())),
+            (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -2092,7 +2300,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.65");
+            assert_eq!(report["solidcraft"]["known_newest"], format!("{major}.{minor}"));
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -2129,7 +2337,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2155,7 +2363,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.65", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2164,7 +2372,7 @@ mod tests {
     #[test]
     fn unreadable_cli_report_explains_the_safe_target() {
         let report = json!({"solidcraft": {
-            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
+            "target": "0.54", "found": null, "target_reason": "cli_unreadable"
         }});
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
@@ -2694,7 +2902,7 @@ mod tests {
                 true
             )
         );
-        let short = "1 record(s) were not written to STEP: configuration=1";
+        let short = "1 record was not written to STEP: configuration=1";
         assert_eq!(first_sentence(short), (short.to_owned(), false));
         let abbreviated = "a frame, e.g. the origin. Then more";
         assert_eq!(first_sentence(abbreviated).0, "a frame, e.g. the origin. …");
@@ -3237,12 +3445,12 @@ mod plain_note_tests {
                 "The kernel carrier's delta_state chain does not frame or close; features have no history states."),
             note("Degraded", Some("inventor/rse.segment-pair-untyped"),
                 "inventor/rse.segment-pair-untyped",
-                "Retained 1 structurally paired RSe segment(s) without record semantics."),
+                "Retained 1 structurally paired RSe segment without record semantics."),
             note("Info", None, "part positions",
                 "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts"),
             note("Info", Some("step/native.source-record-omitted"),
                 "step/native.source-record-omitted",
-                "67 source-native record(s) were not represented in STEP"),
+                "67 source-native records were not represented in STEP"),
             note("Info", Some("f3d/new.thing"), "f3d/new.thing", "Words nobody has translated."),
         ]})
     }
@@ -3290,7 +3498,7 @@ mod plain_note_tests {
             Severity::Info,
             "step/native.source-record-omitted",
             "step/native.source-record-omitted",
-            "67 source-native record(s) were not represented in STEP",
+            "67 source-native records were not represented in STEP",
         );
         report.push(Severity::Info, "joints", "3 joints kept");
         let rows = losses(&report);

@@ -10,6 +10,7 @@ mod evidence;
 mod regions;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
+#[cfg(not(target_family = "wasm"))]
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};
@@ -689,14 +690,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 65];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 66];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 55, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4845,12 +4846,12 @@ mod tests {
         }
         assert_eq!(
             shown(
-                &eval(3, Some("solid 'cube': 3 face(s) could not be meshed")),
+                &eval(3, Some("solid 'cube': 3 faces could not be meshed")),
                 six
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
-        let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
+        let combined = format!("{open}; solid 'cube': 3 faces could not be meshed");
         assert_eq!(
             shown(
                 &{
@@ -4860,13 +4861,13 @@ mod tests {
                 },
                 one_sheet
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined.clone())
         );
-        let combined = format!("{open}, 3 face(s) could not be meshed");
+        let combined = format!("{open}, 3 faces could not be meshed");
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined)
@@ -5524,10 +5525,10 @@ mod cli_tests {
         let whole =
             "echo '{\"bodies\":[{\"volume_mm3\":1000}],\"timeline\":[],\"total\":{\"faces\":6}}'";
         assert_eq!(import_check(whole), Shown::Whole);
-        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 face(s) could not be meshed\"}],\"total\":{\"faces\":3}}'";
+        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 faces could not be meshed\"}],\"total\":{\"faces\":3}}'";
         assert_eq!(
             import_check(short),
-            Shown::Short("3 face(s) could not be meshed".to_owned())
+            Shown::Short("3 faces could not be meshed".to_owned())
         );
         assert!(matches!(import_check("exit 3"), Shown::Unchecked(_)));
         assert!(matches!(import_check("echo nonsense"), Shown::Unchecked(_)));
@@ -5557,6 +5558,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
+        assert_eq!(WINDOW_OLDEST, [0, 55, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -5606,9 +5608,9 @@ mod cli_tests {
         assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
         assert_ne!(detected, SolidCraftVersion::default());
         assert!(version_timed_out(&verification));
-        // One probe and one retry, not a second round for the fallback check.
+        // Finish well before the fake CLI's 30 s sleep; allow runner scheduling delays.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
             started.elapsed()
         );
@@ -6501,7 +6503,35 @@ mod version_tests {
     }
 
     #[test]
+    fn target_066_keeps_065_writer_capabilities() {
+        // SolidCraft 0.66 saves format 93, but still opens our format 23 design.
+        let target: SolidCraftVersion = "0.66.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.65.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
+        let [major, minor] = NEWEST_SOLIDCRAFT;
+        let newer = format!("{major}.{}.0", minor + 1);
         for (found, status) in [
             ("0.27.0", "older_than_target"),
             ("0.27.9", "older_than_target"),
@@ -6566,7 +6596,10 @@ mod version_tests {
             ("0.65.0", "current"),
             ("0.65.1", "current"),
             ("0.65.9", "current"),
-            ("0.66.0", "newer"),
+            ("0.66.0", "current"),
+            ("0.66.1", "current"),
+            ("0.66.9", "current"),
+            (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

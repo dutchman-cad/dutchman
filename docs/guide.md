@@ -241,7 +241,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) and the
+The current release is v0.6.0. See the [v0.6.0 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -259,8 +259,8 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.5.1 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.5.1/dutchman-bin-0.5.1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.5.1-x86_64.pkg.tar.zst`.
+- **Linux:** [AppImages for x86_64 and ARM64](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.0), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the [v0.6.0 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.0/dutchman-bin-0.6.0-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.0-x86_64.pkg.tar.zst`.
 - **SolidCraft plugin:** Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). The current plugin requires SolidCraft 0.52 or newer; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
@@ -297,8 +297,8 @@ dutchman convert solidworks_cube.sldprt cube.sc
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
 dutchman: Degraded: sldprt/source.dialect-unverified: the document carries no swSolidWorks swVersion declaration, so no declared identity was verified. …
-dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state(s) are inferred from geometry partitions without native configuration definitions.
-dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record(s) were not represented in STEP: configuration=1
+dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state is inferred from geometry partitions without native configuration definitions.
+dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record was not represented in STEP: configuration=1
 dutchman: Info: history: flattened: the design carries no feature history
 dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)
 Want to help Dutchman read SolidWorks better? If you have SolidWorks, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
@@ -339,8 +339,8 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
  "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"generated_unit_cube.f3d"},
  "losses":[
   {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","subject":"f3d/material.not-transferred"},
-  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute record(s) were not written to STEP","subject":"step/attribute.source-record-not-written"},
-  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native record(s) were not represented in STEP","subject":"step/native.source-record-omitted"},
+  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","subject":"step/attribute.source-record-not-written"},
+  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native records were not represented in STEP","subject":"step/native.source-record-omitted"},
   {"code":null,"level":"Info","message":"flattened: the design carries no feature history","subject":"history"}],
  "mode":"import","ok":true,
  "output":{"format":"solidcraft/23","path":"cube.sc"},
@@ -355,7 +355,10 @@ An Info note counts bodies left out from other configurations and names the save
 
 SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep parts beside
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
-are reported and left out; unavailable referenced configurations use the saved active
+are reported and left out. Each missing reference names the part, the searched locations,
+and how to recover: copy the parts beside the assembly with their referenced names, or zip
+the project with its parts and convert the ZIP. Parts that are present still convert.
+Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
@@ -400,7 +403,9 @@ design parameters and its solids as editable features, with circles kept exact. 
 parameter in SolidCraft rebuilds the features whose dimensions, positions, polygon points or
 loop counts depend on it. Constructs with no
 SolidCraft feature (`hull`, `minkowski`, `polyhedron`, missing libraries) are named in the
-loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
+loss report under codes starting `openscad/`. If a script is cut off mid-statement, the
+error names the line and column and says the file may be incomplete. Save the complete
+script from OpenSCAD and try again. See [OpenSCAD](openscad.md).
 
 ## Reading the loss report
 
@@ -442,6 +447,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
+Dutchman says the file looks incomplete. Open the original in Inventor, save it again,
+and retry. The message also keeps cadmpeg's original diagnostic for troubleshooting.
+
 An Inventor, SolidWorks, or Solid Edge assembly that ends with no placed component, no body and no
 feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
 refused with that reason rather than written as an empty design; the conversion fails like any
@@ -529,13 +538,13 @@ Lines from the examples above, in plain words:
 
 - `Info: history: flattened: the design carries no feature history`: the file has no
   history to convert, so the design is the solid geometry alone.
-- `Info: step/native.source-record-omitted: 45 source-native record(s) were not represented
+- `Info: step/native.source-record-omitted: 45 source-native records were not represented
   in STEP`: internal records of the native file that have no place in the converted geometry.
   The shape is not affected.
 - `Degraded: f3d/material.not-transferred: Materials and appearances were not carried over.`:
   the decoder could not confirm that materials carried over. Set any missing materials
   again in SolidCraft.
-- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain native operands …`:
+- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains native operands …`:
   a sketch dimension could not be tied to the sketch geometry it measures. The sketch is at
   the right size, but that dimension may not drive it.
 
@@ -653,6 +662,51 @@ off unless you say yes when the app first asks. Turning it off stops sending at 
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
 [Privacy and network traffic](privacy.md).
 
+## Supported formats
+
+Run `dutchman formats --json` for the formats this build knows. **Reads** describes
+what can be read; **Converts** describes what the output can keep.
+
+<!-- formats: generated from dutchman formats --markdown -->
+| Format | Files | Reads | Level | Converts |
+|---|---|---|---|---|
+| Fusion archive | `.f3d` | Reads geometry | L5 | Geometry; feature history when every feature maps; components and mapped joints |
+| Fusion multi-document archive | `.f3z` | Reads geometry | L5 | As a Fusion archive, with referenced designs merged in by cadmpeg |
+| Inventor part | `.ipt` | Reads geometry | L3 | Geometry; feature history when every feature maps |
+| Inventor assembly | `.iam` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
+| SolidWorks part | `.sldprt` | Reads geometry | L3 | Geometry; feature history editable up to the first feature that doesn't map yet |
+| SolidWorks assembly | `.sldasm` | Reads geometry | L3 | Placed parts and sub-assemblies, read from their files in the project |
+| FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
+| CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
+| NX part | `.prt` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Rhino | `.3dm` | Reads geometry | L2 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+| OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+| Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Fusion drawing | `.f2d` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DWG drawing | `.dwg` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| DXF drawing | `.dxf` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge drawing | `.dft` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+| Solid Edge part | `.par` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge sheet-metal part | `.psm` | Reads geometry | L2 | Geometry; the feature history isn't read yet, so no history is written |
+| Solid Edge assembly | `.asm` | Reads geometry | L2 | The bodies the file holds; component placements aren't read yet, so none are written |
+
+FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
+
+Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
+
+Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
+<!-- /formats -->
+
 ## Where next
 
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
@@ -756,7 +810,13 @@ available, with one unit for a design without a feature count.
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
-other subfolders stay separate. Linked design companions and desktop reports stay
+other subfolders stay separate. When multiple inputs still map to the same output
+(for example, two input folders that both contain `part.f3d`), the first keeps
+`part.sc` and later inputs get `part-2.sc`, `part-3.sc`, and so on. Names are compared without regard to case, even on
+case-sensitive systems: `A.f3d` and `a.f3d` keep separate outputs. This rule
+also applies with `--replace`, which never lets two inputs overwrite each other
+within a run. The summary reports each renamed output and its requested path.
+Linked design companions and desktop reports stay
 beside their design. Repeating a run into an explicit output folder reuses those
 paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
@@ -999,8 +1059,11 @@ folders and project ZIPs with the same rules as `convert-all`: top-level assembl
 their referenced parts, and unused parts. It converts in isolated workers, then runs
 part diagnosis. `--memory-mb` is the total converter budget, divided across concurrent
 designs; CPU availability caps `--jobs`. `--time-limit 5m` limits each diagnose part.
-Run the same command again to resume. Completed checks are reused when the project
-inventory, choices, budgets, and matching STEP metadata agree. Keep the output outside
+Run the same command again to resume. Completed checks are reused when the
+source and referenced-file metadata, choices, budgets, and matching STEP metadata agree.
+Changing an unrelated design keeps completed checks for unchanged designs. ZIP changes
+recheck the archive. Unreadable or older saved checks are rechecked automatically;
+run the same command again after an interruption. Keep the output outside
 the input folder. Default output is a stable sibling named `designs (Doctor)`.
 
 Only `checked/report.json` is anonymous. Converted designs, `local-key.json` and
@@ -1496,6 +1559,12 @@ also closes its folder window. The app refreshes its changed designs list when
 Sync publishes a new state; repairing a source clears the previous failure on
 the next check.
 
+If a linked source moves, restore it at the path Sync reports, or convert it again
+from its new location to create a new link record. If Sync cannot read a source,
+check its permissions and try again. Sync keeps the previous design and link record
+when the source is missing or cannot be read. Multiple designs linked to the same
+source are updated independently.
+
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
 find their source at its original location; keep that source available when updating.
@@ -1551,6 +1620,11 @@ Dutchman writes no design for it and reports "This part is empty: it holds no bo
 features or sketches." In a folder run it counts as converted, and the desktop app shows the
 note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
 `.psm`).
+
+If a Solid Edge part (`.par`) cannot be read because its container is truncated or
+its compound-file header is damaged, Dutchman says the file looks incomplete.
+Save it again in Solid Edge and try converting the new copy. The message keeps
+cadmpeg's diagnostic details after the recovery advice.
 
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
@@ -1703,7 +1777,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.65 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -1739,6 +1813,27 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+When a STEP file ends before reading finishes, Dutchman says the file looks
+incomplete and asks you to export it again from the source application. The
+message keeps cadmpeg's explanation, including the line where reading stopped
+when cadmpeg supplies one.
+
+STEP files containing only points, curves, or empty assembly records cannot produce a design.
+Conversion leaves the final output unwritten and asks for usable geometry; exports with no
+shapes retain the existing empty-export explanation.
+Export solid bodies or surfaces from the source CAD program, then convert the new STEP file.
+
+For a Rhino `.3dm` that looks incomplete, open the original in Rhino and save it again,
+then convert the new copy. See [Troubleshooting](troubleshooting.md) for recovery messages.
+
+Zero-byte inputs are reported as empty files. Unreadable headers or truncated files
+may be reported as incomplete. Re-export the design from the original CAD program
+or re-copy the file, then try again. Both `convert` and `convert-all` return exit
+code 1 when conversion fails; no converted design is written for that input.
+
+For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
+after the recovery advice. Zero-byte inputs need no additional decoder details.
+
 Historical sketch profile recovery examines at most seven retained loop subsets. Each
 candidate receives the same counted proof allowance; earlier candidates do not consume
 the work available to later candidates. A unique complete shape match is required.
@@ -1757,6 +1852,16 @@ refused or dropped because checking stopped. The report names the limit and chec
 Actual decoding or construction failures still stop conversion if no completed archive
 can be produced. Failed CLI version probes are retried on the
 next request, and memory pressure in an earlier conversion does not disable later checks.
+
+When checking a conversion or running `doctor`, a SolidCraft CLI below 0.18.2 or
+above the newest supported minor produces an advisory with the full discovered
+version, supported range, and recovery steps. Install a supported SolidCraft for
+an older CLI. Designs still open in a newer SolidCraft; if a check fails there, update
+Dutchman or choose a supported CLI.
+The advisory does not change the selected output target or block a newer CLI.
+In the desktop app, the SolidCraft version window also says which copy it is using and where
+it came from (`Using: <path> (from PATH)`), and when the version is outside the supported
+range it lists the places searched, marking the one that held the copy as `found <version>`.
 
 ### Saved desktop settings
 
@@ -1803,6 +1908,10 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
+conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
+container; unsupported capabilities still retain cadmpeg's explanation.
 
 When cadmpeg's model checks identify failing bodies, we leave out those bodies
 and convert the rest only if the retained design passes the checks again. Each omitted

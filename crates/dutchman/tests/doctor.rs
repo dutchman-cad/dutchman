@@ -83,16 +83,44 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
         .unwrap()
         .path()
         .join("complete.json");
-    let changed = std::fs::metadata(&checkpoint).unwrap().modified().unwrap();
+    let checkpoint_time = std::fs::metadata(&checkpoint).unwrap().modified().unwrap();
     assert_eq!(run()["files"], first["files"]);
     assert_eq!(
         std::fs::metadata(&checkpoint).unwrap().modified().unwrap(),
-        changed
+        checkpoint_time
     );
-    std::fs::write(input.join("second.f3d"), b"synthetic refused input").unwrap();
+    std::fs::copy(fixture(), input.join("second.f3d")).unwrap();
     let changed = run();
     assert_eq!(changed["files"].as_array().unwrap().len(), 2);
-    assert!(!changed["findings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        std::fs::metadata(&checkpoint).unwrap().modified().unwrap(),
+        checkpoint_time
+    );
+    let key: Value =
+        serde_json::from_slice(&std::fs::read(out.join("local-key.json")).unwrap()).unwrap();
+    let unchanged = key["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"].as_str().unwrap().ends_with("second.f3d"))
+        .unwrap()["checkpoint"]
+        .as_str()
+        .unwrap();
+    let unchanged = Path::new(unchanged).join("complete.json");
+    let before = std::fs::read(&unchanged).unwrap();
+    let before_time = std::fs::metadata(&unchanged).unwrap().modified().unwrap();
+    std::fs::write(input.join("private-file.f3d"), b"synthetic refused input").unwrap();
+    let rechecked = run();
+    assert!(rechecked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|file| file["converted"] == false));
+    assert_eq!(std::fs::read(&unchanged).unwrap(), before);
+    assert_eq!(
+        std::fs::metadata(&unchanged).unwrap().modified().unwrap(),
+        before_time
+    );
 }
 
 #[cfg(unix)]
@@ -143,4 +171,70 @@ printf '{"bodies":[{"name":"private-cli-name","volume_mm3":%s,"area_mm2":600,"bb
         true
     );
     assert!(!anonymous.to_string().contains("private"));
+}
+
+/// Version skew must remain actionable even when the CLI cannot replay a design.
+#[cfg(unix)]
+#[test]
+fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let newer = format!("{major}.{}.0", minor + 1);
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    // Doctor checks a folder, so the design goes in one of its own.
+    let folder = dir.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(fixture(), folder.join("design.f3d")).unwrap();
+    for version in ["0.18.1", newer.as_str()] {
+        let cli = dir.path().join(format!("solidcraft-cli-{version}"));
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; exit 0; fi\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for doctor in [false, true] {
+            let out = dir.path().join(format!("output-{version}-{doctor}"));
+            let mut cmd = command();
+            cmd.env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .arg(if doctor { "doctor" } else { "convert" })
+                .arg(if doctor { folder.clone() } else { fixture() });
+            if doctor {
+                cmd.arg("--out").arg(&out).args(["--jobs", "1", "--json"]);
+            } else {
+                cmd.arg(out.with_extension("sc"));
+            }
+            let output = cmd
+                .arg("--solidcraft")
+                .arg(&cli)
+                .args(["--verify", "--no-memory-check", "--preset", "fast"])
+                .output()
+                .unwrap();
+            let text = if doctor {
+                // The advice reaches the file's row either as its SolidCraft notice or, when the
+                // check itself stopped on the unsupported CLI, in that check's message.
+                let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let row = &value["files"][0];
+                assert!(row.is_object(), "{value}");
+                row["solidcraft_notice"]
+                    .as_str()
+                    .map_or_else(|| row.to_string(), str::to_owned)
+            } else {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            };
+            assert!(text.contains(version), "{text}");
+            assert!(text.contains(&range), "{text}");
+            assert!(
+                text.contains("choose") || text.contains("Install"),
+                "{text}"
+            );
+        }
+    }
 }

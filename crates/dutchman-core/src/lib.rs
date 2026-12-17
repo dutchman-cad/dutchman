@@ -26,6 +26,7 @@ mod error;
 pub mod estimate;
 mod export_folder;
 mod format;
+mod freecad_losses;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
@@ -1528,3 +1529,6 @@ pub use progress::{AssemblyProgress, WorkProgress};
 
 mod english;
 pub use english::{join_list, Conjunction};
+
+mod plurals;
+pub use plurals::counted_text;

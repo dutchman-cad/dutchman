@@ -1,4 +1,8 @@
 {
+  "doctor.occurrences": {
+    "source": "Occurrences: {count} ({codes})",
+    "text": "Vorkommen: {count} ({codes})"
+  },
   "batch.consent": {
     "source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
     "text": "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
@@ -274,6 +278,18 @@
   "solidcraft_panel.found": {
     "source": "found",
     "text": "gefunden"
+  },
+  "solidcraft_panel.found_version": {
+    "source": "found {version}",
+    "text": "{version} gefunden"
+  },
+  "solidcraft_panel.using": {
+    "source": "Using: {path} (from {place})",
+    "text": "Verwendet: {path} (aus {place})"
+  },
+  "solidcraft_panel.chosen": {
+    "source": "chosen",
+    "text": "ausgewählt"
   },
   "solidcraft_panel.target": {
     "source": "Target SolidCraft {version}",
@@ -1034,10 +1050,6 @@
   "doctor.differences": {
     "source": "Volume difference {volume}%; position difference {placement} mm",
     "text": "Volumenabweichung {volume}%; Positionsabweichung {placement} mm"
-  },
-  "doctor.occurrences": {
-    "source": "{count} occurrence(s): {codes}",
-    "text": "{count} Vorkommen: {codes}"
   },
   "doctor.conversion_stopped": {
     "source": "Conversion stopped",

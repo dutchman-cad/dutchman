@@ -1427,14 +1427,20 @@ fn screenshots() {
             name,
             "A newer release is available: the Update pill in the header.",
         );
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("newer than the supported range {range}");
+        let older_notice = format!("older than the supported range {range}");
         for (found, case, update, width) in [
             (Some("0.60.0"), "current", false, 1120.0),
-            (Some("0.66.0"), "newer", false, 1120.0),
-            (Some("0.66.0"), "newer-update", true, 1120.0),
+            (Some(newer.as_str()), "newer", false, 1120.0),
+            (Some(newer.as_str()), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.66.0"), "narrow", true, 760.0),
+            (Some(newer.as_str()), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1474,13 +1480,22 @@ fn screenshots() {
             assert!(preview
                 .query_by_label_contains(match case {
                     "newer-update" | "narrow" => "Update Dutchman",
-                    "newer" => "is newer than this Dutchman knows",
-                    "too-old" => "is too old to open Dutchman's designs",
+                    "newer" => newer_notice.as_str(),
+                    "too-old" => older_notice.as_str(),
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
                     _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
+            if case == "narrow" {
+                let notice = preview
+                    .get_by_label_contains(&format!(
+                        "Found SolidCraft {newer}, newer than the supported range"
+                    ))
+                    .rect();
+                assert!(notice.height() > 40.0, "The notice must wrap: {notice:?}");
+                assert!(notice.left() >= 0.0 && notice.right() <= width);
+            }
             let file = format!("00-solidcraft-{case}-{name}.png");
             preview.render().unwrap().save(dir.join(&file)).unwrap();
             index.push_str(&format!(
@@ -1901,9 +1916,15 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
     ) {
         return;
     }
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    let newer = format!("{major}.{}.0", minor + 1);
+    let newer_notice = format!("newer than the supported range {range}");
+    let older_notice = format!("older than the supported range {range}");
     for (found, expected) in [
-        (Some("0.66.0"), "is newer than this Dutchman knows"),
-        (Some("0.17.9"), "is too old to open Dutchman's designs"),
+        (Some(newer.as_str()), newer_notice.as_str()),
+        (Some("0.17.9"), older_notice.as_str()),
         (
             Some("0.24.0"),
             "A newer SolidCraft keeps more of their history.",
@@ -7729,15 +7750,15 @@ fn developer_notes_report() -> serde_json::Value {
          "message": "The kernel carrier's delta_state chain does not frame or close; features have no history states."},
         {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
          "subject": "inventor/rse.segment-pair-untyped", "stage": "decode",
-         "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+         "message": "Retained 1 structurally paired RSe segment without record semantics."},
         {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
          "message": "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts"},
         {"level": "Info", "code": "step/attribute.source-record-not-written",
          "subject": "step/attribute.source-record-not-written", "stage": "write",
-         "message": "7 source attribute record(s) were not written to STEP"},
+         "message": "7 source attribute records were not written to STEP"},
         {"level": "Info", "code": "step/native.source-record-omitted",
          "subject": "step/native.source-record-omitted", "stage": "write",
-         "message": "67 source-native record(s) were not represented in STEP"},
+         "message": "67 source-native records were not represented in STEP"},
         {"level": "Info", "code": null, "subject": "history", "stage": "map",
          "message": "flattened: the design carries no feature history"}
     ]})
@@ -7900,15 +7921,15 @@ fn import_notes_screenshots() {
                  "message": "The bodies this feature acts on were confirmed"},
                 {"level": "Info", "code": "f3d/source.unindexed-records-retained",
                  "subject": "f3d/source.unindexed-records-retained", "stage": "decode",
-                 "message": "Retained 3 unindexed record(s) without record semantics."},
+                 "message": "Retained 3 unindexed records without record semantics."},
                 {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
                  "message": "0 parts placed as last shown in the original program (0 directly bound), 0 at current poses, 0 as first placed (smart); 0 holder conflicts"},
                 {"level": "Info", "code": "step/attribute.source-record-not-written",
                  "subject": "step/attribute.source-record-not-written", "stage": "write",
-                 "message": "7 source attribute record(s) were not written to STEP"},
+                 "message": "7 source attribute records were not written to STEP"},
                 {"level": "Info", "code": "step/native.source-record-omitted",
                  "subject": "step/native.source-record-omitted", "stage": "write",
-                 "message": "67 source-native record(s) were not represented in STEP"}
+                 "message": "67 source-native records were not represented in STEP"}
             ]});
             harness
                 .state_mut()
