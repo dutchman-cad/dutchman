@@ -2595,6 +2595,9 @@ roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
 
+Human report messages use singular or plural nouns according to their counts; JSON field
+names and structured counts are unchanged.
+
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body and its owning part when recorded (their CADIR identities if unnamed); its detail says
 `left out: <check> failed; not supported yet`. It is emitted once per omitted body,
@@ -2640,6 +2643,3 @@ found does not make the result partial.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
-
-Human report messages use singular or plural nouns according to their counts; JSON field
-names and structured counts are unchanged.
