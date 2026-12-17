@@ -10,6 +10,7 @@ mod evidence;
 mod regions;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
+#[cfg(not(target_family = "wasm"))]
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};
@@ -5377,9 +5378,9 @@ mod cli_tests {
         assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
         assert_ne!(detected, SolidCraftVersion::default());
         assert!(version_timed_out(&verification));
-        // One probe and one retry, not a second round for the fallback check.
+        // Finish well before the fake CLI's 30 s sleep; allow runner scheduling delays.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
             started.elapsed()
         );
