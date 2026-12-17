@@ -293,7 +293,10 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
     );
     value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
         json!("test:geometry:edge#final-edge");
-    assert!(project_row(&value).unwrap_err().contains("do not belong"));
+    // The refusal names the one selected edge ("does not belong").
+    assert!(project_row(&value)
+        .unwrap_err()
+        .contains("does not belong to its input body"));
     value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
         json!("test:geometry:edge#edge-a");
     assert!(project_row(&value).unwrap_err().contains("repeated"));
@@ -483,4 +486,78 @@ fn seam_and_remnant_options_are_not_silently_dropped() {
             "{why}"
         );
     }
+}
+
+#[test]
+fn source_settings_require_checked_constructions_and_preserve_typed_refusals() {
+    let mut value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":1.25},"side":"against"}),
+    );
+    value["source_settings"] =
+        json!({"test:setting":{"kind":"text","value":{"kind":"literal","value":"private-value"}}});
+    let row = run(value.clone()).unwrap().0;
+    assert_eq!(row["value"]["unread_sheet_options"], true);
+    assert_eq!(row["value"]["unread_source_settings_count"], 1);
+    assert_eq!(row["value"]["thickness"], 1.25);
+    assert_eq!(row["value"]["side"], "reverse");
+    value["kind"]["value"]["side"] = json!("unresolved");
+    assert!(run(value.clone()).unwrap_err().contains("side"));
+    value["kind"] = json!({"kind":"flat_pattern","value":{}});
+    assert!(run(value).unwrap_err().contains("source_settings"));
+}
+
+#[test]
+fn referenced_source_settings_do_not_hide_typed_rule_operands() {
+    let mut d = design();
+    d["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1", "scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}}
+    }]);
+    let data = json!({"rule":"test:design:sheet-metal-rule#1"});
+    let mut operands = json!({});
+    rule(
+        &data,
+        &mut operands,
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d),
+    )
+    .unwrap();
+    assert_eq!(operands["thickness"], 2.0);
+    assert_eq!(operands["bend_radius"], 2.0);
+    assert_eq!(operands["neutral_factor"], 0.4);
+    let value = sheet("wall", data.clone());
+    assert_eq!(unread_source_settings(&value, &Plan::new(&d).unwrap()), 1);
+    for (field, replacement, reason) in [
+        (
+            "bend",
+            json!({"radius":{"kind":"literal","value":2.0},"radius_side":"outside"}),
+            "radius side",
+        ),
+        ("allowance", json!({"kind":"table"}), "allowance"),
+        ("relief", json!({"kind":"native"}), "relief"),
+    ] {
+        let mut refused = d.clone();
+        refused["sheet_metal_rules"][0][field] = replacement;
+        assert!(rule(
+            &data,
+            &mut json!({}),
+            &Plan::new(&refused).unwrap(),
+            &Binder::new(&refused)
+        )
+        .unwrap_err()
+        .contains(reason));
+    }
+    assert!(rule(
+        &data,
+        &mut json!({"thickness":3.0}),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("thickness conflicts"));
 }

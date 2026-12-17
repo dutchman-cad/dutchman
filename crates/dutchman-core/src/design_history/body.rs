@@ -36,6 +36,18 @@ pub(super) fn project(
                 let targets = if label == "split_face" {
                     historical(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
+                } else if row
+                    .pointer("/targets/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        matches!(picks.as_slice(), [pick]
+                        if kind(pick.get("target").unwrap_or(&Value::Null)) == Some("native")
+                            && pick.get("resolved").is_none())
+                    })
+                {
+                    // Keep the unresolved target for the mapper's unique consumed
+                    // body proof. It must not be guessed from the final geometry.
+                    json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
@@ -87,6 +99,14 @@ pub(super) fn project(
                                 json!({"kind":"faces","value":{"kind":"historical_partial"}})
                             }
                         }
+                    }
+                    Some("faces")
+                        if tool.pointer("/value/at/kind").and_then(Value::as_str)
+                            == Some("current") =>
+                    {
+                        return Err(
+                            "a splitting face selection in this form is not supported yet".into(),
+                        );
                     }
                     Some("faces") => {
                         json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
@@ -472,8 +492,15 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
+        // A native target's source name sits beside it. It is provenance: the resolved
+        // identity alone binds the body.
+        let known: &[&str] = if allow_native && kind(target) == Some("native") {
+            &["target", "resolved", "native"]
+        } else {
+            &["target", "resolved"]
+        };
+        super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
                 "a native {expected} reference is not supported yet"
@@ -531,6 +558,9 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
 
 fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
+    // Split replay does not prove kept-side semantics. The writer uses stored
+    // vertices only to name both pieces; that is not a rebuilt-result check.
+    // Keep opaque options refused even when their values look like typed facts.
     for key in ["native_options", "source_settings"] {
         if value
             .get(key)
@@ -567,7 +597,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("its split target kind is missing")?;
     let label = match target_kind {
-        "body" => "split_body",
+        "body" | "native" => "split_body",
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };

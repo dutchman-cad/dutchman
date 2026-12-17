@@ -13,11 +13,26 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
+    let source_settings = unread_source_settings(sheet, plan);
+    if source_settings > 0 && !checked_construction(sheet) {
+        return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
+    }
+    let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
+    if unread_options(sheet, plan) || source_settings > 0 {
+        if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
+            fields.insert("unread_sheet_options".into(), json!(true));
+            if source_settings > 0 {
+                fields.insert(
+                    "unread_source_settings_count".into(),
+                    json!(source_settings),
+                );
+            }
+        }
+    }
     let mut dependencies = Vec::new();
     if let Some(sketch) = row
         .pointer("/value/profile/value")
@@ -34,6 +49,52 @@ pub(super) fn project(
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
+}
+
+// Only constructions whose rebuilt geometry can be checked may defer option maps.
+fn checked_construction(sheet: &Value) -> bool {
+    matches!(
+        sheet.pointer("/kind/kind").and_then(Value::as_str),
+        Some("wall" | "contour_flange" | "flange")
+    )
+}
+
+fn unread_options(sheet: &Value, plan: &Plan) -> bool {
+    let nonempty = |value: &Value| {
+        value
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_some_and(|fields| !fields.is_empty())
+    };
+    nonempty(sheet)
+        || sheet.pointer("/kind/value/rule").is_some_and(|rule| {
+            nonempty(rule)
+                || rule.as_str().is_some_and(|id| {
+                    super::json::rows(&plan.design, "sheet_metal_rules")
+                        .any(|rule| text(rule, "id") == Some(id) && nonempty(rule))
+                })
+        })
+}
+
+// NativeOption states value types, not codec-key semantics. Typed shape operands
+// still pass through their own checks before any opaque settings can be deferred.
+fn unread_source_settings(sheet: &Value, plan: &Plan) -> usize {
+    let count = |value: &Value| {
+        value
+            .get("source_settings")
+            .and_then(Value::as_object)
+            .map_or(0, |fields| fields.len())
+    };
+    let rule_count = sheet.pointer("/kind/value/rule").map_or(0, |rule| {
+        if let Some(id) = rule.as_str() {
+            super::json::rows(&plan.design, "sheet_metal_rules")
+                .find(|rule| text(rule, "id") == Some(id))
+                .map_or(0, count)
+        } else {
+            count(rule)
+        }
+    });
+    count(sheet).saturating_add(rule_count)
 }
 
 // Rules are operands, not opaque native settings. Keep unknown settings visible.
@@ -71,11 +132,10 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
                 "bend",
                 "allowance",
                 "native_ref",
+                "native_options",
+                "source_settings",
             ],
-            &[
-                ("native_options", "native options"),
-                ("source_settings", "source settings"),
-            ],
+            &[],
         )?;
         let bend = rule
             .get("bend")
@@ -136,6 +196,9 @@ fn operation(
 ) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
+        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+            continue;
+        }
         if sheet
             .get(key)
             .and_then(Value::as_object)
@@ -428,6 +491,9 @@ fn profile(value: &Value) -> Result<Value, String> {
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
+        if checked_construction(sheet) && sheet.get(key).is_some_and(Value::is_object) {
+            continue;
+        }
         if sheet
             .get(key)
             .and_then(Value::as_object)
@@ -537,6 +603,20 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         .get("edge_geometry")
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty)
+    {
+        return Err("its flange input topology has no edge geometry".into());
+    }
+    // A curved carrier can now have a sample, but that does not prove a straight
+    // flange attachment. Preserve the refusal for these newly sampled edges.
+    if state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                text(row, "edge").is_some_and(|id| edges.contains(&id))
+                    && matches!(text(row, "curve_kind"), Some("ellipse" | "nurbs"))
+            })
+        })
     {
         return Err("its flange input topology has no edge geometry".into());
     }

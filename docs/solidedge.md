@@ -119,6 +119,15 @@ selector by identity or point: `flip` switches between the face facing most upwa
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
 
+Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
+including maps on referenced sheet rules. Dutchman reports that the options were not
+read and requires the rebuilt geometry to match the original before showing it.
+Opaque source settings on these constructions and their referenced rules use the
+same check, with an Info note that counts unread keys without exposing values.
+Typed thickness, bend radius, neutral factor, relief, and side operands still must
+be supported and unambiguous. Constructions without this check retain their named refusals;
+cuts across bends and cuts normal to the flat remain unsupported.
+
 An extrude or cutout whose sketch closes no region (its curves leave free ends that touch no
 other curve) is no longer sent to SolidCraft only to be refused. Dutchman checks the lines and
 arcs of the sketch first; when they provably close nothing, the feature keeps the stored
