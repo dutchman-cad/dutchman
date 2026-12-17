@@ -766,8 +766,8 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman batch-report` | Summarize saved reports as Markdown and CSV. |
 | `dutchman preflight` | Scan and plan an input within budgets without writing a design. |
 | `dutchman onshape` | Manage an Onshape connection and fetch snapshots. |
-| `dutchman onshape login` | Save and test your Onshape API keys. |
-| `dutchman onshape logout` | Forget saved Onshape API keys. |
+| `dutchman onshape login` | Connect your Onshape account in a browser, or save and test API keys with `--api-keys`. |
+| `dutchman onshape logout` | Forget saved Onshape sign-in tokens and API keys. |
 | `dutchman onshape status` | Show the connection status without revealing keys. |
 | `dutchman onshape fetch` | Save a private offline document snapshot. |
 | `dutchman report` | Review a local problem report and optionally send its anonymous summary. |

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const NOT_CONFIGURED: &str =
-    "Onshape sign-in is not set up in this build. Use API keys instead: run `dutchman onshape login`, or use the API-key fields in the app.";
-pub const NOT_AVAILABLE: &str = "Onshape sign-in is not available yet. Use API keys instead: run `dutchman onshape login`, or use the API-key fields in the app.";
+    "Sign-in with Onshape is coming soon. Use API keys for now: run `dutchman onshape login --api-keys`.";
+pub const NOT_AVAILABLE: &str = "Onshape sign-in is not available yet. Use API keys instead: run `dutchman onshape login --api-keys`, or use the API-key fields in the app.";
 pub const OOB: &str = "urn:ietf:wg:oauth:2.0:oob";
 fn auth_error(message: &'static str) -> Error {
     Error::new(ErrorKind::Auth, message)
@@ -21,6 +21,14 @@ pub fn check_canceled(cancel: &AtomicBool) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Whether browser sign-in has a registered client id, without starting authorization.
+pub fn configured() -> bool {
+    std::env::var("DUTCHMAN_ONSHAPE_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("DUTCHMAN_ONSHAPE_CLIENT_ID").map(str::to_owned))
+        .is_some_and(|id| !id.trim().is_empty())
 }
 
 pub struct Authorization {
@@ -415,7 +423,7 @@ pub struct Credential {
     saved: std::cell::RefCell<SavedTokens>,
     retired: std::cell::RefCell<Vec<String>>,
     store: TokenStore,
-    pub source: super::Source,
+    pub(super) source: super::Source,
     identity: String,
     relay: String,
 }
@@ -529,7 +537,7 @@ impl Credential {
                 "Onshape repeatedly rejected sign-in. Reconnect before fetching again.",
             ));
         }
-        let tokens = Tokens::relay_at(&self.relay, "refresh", serde_json::json!({"refresh_token":self.saved.borrow().tokens.refresh_token})).map_err(|error| if error.message == NOT_AVAILABLE { error } else { auth_error("Onshape sign-in expired. Use API keys with `dutchman onshape login` and retry.") })?;
+        let tokens = Tokens::relay_at(&self.relay, "refresh", serde_json::json!({"refresh_token":self.saved.borrow().tokens.refresh_token})).map_err(|error| if error.message == NOT_AVAILABLE { error } else { auth_error("Onshape sign-in expired. Reconnect using Connect Onshape or `dutchman onshape login`.") })?;
         let saved = SavedTokens {
             expires_at: now().saturating_add(tokens.expires_in),
             tokens,
@@ -584,11 +592,10 @@ mod tests {
     use super::*;
     #[test]
     fn refuses_missing_client_and_supports_oob() {
-        assert!(Authorization::with_client(None, [])
-            .err()
-            .unwrap()
-            .message
-            .contains("API keys"));
+        assert_eq!(
+            Authorization::with_client(None, []).err().unwrap().message,
+            "Sign-in with Onshape is coming soon. Use API keys for now: run `dutchman onshape login --api-keys`."
+        );
         let flow = Authorization::with_client(Some("synthetic-client"), []).unwrap();
         assert!(flow.is_oob());
         assert_eq!(
@@ -597,6 +604,48 @@ mod tests {
         );
         assert!(flow.url.contains("OAuth2Read"));
         assert!(!flow.url.contains("secret"));
+    }
+    #[test]
+    fn busy_port_cancel_timeout_and_state_mismatch() {
+        let busy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let flow = Authorization::with_client(Some("synthetic"), [port, 0]).unwrap();
+        assert!(!flow.is_oob());
+        assert_ne!(
+            flow.redirect_uri,
+            format!("http://localhost:{port}/callback")
+        );
+        assert!(flow
+            .wait(&AtomicBool::new(true), Duration::from_secs(1))
+            .unwrap_err()
+            .message
+            .contains("canceled"));
+        assert!(flow
+            .wait(&AtomicBool::new(false), Duration::ZERO)
+            .unwrap_err()
+            .message
+            .contains("timed out"));
+        let uri = flow.redirect_uri.clone();
+        let request = std::thread::spawn(move || {
+            let url = url::Url::parse(&uri).unwrap();
+            let mut stream =
+                std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, url.port().unwrap()))
+                    .unwrap();
+            stream
+                .write_all(
+                    b"GET /callback?code=synthetic&state=wrong HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                )
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.contains("Sign-in failed"));
+        });
+        assert!(flow
+            .wait(&AtomicBool::new(false), Duration::from_secs(2))
+            .unwrap_err()
+            .message
+            .contains("timed out"));
+        request.join().unwrap();
     }
     #[test]
     fn busy_port_cancel_and_timeout() {
@@ -1003,7 +1052,7 @@ mod tests {
                 let result = {
                     let mut session = super::super::http::Session {
                         assembly_step: false,
-                        origin: "https://cad.onshape.com".into(),
+                        origin: format!("https://{}", super::super::DEFAULT_HOST),
                         client: &mut document,
                         credentials: super::super::auth::Auth::Managed(&credential),
                         calls: 0,
@@ -1021,13 +1070,194 @@ mod tests {
                 if status == 503 {
                     assert_eq!(result.err().unwrap().message, NOT_AVAILABLE);
                 } else if status != 200 || always_denied {
-                    assert!(result.err().unwrap().message.contains("API keys"));
+                    assert!(result.err().unwrap().message.contains("Reconnect"));
                 } else {
                     assert_eq!(result.unwrap().status, 200);
                 }
                 assert_eq!(document.calls, if status != 200 { 1 } else { 2 });
             }
         }
+    }
+    #[test]
+    fn browser_callback_relay_storage_and_bundle_end_to_end() {
+        use crate::onshape::{
+            fetch_authenticated, DocumentUrl, FetchAuth, HttpClient, NetworkClient, Request,
+            Response,
+        };
+        let flow = Authorization::with_client(Some("synthetic-client"), [0]).unwrap();
+        let authorize = url::Url::parse(&flow.url).unwrap();
+        let state = authorize
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let uri = url::Url::parse(&flow.redirect_uri).unwrap();
+        let mock_oauth = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        mock_oauth.set_nonblocking(true).unwrap();
+        let oauth_address = mock_oauth.local_addr().unwrap();
+        let authorize_path = format!("{}?{}", authorize.path(), authorize.query().unwrap());
+        let oauth_server = std::thread::spawn(move || {
+            let mut stream = crate::test_support::accept_blocking(
+                &mock_oauth,
+                Instant::now() + Duration::from_secs(10),
+            )
+            .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.extend(byte);
+                assert!(request.len() < 8192);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.contains("scope=OAuth2Read"));
+            assert!(request.contains("response_type=code"));
+            assert!(request.contains("client_id=synthetic-client"));
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: {uri}?code=synthetic-code&state={state}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let browser = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(oauth_address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {authorize_path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+            )
+            .unwrap();
+            let mut redirect = String::new();
+            stream.read_to_string(&mut redirect).unwrap();
+            let location = redirect
+                .lines()
+                .find_map(|line| line.strip_prefix("Location: "))
+                .unwrap();
+            let callback = url::Url::parse(location).unwrap();
+            let mut stream = std::net::TcpStream::connect((
+                std::net::Ipv4Addr::LOCALHOST,
+                callback.port().unwrap(),
+            ))
+            .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {}?{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                callback.path(),
+                callback.query().unwrap()
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.contains("Connected, you can close this tab"));
+        });
+        let code = flow
+            .wait(&AtomicBool::new(false), Duration::from_secs(5))
+            .unwrap();
+        browser.join().unwrap();
+        oauth_server.join().unwrap();
+        let (base, relay) = relay_server(
+            200,
+            r#"{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","expires_in":3600,"token_type":"Bearer","scope":"OAuth2Read"}"#,
+        );
+        let tokens = Tokens::relay_at(
+            &base,
+            "token",
+            serde_json::json!({"code":code,"redirect_uri":flow.redirect_uri}),
+        )
+        .unwrap();
+        relay.join().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = mock_store(dir.path().join("tokens"));
+        store.save(tokens).unwrap();
+        let auth = FetchAuth::OAuth(store.load().unwrap().unwrap());
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        struct Documents {
+            client: NetworkClient,
+            origin: String,
+        }
+        impl HttpClient for Documents {
+            fn send(&mut self, request: &Request) -> Result<Response> {
+                self.client.send_to(request, &self.origin)
+            }
+        }
+        let mut documents = Documents {
+            client: Default::default(),
+            origin: format!("http://{}", listener.local_addr().unwrap()),
+        };
+        let did = "111111111111111111111111";
+        let vid = "222222222222222222222222";
+        let mid = "333333333333333333333333";
+        let eid = "444444444444444444444444";
+        let server = std::thread::spawn(move || {
+            // Assembly tabs reject the initial Part Studio features probe.
+            for (status, body) in [
+                (404, serde_json::json!({})),
+                (200, serde_json::json!({"microversion":mid})),
+                (200, serde_json::json!({"name":"Synthetic assembly"})),
+                (
+                    200,
+                    serde_json::json!([{"id":eid,"elementType":"ASSEMBLY","name":"Synthetic tab"}]),
+                ),
+                (
+                    200,
+                    serde_json::json!({"rootAssembly":{"instances":[],"occurrences":[]}}),
+                ),
+                (200, serde_json::json!({"features":[]})),
+            ] {
+                let mut stream = crate::test_support::accept_blocking(
+                    &listener,
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut headers = Vec::new();
+                let mut byte = [0; 1];
+                while !headers.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    headers.extend(byte);
+                    assert!(headers.len() < 8192);
+                }
+                assert!(String::from_utf8(headers)
+                    .unwrap()
+                    .contains("Bearer synthetic-access"));
+                let body = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let source = DocumentUrl::parse(
+            &format!("https://cad.onshape.com/documents/{did}/v/{vid}/e/{eid}"),
+            None,
+        )
+        .unwrap();
+        let output = dir.path().join("synthetic.onshape-bundle");
+        let cache = dir.path().join("cache");
+        assert_eq!(
+            fetch_authenticated(&mut documents, &auth, &source, &output, &cache, 6)
+                .unwrap()
+                .calls,
+            6
+        );
+        server.join().unwrap();
+        assert!(output.is_file());
+        assert_eq!(
+            fetch_authenticated(&mut documents, &auth, &source, &output, &cache, 0)
+                .unwrap()
+                .calls,
+            0
+        );
     }
     #[test]
     fn cache_only_does_not_refresh_expired_sign_in() {
@@ -1060,7 +1290,7 @@ mod tests {
         let mut client = NoRequests;
         let mut session = super::super::http::Session {
             assembly_step: false,
-            origin: "https://cad.onshape.com".into(),
+            origin: format!("https://{}", super::super::DEFAULT_HOST),
             client: &mut client,
             credentials: super::super::auth::Auth::Managed(&credential),
             calls: 0,

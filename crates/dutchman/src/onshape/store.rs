@@ -159,7 +159,7 @@ type Env = Box<dyn Fn(&str) -> Option<String>>;
 /// Finds, saves and forgets the Onshape keys. Lookup order: environment variables, then the
 /// system credential store, then the private file.
 pub struct Store {
-    // Internal staging switch. All constructors leave managed-token discovery off.
+    // Discover managed tokens in the real sign-in flow; injected stores stay isolated.
     pub(super) oauth: bool,
     pub(super) env: Env,
     system: Option<Box<dyn Backend>>,
@@ -203,7 +203,7 @@ impl Store {
         } else {
             None
         };
-        Self::new(
+        let mut store = Self::new(
             |name| match std::env::var(name) {
                 Ok(value) => Some(value),
                 Err(std::env::VarError::NotPresent) => None,
@@ -212,7 +212,9 @@ impl Store {
             },
             Some(Box::new(SystemBackend)),
             file,
-        )
+        );
+        store.oauth = true;
+        store
     }
 
     /// The keys in use and where they came from, or none when nothing is configured.

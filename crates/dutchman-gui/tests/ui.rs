@@ -10281,6 +10281,59 @@ fn onshape_pacing_screenshots() {
     }
 }
 
+/// Account setup alone, without creating an App or consulting the credential store.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_sign_in_screenshots() {
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "onshape_sign_in_screenshots"])
+            .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", "1")
+            .env("HOME", home.path())
+            .env("LOCALAPPDATA", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("DUTCHMAN_ONSHAPE_CLIENT_ID", "")
+            .env_remove("DUTCHMAN_ONSHAPE_AUTH_RELAY")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        for state in [
+            "disconnected",
+            "waiting",
+            "oob",
+            "connected",
+            "file-fallback",
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .build_eframe(|cc| {
+                    dutchman_gui::theme::install(&cc.egui_ctx);
+                    dutchman_gui::SignInPreview::new(state).unwrap()
+                });
+            h.ctx.set_theme(theme);
+            h.run_steps(8);
+            h.get_by_label("Use bearer token file");
+            let image = h.render().unwrap();
+            image
+                .save(dir.join(format!("onshape-signin-{state}-{name}.png")))
+                .unwrap();
+        }
+    }
+}
+
 /// Runs in the screenshots workflow's integration target, alongside the other GPU renders.
 #[cfg(feature = "test-support")]
 #[test]
