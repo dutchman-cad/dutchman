@@ -172,6 +172,19 @@ with `; M left out` when any sketches did not map or their planes did not resolv
 `--import-only` leaves out history while retaining reference sketches when the preset
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
+A part with a live history starts with its source-hidden sketches hidden. A sketch the source
+states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
+take only what the file states.
+
+When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
+is built on belong to features the imported shape holds. They go into one timeline folder named
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
+reports the count. Folders keep no description or open state in the design, so the line carries
+the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
+feature converts.
+
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
 reports `sketches: kept N sketches in the design itself, for reference`. cadmpeg does not say
@@ -516,6 +529,8 @@ chain is not mapped yet: more edges in a section would make a different lofted s
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
+A loft section that is an open curve chain (a surface loft through arcs, for example) is not
+supported yet: SolidCraft lofts take closed profiles only.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -531,6 +546,10 @@ an `Info` note. Unsupported functions, conditionals, ambiguous references, and c
 available scalar values with a specific reason. See [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions)
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
+
+When a typed thin extrusion disagrees with its model-history projection, its refusal
+names the field (for example, profile/curves, direction, span/extent, boolean, or
+options). The final geometry is kept when that disagreement prevents editable history.
 
 ## Sheet metal
 
@@ -836,3 +855,14 @@ the default target at 0.60, and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
+
+SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
+`solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
+empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
+representation, preserves the 0.18.2 floor and the default target at 0.60, and
+keeps all existing writer gates and history refusals. The release's STEP shell
+and face-operation fixes do not require a writer command change.
+
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.

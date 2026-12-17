@@ -684,6 +684,7 @@ pub fn ensure_reason(report: &mut Value) {
     }
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
+    let geometry = missing_geometry_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -696,10 +697,11 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(why) = missing {
             // Linked components absent from the file are the cause; its sentence already
             // carries the count and what to do.
-            let message = match unplaced {
-                Some(unplaced) => format!("{why} {unplaced}"),
-                None => why,
-            };
+            let message = [Some(why), unplaced, geometry]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete",
@@ -717,9 +719,20 @@ pub fn ensure_reason(report: &mut Value) {
             if let (Some(placed), Some(placements)) = (count("placed"), count("placements")) {
                 message = format!("{placed} of {placements} parts placed: {message}");
             }
+            if let Some(geometry) = geometry {
+                message = format!("{message} {geometry}");
+            }
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete", "code": "unplaced_parts",
+                       "message": message}),
+            );
+            return;
+        }
+        if let Some(message) = geometry {
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
                        "message": message}),
             );
             return;
@@ -784,9 +797,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     out.insert("schema".to_owned(), json!(schema));
     out.insert(
         "ok".to_owned(),
-        json!(report
-            .completeness()
-            .is_none_or(|counts| counts.unplaced_count() == 0)),
+        json!(report.incomplete_message().is_none()),
     );
     out.insert("input".to_owned(), input);
     if let Some(note) = report.result_note() {
@@ -884,15 +895,31 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"count": count, "message": message, "names": report.missing_link_names()}),
         );
     }
-    if let Some(message) = report
-        .completeness()
-        .and_then(Completeness::unplaced_message)
-    {
-        // Designs missing from the file are the larger cause: say so first.
-        let reason = match report.missing_links_message() {
-            Some(why) => format!("{why} {message}"),
-            None => message,
-        };
+    if let Some(message) = report.missing_geometry_message() {
+        let parts: Vec<Value> = report
+            .missing_geometry()
+            .map(|part| {
+                json!({
+                    "name": part.name,
+                    "message": part.message(),
+                    "faces": part.faces,
+                    "faces_missing": part.faces_missing,
+                    "edges_unread": part.edges_unread,
+                    "solids": part.solids,
+                    "open_solids": part.open_solids,
+                    "solids_without_volume": part.no_volume,
+                    "bodies": part.bodies,
+                    "bodies_missing": part.bodies_missing,
+                    "checked": !part.unchecked,
+                })
+            })
+            .collect();
+        out.insert(
+            "missing_geometry".to_owned(),
+            json!({"message": message, "parts": parts}),
+        );
+    }
+    if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
             json!({"status": "partial", "reason": reason}),
@@ -979,6 +1006,61 @@ pub fn unplaced_message(report: &Value) -> Option<String> {
             "{n} parts couldn't be placed (their position in the archive couldn't be read)."
         )),
     }
+}
+
+/// What the written design lacks of the source's geometry, in words.
+pub fn missing_geometry_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/missing_geometry/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, or missing geometry.
+pub fn incomplete_message(report: &Value) -> Option<String> {
+    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// Names the parts an assembly was written without, when nothing else makes it incomplete: a
+/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+pub fn missing_parts_message(report: &Value) -> Option<String> {
+    const NAMED: usize = 5;
+    if incomplete_message(report).is_some() || missing_links_message(report).is_some() {
+        return None;
+    }
+    let groups = report.pointer("/completeness/left_out")?.as_array()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut unnamed = 0u64;
+    for group in groups {
+        match group.get("file").and_then(Value::as_str) {
+            Some(file) if names.iter().any(|known| known == file) => {}
+            Some(file) => names.push(file.to_owned()),
+            None => {
+                let count = group.get("count").and_then(Value::as_u64).unwrap_or(1);
+                unnamed = unnamed.saturating_add(count);
+            }
+        }
+    }
+    let total = (names.len() as u64).saturating_add(unnamed);
+    if total == 0 {
+        return None;
+    }
+    let mut text = format!("The assembly is missing {total} part{}", plural(total));
+    if !names.is_empty() {
+        let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
+        let more = total.saturating_sub(shown.len() as u64);
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        let listed = dutchman_core::join_list(&shown, dutchman_core::Conjunction::And);
+        text.push_str(&format!(": {listed}"));
+    }
+    text.push('.');
+    Some(text)
 }
 
 /// What a report's assembly brought across, in words, when it is of an assembly: `41
@@ -1557,6 +1639,7 @@ pub fn progress(input: &Path, event: dutchman_core::ProgressEvent) -> Value {
         "job": event.job.as_ref().map(|j| json!({"done": j.done, "total": j.total, "work_done": j.work_done, "work_total": j.work_total})),
         "assembly": event.assembly.as_ref().map(|a| json!({"name": a.name, "done": a.done, "total": a.total})),
         "heartbeat": event.heartbeat,
+        "message": event.running_line(),
         "running": event.running.as_ref().map(|s| json!({"kind": s.kind.id(), "name": s.name, "elapsed_ms": s.elapsed_ms, "usual_ms": s.usual_ms, "limit_ms": s.limit_ms, "consequence": s.consequence,
             "feature": s.feature.as_ref().map(|f| json!({"index": f.index, "total": f.total, "name": f.name, "measured": f.measured}))})),
     })
@@ -1885,7 +1968,15 @@ pub fn preflight(forecast: &crate::preflight::Forecast) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.insert("schema".to_owned(), json!(PREFLIGHT));
         object.insert("advisory".to_owned(), json!(true));
-        object.insert("message".to_owned(), json!(forecast.scan.reason.message()));
+        let message = if forecast.stop_reason.is_some() {
+            forecast
+                .detail
+                .as_deref()
+                .unwrap_or(forecast.scan.reason.message())
+        } else {
+            forecast.scan.reason.message()
+        };
+        object.insert("message".to_owned(), json!(message));
     }
     value
 }
@@ -2014,6 +2105,18 @@ mod tests {
             needing: 2,
             reapplied: 1,
         });
+        report.record_missing_geometry(MissingGeometry {
+            name: "Test".into(),
+            faces_missing: 1,
+            faces: 6,
+            edges_unread: 1,
+            open_solids: 1,
+            no_volume: 1,
+            solids: 2,
+            bodies_missing: 1,
+            bodies: 3,
+            unchecked: true,
+        });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
@@ -2084,6 +2187,42 @@ mod tests {
     }
 
     #[test]
+    fn conversion_schema_matches_docs_and_has_changelog_entry() {
+        let docs = include_str!("../../../docs/json.md");
+        let documented_schema = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Current conversion report schema: `"))
+            .and_then(|line| line.strip_suffix("`."))
+            .expect("docs/json.md must declare the current conversion report schema");
+        assert_eq!(
+            CONVERT, documented_schema,
+            "Update docs/json.md with CONVERT"
+        );
+
+        let report = success(CONVERT, Value::Null, &Report::default());
+        assert_eq!(report["schema"], documented_schema);
+        let error = failure(CONVERT, Value::Null, "Could not read the input file.");
+        assert_eq!(error["schema"], documented_schema);
+
+        let changelog = docs
+            .split_once("### Conversion schema changelog\n")
+            .expect("docs/json.md must include the conversion schema changelog")
+            .1
+            .split("\n##")
+            .next()
+            .expect("schema changelog section");
+        let row_prefix = format!("| `{documented_schema}` | ");
+        assert!(
+            changelog.lines().any(|line| {
+                line.strip_prefix(&row_prefix)
+                    .and_then(|changes| changes.strip_suffix('|'))
+                    .is_some_and(|changes| !changes.trim().is_empty())
+            }),
+            "Add a changelog row for {documented_schema} in docs/json.md"
+        );
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();
@@ -2132,13 +2271,15 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.65.0"), "newer", Some("SolidCraft 0.65 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.65.")),
+            (Some("0.67.0"), "newer", Some("SolidCraft 0.67 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.67.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
             (Some("0.62.0"), "current", None),
             (Some("0.63.0"), "current", None),
             (Some("0.64.0"), "current", None),
+            (Some("0.65.0"), "current", None),
+            (Some("0.66.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -2159,7 +2300,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.64");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.66");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -2196,7 +2337,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.66", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2222,7 +2363,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.66", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2231,7 +2372,7 @@ mod tests {
     #[test]
     fn unreadable_cli_report_explains_the_safe_target() {
         let report = json!({"solidcraft": {
-            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
+            "target": "0.54", "found": null, "target_reason": "cli_unreadable"
         }});
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
@@ -2955,6 +3096,76 @@ mod tests {
 #[cfg(test)]
 mod compact_loss_tests {
     use super::*;
+
+    // Built entirely in code from cadmpeg's public synthetic cube, with no native file.
+    #[test]
+    fn contents_json_matches_golden() {
+        use dutchman_core::{FeatureOutcome, FeatureStatus, Model};
+        use dutchman_solidcraft::{FeatureVerdict, PartVerdicts, Verdict};
+
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"]["bodies"][0]["name"] = json!("Block");
+        wire["geometry"]["bodies"][0]["visible"] = json!(false);
+        wire["model"]["parameters"] = json!([{
+            "id": "synthetic:model:parameter#1", "ordinal": 0,
+            "name": "width", "expression": "7 mm",
+            "value": {"kind": "length", "value": 7.0},
+            "dependencies": [], "properties": {}
+        }]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            fidelity: None,
+            name: "Block".into(),
+            source_file: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            assembly: None,
+        };
+        // Mapping is supplied explicitly: this golden protects the JSON contract,
+        // independently of changes to which features the writer supports.
+        let parts = [PartVerdicts {
+            part: None,
+            model: std::borrow::Cow::Borrowed(&model),
+            history: None,
+            features: vec![FeatureVerdict {
+                outcome: FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
+                    output: Default::default(),
+                    name: Some("Base".into()),
+                    kind: "sketch".into(),
+                    status: FeatureStatus::Mapped,
+                    reason: None,
+                    ordinal: Some(0),
+                    variant: None,
+                    profile_unverified: false,
+                    reapplied: false,
+                    final_body: false,
+                    inferred: None,
+                },
+                verdict: Verdict::Mapped,
+            }],
+        }];
+        let value = contents(
+            Path::new("synthetic.f3d"),
+            &Report::default(),
+            &parts,
+            "0.43.0",
+            None,
+        );
+        // Compare bytes, not Values: parsing the golden would hide field reordering.
+        // Display is also the CLI's compact, single-line JSON serialization.
+        let actual = format!("{value}\n");
+        let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/contents.json");
+        if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&golden, &actual).unwrap();
+        }
+        let expected = std::fs::read_to_string(&golden).unwrap();
+        assert_eq!(actual, expected, "refresh with DUTCHMAN_UPDATE_GOLDEN=1");
+    }
 
     #[test]
     fn contents_includes_root_and_intermediate_assembly_records_once() {
