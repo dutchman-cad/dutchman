@@ -259,7 +259,12 @@ fn changes_to_both_copies_name_the_design_and_explain_the_choice() {
             assert_eq!(event["event"], "failed");
             event["message"].as_str().unwrap().to_owned()
         };
-        assert!(message.contains(output.to_str().unwrap()), "{message}");
+        // Windows may show the temporary folder under its short (8.3) name.
+        let tail = format!("out{}part.sc", std::path::MAIN_SEPARATOR);
+        assert!(
+            message.contains(output.to_str().unwrap()) || message.contains(&tail),
+            "{message}"
+        );
         assert!(
             message.contains("Neither copy was overwritten"),
             "{message}"
