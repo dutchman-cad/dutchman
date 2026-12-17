@@ -1428,7 +1428,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     dutchman::mark::numbered_note(&requested, &output)
                 );
             }
-            if !json {
+            if !json && !quiet {
                 if let Some(status) =
                     json::status_line(&serde_json::json!({"input": json::input(&input)}))
                 {
