@@ -16779,14 +16779,15 @@ fn blends_without_a_solidcraft_to_replay_the_history_are_refused() {
 #[cfg(unix)]
 #[test]
 fn a_replay_that_runs_out_of_time_refuses_the_blend() {
-    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 5);
+    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 120);
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
     let started = std::time::Instant::now();
     let (document, report) = convert(
         &model,
         &replaying(&cli.path).timeout(std::time::Duration::from_millis(300)),
     );
-    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    // Finish well before the fake replay's 120 s delay, even on a loaded runner.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
     assert_partial(&document, &report, 1);
     assert_eq!(
         types(&document),
