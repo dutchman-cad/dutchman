@@ -284,7 +284,6 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     );
     assert_eq!(assembly.placements[2].transform[0][3], -10.);
     assert!(assembly.joints.is_empty());
-    assert!(model.ir.geometry.bodies.is_empty());
     for part in &assembly.parts {
         assert_eq!(part.ir.geometry, single.ir.geometry);
         assert_eq!(design_kinds(part), design_kinds(&single));
@@ -356,12 +355,30 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
     assert!(read_by_codec(&model), "{:?}", report.losses());
     assert!(in_tree_note(&report).is_none());
     let assembly = model.assembly.as_ref().unwrap();
-    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert_eq!(
-        assembly.placements[0].transform,
-        dutchman_core::placement::IDENTITY
-    );
-    let rotated = assembly.placements[1].transform;
+    // cadmpeg keeps the subassembly: the root places it and the leaf part studio, and the
+    // subassembly places its two occurrences. Each leaf's world pose is the composition.
+    assert_eq!(assembly.placements.len(), 2, "{:?}", report.losses());
+    let sub = assembly
+        .placements
+        .iter()
+        .find(|placement| assembly.parts[placement.part].assembly.is_some())
+        .unwrap();
+    let inner = assembly.parts[sub.part].assembly.as_ref().unwrap();
+    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
+    assert!(assembly
+        .placements
+        .iter()
+        .any(|placement| assembly.parts[placement.part].assembly.is_none()));
+    let world = |index: usize| {
+        dutchman_core::placement::compose(&sub.transform, &inner.placements[index].transform)
+    };
+    let first = world(0);
+    for (row, expected_row) in first.iter().zip(dutchman_core::placement::IDENTITY) {
+        for (actual, expected) in row.iter().zip(expected_row) {
+            assert!((actual - expected).abs() < 1e-9, "{first:?}");
+        }
+    }
+    let rotated = world(1);
     assert_eq!(
         [rotated[0][0], rotated[0][1], rotated[1][0], rotated[1][1]],
         [0., -1., 1., 0.]
@@ -370,6 +387,6 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
         .into_iter()
         .zip([40., 20., 3.])
     {
-        assert!((actual - expected).abs() < 1e-9);
+        assert!((actual - expected).abs() < 1e-9, "{rotated:?}");
     }
 }

@@ -1125,6 +1125,46 @@ fn refuse_unstated_placements(
     left_out
 }
 
+/// Takes out each occurrence whose component the decoder could not resolve (an Onshape part
+/// studio or document the bundle does not hold), and records it as left out. The decoder's own
+/// loss for the reference is already in the report; the occurrence is not kept as an empty
+/// placement, so the others are placed as stated.
+fn leave_out_unresolved_references(
+    document: &mut Value,
+    external: &ExternalParts,
+    report: &mut Report,
+) -> Vec<LeftOut> {
+    let mut left_out = Vec::new();
+    let Some(rows) = document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+    else {
+        return left_out;
+    };
+    rows.retain(|row| {
+        let flagged = row
+            .get(products::UNRESOLVED_REFERENCE)
+            .and_then(Value::as_bool)
+            == Some(true);
+        let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+        if !flagged || external.contains_key(id) {
+            return true;
+        }
+        let name = row.get("name").and_then(Value::as_str).map(str::to_owned);
+        leave_out(
+            report,
+            &mut left_out,
+            (name.as_deref().unwrap_or("component"), &name, None),
+            Stage::Map,
+            "the file does not hold the part this component places (its part studio or \
+             document is missing), so it is left out"
+                .to_owned(),
+        );
+        false
+    });
+    left_out
+}
+
 /// A decoder may retain a sketch selection beside a fallback historical face.
 /// Restore that resolved selection before slicing so its sketch comes along too.
 fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
@@ -1208,13 +1248,18 @@ fn local_components_in_document(
         })
         .collect();
     let keep_empty_links = model.ir.geometry.bodies.is_empty();
-    let unstated = refuse_unstated_placements(
+    let mut unstated = refuse_unstated_placements(
         &mut document,
         &displayed,
         external,
         keep_empty_links,
         report,
     );
+    unstated.extend(leave_out_unresolved_references(
+        &mut document,
+        external,
+        report,
+    ));
     let remaining: BTreeSet<&str> = document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
