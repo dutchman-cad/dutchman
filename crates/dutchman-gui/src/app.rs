@@ -10034,9 +10034,19 @@ mod replace_screenshots {
             dutchman_solidcraft::flatpak_app_of(&cli).as_deref(),
             Some("io.tangencylabs.solidcraft")
         );
-        for (theme, name) in [
-            (egui::Theme::Light, "solidcraft-flatpak-light.png"),
-            (egui::Theme::Dark, "solidcraft-flatpak-dark.png"),
+        for (found, theme, name) in [
+            (true, egui::Theme::Light, "solidcraft-flatpak-light.png"),
+            (true, egui::Theme::Dark, "solidcraft-flatpak-dark.png"),
+            (
+                false,
+                egui::Theme::Light,
+                "solidcraft-flatpak-missing-light.png",
+            ),
+            (
+                false,
+                egui::Theme::Dark,
+                "solidcraft-flatpak-missing-dark.png",
+            ),
         ] {
             let cli = cli.clone();
             let mut harness = egui_kittest::Harness::builder()
@@ -10046,17 +10056,26 @@ mod replace_screenshots {
                     crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
                     let mut app = App::new(cc);
                     app.sync_state_path = None;
-                    app.preview_search_for_test(&[("Flatpak", "not_found")]);
+                    app.preview_search_for_test(&[
+                        ("SOLIDCRAFT_CLI", "unset"),
+                        ("PATH", "not_found"),
+                        ("beside Dutchman", "not_found"),
+                        ("Flatpak", "not_found"),
+                    ]);
                     assert!(!app.search_note.is_empty());
-                    app.preview_solidcraft(Some("0.60.0"));
-                    app.checker = Ok(cli);
-                    assert!(app.search_note.is_empty());
+                    if found {
+                        app.preview_solidcraft(Some("0.60.0"));
+                        app.checker = Ok(cli);
+                        assert!(app.search_note.is_empty());
+                    }
                     app.solidcraft_open = true;
                     app
                 });
             harness.ctx.set_theme(theme);
             harness.run_steps(16);
-            harness.get_by_label("SolidCraft Flatpak (io.tangencylabs.solidcraft)");
+            if found {
+                harness.get_by_label("SolidCraft Flatpak (io.tangencylabs.solidcraft)");
+            }
             let image = harness.render().unwrap();
             assert_eq!(image.dimensions(), (1280, 800));
             image.save(directory.join(name)).unwrap();
