@@ -10280,8 +10280,18 @@ mod replace_screenshots {
                     assert!(!app.search_note.is_empty());
                     if found {
                         app.preview_solidcraft(Some("0.60.0"));
+                        // The window says where the copy in use was found: the Flatpak.
+                        app.search_note = super::places_note(
+                            &serde_json::json!({"outcome": "found", "cli": cli, "places": [
+                                {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
+                                {"place": "PATH", "outcome": "not_found"},
+                                {"place": "beside Dutchman", "outcome": "not_found"},
+                                {"place": "Flatpak", "outcome": "found", "path": cli},
+                            ]}),
+                            Some("0.60.0"),
+                        );
+                        assert!(!app.search_note.is_empty());
                         app.checker = Ok(cli);
-                        assert!(app.search_note.is_empty());
                     }
                     app.solidcraft_open = true;
                     app
