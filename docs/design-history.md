@@ -140,7 +140,7 @@ editable.
 
 A linked plane datum uses its resolved plane or an earlier resolved source datum.
 A captured plane witness is used only with a current preceding evaluation. Its link
-remains a dependency; broken links and unresolved placements still stop history.
+remains a dependency; links we can't follow and unresolved placements still stop history.
 
 Synthetic ownership fixtures use complete codec/namespace identities and the
 neutral expression grammar (`1[mm]`), with explicit unit declarations and resolved
@@ -319,3 +319,16 @@ The distance is the point's height along the selected extrude direction from the
 sketch plane, adjusted for a proven profile-plane start offset. The report says
 that this end no longer follows the point. Unresolved points, nonfinite positions,
 points on or behind the start, and starts without a proven height remain unsupported.
+
+Stored input edges can be sampled from trimmed ellipses and polynomial or rational
+B-splines, as well as lines and circles. Curved samples require a rigid body
+placement (none stated means not moved), a finite trim range, a defined unit tangent
+at an interior point, and evaluated endpoints within 0.001 mm of the edge's own
+vertices. The stricter proof against SolidCraft's rebuilt edge still follows.
+Missing vertices, unsupported placements, and unproven curve data retain the
+existing refusal. Sampling does not enable curved flange attachments or relax
+shell, draft, pattern, or blend replay checks.
+
+SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
+including when verification is turned off and the rebuilt history stays hidden beside
+its original geometry.

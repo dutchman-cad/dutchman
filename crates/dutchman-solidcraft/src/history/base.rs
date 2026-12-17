@@ -579,6 +579,7 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
     let mut rows: Vec<&'a Value> = ctx
         .arena("features")
         .iter()
+        .filter(|row| !matches!(super::growth_of(row), super::Growth::Inert))
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
         // An explicitly empty base may share a retained state's body identities,
         // but it cannot change any of those bodies.
@@ -986,6 +987,17 @@ mod tests {
             "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn a_sketch_retaining_a_body_is_not_a_later_body_change() {
+        let model = json!({"features":[base(1), {
+            "id":"s", "ordinal":2, "kind":"sketch",
+            "definition":{"kind":"operation","value":{"kind":"sketch","value":{}}},
+            "outputs":["body#1"]
+        }]});
+        let ctx = Context::testing(&model);
+        assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
     }
 
     #[test]

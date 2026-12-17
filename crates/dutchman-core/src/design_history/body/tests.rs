@@ -120,7 +120,8 @@ fn boolean_projection_keeps_both_produced_operands() {
     ];
     let sketches = Sketches::new(&d);
     let binder = Binder::new(&d);
-    let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"opaque"}}},"resolved":[{"kind":"body","value":id}]}]}});
+    // The design wire states a native pick's source name beside its target.
+    let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":{"codec":"synthetic","value":{"kind":"text","value":"opaque"}},"resolved":[{"kind":"body","value":id}]}]}});
     for op in ["join", "cut", "intersect"] {
         for keep in [true, false] {
             let mut operation = json!({"kind":"combine","value":{"target":pick("test:model:body#target"),"tools":pick("test:model:body#tool"),"op":{"kind":op},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
@@ -170,7 +171,8 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
         "target":{"kind":"native","value":{}}}]}});
     assert_eq!(
         combine_selection(Some(&native), "consumer", &plan).unwrap_err(),
-        "a native body reference is not supported yet"
+        // The refusal now also says why no body could be bound.
+        "a native body reference is not supported yet: no resolved body in an earlier evaluation"
     );
 }
 
