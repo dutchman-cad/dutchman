@@ -8427,7 +8427,7 @@ mod tests {
         ] {
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(width, 800.0))
-                .build_eframe(App::new);
+                .build_eframe(|cc| App::new(cc));
             harness.ctx.set_theme(theme);
             harness.state_mut().preview_solidcraft(Some(found));
             harness.run_steps(8);
