@@ -1048,7 +1048,8 @@ fn check_headers(what: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> St
     if body.is_empty() {
         return kind.unwrap_or_default();
     }
-    let kind = kind.unwrap_or_else(|| panic!("{what}: a body without a Content-Type"));
+    assert!(kind.is_some(), "{what}: a body without a Content-Type");
+    let kind = kind.unwrap_or_default();
     if kind.starts_with("text/") {
         assert!(kind.contains("charset=utf-8"), "{what}: {kind}");
     }
