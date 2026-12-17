@@ -10281,12 +10281,14 @@ mod replace_screenshots {
                     if found {
                         app.preview_solidcraft(Some("0.60.0"));
                         // The window says where the copy in use was found: the Flatpak.
+                        // A neutral home folder in the picture, not the CI runner's temporary one.
+                        let shown = "/home/you/.cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli";
                         app.search_note = super::places_note(
-                            &serde_json::json!({"outcome": "found", "cli": cli, "places": [
+                            &serde_json::json!({"outcome": "found", "cli": shown, "places": [
                                 {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
                                 {"place": "PATH", "outcome": "not_found"},
                                 {"place": "beside Dutchman", "outcome": "not_found"},
-                                {"place": "Flatpak", "outcome": "found", "path": cli},
+                                {"place": "Flatpak", "outcome": "found", "path": shown},
                             ]}),
                             Some("0.60.0"),
                         );
