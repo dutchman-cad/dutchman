@@ -2921,25 +2921,6 @@ impl App {
             .show_separator_line(false)
             .show(ctx, |ui| self.title(ui));
         self.header_bottom = header.response.rect.bottom();
-        egui::Window::new(crate::i18n::current_text(crate::i18n::Text::Activity))
-            .open(&mut self.activity_open)
-            .show(ctx, |ui| {
-                if ui
-                    .button(crate::i18n::current_text(
-                        crate::i18n::Text::OpenActivityLog,
-                    ))
-                    .clicked()
-                {
-                    if let Some(path) = dutchman_core::activity::destination() {
-                        let _ = crate::platform::open(&path);
-                    }
-                }
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.monospace(dutchman_core::activity::text());
-                    });
-            });
 
         if let Some(page) = &mut self.doctor {
             if page.ui(ctx) {
@@ -3011,7 +2992,7 @@ impl App {
                 });
         }
 
-        egui::CentralPanel::default()
+        let content = egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(ctx.style().visuals.panel_fill)
@@ -3023,12 +3004,41 @@ impl App {
                     }),
             )
             .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
                 ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
                 if ui.available_width() + 2.0 * theme::SPACE_8 >= crate::WIDE_BREAKPOINT {
                     self.wide_page(ui, ctx, &view);
                 } else {
                     self.narrow_page(ui, ctx, &view);
                 }
+                rect
+            });
+
+        // Match the Results column, keeping the input controls clear on first open.
+        let rect = content.inner;
+        let left_width = ((rect.width() - theme::SPACE_8) * 0.54).round();
+        let activity_pos = egui::pos2(rect.left() + left_width + theme::SPACE_8, rect.top());
+        let activity_width = (rect.right() - activity_pos.x - 32.0).max(160.0);
+        egui::Window::new(crate::i18n::current_text(crate::i18n::Text::Activity))
+            .default_pos(activity_pos)
+            .default_width(activity_width)
+            .open(&mut self.activity_open)
+            .show(ctx, |ui| {
+                if ui
+                    .button(crate::i18n::current_text(
+                        crate::i18n::Text::OpenActivityLog,
+                    ))
+                    .clicked()
+                {
+                    if let Some(path) = dutchman_core::activity::destination() {
+                        let _ = crate::platform::open(&path);
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.monospace(dutchman_core::activity::text());
+                    });
             });
         self.consent.poll();
         self.updater.report_ids = self.consent.ids.clone();
@@ -3159,12 +3169,6 @@ impl App {
     }
 
     fn title(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .button(crate::i18n::current_text(crate::i18n::Text::Activity))
-            .clicked()
-        {
-            self.activity_open = true;
-        }
         let narrow = ui.available_width() < 850.0;
         let compact = ui.available_width() < 1200.0;
         // Donate and Discord join the controls row, so it needs more room; when it does not fit
@@ -3175,7 +3179,7 @@ impl App {
         } else {
             0.0
         };
-        let needed = if compact { 1100.0 } else { 1216.0 } + update_room;
+        let needed = if compact { 1176.0 } else { 1292.0 } + update_room;
         let two_rows = width < 1000.0 || width < needed;
         // The wide title includes a subtitle, so it needs more room than the compact title.
         if two_rows {
@@ -3348,6 +3352,12 @@ impl App {
             }
         }
         self.solidcraft_pill(ui, narrow);
+        // Right to left: Activity sits immediately to the right of Settings.
+        if theme::header_button(ui, crate::i18n::current_text(crate::i18n::Text::Activity))
+            .clicked()
+        {
+            self.activity_open = true;
+        }
         self.updater.header(ui, narrow);
         if links {
             self.title_links(ui);
