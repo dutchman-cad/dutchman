@@ -83,6 +83,11 @@ texts! {
     ResultGeometry => "result.geometry",
     ResultDmLink => "result.dm_link" [limit],
     ResultDmTools => "result.dm_tools" [hours],
+    ResultUnsupported => "result.unsupported" [feature],
+    ResultHistoryPartial => "result.history_partial" [rebuilt, total],
+    ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
+    ResultHistoryPartialBare => "result.history_partial_bare",
+    ResultConvertedIntro => "result.converted_intro",
     LeftLabel2 => "left.label_2",
     LeftLabel6 => "left.label_6",
     LeftLabel9 => "left.label_9",
@@ -1445,7 +1450,60 @@ fn result_text_in(locale: Locale, source: &str) -> String {
     if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
         return std::format!("{subject}: {}", text(locale, Text::ResultGeometry));
     }
+    if let Some(translated) = history_summary_in(locale, source) {
+        return translated;
+    }
+    // Dutchman's own "<subject>: <Feature> is not supported yet." note; the feature name
+    // and the subject code are kept as written.
+    if let Some((subject, feature)) = source
+        .split_once(": ")
+        .and_then(|(subject, rest)| Some((subject, rest.strip_suffix(" is not supported yet.")?)))
+    {
+        if !subject.is_empty() && !feature.is_empty() && !feature.contains(". ") {
+            return std::format!(
+                "{subject}: {}",
+                format(locale, Text::ResultUnsupported, &[("feature", feature)])
+            );
+        }
+    }
     board_text_in(locale, source)
+}
+
+/// The partial-history outcome line the shared presenter builds, in the app's language.
+fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
+    if source == text(Locale::En, Text::ResultHistoryPartialBare) {
+        return Some(text(locale, Text::ResultHistoryPartialBare).to_owned());
+    }
+    let counts = source
+        .strip_prefix("Partial editable history, ")?
+        .strip_suffix("; the rest is one imported body.")?;
+    let (counts, reapplied) = match counts.split_once(", ") {
+        Some((counts, tail)) => (
+            counts,
+            Some(tail.strip_suffix(" kept and re-applied to the final body")?),
+        ),
+        None => (counts, None),
+    };
+    let (rebuilt, total) = counts
+        .strip_suffix(" features rebuilt")?
+        .split_once(" of ")?;
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    if !numeric(rebuilt) || !numeric(total) {
+        return None;
+    }
+    Some(match reapplied {
+        Some(count) if numeric(count) => format(
+            locale,
+            Text::ResultHistoryPartialReapplied,
+            &[("rebuilt", rebuilt), ("total", total), ("count", count)],
+        ),
+        Some(_) => return None,
+        None => format(
+            locale,
+            Text::ResultHistoryPartial,
+            &[("rebuilt", rebuilt), ("total", total)],
+        ),
+    })
 }
 
 pub(crate) fn board_text(source: &str) -> String {
@@ -1495,6 +1553,7 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::ResultInfo,
         Text::ResultDegraded,
         Text::ResultDropped,
+        Text::ResultConvertedIntro,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
         Text::BoardFromFile,
@@ -1584,6 +1643,42 @@ mod tests {
             ),
             format(Locale::De, Text::ResultDmLink, &[("limit", "300 MB")])
         );
+    }
+
+    #[test]
+    fn loss_note_history_summary_and_help_intro_have_german_text() {
+        assert_eq!(
+            result_text_in(Locale::De, "history: Chamfer is not supported yet."),
+            "history: Chamfer wird noch nicht unterstützt."
+        );
+        assert_eq!(
+            result_text_in(Locale::De, "Degraded"),
+            text(Locale::De, Text::ResultDegraded)
+        );
+        for source in [
+            "history: Chamfer is not supported yet.",
+            "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
+            "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
+            "Partial editable history; the rest is one imported body.",
+            dutchman::present::SEND_CONVERTED_INTRO,
+        ] {
+            assert_eq!(result_text_in(Locale::En, source), source);
+            assert_ne!(result_text_in(Locale::De, source), source, "{source}");
+        }
+        assert_eq!(
+            result_text_in(
+                Locale::De,
+                "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body."
+            ),
+            "Teilweise bearbeitbarer Verlauf: 2 von 3 Features neu aufgebaut; der Rest ist ein importierter Körper."
+        );
+        // Text from the converter that only resembles these shapes stays as supplied.
+        for source in [
+            "body: Thing is not supported yet. Try again.",
+            "Partial editable history, x of y features rebuilt; the rest is one imported body.",
+        ] {
+            assert_eq!(result_text_in(Locale::De, source), source);
+        }
     }
 
     #[test]

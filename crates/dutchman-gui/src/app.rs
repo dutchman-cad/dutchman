@@ -6054,8 +6054,8 @@ impl App {
             let unfinished = row
                 .is_some_and(|(_, row)| matches!(row.status, Status::Waiting | Status::Converting));
             let intro = match &steps {
-                Some(steps) => Some(steps.intro.as_str()),
-                None if unfinished => Some(t(Text::ReportPanelRunningIntro)),
+                Some(steps) => Some(crate::i18n::result_text(&steps.intro)),
+                None if unfinished => Some(t(Text::ReportPanelRunningIntro).to_owned()),
                 None => None,
             };
             if let Some(intro) = intro {
@@ -6814,7 +6814,7 @@ fn row_ui(
                 }
             }
         } else {
-            ui.label(RichText::new(outcome).color(p.ink));
+            ui.label(RichText::new(crate::i18n::result_text(&outcome)).color(p.ink));
         }
         if row
             .report
@@ -7275,7 +7275,7 @@ fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
         color,
         ..Default::default()
     };
-    job.append(level, 0.0, format(colour));
+    job.append(&crate::i18n::result_text(level), 0.0, format(colour));
     job.append(
         &crate::i18n::result_text(&loss.text),
         theme::SPACE_1,
@@ -8501,6 +8501,18 @@ mod tests {
                 crate::i18n::Locale::De,
                 crate::i18n::Text::ReportPanelQuestion,
             ));
+            // The loss row, the history summary and the help intro are German too.
+            let de = |text| crate::i18n::text(crate::i18n::Locale::De, text);
+            h.get_by_label_contains("Beeinträchtigt");
+            h.get_by_label_contains("history: Chamfer wird noch nicht unterstützt.");
+            assert!(h.query_by_label_contains("Degraded").is_none());
+            assert!(h.query_by_label_contains("is not supported yet").is_none());
+            h.get_by_label(&crate::i18n::format(
+                crate::i18n::Locale::De,
+                crate::i18n::Text::ResultHistoryPartial,
+                &[("rebuilt", "2"), ("total", "3")],
+            ));
+            h.get_by_label(de(crate::i18n::Text::ResultConvertedIntro));
             h.render()
                 .unwrap()
                 .save(dir.join(format!("result-row-de-{name}.png")))
