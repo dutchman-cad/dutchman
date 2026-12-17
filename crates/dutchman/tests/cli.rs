@@ -5244,33 +5244,37 @@ fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
     for command in ["convert", "convert-all", "diagnose"] {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.f3d");
-        let written = dir.path().join("missing.sc");
-        let mut args = vec![command, missing.to_str().unwrap()];
-        match command {
-            "convert" => {
-                args.push("--no-verify");
-                args.push("--no-memory-check");
-                args.push("-o");
-                args.push(written.to_str().unwrap());
+        // Each run gets its own output, so a folder an earlier run made never changes the error.
+        let args = |run: &str| {
+            let mut args = vec![command.to_owned(), missing.to_str().unwrap().to_owned()];
+            let out = dir.path().join(run);
+            match command {
+                "convert" => args.extend([
+                    "--no-verify".to_owned(),
+                    "--no-memory-check".to_owned(),
+                    "-o".to_owned(),
+                    out.with_extension("sc").to_str().unwrap().to_owned(),
+                ]),
+                "convert-all" => args.extend([
+                    "--to".to_owned(),
+                    "dxf".to_owned(),
+                    "--out-dir".to_owned(),
+                    out.to_str().unwrap().to_owned(),
+                ]),
+                _ => args.extend(["--out".to_owned(), out.to_str().unwrap().to_owned()]),
             }
-            "convert-all" => {
-                args.extend(["--to", "dxf"]);
-                args.push("--out-dir");
-                args.push(dir.path().to_str().unwrap());
-            }
-            _ => {
-                args.push("--out");
-                args.push(dir.path().to_str().unwrap());
-            }
-        }
-        let baseline = dutchman(&args);
+            args
+        };
+        let run = |args: &[String]| dutchman(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let baseline = run(&args("baseline"));
         assert!(!baseline.status.success(), "{command}: {baseline:?}");
         for flag in ["--quiet", "-q"] {
-            let mut quiet_args = args.clone();
-            quiet_args.insert(0, flag);
-            let out = dutchman(&quiet_args);
+            let mut quiet_args = args(flag.trim_start_matches('-'));
+            quiet_args.insert(0, flag.to_owned());
+            let out = run(&quiet_args);
             assert_eq!(out.status.code(), baseline.status.code(), "{command}");
-            assert!(out.stdout.is_empty(), "{command}: {out:?}");
+            // Quiet leaves out progress only: results on stdout stay as they are.
+            assert_eq!(out.stdout, baseline.stdout, "{command}: {out:?}");
             let error = String::from_utf8_lossy(&out.stderr);
             assert!(error.contains("dutchman:"), "{command}: {error}");
             assert!(!error.contains("reading the design"), "{error}");

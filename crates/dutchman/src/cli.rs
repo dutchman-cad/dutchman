@@ -1428,7 +1428,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     dutchman::mark::numbered_note(&requested, &output)
                 );
             }
-            if !json && !quiet {
+            if !json {
                 if let Some(status) =
                     json::status_line(&serde_json::json!({"input": json::input(&input)}))
                 {
@@ -3383,10 +3383,12 @@ mod numeric_range_tests {
                 ) {
                     continue;
                 }
+                // A zero preflight time limit stops the scan at its first check.
                 let zero_allowed = matches!(
                     long,
                     "threads" | "max-memory" | "settle" | "min-interval" | "max-calls"
-                );
+                ) || (long == "time-limit"
+                    && path.last().map(String::as_str) == Some("preflight"));
                 let mut values = vec!["-1", "NaN", "9999999999999999999999999999999999999999"];
                 if !zero_allowed {
                     values.push("0");
