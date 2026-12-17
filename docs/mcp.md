@@ -972,6 +972,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `up_axis.disagreement` | How assembly parts disagree on the axis, when they do. |
 | `up_axis.summary` | Plain explanation of the orientation. |
 | `losses` | Conversion losses and informational notes. |
+| `note` | Result explanation that is neither an error nor a loss; present when the writer supplies one. |
 | `losses[].level` | `Info`, `Degraded`, or `Dropped`. |
 | `losses[].code` | Stable loss code, or null. |
 | `losses[].subject` | Affected subject. |
