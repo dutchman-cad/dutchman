@@ -110,6 +110,14 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
+Native edge picks saved by FreeCAD 1.1.4 can use their resolved design edge when a
+single stored dependency evaluation contains that exact edge. Dutchman still checks
+the sampled geometry against the rebuilt body; missing or ambiguous matches keep
+the final imported shape and explain which binding could not be established.
+
+Dutchman 0.5.0 to 0.6.0 keep only the shape of FreeCAD fillets and chamfers. They aren't
+editable there. The report names each one.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend. FreeCAD 1.1.4 native picks without a stored name or witness also
 bind when their resolved edge identifies exactly one stored input edge.
@@ -177,7 +185,7 @@ axis, pitch/height/turn law, handedness, reversed direction, and join/cut operat
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
-0.46–0.65. Targets before 0.25 patch 1 block the helix with
+0.54–0.66. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
