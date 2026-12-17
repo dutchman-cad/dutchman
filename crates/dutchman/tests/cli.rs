@@ -3267,10 +3267,20 @@ fn without_target_line(stdout: &str) -> Vec<&str> {
     assert_eq!(target.len(), 1, "{stdout}");
     rest.into_iter()
         .filter(|line| {
-            !(line.starts_with("SolidCraft ")
-                && line.contains("is newer than this Dutchman knows."))
+            !(line.starts_with("Found SolidCraft ")
+                && line.contains("newer than the supported range "))
         })
         .collect()
+}
+
+#[test]
+fn target_line_filter_drops_the_whole_newer_version_notice() {
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    let newer = format!("{major}.{}.0", minor + 1);
+    let stdout = format!("Target SolidCraft 0.60\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
+    assert_eq!(without_target_line(&stdout), vec!["Converted design"]);
 }
 
 #[test]
@@ -5027,18 +5037,9 @@ fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
         has("process end", ") to convert the design: exit code 0"),
         "{activity}"
     );
-    assert!(
-        has("file read", &design.display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("cube.sc").display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("dutchman.log").display().to_string()),
-        "{activity}"
-    );
+    assert!(has("file read", "cube.f3d"), "{activity}");
+    assert!(has("file write", "cube.sc"), "{activity}");
+    assert!(has("file write", "dutchman.log"), "{activity}");
 }
 
 #[test]

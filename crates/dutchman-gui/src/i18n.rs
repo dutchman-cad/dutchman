@@ -71,6 +71,9 @@ texts! {
     SolidCraftMissingFile => "solidcraft_panel.missing_file",
     SolidCraftNotFound => "solidcraft_panel.not_found",
     SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftFoundVersion => "solidcraft_panel.found_version" [version],
+    SolidCraftUsing => "solidcraft_panel.using" [path, place],
+    SolidCraftChosen => "solidcraft_panel.chosen",
     SolidCraftTarget => "solidcraft_panel.target" [version],
     SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
     SolidCraftDefault => "solidcraft_panel.default" [version],
@@ -1062,6 +1065,10 @@ texts! {
     FeatureHistorySketchesParametersAndJointsThat => "ui.helper_16",
     ConversionFeatureHistorySketchesParametersAndJointsThat => "ui.helper_17",
     SizeUnknown => "ui.helper_18",
+    Activity => "activity.title",
+    OpenActivityLog => "activity.open_file",
+    ActivityExplain => "activity.explain",
+    ShowActivity => "activity.show",
 }
 
 /// A language the app has a catalog for.
