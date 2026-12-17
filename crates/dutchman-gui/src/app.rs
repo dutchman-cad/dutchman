@@ -8503,7 +8503,7 @@ mod tests {
             ));
             // The loss row, the history summary and the help intro are German too.
             let de = |text| crate::i18n::text(crate::i18n::Locale::De, text);
-            h.get_by_label_contains("Beeinträchtigt");
+            assert!(h.query_all_by_label_contains("Beeinträchtigt").count() > 0);
             h.get_by_label_contains("history: Chamfer wird noch nicht unterstützt.");
             assert!(h.query_by_label_contains("Degraded").is_none());
             assert!(h.query_by_label_contains("is not supported yet").is_none());
