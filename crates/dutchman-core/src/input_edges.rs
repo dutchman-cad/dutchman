@@ -1084,54 +1084,56 @@ mod curved_tests {
     }
     #[test]
     fn design_resolved_native_picks_require_unique_dependency_geometry() {
-        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
-        let mut wire = selection(&ir);
-        for row in wire["model"]["features"].as_array_mut().unwrap() {
-            row["definition"] = json!({"kind": "operation", "value": {"kind": "native", "value": {"kind": "synthetic", "parameters": {}}}});
-            row.as_object_mut()
-                .unwrap()
-                .entry("dependencies")
-                .or_insert(json!([]));
-            row["source_properties"] = json!({});
-            row["source_content"] = json!([]);
-        }
-        let mut ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+        use crate::design_history::tests::{design_only, feature, sketch_id, square_sketch};
+        let first = square_sketch(1, 1);
+        let mut second = square_sketch(2, 2);
+        // State the dependency in the design frame: model rows are only a view.
+        second.0["plane"]["after"] = json!(["test:design:feature#1"]);
+        let mut ir = design_only(
+            vec![
+                feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Consumer", json!({"kind":"sketch","value":sketch_id(2)})),
+            ],
+            vec![first, second],
+            None,
+        );
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
         let edge = wire["geometry"]["edges"][0]["id"].clone();
         let mut design = json!({"scopes": [{"definition": "test:model:product_definition#root"}], "features": [
-            {"id": "test:model:feature#base"},
-            {"id": "test:model:feature#blend", "definition": {"operation": {
+            {"id": "test:design:feature#1"},
+            {"id": "test:design:feature#2", "definition": {"operation": {
                 "kind": "fillet", "value": {"sets": [{"edges": {
                     "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-                        "target": {"kind": "native", "value": {"within": {"kind": "feature", "value": "test:model:feature#base"}}},
+                        "target": {"kind": "native", "value": {"within": {"kind": "feature", "value": "test:design:feature#1"}}},
                         "resolved": [{"kind": "edge", "value": edge}]
                     }]}
                 }}]}
             }}}
         ], "evaluations": [{
             "status": "current", "scope": "test:model:product_definition#root",
-            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": "test:model:feature#base"}}},
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": "test:design:feature#1"}}},
             "content": {"base": {"kind": "empty"}, "delta": {
                 "removed": [], "poses": [], "instance_bodies": [], "names": [],
                 "members": {}, "owners": {}, "records": wire["geometry"]
             }}
         }]});
-        let state = resolved_blend_state(&ir, &design, "test:model:feature#blend").unwrap();
+        let state = resolved_blend_state(&ir, &design, "test:design:feature#2").unwrap();
         assert_eq!(state["edges"], json!([edge]));
         assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
         let baseline = design.clone();
         design["features"][1]["definition"]["operation"]["value"]["sets"][0]["edges"]["picks"]
             ["value"][0]["resolved"][0]["value"] = json!("test:model:edge#missing");
-        assert!(resolved_blend_state(&ir, &design, "test:model:feature#blend").is_none());
+        assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
         design = baseline.clone();
         design["evaluations"]
             .as_array_mut()
             .unwrap()
             .push(baseline["evaluations"][0].clone());
-        assert!(resolved_blend_state(&ir, &design, "test:model:feature#blend").is_none());
+        assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["model"]["features"][1]["dependencies"] = json!([]);
+        wire["design"]["sketches"][1]["plane"]["after"] = json!([]);
         ir = crate::ir_wire::from_value(wire).unwrap();
-        assert!(resolved_blend_state(&ir, &baseline, "test:model:feature#blend").is_none());
+        assert!(resolved_blend_state(&ir, &baseline, "test:design:feature#2").is_none());
     }
 
     #[test]
