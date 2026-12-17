@@ -381,9 +381,9 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 History checks stay on by default and fit themselves to free memory. If a second build
-will not fit after reading the design, conversion still saves a usable original shape
-with retained history unverified; the card and report say
-`History check skipped: needs about N GB, M GB free`. Peak estimates include checking.
+will not fit after reading the design, the built file is still written and verification
+is reported incomplete with `History check skipped: needs about N GB, M GB free`.
+The computer's load never selects a shorter written history. Peak estimates include checking.
 The runtime guard uses the same calibrated extra check figure as the desktop estimate,
 without multiplying the memory already held by the decoded design.
 Geometry-only conversions also check the converted shape by default. Their allowance is
@@ -1395,7 +1395,9 @@ resort: `geometry/import-failed` says the body geometry is **MISSING** and names
 and reason. A combined import may leave out the whole part. Review these losses before using
 the result. If a named failure cannot be removed, conversion stops without writing it. An
 evaluator error or nonzero exit without named failed features means verification is
-unavailable: the design is still written, marked unverified, with the reason. Verification
+unavailable: the design is still written, marked unverified, with the reason. A transport
+timeout or memory stop ends only verification: the built design is written unchanged,
+and the report names the unfinished step and remaining features not checked. Verification
 turned off remains unchecked.
 
 The final opening check also reports SolidCraft warnings that say an imported solid was
@@ -1627,7 +1629,7 @@ prefix evaluations instead. This reduces process launches without changing conve
 
 On SolidCraft 0.53 and newer, verification first requests body measurements and timeline
 diagnostics through a measured document inspection. Incomplete answers use the full
-evaluation path within the remaining timeout. Empty or sketch-only designs keep full
+evaluation path with the same per-call timeout. A transport timeout ends the saved-file check without changing the built archive. Empty or sketch-only designs keep full
 evaluation so that sketch failures remain visible. Older and unidentified releases retain
 the existing evaluation path.
 
@@ -1769,6 +1771,25 @@ code 1 when conversion fails; no converted design is written for that input.
 
 For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
 after the recovery advice. Zero-byte inputs need no additional decoder details.
+
+Historical sketch profile recovery examines at most seven retained loop subsets. Each
+candidate receives the same counted proof allowance; earlier candidates do not consume
+the work available to later candidates. A unique complete shape match is required.
+
+History inference uses fixed work limits instead of elapsed-time search allowances.
+Starting-face inference examines at most eight planes, and region and edge inference
+examine at most 24 candidates. Retained historical profiles have at most seven candidates.
+A 120-second proof allowance corresponds to 240 evaluator calls at a fixed calibration
+of 0.5 seconds per call; this conversion is never calibrated on your computer.
+Prefix repair permits 64 replay attempts. Exhaustion names the proof work limit.
+Geometry selection and repairs finish as counted construction work before the final
+saved-file check. Construction requests have no verification deadline. Transport timeouts
+and memory stops end only that final check: the archive is written as built. Completed
+checkpoint batches stay checked; remaining written features are `not_checked`, never
+refused or dropped because checking stopped. The report names the limit and check step.
+Actual decoding or construction failures still stop conversion if no completed archive
+can be produced. Failed CLI version probes are retried on the
+next request, and memory pressure in an earlier conversion does not disable later checks.
 
 ### Saved desktop settings
 
