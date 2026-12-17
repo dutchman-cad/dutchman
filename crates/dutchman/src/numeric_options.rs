@@ -188,3 +188,13 @@ pub fn runs(text: &str) -> Result<usize, String> {
     }
     usize::try_from(value).map_err(|_| message())
 }
+
+/// Parse preflight's --time-limit, in milliseconds, within its supported range (up to one day).
+pub fn preflight_time_limit(text: &str) -> Result<u64, String> {
+    let message = || "--time-limit must be in the range 1..=86400000 milliseconds".to_owned();
+    let value: u64 = text.parse().map_err(|_| message())?;
+    if !(1..=86_400_000).contains(&value) {
+        return Err(message());
+    }
+    Ok(value)
+}

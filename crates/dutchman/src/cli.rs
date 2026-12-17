@@ -105,7 +105,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         byte_limit: u64,
         /// Cooperative work deadline, in milliseconds.
-        #[arg(long, default_value_t = 750)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::preflight_time_limit, long, default_value_t = 750)]
         #[arg(verbatim_doc_comment)]
         time_limit: u64,
         /// Maximum observed feature count.
