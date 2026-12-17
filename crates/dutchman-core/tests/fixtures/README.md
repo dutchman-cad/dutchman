@@ -604,3 +604,8 @@ outward, both-sided, and unstated shell directions; no native file is copied.
 
 Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
 in code using the same generic block fixture; no CAD files are added.
+
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
