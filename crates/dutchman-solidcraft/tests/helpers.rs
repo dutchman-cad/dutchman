@@ -1,6 +1,9 @@
-//! CC0 recipe regressions for construction helpers.
+//! Construction helper regressions: synthetic design records and CC0 recipes.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
+use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -23,24 +26,110 @@ fn convert(path: &Path) -> Report {
     report
 }
 
+fn helper_pad(with_point: bool) -> dutchman_core::Model {
+    let source = dutchman_core::Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        fidelity: None,
+        name: "Helper and pad".into(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    // A frame is a placement helper in typed design history. Its presence must
+    // not flatten a pad, regardless of any former reader's object naming.
+    let frame = common::feature(
+        1,
+        "Coordinate system",
+        json!({"kind":"datum","value":{
+        "element":{"kind":"frame","value":{"inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":common::xyz([0.0;3]),"x_axis":common::xyz([1.0,0.0,0.0]),
+                "y_axis":common::xyz([0.0,1.0,0.0]),"z_axis":common::xyz([0.0,0.0,1.0])}}},
+        "native_options":{},"source_settings":{}}}),
+    );
+    let mut model = common::with_design(
+        source,
+        vec![
+            frame,
+            common::feature(
+                2,
+                "Sketch",
+                json!({"kind":"sketch","value":common::sketch_id(1)}),
+            ),
+            common::feature(
+                3,
+                "Pad",
+                common::extrude(1, Some(common::blind(10.0)), common::new_body()),
+            ),
+        ],
+        vec![common::square_sketch(1, 2, 10.0)],
+        vec![],
+    );
+    if with_point {
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let point = common::feature(
+            0,
+            "Point",
+            json!({"kind":"datum","value":{
+            "element":{"kind":"points","value":[{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":common::xyz([0.0;3])}]},"native_options":{},"source_settings":{}}}),
+        );
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == common::feature_id(1))
+            .unwrap()["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+                    "value":{"feature":common::feature_id(0)}}}]}}}
+        }]);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(point);
+        let root = wire["design"]["scopes"][0]["roots"][0].clone();
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["value"]["id"] == root)
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"kind":"feature","value":common::feature_id(0)}));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    }
+    model
+}
+
 #[test]
 fn unused_coordinate_system_does_not_flatten_a_pad() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F18b.FCStd"));
+    let model = helper_pad(false);
+    let mut report = Report::default();
+    SolidCraftWriter::default()
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let outcome = report.outcome().unwrap();
     let helper = outcome
         .features
         .iter()
-        .find(|f| f.kind == "datum_coordinate_system")
+        .find(|f| f.kind == "datum_frame")
         .unwrap();
+    // The design layer states a coordinate system as a frame, which builds no geometry.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail == "helper not converted: nothing uses it"));
+    assert_eq!(
+        outcome
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Pad"))
+            .unwrap()
+            .status,
+        FeatureStatus::Mapped
+    );
     assert!(!matches!(outcome.check, Check::Flattened(_)));
     if std::env::var_os(CLI_ENV).is_some() {
         assert_eq!(outcome.check, Check::Verified);
@@ -48,7 +137,7 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
 }
 
 #[test]
-fn used_point_reports_the_missing_dependent_placement() {
+fn used_point_is_carried_by_the_primitive_it_places() {
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
@@ -61,21 +150,58 @@ fn used_point_reports_the_missing_dependent_placement() {
         .iter()
         .find(|f| f.kind == "datum_point")
         .unwrap();
-    assert_eq!(helper.status, FeatureStatus::Blocked);
-    assert!(helper
-        .reason
-        .as_deref()
-        .unwrap()
-        .contains("dependent feature does not carry its resolved placement"));
+    // The design layer states the attached primitive's resolved frame, so the point is not
+    // needed to place it.
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("its resolved placement is carried by the features that use it")));
 }
 
 #[test]
 fn used_subshape_binder_reports_missing_source_geometry() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F16b.FCStd"));
+    let mut model = helper_pad(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(common::native(
+            0,
+            "DatumReference",
+            "fcstd:PartDesign::SubShapeBinder",
+        ));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":common::feature_id(0)}));
+    wire["design"]["sketches"][0]["plane"]["inputs"] = json!([{
+        "role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+                "value":{"feature":common::feature_id(0)}}}]}}}
+    }]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sketch = projected["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == common::feature_id(2))
+        .unwrap();
+    assert!(sketch["dependencies"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(common::feature_id(0))));
+    let mut report = Report::default();
+    SolidCraftWriter::default()
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let helper = report
         .outcome()
         .unwrap()
@@ -190,16 +316,44 @@ fn a_body_inside_a_hidden_part_does_not_add_a_solid() {
 
 #[test]
 fn a_point_used_by_a_resolved_coordinate_system_keeps_history() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F18c.FCStd"));
+    let model = helper_pad(true);
+    let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let frame = projected["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == common::feature_id(1))
+        .unwrap();
+    assert!(frame["dependencies"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(common::feature_id(0))));
+
+    let mut report = Report::default();
+    SolidCraftWriter::default()
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let outcome = report.outcome().unwrap();
+    assert_eq!(
+        outcome
+            .features
+            .iter()
+            .filter(|f| f.kind == "datum_point")
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcome
+            .features
+            .iter()
+            .filter(|f| f.kind == "datum_frame")
+            .count(),
+        1
+    );
     assert!(outcome
         .features
         .iter()
-        .filter(|f| matches!(f.kind.as_str(), "datum_point" | "datum_coordinate_system"))
+        .filter(|f| matches!(f.kind.as_str(), "datum_point" | "datum_frame"))
         .all(|f| f.status == FeatureStatus::NotNeeded));
     assert!(!matches!(outcome.check, Check::Flattened(_)));
     if std::env::var_os(CLI_ENV).is_some() {

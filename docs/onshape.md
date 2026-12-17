@@ -1,5 +1,11 @@
 # Onshape links and bundles
 
+Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
+design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
+legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
+Malformed containers and resource limits do not trigger that fallback. Unsupported individual
+features remain named native operations; they do not switch the entire bundle to the legacy reader.
+
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
 but assembly bundle conversion is not supported yet. For placed assembly geometry,
@@ -65,6 +71,11 @@ plane behavior remain supported.
 
 ## Editable history
 
+Design-layer history follows the timeline even when final parts cannot be matched to
+producing features. `design-history/parts-unbound` names the missing bindings: rows
+remain, but part identities and colors cannot be attached to those rows. Resolved
+body bindings are retained. Unsupported operations still carry their own named refusal.
+
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -73,6 +84,8 @@ modified; its dependency still follows the latest modification. Missing creation
 proof, unrelated producers, and IDs reused after disappearance remain refused.
 Every present scope query list is validated, while an empty list keeps implicit scope.
 Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
+An explicitly full thread length remains a hole-depth thread in the projected history;
+an unstated thread length remains unstated.
 A record the reader cannot convert becomes a named loss and the remaining records continue.
 Unreadable or oversized members use `onshape/member.not-supported`; malformed features
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
@@ -129,9 +142,11 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
@@ -808,6 +823,31 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
 Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+
+The fallback REST reader uses the STEP member for final geometry only. Its snapshot
+design does not replace the Part Studio timeline, sketches, or parameters. When
+REST history is retained in the Onshape namespace, that history takes precedence
+over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.
+
+Captured derived Part Studios retain their linked companion designs when read through
+cadmpeg's typed design history. Reusing a captured studio preserves its design for
+each insert. A reference that was not captured keeps a named message and the final
+geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.
 
 Fetch troubleshooting:
 
