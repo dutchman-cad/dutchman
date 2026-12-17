@@ -88,6 +88,33 @@ texts! {
     ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
     ResultHistoryPartialBare => "result.history_partial_bare",
     ResultConvertedIntro => "result.converted_intro",
+    ResultStatusFailed => "result.status_failed",
+    ResultStatusNotSupported => "result.status_not_supported",
+    ResultStatusNoHistory => "result.status_no_history",
+    ResultStatusSomeToolsLeftOut => "result.status_some_tools_left_out",
+    ResultStatusPartly => "result.status_partly",
+    ResultStatusStopped => "result.status_stopped",
+    ResultStatusWaiting => "result.status_waiting",
+    ResultStatusConverting => "result.status_converting",
+    ResultStatusNotStarted => "result.status_not_started",
+    ResultStatusSkipped => "result.status_skipped",
+    FormatReadsGeometry => "format.reads_geometry",
+    FormatReadsWithModule => "format.reads_with_module",
+    FormatOpenDirectly => "format.open_directly",
+    FormatDrawing => "format.drawing",
+    FormatOpensNoGeometry => "format.opens_no_geometry",
+    FormatNotReadYet => "format.not_read_yet",
+    PitchPrograms => "pitch.programs" [programs, fixtures, discord],
+    PitchOnshapeOnly => "pitch.onshape_only" [discord],
+    PitchOnshapeAlso => "pitch.onshape_also",
+    PitchWrongFile => "pitch.wrong_file",
+    HeaderThemeNight => "header.theme_night",
+    HeaderThemeDay => "header.theme_day",
+    HeaderThemeSystem => "header.theme_system",
+    HeaderSubtitle => "header.subtitle",
+    ResultRestNone => "result.rest_none" [from],
+    ResultRestOne => "result.rest_one" [from],
+    ResultRestMany => "result.rest_many" [count, from],
     LeftLabel2 => "left.label_2",
     LeftLabel6 => "left.label_6",
     LeftLabel9 => "left.label_9",
@@ -1453,6 +1480,9 @@ fn result_text_in(locale: Locale, source: &str) -> String {
     if let Some(translated) = history_summary_in(locale, source) {
         return translated;
     }
+    if let Some(translated) = rest_imported_in(locale, source) {
+        return translated;
+    }
     // Dutchman's own "<subject>: <Feature> is not supported yet." note; the feature name
     // and the subject code are kept as written.
     if let Some((subject, feature)) = source
@@ -1467,6 +1497,189 @@ fn result_text_in(locale: Locale, source: &str) -> String {
         }
     }
     board_text_in(locale, source)
+}
+
+/// Matches `source` against the start of an English catalog template, returning the values its
+/// `{name}` placeholders stood for and what follows the match. A placeholder used twice must
+/// have the same value both times.
+fn take_template<'a>(template: &str, source: &'a str) -> Option<(Vec<(String, &'a str)>, &'a str)> {
+    let mut values: Vec<(String, &'a str)> = Vec::new();
+    let mut rest = source;
+    let mut pattern = template;
+    loop {
+        let Some((literal, tail)) = pattern.split_once('{') else {
+            return Some((values, rest.strip_prefix(pattern)?));
+        };
+        rest = rest.strip_prefix(literal)?;
+        let (key, tail) = tail.split_once('}')?;
+        let delimiter = tail.split('{').next().unwrap_or(tail);
+        if delimiter.is_empty() {
+            return None;
+        }
+        let end = rest.find(delimiter)?;
+        let value = rest.get(..end)?;
+        match values.iter().find(|(name, _)| name == key) {
+            Some((_, seen)) if *seen != value => return None,
+            Some(_) => {}
+            None => values.push((key.to_owned(), value)),
+        }
+        rest = rest.get(end..)?;
+        pattern = tail;
+    }
+}
+
+fn filled(locale: Locale, id: Text, values: &[(String, &str)]) -> String {
+    let values: Vec<_> = values
+        .iter()
+        .map(|(key, value)| (key.as_str(), *value))
+        .collect();
+    format(locale, id, &values)
+}
+
+/// The shared presenter's result word ("Partly converted", "Failed", …) in the app's language.
+pub(crate) fn status_word(source: &str) -> String {
+    status_word_in(current_locale(), source)
+}
+
+fn status_word_in(locale: Locale, source: &str) -> String {
+    [
+        Text::DoctorStatusConverted,
+        Text::DoctorStatusIncomplete,
+        Text::ResultStatusFailed,
+        Text::ResultStatusNotSupported,
+        Text::ResultStatusNoHistory,
+        Text::ResultStatusSomeToolsLeftOut,
+        Text::ResultStatusPartly,
+        Text::ResultStatusStopped,
+        Text::ResultStatusWaiting,
+        Text::ResultStatusConverting,
+        Text::ResultStatusNotStarted,
+        Text::ResultStatusSkipped,
+    ]
+    .into_iter()
+    .find(|id| text(Locale::En, *id) == source)
+    .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+}
+
+const FORMAT_WORDS: [Text; 6] = [
+    Text::FormatReadsGeometry,
+    Text::FormatReadsWithModule,
+    Text::FormatOpenDirectly,
+    Text::FormatDrawing,
+    Text::FormatOpensNoGeometry,
+    Text::FormatNotReadYet,
+];
+
+/// What Dutchman can do with a format, as `Format::words` words it, in the app's language.
+pub(crate) fn format_words(source: &str) -> String {
+    format_words_in(current_locale(), source)
+}
+
+fn format_words_in(locale: Locale, source: &str) -> String {
+    FORMAT_WORDS
+        .into_iter()
+        .find(|id| text(Locale::En, *id) == source)
+        .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+}
+
+/// A format line ("Fusion .f3d: reads geometry"): the program and suffix stay as they are, and
+/// the words after them are translated.
+pub(crate) fn format_line(source: &str) -> String {
+    format_line_in(current_locale(), source)
+}
+
+fn format_line_in(locale: Locale, source: &str) -> String {
+    for id in FORMAT_WORDS {
+        if let Some(head) = source
+            .strip_suffix(text(Locale::En, id))
+            .filter(|head| head.ends_with(": "))
+        {
+            return std::format!("{head}{}", text(locale, id));
+        }
+    }
+    source.to_owned()
+}
+
+/// The invitation to help (`dutchman::json::fixtures_pitch`) in the app's language. The links
+/// in it are kept as written.
+pub(crate) fn pitch_text(source: &str) -> String {
+    pitch_text_in(current_locale(), source)
+}
+
+fn pitch_text_in(locale: Locale, source: &str) -> String {
+    let en = |id| text(Locale::En, id);
+    let Some(mut rest) = source.strip_suffix(en(Text::PitchWrongFile)) else {
+        return source.to_owned();
+    };
+    let mut out = String::new();
+    for id in [Text::PitchOnshapeOnly, Text::PitchPrograms] {
+        if let Some((values, after)) = take_template(en(id), rest) {
+            out.push_str(&filled(locale, id, &values));
+            rest = after;
+            break;
+        }
+    }
+    if let Some(after) = rest.strip_prefix(en(Text::PitchOnshapeAlso)) {
+        out.push_str(text(locale, Text::PitchOnshapeAlso));
+        rest = after;
+    }
+    if !rest.is_empty() {
+        return source.to_owned();
+    }
+    out.push_str(text(locale, Text::PitchWrongFile));
+    out
+}
+
+/// "Features 1–7 are editable; from Hole 1 on, the part is one imported body." and its
+/// variants, with the part's name in front and the reason behind, in the app's language. The
+/// feature and part names and the reason are kept as written.
+fn rest_imported_in(locale: Locale, source: &str) -> Option<String> {
+    if locale == Locale::En {
+        return None;
+    }
+    for id in [
+        Text::ResultRestNone,
+        Text::ResultRestOne,
+        Text::ResultRestMany,
+    ] {
+        let capital = text(Locale::En, id);
+        let mut chars = capital.chars();
+        let small: String = chars
+            .next()
+            .map(|first| first.to_lowercase().chain(chars).collect())?;
+        // Alone, the sentence starts with a capital; after a part's name it does not.
+        let split = source.split_once(": ");
+        let attempts = [
+            (None, Some(source), capital),
+            (
+                split.map(|(part, _)| part),
+                split.map(|(_, body)| body),
+                small.as_str(),
+            ),
+        ];
+        for (part, body, template) in attempts {
+            let Some((values, tail)) = body.and_then(|body| take_template(template, body)) else {
+                continue;
+            };
+            let from = values.iter().find(|(key, _)| key == "from")?.1;
+            let numeric = values
+                .iter()
+                .all(|(key, value)| key != "count" || value.bytes().all(|b| b.is_ascii_digit()));
+            let reason_ok = tail.is_empty()
+                || tail
+                    .strip_prefix(&std::format!(" {from}: "))
+                    .is_some_and(|reason| reason.ends_with('.'));
+            if !numeric || from.is_empty() || !reason_ok {
+                continue;
+            }
+            let sentence = filled(locale, id, &values);
+            return Some(match part {
+                Some(part) => std::format!("{part}: {sentence}{tail}"),
+                None => std::format!("{sentence}{tail}"),
+            });
+        }
+    }
+    None
 }
 
 /// The partial-history outcome line the shared presenter builds, in the app's language.
@@ -1679,6 +1892,122 @@ mod tests {
         ] {
             assert_eq!(result_text_in(Locale::De, source), source);
         }
+    }
+
+    #[test]
+    fn status_words_format_lines_and_the_invitation_have_german_text() {
+        use serde_json::json;
+        for (word, german) in [
+            ("Converted", "Konvertiert"),
+            ("Partly converted", "Teilweise konvertiert"),
+            ("Converted, no history", "Konvertiert, ohne Verlauf"),
+            (
+                "Converted, some tools left out",
+                "Konvertiert, einige Werkzeuge ausgelassen",
+            ),
+            ("Failed", "Fehlgeschlagen"),
+            ("Incomplete", "Unvollständig"),
+            ("Not supported yet", "Noch nicht unterstützt"),
+            ("Stopped", "Angehalten"),
+            ("Waiting", "Wartet"),
+            ("Converting", "Wird konvertiert"),
+            ("Not started", "Nicht gestartet"),
+            ("Skipped", "Übersprungen"),
+        ] {
+            assert_eq!(status_word_in(Locale::De, word), german);
+            assert_eq!(status_word_in(Locale::En, word), word);
+        }
+        // Every reader status the core words has a German line, whatever its program and suffix.
+        for format in dutchman_core::Format::ALL {
+            let source = format.status();
+            let german = format_line_in(Locale::De, &source);
+            assert_ne!(german, source, "{source}");
+            assert!(german.starts_with(&source[..source.find(": ").unwrap() + 2]));
+            assert_ne!(format_words_in(Locale::De, format.words()), format.words());
+            assert_eq!(format_line_in(Locale::En, &source), source);
+        }
+        assert_eq!(
+            format_line_in(Locale::De, "Fusion .f3d: reads geometry"),
+            "Fusion .f3d: liest Geometrie"
+        );
+        let failing = |program: &str| json!({"ok": false, "input": {"program": program, "format": "fusion_archive"}});
+        let fusion = failing("Fusion");
+        let onshape = failing("Onshape");
+        let both = failing("Inventor");
+        for reports in [
+            vec![&fusion],
+            vec![&onshape],
+            vec![&fusion, &onshape],
+            vec![&both, &fusion, &onshape],
+        ] {
+            let pitch = dutchman::json::fixtures_pitch(reports).unwrap();
+            let german = pitch_text_in(Locale::De, &pitch);
+            assert_ne!(german, pitch);
+            assert!(!german.contains("Want to help") && !german.contains("exact same design"));
+            // The links are kept, in the same number.
+            for url in [dutchman::json::FIXTURES_URL, dutchman::json::DISCORD_URL] {
+                assert_eq!(
+                    german.matches(url).count(),
+                    pitch.matches(url).count(),
+                    "{url}"
+                );
+            }
+            assert_eq!(pitch_text_in(Locale::En, &pitch), pitch);
+        }
+        assert_eq!(
+            pitch_text_in(Locale::De, "Something else."),
+            "Something else."
+        );
+    }
+
+    #[test]
+    fn the_restored_imports_sentence_has_german_text() {
+        use dutchman_core::{FeatureStatus, RestImported};
+        let rows = |names: &[&'static str], reason: Option<&'static str>| {
+            let mut rows: Vec<_> = names
+                .iter()
+                .map(|name| (FeatureStatus::Mapped, Some(*name), None))
+                .collect();
+            rows.push((FeatureStatus::Blocked, Some("Hole 1"), reason));
+            rows
+        };
+        for (rows, german) in [
+            (
+                rows(&[], None),
+                "Kein Feature ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper.",
+            ),
+            (
+                rows(&["Extrude 1"], None),
+                "Feature 1 ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper.",
+            ),
+            (
+                rows(&["Extrude 1", "Fillet 1"], Some("Hole is not supported yet.")),
+                "Features 1\u{2013}2 sind bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper. Hole 1: Hole is not supported yet.",
+            ),
+        ] {
+            let source = RestImported::find(rows).unwrap().sentence();
+            assert_eq!(result_text_in(Locale::De, &source), german);
+            assert_eq!(result_text_in(Locale::En, &source), source);
+        }
+        let assembly = RestImported::find([
+            (FeatureStatus::Mapped, Some("Arm: Extrude 1"), None),
+            (FeatureStatus::Blocked, Some("Arm: Hole 1"), None),
+        ])
+        .unwrap()
+        .sentence();
+        assert_eq!(
+            result_text_in(Locale::De, &assembly),
+            "Arm: Feature 1 ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper."
+        );
+        // Not this sentence: left as written.
+        let other =
+            "Features x\u{2013}y are editable; from Hole 1 on, the part is one imported body.";
+        assert_eq!(result_text_in(Locale::De, other), other);
+    }
+
+    #[test]
+    fn the_header_subtitle_is_the_catalog_text() {
+        assert_eq!(text(Locale::En, Text::HeaderSubtitle), crate::SUBTITLE);
     }
 
     #[test]

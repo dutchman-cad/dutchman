@@ -475,6 +475,114 @@
     "source": "If the converted result has lost features, wrong placement, or missing colors, help us fix it:",
     "text": "Wenn im konvertierten Ergebnis Features fehlen, Teile falsch platziert sind oder Farben fehlen, hilf uns, das zu beheben:"
   },
+  "result.status_failed": {
+    "source": "Failed",
+    "text": "Fehlgeschlagen"
+  },
+  "result.status_not_supported": {
+    "source": "Not supported yet",
+    "text": "Noch nicht unterstützt"
+  },
+  "result.status_no_history": {
+    "source": "Converted, no history",
+    "text": "Konvertiert, ohne Verlauf"
+  },
+  "result.status_some_tools_left_out": {
+    "source": "Converted, some tools left out",
+    "text": "Konvertiert, einige Werkzeuge ausgelassen"
+  },
+  "result.status_partly": {
+    "source": "Partly converted",
+    "text": "Teilweise konvertiert"
+  },
+  "result.status_stopped": {
+    "source": "Stopped",
+    "text": "Angehalten"
+  },
+  "result.status_waiting": {
+    "source": "Waiting",
+    "text": "Wartet"
+  },
+  "result.status_converting": {
+    "source": "Converting",
+    "text": "Wird konvertiert"
+  },
+  "result.status_not_started": {
+    "source": "Not started",
+    "text": "Nicht gestartet"
+  },
+  "result.status_skipped": {
+    "source": "Skipped",
+    "text": "Übersprungen"
+  },
+  "format.reads_geometry": {
+    "source": "reads geometry",
+    "text": "liest Geometrie"
+  },
+  "format.reads_with_module": {
+    "source": "reads geometry with the electronics module",
+    "text": "liest Geometrie mit dem Elektronikmodul"
+  },
+  "format.open_directly": {
+    "source": "open it in SolidCraft directly",
+    "text": "öffne sie direkt in SolidCraft"
+  },
+  "format.drawing": {
+    "source": "recognized, but reading its sheets isn't supported yet. The report lists what was found.",
+    "text": "erkannt, aber das Lesen der Blätter wird noch nicht unterstützt. Der Bericht listet auf, was gefunden wurde."
+  },
+  "format.opens_no_geometry": {
+    "source": "opens, no geometry yet",
+    "text": "lässt sich öffnen, noch keine Geometrie"
+  },
+  "format.not_read_yet": {
+    "source": "recognized, not read yet",
+    "text": "erkannt, noch nicht gelesen"
+  },
+  "pitch.programs": {
+    "source": "Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {fixtures} or type /volunteer in our Discord ({discord}). ",
+    "text": "Möchtest du helfen, dass Dutchman {programs} besser liest? Wenn du {programs} hast, kannst du nach kurzen Anleitungen ein paar kleine Testdateien erstellen: {fixtures} oder tippe /volunteer in unserem Discord ({discord}). "
+  },
+  "pitch.onshape_only": {
+    "source": "Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({discord}). ",
+    "text": "Möchtest du helfen, dass Dutchman Onshape besser liest? Lade eines deiner eigenen Onshape-Designs herunter, das sich mit der Dutchman-App schlecht konvertieren lässt, und schicke diese Datei per DM an Dutchy in unserem Discord ({discord}). "
+  },
+  "pitch.onshape_also": {
+    "source": "Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ",
+    "text": "Nutzt du Onshape? Lade eines deiner eigenen Onshape-Designs herunter, das sich mit der Dutchman-App schlecht konvertieren lässt, und schicke diese Datei per DM an Dutchy. "
+  },
+  "pitch.wrong_file": {
+    "source": "Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.",
+    "text": "Hast du eine Datei, die falsch konvertiert wird? Schick sie bitte per DM an Dutchy in unserem Discord; ein STEP-Export genau desselben Designs hilft auch, falls du einen hast."
+  },
+  "header.theme_night": {
+    "source": "Night",
+    "text": "Nacht"
+  },
+  "header.theme_day": {
+    "source": "Day",
+    "text": "Tag"
+  },
+  "header.theme_system": {
+    "source": "System",
+    "text": "System"
+  },
+  "header.subtitle": {
+    "source": "Converts native CAD designs into SolidCraft designs.",
+    "text": "Konvertiert native CAD-Designs in SolidCraft-Designs."
+  },
+  "result.rest_none": {
+    "source": "No feature is editable; from {from} on, the part is one imported body.",
+    "text": "Kein Feature ist bearbeitbar; ab {from} ist das Teil ein importierter Körper."
+  },
+  "result.rest_one": {
+    "source": "Feature 1 is editable; from {from} on, the part is one imported body.",
+    "text": "Feature 1 ist bearbeitbar; ab {from} ist das Teil ein importierter Körper."
+  },
+  "result.rest_many": {
+    "source": "Features 1–{count} are editable; from {from} on, the part is one imported body.",
+    "text": "Features 1–{count} sind bearbeitbar; ab {from} ist das Teil ein importierter Körper."
+  },
   "left.label_2": {
     "source": "From this computer",
     "text": "Von diesem Computer"

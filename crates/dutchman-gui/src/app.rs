@@ -3229,7 +3229,8 @@ impl App {
                 });
                 if !compact {
                     #[allow(unused_mut)]
-                    let mut subtitle = crate::SUBTITLE.to_owned();
+                    let mut subtitle =
+                        crate::i18n::current_text(crate::i18n::Text::HeaderSubtitle).to_owned();
                     #[cfg(feature = "test-support")]
                     if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone())
                     {
@@ -3276,24 +3277,31 @@ impl App {
         let p = *theme::palette(ui);
         // Every control in the row is as tall as a header button, so none sits off the line.
         ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
-        if report_panel::link(ui, &p, "Report a problem")
-            .on_hover_text(report_panel::QUESTION)
-            .clicked()
+        if report_panel::link(
+            ui,
+            &p,
+            crate::i18n::current_text(crate::i18n::Text::SendToAppReport),
+        )
+        .on_hover_text(report_panel::QUESTION)
+        .clicked()
         {
             self.reveal_report = true;
         }
         ui.add_space(theme::SPACE_2);
         let current = ui.ctx().options(|o| o.theme_preference);
+        let night = crate::i18n::current_text(crate::i18n::Text::HeaderThemeNight);
+        let day = crate::i18n::current_text(crate::i18n::Text::HeaderThemeDay);
+        let system = crate::i18n::current_text(crate::i18n::Text::HeaderThemeSystem);
         let themes = [
-            (ThemePreference::Dark, "Night"),
-            (ThemePreference::Light, "Day"),
-            (ThemePreference::System, "System"),
+            (ThemePreference::Dark, night),
+            (ThemePreference::Light, day),
+            (ThemePreference::System, system),
         ];
         if narrow {
             let label = match current {
-                ThemePreference::Dark => "Night",
-                ThemePreference::Light => "Day",
-                ThemePreference::System => "System",
+                ThemePreference::Dark => night,
+                ThemePreference::Light => day,
+                ThemePreference::System => system,
             };
             ui.menu_button(label, |ui| {
                 for (preference, name) in themes {
@@ -3822,7 +3830,10 @@ impl App {
                                                 .on_hover_text(display(input));
                                         }
                                         if let Some(status) = status_line(input) {
-                                            ui.add(egui::Label::new(status).wrap());
+                                            ui.add(
+                                                egui::Label::new(crate::i18n::format_line(&status))
+                                                    .wrap(),
+                                            );
                                         }
                                     });
                                 },
@@ -5331,7 +5342,7 @@ impl App {
                     for format in dutchman_core::Format::ALL {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format.name());
-                            ui.label(format.words());
+                            ui.label(crate::i18n::format_words(format.words()));
                             if let Some(level) = format.headline_level() {
                                 ui.label(level);
                             }
@@ -5679,7 +5690,7 @@ impl App {
             }
         }
         if !running {
-            if let Some(pitch) = &view.invitation {
+            if let Some(pitch) = view.invitation.as_deref().map(crate::i18n::pitch_text) {
                 ui.horizontal_wrapped(|ui| {
                     for (index, part) in pitch.split(json::FIXTURES_URL).enumerate() {
                         if index > 0 {
@@ -6418,7 +6429,8 @@ fn row_ui(
     ui.spacing_mut().item_spacing = egui::Vec2::splat(theme::SPACE_2);
     let mut action = None;
     let colour = result_colour(p, row.report.as_ref(), view);
-    let word = view.status_word;
+    let word = crate::i18n::status_word(view.status_word);
+    let word = word.as_str();
     let output = row
         .output
         .as_ref()
@@ -6729,7 +6741,7 @@ fn row_ui(
     }
     if row.status != Status::Converting {
         if let Some(status) = &view.capability {
-            ui.label(status);
+            ui.label(crate::i18n::format_line(status));
         }
     }
     if let Some(text) = &view.missing_summary {
@@ -8513,6 +8525,36 @@ mod tests {
                 &[("rebuilt", "2"), ("total", "3")],
             ));
             h.get_by_label(de(crate::i18n::Text::ResultConvertedIntro));
+            // So are the status word, the format lines, the invitation to help and the header.
+            h.get_by_label(de(crate::i18n::Text::ResultStatusPartly));
+            assert!(
+                h.query_all_by_label_contains(de(crate::i18n::Text::FormatReadsGeometry))
+                    .count()
+                    >= 2
+            );
+            h.get_by_label_contains("Möchtest du helfen, dass Dutchman Fusion besser liest?");
+            h.get_by_label(de(crate::i18n::Text::SendToAppReport));
+            h.get_by_label(de(crate::i18n::Text::HeaderThemeNight));
+            h.get_by_label(de(crate::i18n::Text::HeaderThemeDay));
+            h.get_by_label(de(crate::i18n::Text::HeaderSubtitle));
+            for english in [
+                "Partly converted",
+                "reads geometry",
+                "Want to help Dutchman",
+                "exact same design",
+                "Got a file that converts wrong",
+                "Report a problem",
+                "Converts native CAD designs",
+            ] {
+                assert_eq!(
+                    h.query_all_by_label_contains(english).count(),
+                    0,
+                    "English left in the German window: {english}"
+                );
+            }
+            for english in ["Night", "Day"] {
+                assert!(h.query_by_label(english).is_none(), "{english}");
+            }
             h.render()
                 .unwrap()
                 .save(dir.join(format!("result-row-de-{name}.png")))
