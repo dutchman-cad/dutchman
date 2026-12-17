@@ -253,7 +253,8 @@ stop body-building history rather than guessing a selection.
 ## Derived Part Studios
 
 A Derived feature can bring the whole of another Part Studio into the root studio.
-The fetcher captures structured `documentId`, `versionId`, and `elementId` references,
+The fetcher captures structured `documentId`, `versionId`, and `elementId` references
+(also when they are stored beside the insert parameter's own `parameterId`),
 including references to another document, under
 `references/<document>/<version>/<element>/`. Each reference has its own manifest,
 raw responses, rollback states, and final STEP, pinned to that version's microversion.
