@@ -379,7 +379,7 @@ default material: the decoded model does not establish that no source appearance
   },
   "losses": [
     {"level": "Info", "code": "step/native.source-record-omitted", "subject": "step/native.source-record-omitted",
-     "message": "45 source-native record(s) were not represented in STEP"}
+     "message": "45 source-native records were not represented in STEP"}
   ]
 }
 ```
@@ -1294,6 +1294,13 @@ does not stop the others.
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
 ```
 
+When a batch output is renamed to avoid another planned output or an existing file,
+its `output.requested_path` records the original planned path and `output.note`
+explains the saved name. `output.path` is the actual destination. These optional
+fields also appear in the per-file text summary. Planned names are reserved using
+case-insensitive comparisons; later collisions get `-2`, `-3`, and so on, even
+with `--replace`.
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
@@ -1445,7 +1452,7 @@ they do not change the body comparison or the report's `mode` and verification s
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
 Assembly timeline folders are reported as Info losses with subject `timeline folders`,
-`code: null`, and message `"Name": N feature(s) grouped`, one per folder added. Assemblies
+`code: null`, and message `"Name": N features grouped`, one per folder added. Assemblies
 with multiple top-level designs group each design's features, including the root's own
 features when present; joints remain outside folders, and feature order is unchanged.
 Parts and assemblies with one top-level design have no folders and no such notes.
@@ -1612,14 +1619,14 @@ the reason identifies each affected part. Hidden bodies are included in SolidCra
 evaluation, so evaluating the whole saved design is not a visible-body comparison.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
 
 Assembly placement validation uses the existing `losses` and `completeness` fields.
 No placement-specific schema fields are added. An Info loss with subject `placements`
-says `N occurrence(s) placed by a reflection were written with a mirrored copy of their
+says `N occurrences placed by a reflection were written with a mirrored copy of their
 component`; the count covers occurrence records in the written component definitions.
 Mirrored definitions share reflected geometry and keep imported geometry only; a Degraded
 `history` loss explains discarded history, and a Dropped `joints` loss explains joints
@@ -2077,6 +2084,12 @@ message in the corresponding schema, so even error responses do not reveal sourc
 
 ## `dutchman.doctor/1` and `dutchman.compare-step/1`
 
+Private doctor `complete.json` checkpoints include `checkpoint_schema`
+(`dutchman.doctor-checkpoint/2`). Earlier or unreadable checkpoints are rechecked.
+Reuse depends on source and referenced-file metadata rather than unrelated folder
+entries; project ZIPs are fingerprinted as a whole. These private files are not
+part of the anonymous report schema.
+
 `doctor` writes and returns an anonymous report. `ok` means orchestration completed
 without planning or checkpoint errors, not that every conversion succeeded or all
 checks passed. `files` contains numbered `file`, `converted`, `check_status`,
@@ -2350,6 +2363,11 @@ desktop app's wording; help offers the Discord invite and Dutchy DM before GitHu
 The plugin assembly details add `unplaced_parts` (rows with `part` and `placements`)
 and nullable `placement_summary` for unreadable archive positions. Its result is
 `Incomplete` when any position is unreadable.
+
+Visible items prioritize geometry/body losses within each severity, then features/history,
+then parameters. Unrewritten degraded or informational reader notes share one technical-note
+item after dropped losses; Details keeps every original loss. Truncation counts that group
+as one visible row.
 
 See [the plugin report](plugin.md#loss-report) for field shapes and truncation bounds.
 Internal archive paths are omitted from this host-facing report and failure notices.
@@ -2806,6 +2824,9 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+Human report messages use singular or plural nouns according to their counts; JSON field
+names and structured counts are unchanged.
 
 A `verification_checks` entry with `kind: "saved_design_replay"` describes report-only
 verification of the finished SolidCraft archive. `status` is `complete` or `incomplete`;

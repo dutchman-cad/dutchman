@@ -1,6 +1,13 @@
-# Merge notes (origin/main into lane/version-skew-notice)
+# Merge notes
 
-- crates/dutchman-gui/tests/ui.rs (2 hunks): kept this branch's versions derived from NEWEST_SOLIDCRAFT and the range notice text; main's hard-coded 0.67.0 and old notice wording dropped.
-- crates/dutchman-solidcraft/src/verify.rs: kept derived `newer` row and added main's 0.66.0/0.66.1/0.66.9 "current" rows.
-- crates/dutchman/src/json.rs (5 hunks): kept derived newer/known_newest/old notices; added main's 0.66.0 "current" row.
-- docs/guide.md: kept main's work-limit paragraphs and this branch's range advisory paragraph; main's "newest known release is 0.66" line already in the merged text.
+- `crates/dutchman/src/json.rs`: resolved the single conflict at the start of the test module by retaining main’s full conversion report field inventory test alongside the conversion schema documentation and changelog sync test. Main already includes the branch’s schema sync test and documentation, so neither test needed weaker assertions or changed expectations. All new serializer fields, tests, and documentation from main survive; the resolved source and JSON documentation match main.
+
+Checks passed:
+
+- `cargo fmt --all --check`
+- `python3 scripts/check-doc-anchors.py`: 71 documents, 0 broken links.
+- `python3 scripts/check-oxford-comma.py`: 0 missing commas.
+- `git diff --check`
+- `git grep -n '^<<<<<<<'`: no matches.
+
+Rust tests remain for CI, as requested. No GitHub calls, commits, or pushes were made.

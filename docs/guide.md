@@ -297,8 +297,8 @@ dutchman convert solidworks_cube.sldprt cube.sc
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
 dutchman: Degraded: sldprt/source.dialect-unverified: the document carries no swSolidWorks swVersion declaration, so no declared identity was verified. …
-dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state(s) are inferred from geometry partitions without native configuration definitions.
-dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record(s) were not represented in STEP: configuration=1
+dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state is inferred from geometry partitions without native configuration definitions.
+dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record was not represented in STEP: configuration=1
 dutchman: Info: history: flattened: the design carries no feature history
 dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)
 Want to help Dutchman read SolidWorks better? If you have SolidWorks, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
@@ -339,8 +339,8 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
  "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"generated_unit_cube.f3d"},
  "losses":[
   {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","subject":"f3d/material.not-transferred"},
-  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute record(s) were not written to STEP","subject":"step/attribute.source-record-not-written"},
-  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native record(s) were not represented in STEP","subject":"step/native.source-record-omitted"},
+  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","subject":"step/attribute.source-record-not-written"},
+  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native records were not represented in STEP","subject":"step/native.source-record-omitted"},
   {"code":null,"level":"Info","message":"flattened: the design carries no feature history","subject":"history"}],
  "mode":"import","ok":true,
  "output":{"format":"solidcraft/23","path":"cube.sc"},
@@ -529,13 +529,13 @@ Lines from the examples above, in plain words:
 
 - `Info: history: flattened: the design carries no feature history`: the file has no
   history to convert, so the design is the solid geometry alone.
-- `Info: step/native.source-record-omitted: 45 source-native record(s) were not represented
+- `Info: step/native.source-record-omitted: 45 source-native records were not represented
   in STEP`: internal records of the native file that have no place in the converted geometry.
   The shape is not affected.
 - `Degraded: f3d/material.not-transferred: Materials and appearances were not carried over.`:
   the decoder could not confirm that materials carried over. Set any missing materials
   again in SolidCraft.
-- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain native operands …`:
+- `Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains native operands …`:
   a sketch dimension could not be tied to the sketch geometry it measures. The sketch is at
   the right size, but that dimension may not drive it.
 
@@ -801,7 +801,13 @@ available, with one unit for a design without a feature count.
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
-other subfolders stay separate. Linked design companions and desktop reports stay
+other subfolders stay separate. When multiple inputs still map to the same output
+(for example, two input folders that both contain `part.f3d`), the first keeps
+`part.sc` and later inputs get `part-2.sc`, `part-3.sc`, and so on. Names are compared without regard to case, even on
+case-sensitive systems: `A.f3d` and `a.f3d` keep separate outputs. This rule
+also applies with `--replace`, which never lets two inputs overwrite each other
+within a run. The summary reports each renamed output and its requested path.
+Linked design companions and desktop reports stay
 beside their design. Repeating a run into an explicit output folder reuses those
 paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
@@ -1044,8 +1050,11 @@ folders and project ZIPs with the same rules as `convert-all`: top-level assembl
 their referenced parts, and unused parts. It converts in isolated workers, then runs
 part diagnosis. `--memory-mb` is the total converter budget, divided across concurrent
 designs; CPU availability caps `--jobs`. `--time-limit 5m` limits each diagnose part.
-Run the same command again to resume. Completed checks are reused when the project
-inventory, choices, budgets, and matching STEP metadata agree. Keep the output outside
+Run the same command again to resume. Completed checks are reused when the
+source and referenced-file metadata, choices, budgets, and matching STEP metadata agree.
+Changing an unrelated design keeps completed checks for unchanged designs. ZIP changes
+recheck the archive. Unreadable or older saved checks are rechecked automatically;
+run the same command again after an interruption. Keep the output outside
 the input folder. Default output is a stable sibling named `designs (Doctor)`.
 
 Only `checked/report.json` is anonymous. Converted designs, `local-key.json` and
@@ -1540,6 +1549,12 @@ status updates do not reset it. Quitting Sync
 also closes its folder window. The app refreshes its changed designs list when
 Sync publishes a new state; repairing a source clears the previous failure on
 the next check.
+
+If a linked source moves, restore it at the path Sync reports, or convert it again
+from its new location to create a new link record. If Sync cannot read a source,
+check its permissions and try again. Sync keeps the previous design and link record
+when the source is missing or cannot be read. Multiple designs linked to the same
+source are updated independently.
 
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
