@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.60.0"), "current", false, 1120.0),
-            (Some("0.66.0"), "newer", false, 1120.0),
-            (Some("0.66.0"), "newer-update", true, 1120.0),
+            (Some("0.67.0"), "newer", false, 1120.0),
+            (Some("0.67.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.66.0"), "narrow", true, 760.0),
+            (Some("0.67.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1902,7 +1902,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.66.0"), "is newer than this Dutchman knows"),
+        (Some("0.67.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -7752,15 +7752,15 @@ fn developer_notes_report() -> serde_json::Value {
          "message": "The kernel carrier's delta_state chain does not frame or close; features have no history states."},
         {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
          "subject": "inventor/rse.segment-pair-untyped", "stage": "decode",
-         "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+         "message": "Retained 1 structurally paired RSe segment without record semantics."},
         {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
          "message": "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts"},
         {"level": "Info", "code": "step/attribute.source-record-not-written",
          "subject": "step/attribute.source-record-not-written", "stage": "write",
-         "message": "7 source attribute record(s) were not written to STEP"},
+         "message": "7 source attribute records were not written to STEP"},
         {"level": "Info", "code": "step/native.source-record-omitted",
          "subject": "step/native.source-record-omitted", "stage": "write",
-         "message": "67 source-native record(s) were not represented in STEP"},
+         "message": "67 source-native records were not represented in STEP"},
         {"level": "Info", "code": null, "subject": "history", "stage": "map",
          "message": "flattened: the design carries no feature history"}
     ]})
@@ -7923,15 +7923,15 @@ fn import_notes_screenshots() {
                  "message": "The bodies this feature acts on were confirmed"},
                 {"level": "Info", "code": "f3d/source.unindexed-records-retained",
                  "subject": "f3d/source.unindexed-records-retained", "stage": "decode",
-                 "message": "Retained 3 unindexed record(s) without record semantics."},
+                 "message": "Retained 3 unindexed records without record semantics."},
                 {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
                  "message": "0 parts placed as last shown in the original program (0 directly bound), 0 at current poses, 0 as first placed (smart); 0 holder conflicts"},
                 {"level": "Info", "code": "step/attribute.source-record-not-written",
                  "subject": "step/attribute.source-record-not-written", "stage": "write",
-                 "message": "7 source attribute record(s) were not written to STEP"},
+                 "message": "7 source attribute records were not written to STEP"},
                 {"level": "Info", "code": "step/native.source-record-omitted",
                  "subject": "step/native.source-record-omitted", "stage": "write",
-                 "message": "67 source-native record(s) were not represented in STEP"}
+                 "message": "67 source-native records were not represented in STEP"}
             ]});
             harness
                 .state_mut()

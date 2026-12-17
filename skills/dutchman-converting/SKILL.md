@@ -214,7 +214,7 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -366,10 +366,15 @@ Keep SolidCraft history checking on by default. The peak estimate includes check
 geometry-only conversion also checks its converted shape, using a separate measured
 allowance. The desktop's **Check in SolidCraft** control applies with history on or off.
 Conversion-only preflight can allow a run whose check cannot fit. If memory after reading
-will not fit the same extra check figure shown by the desktop estimate, conversion keeps
-a usable original shape and unverified
-retained history. Explain `history_check_skipped` (`needed_bytes`, `available_bytes`,
-`reason`) when it appears: `History check skipped: needs about N GB, M GB free`.
+will not fit the same extra check figure shown by the desktop estimate, verification
+ends but the built file is still written. Explain `history_check_skipped` (`needed_bytes`,
+`available_bytes`, `reason`) and its message `History check skipped: needs about N GB,
+M GB free`. A transport deadline also ends only verification. The report names the
+unfinished step and time or memory limit; completed checkpoint batches stay checked,
+and remaining written features are `not_checked`, not refused or dropped. Read the
+`saved_design_replay` entry in `verification_checks` for those per-feature results.
+Geometry construction uses counted work before this report-only check, so the saved
+archive does not depend on how far verification got.
 Use `verify: false` / `--no-verify` when checking is unwanted. Only use
 `no_memory_check: true` / `--no-memory-check` to force requested checks intentionally;
 it does not enable a check the user turned off. Desktop Advanced offers **Convert and
@@ -579,7 +584,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.46–0.65); older targets get simplified features with a named reason.
+  0.54–0.66); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -682,7 +687,7 @@ Never remove or change the quarantine attribute.
   convert again. Joints touching mirrored components are left out with their pose retained.
 - Assemblies with multiple top-level designs group each design's features in uniquely named
   timeline folders, keeping feature order and leaving joints outside folders. Each folder
-  added has an Info `timeline folders` note: `"Name": N feature(s) grouped`. Parts and
+  added has an Info `timeline folders` note: `"Name": N features grouped`. Parts and
   assemblies with one top-level design get no folders.
 - Open the design and look at it: `solidcraft-cli eval /abs/path/design.sc`, or with
   SolidCraft's MCP server, start it on the design (`solidcraft-cli mcp --in

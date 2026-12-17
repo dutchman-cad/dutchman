@@ -7761,7 +7761,7 @@ fn later_patterns_can_select_a_whole_composite_mirror_result() {
 }
 
 #[test]
-fn unfinished_pattern_replays_keep_the_original_geometry() {
+fn unfinished_pattern_verification_keeps_the_built_geometry() {
     let Some(cli) = solidcraft() else { return };
     for layout in [
         json!({"kind": "circular_angles", "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -7771,38 +7771,20 @@ fn unfinished_pattern_replays_keep_the_original_geometry() {
             "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}},
             {"pattern": {"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}]}),
     ] {
-        let (document, report) = convert(
-            &patterned(layout),
-            &SolidCraftWriter::new()
-                .verification(Verification::With(cli.clone()))
-                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
-                .timeout(std::time::Duration::ZERO),
-        );
-        // The features before the unverified pattern stay as partial history.
-        assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
-        assert!(
-            history_line(&report).contains("pattern instance set could not be verified"),
-            "{}",
-            history_line(&report)
-        );
-        assert!(history_line(&report).contains("timed out"));
-        // The unverified timeline (sketch, extrusion, then the pattern's mirror or pattern
-        // stages) stays hidden beside the visible original shape.
-        let kinds: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
-        assert_eq!(kinds[..2], ["sketch", "extrude"], "{kinds:?}");
-        assert_eq!(
-            kinds.last().map(String::as_str),
-            Some("import"),
-            "{kinds:?}"
-        );
-        let stages = &kinds[2..kinds.len() - 1];
-        assert!(!stages.is_empty(), "{kinds:?}");
-        assert!(
-            stages
-                .iter()
-                .all(|kind| kind == "mirror" || kind == "pattern"),
-            "{kinds:?}"
-        );
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
+            .timeout(std::time::Duration::ZERO);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer
+            .write(&patterned(layout), &mut bytes, &mut report)
+            .unwrap();
+        assert!(!bytes.is_empty());
+        assert!(report.verification_checks().last().unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("time limit"));
     }
 }
 
@@ -16778,25 +16760,23 @@ fn blends_without_a_solidcraft_to_replay_the_history_are_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_replay_that_runs_out_of_time_refuses_the_blend() {
-    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 5);
+fn construction_proofs_are_independent_of_the_verification_deadline() {
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
-    let started = std::time::Instant::now();
-    let (document, report) = convert(
-        &model,
-        &replaying(&cli.path).timeout(std::time::Duration::from_millis(300)),
-    );
-    assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert_partial(&document, &report, 1);
-    assert_eq!(
-        types(&document),
-        [
-            ("sketch".to_owned(), false),
-            ("extrude".to_owned(), true),
-            ("import".to_owned(), false)
-        ]
-    );
-    assert!(history_line(&report).contains("timed out"), "{report:?}");
+    let mut baseline = None;
+    for delay in [0, 1] {
+        let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], delay);
+        let mut bytes = Vec::new();
+        replaying(&cli.path)
+            .timeout(std::time::Duration::from_secs(1))
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap();
+        assert!(!bytes.is_empty());
+        if let Some(expected) = &baseline {
+            assert_eq!(&bytes, expected);
+        } else {
+            baseline = Some(bytes);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -17950,19 +17930,25 @@ fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
 
 #[cfg(unix)]
 #[test]
-fn an_opening_check_that_runs_out_of_time_leaves_the_design_unverified() {
+fn an_opening_deadline_keeps_the_built_design_with_incomplete_verification() {
     let host = std::sync::Arc::new(RecordedEvaluator::default());
     let writer = SolidCraftWriter::new()
         .evaluator(host)
         .opening_timeout(std::time::Duration::ZERO);
-    let (_, report) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
-    match &report.outcome().unwrap().check {
-        Check::Unverified(why) => assert!(
-            why.contains("SolidCraft didn't finish checking the written design"),
-            "{why}"
-        ),
-        other => panic!("expected unverified, got {other:?}"),
-    }
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    writer
+        .write(
+            &cube_with_history(10.0, first_profile(), None),
+            &mut bytes,
+            &mut report,
+        )
+        .unwrap();
+    assert!(!bytes.is_empty());
+    assert!(report.verification_checks().last().unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .contains("time limit"));
 }
 
 #[test]
@@ -17989,7 +17975,8 @@ fn a_fillet_remains_mapped_when_standing_up() {
             "original",
             "history",
             "verification-parameters",
-            "opening"
+            "opening",
+            "saved design opening"
         ]
     );
     assert_eq!(
@@ -18287,7 +18274,23 @@ fn hidden_partial_component(document: &Value) -> bool {
 fn assert_rest_visible(document: &Value, sketches: usize) {
     assert!(!hidden_partial_component(document));
     let features = document["features"].as_array().unwrap();
-    let rest = features.last().unwrap();
+    // Sketches of features the import holds follow it, in one folder.
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let rest = &features[at];
+    let folded: Vec<_> = features[at + 1..].iter().map(|f| f["id"].clone()).collect();
+    assert!(features[at + 1..].iter().all(|f| f["type"] == "sketch"));
+    if folded.is_empty() {
+        assert!(document.get("timeline_groups").is_none());
+    } else {
+        let groups = document["timeline_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["features"], json!(folded));
+        assert_eq!(groups[0]["name"], "Source sketches");
+        let hidden = document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap();
+        assert!(folded.iter().all(|id| hidden.contains(id)));
+    }
     assert_eq!(rest["type"], "import");
     assert_eq!(rest["suppressed"], false);
     assert!(
@@ -18297,7 +18300,7 @@ fn assert_rest_visible(document: &Value, sketches: usize) {
             .starts_with("Rest of the design"),
         "{rest}"
     );
-    let remove = &features[features.len() - 2];
+    let remove = &features[at - 1];
     assert_eq!(remove["type"], "remove");
     assert_eq!(remove["suppressed"], false);
     assert!(!remove["bodies"].as_array().unwrap().is_empty());
@@ -18498,11 +18501,61 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     assert_partial(&document, &report, 2);
     assert_rest_visible(&document, 2);
     let features = document["features"].as_array().unwrap();
-    let remove = &features[features.len() - 2];
-    assert_eq!(remove["bodies"], json!(["Body1"]));
-    assert_eq!(features.last().unwrap()["name"], "Rest of the design");
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    assert_eq!(features[at - 1]["bodies"], json!(["Body1"]));
+    assert_eq!(features[at]["name"], "Rest of the design");
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
+}
+
+#[test]
+fn sketches_of_features_the_import_holds_are_one_hidden_folder_after_it() {
+    let model = partial_history_model();
+    let (document, report) = convert(&model, &naming_writer(Some("Body1")));
+    let features = document["features"].as_array().unwrap();
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let used: std::collections::BTreeSet<u64> = features
+        .iter()
+        .filter_map(|f| f["sketch"].as_u64())
+        .collect();
+    let sketches: Vec<u64> = features
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    let folded: Vec<u64> = sketches
+        .iter()
+        .copied()
+        .filter(|id| !used.contains(id))
+        .collect();
+    // A sketch a kept feature builds on stays before the import; the others follow it.
+    assert!(!folded.is_empty());
+    let after: Vec<u64> = features[at + 1..]
+        .iter()
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(after, folded);
+    assert!(features[..at]
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .all(|f| used.contains(&f["id"].as_u64().unwrap())));
+    let groups = document["timeline_groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["features"], json!(folded));
+    assert!(document["visibility"]["hidden_sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| sketches.contains(&id.as_u64().unwrap())));
+    assert!(folded
+        .iter()
+        .all(|id| document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id))));
+    assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+        && l.detail.contains("Source sketches")
+        && l.detail.contains("build nothing here")));
 }
 
 #[test]
@@ -19185,7 +19238,7 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.detail == "2 editable-history component placement(s) are placed hidden"));
+        .any(|loss| loss.detail == "2 editable-history component placements are placed hidden"));
     assert!(!report
         .losses()
         .iter()
@@ -19204,8 +19257,8 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
         3
     );
     for detail in [
-        "1 component placement(s) the source hides are placed hidden",
-        "2 editable-history component placement(s) are placed hidden",
+        "1 component placement the source hides is placed hidden",
+        "2 editable-history component placements are placed hidden",
     ] {
         assert!(report.losses().iter().any(|loss| loss.detail == detail));
     }
@@ -19325,9 +19378,17 @@ fn a_later_sketch_with_a_mismatching_parameter_keeps_its_measured_dimension() {
             assert_partial(&document, &report, 2);
         }
         assert_eq!(document["features"][1]["type"], "extrude");
-        let constraints = document["features"][2]["sketch"]["constraints"]
+        // The later sketch is the one the extrude is not built on. A stopped history keeps it in
+        // the folder after the import, so find it by that and not by its place.
+        let used = &document["features"][1]["sketch"];
+        let later: Vec<_> = document["features"]
             .as_array()
-            .unwrap();
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "sketch" && &f["id"] != used)
+            .collect();
+        assert_eq!(later.len(), 1);
+        let constraints = later[0]["sketch"]["constraints"].as_array().unwrap();
         assert_eq!(constraints.len(), 1);
         assert_eq!(constraints[0]["value"], 10.0);
         assert!(constraints[0].get("param").is_none());
@@ -21699,7 +21760,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
         let document: Value =
             serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-        if self.require_untransformed && label != "opening" {
+        if self.require_untransformed && label != "opening" && !label.starts_with("saved design ") {
             // A verification-parameters document carries no occurrences to check.
             for occurrence in document["occurrences"].as_array().into_iter().flatten() {
                 assert_eq!(
@@ -21729,7 +21790,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
                 "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
-                "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
+                "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
         }))
     }
@@ -21785,7 +21846,8 @@ fn a_host_evaluator_proves_a_blend_and_verifies_the_fixture() {
             "original",
             "history",
             "verification-parameters",
-            "opening"
+            "opening",
+            "saved design opening"
         ]
     );
 }
@@ -21803,7 +21865,7 @@ fn a_host_evaluator_skips_parameter_verification_for_history_without_parameters(
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["original", "history", "opening"]
+        ["original", "history", "opening", "saved design opening"]
     );
 }
 
@@ -21828,7 +21890,13 @@ fn a_host_evaluator_reports_geometry_warnings_after_replacing_a_differing_replay
     // that evaluation instead of asking SolidCraft again.
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["original", "history", "verification-parameters", "import"]
+        [
+            "original",
+            "history",
+            "verification-parameters",
+            "import",
+            "saved design opening"
+        ]
     );
     assert!(report
         .losses()
