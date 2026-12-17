@@ -10008,6 +10008,56 @@ mod replace_screenshots {
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn solidcraft_flatpak_screenshots() {
+        use egui_kittest::kittest::Queryable;
+
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        let temp = tempfile::tempdir_in(&directory).unwrap();
+        let cli = temp
+            .path()
+            .join("cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+        assert_eq!(
+            dutchman_solidcraft::flatpak_app_of(&cli).as_deref(),
+            Some("io.tangencylabs.solidcraft")
+        );
+        for (theme, name) in [
+            (egui::Theme::Light, "solidcraft-flatpak-light.png"),
+            (egui::Theme::Dark, "solidcraft-flatpak-dark.png"),
+        ] {
+            let cli = cli.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::worker::convert_in_process_for_tests();
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_solidcraft(Some("0.60.0"));
+                    app.checker = Ok(cli);
+                    app.solidcraft_open = true;
+                    app
+                });
+            harness.ctx.set_theme(theme);
+            harness.run_steps(16);
+            harness.get_by_label("SolidCraft Flatpak (io.tangencylabs.solidcraft)");
+            let image = harness.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image.save(directory.join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
     fn replace_upfront_screenshots() {
         let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         let directory = if directory.is_absolute() {
