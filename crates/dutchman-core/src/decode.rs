@@ -2606,16 +2606,17 @@ mod tests {
 
     #[test]
     fn recovery_advice_is_for_unreadable_containers_not_missing_capabilities() {
-        for cause in [
-            CodecError::Malformed("ZIP end record is absent".to_owned()),
-            CodecError::WrongFormat("not a Fusion archive".to_owned()),
+        for (cause, text) in [
+            (
+                CodecError::Malformed("ZIP end record is absent".to_owned()),
+                "ZIP end record is absent",
+            ),
+            (
+                CodecError::WrongFormat("not a Fusion archive".to_owned()),
+                "not a Fusion archive",
+            ),
         ] {
-            let details = match &cause {
-                CodecError::Malformed(text) | CodecError::WrongFormat(text) => {
-                    format!("Details: {text}")
-                }
-                _ => unreachable!(),
-            };
+            let details = format!("Details: {text}");
             let message = decode_failure(Format::FusionArchive, cause.into());
             assert_eq!(message.stage(), Stage::Decode);
             assert_eq!(message.upstream(), Some("cadmpeg"));
