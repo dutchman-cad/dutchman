@@ -366,10 +366,15 @@ Keep SolidCraft history checking on by default. The peak estimate includes check
 geometry-only conversion also checks its converted shape, using a separate measured
 allowance. The desktop's **Check in SolidCraft** control applies with history on or off.
 Conversion-only preflight can allow a run whose check cannot fit. If memory after reading
-will not fit the same extra check figure shown by the desktop estimate, conversion keeps
-a usable original shape and unverified
-retained history. Explain `history_check_skipped` (`needed_bytes`, `available_bytes`,
-`reason`) when it appears: `History check skipped: needs about N GB, M GB free`.
+will not fit the same extra check figure shown by the desktop estimate, verification
+ends but the built file is still written. Explain `history_check_skipped` (`needed_bytes`,
+`available_bytes`, `reason`) and its message `History check skipped: needs about N GB,
+M GB free`. A transport deadline also ends only verification. The report names the
+unfinished step and time or memory limit; completed checkpoint batches stay checked,
+and remaining written features are `not_checked`, not refused or dropped. Read the
+`saved_design_replay` entry in `verification_checks` for those per-feature results.
+Geometry construction uses counted work before this report-only check, so the saved
+archive does not depend on how far verification got.
 Use `verify: false` / `--no-verify` when checking is unwanted. Only use
 `no_memory_check: true` / `--no-memory-check` to force requested checks intentionally;
 it does not enable a check the user turned off. Desktop Advanced offers **Convert and
@@ -1583,6 +1588,11 @@ tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
 
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
@@ -1591,3 +1601,13 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.

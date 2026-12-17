@@ -101,15 +101,51 @@ pub fn estimate_text_with_bands(estimate: Estimate) -> String {
     )
 }
 
+/// Describe the complete duration, or explicitly disclose an unestimated check.
+pub fn estimate_text_for_options(estimate: Estimate, check: Option<Estimate>) -> String {
+    match check {
+        None => estimate_text_with_bands(estimate),
+        Some(check) if check.seconds == 0 || check.time_band.is_none() => format!(
+            "{}, conversion {}; SolidCraft check duration cannot be estimated",
+            memory_text(estimate, true),
+            time_text(estimate, true)
+        ),
+        Some(_) => format!(
+            "{}, about {} minutes, including the SolidCraft check",
+            memory_text(estimate, true),
+            estimate.seconds.div_ceil(60).max(1)
+        ),
+    }
+}
+
+/// Format an estimate in the context of the requested verification.
+pub fn conversion_estimate_text(
+    input: &Path,
+    options: &crate::ConvertOptions,
+    estimate: Estimate,
+) -> String {
+    let check = if !options.no_verify && options.to == crate::OutputFormat::Solidcraft {
+        Some(history_check_estimate(input, options).unwrap_or(Estimate {
+            seconds: 0,
+            ..estimate
+        }))
+    } else {
+        None
+    };
+    estimate_text_for_options(estimate, check)
+}
+
 fn memory_text(estimate: Estimate, band: bool) -> String {
     if estimate.peak_bytes < 100_000_000 {
         "under 0.1 GB".to_owned()
     } else if band {
-        format!(
-            "about {:.1} GB (±{:.0} %)",
-            gb(estimate.peak_bytes),
-            estimate.memory_band * 100.0
-        )
+        let low = gb(estimate.peak_bytes) * (1.0 - estimate.memory_band).max(0.0);
+        let high = gb(estimate.peak_bytes) * (1.0 + estimate.memory_band);
+        if format!("{low:.1}") == "0.0" {
+            format!("up to {high:.1} GB")
+        } else {
+            format!("{low:.1} to {high:.1} GB")
+        }
     } else {
         format!("about {:.1} GB", gb(estimate.peak_bytes))
     }
@@ -122,7 +158,13 @@ fn time_text(estimate: Estimate, band: bool) -> String {
     }
     let minutes = estimate.seconds.div_ceil(60);
     match estimate.time_band {
-        Some(time_band) if band => format!("about {minutes} min (±{:.0} %)", time_band * 100.0),
+        Some(time_band) if band => format!(
+            "{:.0} to {:.0} min",
+            (minutes as f64 * (1.0 - time_band).max(0.0))
+                .floor()
+                .max(1.0),
+            (minutes as f64 * (1.0 + time_band)).ceil()
+        ),
         Some(_) => format!("about {minutes} min"),
         None => format!("roughly {minutes} min"),
     }
@@ -325,11 +367,26 @@ pub fn read_sizes(input: &Path) -> Option<Sizes> {
     })
 }
 
+/// Refuse directory counts before the ZIP library allocates its member table.
+pub(crate) const MAX_ARCHIVE_MEMBERS: usize = 10_000;
+
+pub(crate) fn checked_archive<R: std::io::Read + std::io::Seek>(
+    file: R,
+    max_members: usize,
+) -> zip::result::ZipResult<zip::ZipArchive<R>> {
+    dutchman_serve::upload::bounded_archive(file, max_members)
+        .map(|(archive, _)| archive)
+        .map_err(|_| {
+            std::io::Error::other(
+                "The ZIP directory exceeds the size or member limit, or could not be read. Choose a smaller archive or export it again.",
+            )
+            .into()
+        })
+}
+
 /// Open a zip only after bounding its directory and entry count.
 pub fn bounded_archive<R: std::io::Read + std::io::Seek>(file: R) -> Option<zip::ZipArchive<R>> {
-    dutchman_serve::upload::bounded_archive(file, 10_000)
-        .ok()
-        .map(|(archive, _)| archive)
+    checked_archive(file, MAX_ARCHIVE_MEMBERS).ok()
 }
 
 fn archive_size(input: &Path, fusion: bool) -> Option<(u64, u64, usize)> {
@@ -420,6 +477,18 @@ pub struct DesktopEstimate {
 /// stage contributes its displayed upper bound and keeps the total an upper bound.
 /// Raw estimates and JSON retain fractional seconds and their usual rounding.
 pub fn desktop_estimate_text(parts: DesktopEstimate) -> String {
+    if let Some(check) = parts.check {
+        let estimate = if check.seconds == 0 || check.time_band.is_none() {
+            Estimate {
+                peak_bytes: parts.total.peak_bytes,
+                memory_band: parts.total.memory_band,
+                ..parts.conversion
+            }
+        } else {
+            parts.total
+        };
+        return estimate_text_for_options(estimate, parts.check);
+    }
     let stages = match parts.split {
         Some(split) => [Some(split.read), Some(split.convert), parts.check],
         None => [Some(parts.conversion), None, parts.check],
@@ -1096,7 +1165,18 @@ mod tests {
         };
         assert_eq!(
             estimate_text_with_bands(measured),
-            "about 2.5 GB (±25 %), about 3 min (±20 %)"
+            "1.9 to 3.1 GB, 2 to 4 min"
+        );
+        assert_eq!(
+            memory_text(
+                Estimate {
+                    peak_bytes: 900_000_000,
+                    memory_band: 0.99,
+                    ..measured
+                },
+                true
+            ),
+            "up to 1.8 GB"
         );
         let rough = Estimate {
             time_band: None,
@@ -1105,7 +1185,7 @@ mod tests {
         assert_eq!(estimate_text(rough), "about 2.5 GB, roughly 3 min");
         assert_eq!(
             estimate_text_with_bands(rough),
-            "about 2.5 GB (±25 %), roughly 3 min"
+            "1.9 to 3.1 GB, roughly 3 min"
         );
         let small = Estimate {
             peak_bytes: 1,
@@ -1205,7 +1285,13 @@ mod cached_estimate_tests {
                 check,
                 total,
             };
-            assert_eq!(desktop_estimate_text(parts), expected);
+            if check.is_some() {
+                let text = desktop_estimate_text(parts);
+                assert!(text.contains("SolidCraft check duration cannot be estimated"));
+                assert!(text.contains(&format!("conversion {}", time_text(conversion, true))));
+            } else {
+                assert_eq!(desktop_estimate_text(parts), expected);
+            }
             // Presentation must leave the raw memory and fractional timing intact.
             assert_eq!(parts.total, total);
             if check.is_none() {
@@ -1295,5 +1381,61 @@ mod cached_estimate_tests {
             ..options.clone()
         };
         assert_eq!(desktop_estimate(sizes, &off, true), Some(unchecked));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn huge_directory_count() -> Vec<u8> {
+    // Synthetic EOCD: no member payload, only an excessive declared count.
+    let mut bytes = vec![0; 22];
+    bytes[..4].copy_from_slice(b"PK\x05\x06");
+    bytes[8..10].copy_from_slice(&60_000u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&60_000u16.to_le_bytes());
+    bytes
+}
+
+#[cfg(test)]
+#[test]
+fn refuses_huge_directory_count_before_opening_zip() {
+    assert!(checked_archive(
+        std::io::Cursor::new(huge_directory_count()),
+        MAX_ARCHIVE_MEMBERS,
+    )
+    .is_err());
+}
+
+#[cfg(test)]
+mod check_duration_text_tests {
+    use super::*;
+    #[test]
+    fn checking_is_included_or_explicitly_unknown() {
+        let estimate = calculate(
+            Sizes {
+                format: Format::Step,
+                bytes: 1024,
+                members: 0,
+            },
+            &Choices::of(Preset::Fast),
+        )
+        .unwrap();
+        assert!(!estimate_text_for_options(estimate, None).contains("SolidCraft"));
+        assert!(estimate_text_for_options(
+            estimate,
+            Some(Estimate {
+                seconds: 0,
+                ..estimate
+            })
+        )
+        .contains("cannot be estimated"));
+        assert!(estimate_text_for_options(
+            estimate,
+            Some(Estimate {
+                seconds: 60,
+                time_band: Some(0.2),
+                ..estimate
+            })
+        )
+        .contains("including the SolidCraft check"));
     }
 }
