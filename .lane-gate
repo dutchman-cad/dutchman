@@ -1,0 +1,3 @@
+-p dutchman -p dutchman-core -p dutchman-dxf -p dutchman-freecad -p dutchman-plugin -p dutchman-solidcraft -p dutchman-solidworks -p dutchman-telemetry
+test zero_
+test sketch
