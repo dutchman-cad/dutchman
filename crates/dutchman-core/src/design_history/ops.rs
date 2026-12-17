@@ -210,9 +210,16 @@ pub(super) fn project(
         // geometry recipe; parameters are read independently from the design arena.
         Some("native") if super::timeline::builds_nothing(operation) => {
             if feature.starts_with("onshape:") && text(payload(operation), "kind") == Some("onshape:assignVariable") {
-                let mut owned = super::json::rows(&plan.design, "parameters")
-                    .filter(|row| row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
-                        && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature));
+                // A variable of the scope carries the assigning feature's id with no owner.
+                let scoped = feature.replacen(":feature#", ":parameter#", 1);
+                let mut owned = super::json::rows(&plan.design, "parameters").filter(|row| {
+                    let owner = row.get("owner").filter(|owner| !owner.is_null());
+                    match owner {
+                        Some(owner) => owner.pointer("/kind").and_then(Value::as_str) == Some("feature")
+                            && owner.pointer("/value").and_then(Value::as_str) == Some(feature),
+                        None => text(row, "id") == Some(scoped.as_str()),
+                    }
+                });
                 let parameter = owned.next().ok_or("unresolved latest binding: the variable assignment has no parameter")?;
                 if owned.next().is_some() {
                     return Err("unresolved latest binding: the variable assignment is ambiguous".into());
