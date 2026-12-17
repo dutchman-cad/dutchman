@@ -166,6 +166,28 @@ pub(crate) fn variable(name: &str, id: &str, kind: &str, expression: &str) -> Va
 }
 
 #[test]
+fn a_single_variable_assignment_binds_its_scope_variable() {
+    let bytes = edit(&fixture("plate-fillet"), |path, value| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = value["features"].as_array_mut().unwrap();
+        parameter(&mut features[1], "depth")["expression"] = json!("#span");
+        features.insert(1, variable("span", "only", "LENGTH", "3 mm"));
+    });
+    let result = decode(&bytes);
+    let wire = wire(&result);
+    assert_eq!(kind(&wire, 1), "tree_node");
+    assert_eq!(kind(&wire, 2), "extrude");
+    assert_eq!(
+        wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length"],
+        3.0
+    );
+    validate(result);
+}
+
+#[test]
 fn latest_refused_variable_binding_blocks_later_consumers() {
     for replacement in ["2 mm", "unsupported(2 mm)", "repeated-name", "missing-name"] {
         let bytes = edit(&fixture("plate-fillet"), |path, value| {
@@ -201,14 +223,32 @@ fn latest_refused_variable_binding_blocks_later_consumers() {
         });
         let result = decode(&bytes);
         let wire = wire(&result);
-        assert_eq!(kind(&wire, 2), "native");
-        assert_eq!(kind(&wire, 3), "native");
-        assert!(result
-            .report()
-            .losses()
-            .iter()
-            .any(|l| l.detail.contains("unresolved latest binding")));
-        assert!(loss(&result, "onshape/history.not-supported"));
+        if replacement == "2 mm" {
+            assert_eq!(kind(&wire, 2), "tree_node");
+            assert_eq!(kind(&wire, 3), "extrude");
+            assert_eq!(
+                wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
+                    ["termination"]["length"],
+                2.0
+            );
+            validate(result);
+            continue;
+        }
+        // An assignment the decoder admits but cannot bind refuses itself; one it does not
+        // admit stays a tree node. Either way the consumer must not take a stale value.
+        if replacement == "unsupported(2 mm)" {
+            assert_eq!(kind(&wire, 2), "native", "{replacement}");
+            assert!(result
+                .report()
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("unresolved latest binding")));
+        }
+        assert_eq!(kind(&wire, 3), "native", "{replacement}");
+        assert!(
+            loss(&result, "onshape/history.not-supported")
+                || loss(&result, crate::design_history::CODE_FEATURE)
+        );
         validate(result);
     }
 }

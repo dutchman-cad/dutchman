@@ -247,7 +247,11 @@ impl<'a> Sketches<'a> {
                 let boundary = self.solid_boundary(sketch);
                 let filtered = self.curve_boundary(sketch, &boundary)?;
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
-                    self.prove_curve_boundary(sketch, &filtered)?;
+                    let proof = self.prove_curve_boundary(sketch, &filtered)?;
+                    if proof.len() > 1 {
+                        // Whole-sketch semantics belong to the writer's arrangement proof.
+                        continue;
+                    }
                     *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
                         "region":{"outer":filtered,"holes":[]}}}});
                 }
@@ -256,7 +260,7 @@ impl<'a> Sketches<'a> {
         Ok(selected)
     }
 
-    fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Value, String> {
+    fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Vec<Value>, String> {
         let mut geometries = BTreeMap::new();
         for edge in boundary.as_array().into_iter().flatten() {
             let id = text(edge, "entity").ok_or("a boundary entity is not stated")?;
@@ -273,6 +277,8 @@ impl<'a> Sketches<'a> {
             );
         }
         fragments::whole_ring(boundary, &geometries, false)
+            .map(|ring| vec![ring])
+            .or_else(|_| fragments::whole_rings(boundary, &geometries))
     }
 
     fn solid_boundary(&self, sketch: &str) -> Value {
@@ -739,8 +745,10 @@ impl Sketches<'_> {
         {
             let boundary = self.solid_boundary(sketch);
             if let Ok(filtered) = self.curve_boundary(sketch, &boundary) {
-                if self.prove_curve_boundary(sketch, &filtered).is_ok() {
-                    if let Some(ring) = self.whole_boundary(sketch, &filtered, false) {
+                if let Ok(proof) = self.prove_curve_boundary(sketch, &filtered) {
+                    if proof.len() > 1 {
+                        boundaries.extend(proof);
+                    } else if let Some(ring) = self.whole_boundary(sketch, &filtered, false) {
                         boundaries.push(ring);
                     }
                 }
@@ -1469,6 +1477,42 @@ mod selection_tests {
         assert!(sketches
             .resolve_region("s", &json!({"outer":[{"entity":"missing"}],"holes":[]}))
             .is_err());
+    }
+
+    fn point_filtered_rectangles(offset: (f64, f64)) {
+        let mut entities = Vec::new();
+        for (prefix, (x, y)) in [("left", (0., 0.)), ("right", offset)] {
+            let points = [(x, y), (x + 4., y), (x + 4., y + 3.), (x, y + 3.)];
+            for i in 0..4 {
+                let (a, b) = (points[i], points[(i + 1) % 4]);
+                entities.push(
+                    json!({"id":format!("{prefix}{i}"),"sketch":"s","construction":false,
+                    "definition":{"kind":"free","value":{"kind":"line","value":{
+                        "start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}}}}}),
+                );
+            }
+        }
+        entities.push(json!({"id":"point","sketch":"s","construction":false,
+            "definition":{"kind":"free","value":{"kind":"point","value":{"u":1.,"v":1.}}}}));
+        let design = json!({"sketch_entities":entities});
+        let sketches = Sketches::new(&design);
+        let selection =
+            json!({"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"s"}}]}});
+        let filtered = sketches.profile_selection(&selection, "s").unwrap();
+        assert_eq!(
+            sketches.selected(&filtered, "s"),
+            json!({"kind":"sketch","value":"s"})
+        );
+        assert_eq!(sketches.boundaries("s").len(), 2);
+    }
+
+    #[test]
+    fn point_filtered_whole_sketch_keeps_separate_rectangles() {
+        point_filtered_rectangles((12., 0.));
+    }
+    #[test]
+    fn point_filtered_whole_sketch_preserves_crossing_source_loops() {
+        point_filtered_rectangles((2., 1.));
     }
 
     #[test]

@@ -61,14 +61,28 @@ pub(super) fn project(
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
-        Some(kind @ ("fillet" | "chamfer")) => blend(
-            kind,
-            payload(operation),
-            feature,
-            &plan.input_topologies,
-            plan.unevaluated_blends.contains(feature),
-            binder,
-        ),
+        Some(kind @ ("fillet" | "chamfer")) => {
+            // A geometric carrier proves an edge's shape, not which of several
+            // independent Onshape bodies owns it. Do not let replay pick the
+            // preceding feature when the codec supplied no input evaluation.
+            if feature.starts_with("onshape:")
+                && plan.unevaluated_blends.contains(feature)
+                && plan.order.members.iter().take_while(|id| id.as_str() != feature)
+                    .filter_map(|id| plan.features.get(id))
+                    .filter_map(|row| row.pointer("/definition/operation"))
+                    .filter(|op| matches!(super::json::kind(op), Some("extrude" | "revolve"))
+                        && op.pointer("/value/output/boolean/kind").and_then(Value::as_str) == Some("new_body"))
+                    .take(2).count() > 1
+                && payload(operation).get("sets").and_then(Value::as_array)
+                    .into_iter().flatten().filter_map(|set| set.get("edges"))
+                    .filter_map(blend_picks).flatten()
+                    .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
+            {
+                return Err("its topology producer is ambiguous: an edge carrier does not identify its input body".into());
+            }
+            blend(kind, payload(operation), feature, &plan.input_topologies,
+                plan.unevaluated_blends.contains(feature), binder)
+        }
         Some("hole") => {
             let operation = payload(operation);
             let datum = operation
@@ -194,10 +208,28 @@ pub(super) fn project(
         )),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
-        Some("native")
-            if text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next())
-                == Some("tree_node") =>
-        {
+        Some("native") if super::timeline::builds_nothing(operation) => {
+            if feature.starts_with("onshape:") && text(payload(operation), "kind") == Some("onshape:assignVariable") {
+                // A variable of the scope carries the assigning feature's id with no owner.
+                let scoped = feature.replacen(":feature#", ":parameter#", 1);
+                let mut owned = super::json::rows(&plan.design, "parameters").filter(|row| {
+                    let owner = row.get("owner").filter(|owner| !owner.is_null());
+                    match owner {
+                        Some(owner) => owner.pointer("/kind").and_then(Value::as_str) == Some("feature")
+                            && owner.pointer("/value").and_then(Value::as_str) == Some(feature),
+                        None => text(row, "id") == Some(scoped.as_str()),
+                    }
+                });
+                // An assignment the decoder did not admit has no parameter; its consumers carry the refusal.
+                if let Some(parameter) = owned.next() {
+                    if owned.next().is_some() {
+                        return Err("unresolved latest binding: the variable assignment is ambiguous".into());
+                    }
+                    let id = text(parameter, "id").ok_or("unresolved latest binding: the variable has no identity")?;
+                    super::parameters::bound(&plan.design, &json!({"kind":"parameter","value":id}))
+                        .map_err(|reason| format!("unresolved latest binding: {reason}"))?;
+                }
+            }
             Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
         }
         Some("native")
@@ -837,7 +869,7 @@ fn extrude_draft(
     let angle = |key: &str| {
         draft
             .get(key)
-            .map(|value| binder.number(value).map(|angle| 0.0 - angle))
+            .map(|value| binder.angle(value).map(|angle| 0.0 - angle))
             .transpose()
     };
     let (to_end, to_start) = (angle("end")?, angle("start")?);
@@ -1336,7 +1368,20 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
+                refuse_blend_stated(
+                    kind,
+                    set,
+                    &["edges", "size", "flip", "reference", "measure"],
+                    &[],
+                )?;
+                if set
+                    .get("measure")
+                    .is_some_and(|measure| self::kind(measure) != Some("offset_faces"))
+                {
+                    return Err(
+                        "chamfer measurements other than face offsets are not supported yet".into(),
+                    );
+                }
                 if set.get("reference").is_some() {
                     return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
@@ -1455,7 +1500,12 @@ fn blend(
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted.insert((*field).to_owned(), json!(binder.number(value)?));
+            let value = if *field == "angle" {
+                binder.angle(value)?
+            } else {
+                binder.number(value)?
+            };
+            converted.insert((*field).to_owned(), json!(value));
         }
         if super::json::kind(dimension) == Some("variable") {
             let stations = dimension
@@ -1583,15 +1633,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = selection
-        .pointer(
-            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
-                "/picks/value/resolved"
-            } else {
-                "/picks/value"
-            },
-        )
-        .and_then(Value::as_array)
+    let picks = blend_picks(selection)
+        .ok_or("its edge selection rule has no resolved edge list, which is not supported yet")?;
+    let picks = Some(picks)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
     let matches_input = |state: &&Value| {
@@ -1660,6 +1704,74 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     )
 }
 
+/// The picks of a blend selection. A rule gives its resolved list. Without that list, explicit
+/// terms that hold propagation off and exclude nothing select exactly their seeds.
+fn blend_picks(selection: &Value) -> Option<Vec<&Value>> {
+    let picks = selection.get("picks")?;
+    match kind(picks)? {
+        "named" => Some(payload(picks).as_array()?.iter().collect()),
+        "rule" => {
+            let rule = payload(picks);
+            if let Some(resolved) = rule.get("resolved").filter(|rows| rows.is_array()) {
+                return Some(resolved.as_array()?.iter().collect());
+            }
+            if rule
+                .get("excluded")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty())
+            {
+                return None;
+            }
+            let mut seeds = Vec::new();
+            for term in rule.get("terms")?.as_array()? {
+                if term.get("rule").and_then(kind) != Some("explicit")
+                    || term.get("propagation").and_then(kind) != Some("off")
+                {
+                    return None;
+                }
+                seeds.extend(term.get("seeds")?.as_array()?);
+            }
+            Some(seeds)
+        }
+        _ => None,
+    }
+}
+
+/// The line through a witness that states two ends and an interior point but no curve. `None`
+/// unless the point lies between the ends and the stated tangent runs along them.
+fn sampled_line(witness: &Value) -> Option<Value> {
+    const TOLERANCE: f64 = 1e-6;
+    let [start, end] = witness.get("endpoints")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let (start, end) = (vector(start)?, vector(end)?);
+    let interior = vector(witness.get("point")?)?;
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let chord = sub(end, start);
+    let length = dot(chord, chord).sqrt();
+    if !length.is_finite() || length <= TOLERANCE {
+        return None;
+    }
+    let along = chord.map(|value| value / length);
+    let across = |vector: [f64; 3]| {
+        let run = dot(vector, along);
+        let rest = sub(vector, along.map(|value| value * run));
+        dot(rest, rest).sqrt()
+    };
+    let offset = sub(interior, start);
+    let run = dot(offset, along);
+    let tangent = witness.get("direction").map(vector);
+    if across(offset) > TOLERANCE
+        || run <= TOLERANCE
+        || run >= length - TOLERANCE
+        || tangent.is_some_and(|tangent| !tangent.is_some_and(|t| across(t) <= TOLERANCE))
+    {
+        return None;
+    }
+    Some(json!({"kind":"line","origin":xyz(start),"direction":xyz(along)}))
+}
+
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
 /// be joined to the body before the blend. Keep each pick's witness carrier, for the writer to
 /// find on the body it rebuilds. `None` unless every pick is a whole edge with a carrier.
@@ -1667,14 +1779,7 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
     }
-    let picks = selection
-        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
-            "named" => "/picks/value",
-            "rule" => "/picks/value/resolved",
-            _ => return None,
-        })?
-        .as_array()
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
+    let picks = blend_picks(selection).filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut edges = Vec::new();
     for pick in picks {
         if ["context", "domain"]
@@ -1695,18 +1800,22 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             }
             _ => return None,
         };
-        let curves = pick
-            .pointer("/witness/curves")?
-            .as_array()
-            .filter(|curves| !curves.is_empty())?;
+        let curves = pick.pointer("/witness/curves")?.as_array()?;
+        let sampled = curves.is_empty();
         let curve = match curves.as_slice() {
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
+            [] => sampled_line(pick.get("witness")?)?,
+            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve.clone(),
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
             )),
         };
         let mut edge = json!({ "curve": curve });
+        // The line was drawn through these ends, so they bound the whole edge.
+        if let Some(ends) = pick.pointer("/witness/endpoints").filter(|_| sampled) {
+            edge.as_object_mut()?
+                .insert("ends".to_owned(), ends.clone());
+        }
         if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
             row.insert("feature".to_owned(), json!(producer));
         }
@@ -2048,6 +2157,35 @@ mod blend_tests {
     }
 
     #[test]
+    fn all_body_boolean_targets_preserve_the_operation() {
+        for op in ["join", "cut", "intersect"] {
+            let output = json!({"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":{"kind":"all"}}});
+            assert_eq!(required_op(&output).unwrap(), op);
+        }
+        let output = json!({"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected"}}});
+        assert!(required_op(&output).is_err());
+    }
+
+    #[test]
+    fn chamfer_offset_measure_preserves_face_distances() {
+        let mut operation = json!({"sets":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
+            "measure":{"kind":"offset_faces"}
+        }]});
+        let binder = Binder::new(&Value::Null);
+        let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
+        assert_eq!(
+            row["value"]["groups"][0]["spec"],
+            json!({"kind":"distance","distance":0.4})
+        );
+        operation["sets"][0]["measure"] = json!({"kind":"along_faces"});
+        assert!(blend("chamfer", &operation, "f", &[], false, &binder).is_err());
+    }
+
+    #[test]
     fn unread_input_edges_keep_the_chamfer_and_its_dimensions() {
         let operation = json!({"sets":[{
             "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
@@ -2131,6 +2269,60 @@ mod blend_tests {
                     .is_err()
             );
             assert!(resolve_blend_edge(&pick, &state, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn an_explicit_rule_without_propagation_selects_its_sampled_edges() {
+        let seed = |end: f64| {
+            json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":"edge"}},
+                "witness":{"point":{"x":1.0,"y":end,"z":2.0},"direction":{"x":0.0,"y":0.0,"z":-1.0},
+                    "endpoints":[{"x":1.0,"y":end,"z":4.0},{"x":1.0,"y":end,"z":0.0}],"curves":[]}})
+        };
+        let term = |end: f64| json!({"rule":{"kind":"explicit"},"seeds":[seed(end)],"propagation":{"kind":"off"}});
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+            "terms":[term(3.0), term(5.0)],"excluded":[]}}});
+        let line = |end: f64| {
+            json!({"curve":{"kind":"line","origin":{"x":1.0,"y":end,"z":4.0},
+                "direction":{"x":0.0,"y":0.0,"z":-1.0}},
+                "ends":[{"x":1.0,"y":end,"z":4.0},{"x":1.0,"y":end,"z":0.0}]})
+        };
+        assert_eq!(
+            carrier_edges(&selection).unwrap().unwrap(),
+            json!({"kind":"carrier_edge","value":{"edges":[line(3.0), line(5.0)]}})
+        );
+
+        for (path, value) in [
+            (
+                "/picks/value/terms/0/propagation",
+                json!({"kind":"minimal"}),
+            ),
+            ("/picks/value/terms/0/rule", json!({"kind":"synthetic"})),
+            ("/picks/value/excluded", json!([seed(3.0)])),
+        ] {
+            let mut open = selection.clone();
+            *open.pointer_mut(path).unwrap() = value;
+            assert!(carrier_edges(&open).is_none(), "{path}");
+            assert!(
+                blend_edges(&open, "f", &[])
+                    .unwrap_err()
+                    .contains("no resolved edge list"),
+                "{path}"
+            );
+        }
+        for (field, value) in [
+            ("point", json!({"x":1.5,"y":3.0,"z":2.0})),
+            ("point", json!({"x":1.0,"y":3.0,"z":6.0})),
+            ("direction", json!({"x":1.0,"y":0.0,"z":0.0})),
+            (
+                "endpoints",
+                json!([{"x":1.0,"y":3.0,"z":4.0},{"x":1.0,"y":3.0,"z":4.0}]),
+            ),
+        ] {
+            let mut curved = selection.clone();
+            curved["picks"]["value"]["terms"][0]["seeds"][0]["witness"][field] = value;
+            assert!(carrier_edges(&curved).is_none(), "{field}");
         }
     }
 

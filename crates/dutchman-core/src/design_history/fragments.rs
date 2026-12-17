@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, f64::consts::TAU};
 const EPS: f64 = 1e-7;
 type P = (f64, f64);
+type BoundaryUse = (Value, P, P);
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
 }
@@ -511,6 +512,38 @@ pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
+    let (uses, duplicates) = pieces(boundary, geometries)?;
+    let original = uses.clone();
+    let rings = order_rings(uses, duplicates)?;
+    let [ring] = rings.as_slice() else {
+        return Err(boundary_failure(&original, duplicates));
+    };
+    Ok(ring.clone())
+}
+
+// Whole-sketch consumers select the arrangement, rather than one stated region.
+// Preserve its closed source loops; the writer proves their combined region.
+pub(super) fn whole_rings(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<Vec<Value>, String> {
+    let (uses, duplicates) = pieces(boundary, geometries)?;
+    let mut rings = order_rings(uses, duplicates)?;
+    for edge in rings
+        .iter_mut()
+        .flat_map(|r| r.as_array_mut().into_iter().flatten())
+    {
+        if let Some(fields) = edge.as_object_mut() {
+            fields.remove("interval");
+        }
+    }
+    Ok(rings)
+}
+
+fn pieces(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<(Vec<BoundaryUse>, usize), String> {
     let edges = boundary
         .as_array()
         .ok_or("the fragment boundary is not stated")?;
@@ -543,9 +576,9 @@ pub(super) fn ring(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
+    let mut duplicates = 0;
     // The carrier and the used part of it, for each entry of `uses`.
     let mut spans: Vec<(Curve, Curve)> = Vec::new();
-    let mut duplicates = 0;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         let c = *curves
@@ -670,35 +703,73 @@ pub(super) fn ring(
         spans.push((c, span));
         uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
     }
+    Ok((uses, duplicates))
+}
+
+fn order_rings(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Vec<Value>, String> {
     let original = uses.clone();
-    let (row, start, mut end) = uses.remove(0);
-    let mut ordered = vec![row];
+    let mut rings = Vec::new();
     while !uses.is_empty() {
-        let matches: Vec<_> = uses
-            .iter()
-            .enumerate()
-            .flat_map(|(i, (_, a, b))| [(i, false, *a), (i, true, *b)])
-            .filter(|(_, _, p)| near(*p, end))
-            .collect();
-        let [(i, reverse, _)] = matches.as_slice() else {
-            return Err(boundary_failure(&original, duplicates));
-        };
-        let (mut row, a, b) = uses.remove(*i);
-        if let Some(o) = row.as_object_mut() {
-            o.insert("reversed".into(), json!(reverse));
+        let (row, start, mut end) = uses.remove(0);
+        let mut ordered = vec![row];
+        while !near(start, end) {
+            let matches: Vec<_> = uses
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (_, a, b))| [(i, false, *a), (i, true, *b)])
+                .filter(|(_, _, p)| near(*p, end))
+                .collect();
+            let [(i, reverse, _)] = matches.as_slice() else {
+                return Err(boundary_failure(&original, duplicates));
+            };
+            let (mut row, a, b) = uses.remove(*i);
+            if let Some(o) = row.as_object_mut() {
+                o.insert("reversed".into(), json!(reverse));
+            }
+            end = if *reverse { a } else { b };
+            ordered.push(row);
         }
-        end = if *reverse { a } else { b };
-        ordered.push(row);
+        // Closing a component must not hide a junction into another component.
+        if uses
+            .iter()
+            .any(|(_, a, b)| near(start, *a) || near(start, *b))
+        {
+            return Err(boundary_failure(&original, duplicates));
+        }
+        rings.push(json!(ordered));
     }
-    if !near(start, end) {
-        return Err(boundary_failure(&original, duplicates));
-    }
-    Ok(json!(ordered))
+    Ok(rings)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_whole_rings_preserve_source_loops_without_assigning_roles() {
+        let curves = BTreeMap::from([("a".into(), circle(0.)), ("b".into(), circle(4.))]);
+        let loops = whole_rings(&json!([{"entity":"a"},{"entity":"b"}]), &curves).unwrap();
+        assert_eq!(loops.len(), 2);
+        assert!(loops.iter().all(|r| r[0].get("interval").is_none()));
+    }
+    #[test]
+    fn nested_whole_rings_preserve_both_loops_for_the_writers_nesting_proof() {
+        let mut outer = circle(0.);
+        outer["radius"] = json!(3.);
+        let curves = BTreeMap::from([("a".into(), outer), ("b".into(), circle(0.))]);
+        let loops = whole_rings(&json!([{"entity":"b"},{"entity":"a"}]), &curves).unwrap();
+        assert_eq!(loops.len(), 2);
+        // Closure supplies no authority to label either source loop as a hole.
+        assert_ne!(loops[0][0]["reversed"], true);
+        assert_ne!(loops[1][0]["reversed"], true);
+    }
+    #[test]
+    fn an_explicit_region_with_multiple_rings_still_requires_a_role_proof() {
+        let curves = BTreeMap::from([("a".into(), circle(0.)), ("b".into(), circle(2.))]);
+        assert!(ring(&json!([{"entity":"a"},{"entity":"b"}]), &curves)
+            .unwrap_err()
+            .contains("fragment boundary is not uniquely closed"));
+    }
 
     #[test]
     fn boundary_refusals_report_counts_without_identifiers() {
