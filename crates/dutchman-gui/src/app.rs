@@ -8437,6 +8437,74 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn result_row_german_screenshots() {
+        use egui_kittest::kittest::Queryable;
+        let Some(dir) = std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").map(PathBuf::from) else {
+            return;
+        };
+        // Isolate the process language from other tests, as the de-DE batch shots do.
+        if std::env::var_os("DUTCHMAN_RESULT_ROW_DE_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tests::result_row_german_screenshots"])
+                .env("DUTCHMAN_RESULT_ROW_DE_CHILD", "1")
+                .env("DUTCHMAN_LANGUAGE", "de-DE")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        for (theme, name) in [
+            (egui::ThemePreference::Light, "light"),
+            (egui::ThemePreference::Dark, "dark"),
+        ] {
+            let report = json!({
+                "ok": true,
+                "input": {"path": "synthetic-2.f3d", "format": "fusion_archive"},
+                "mode": "partial_history",
+                "history": {"mapped": 2, "total": 3},
+                "losses": [{"level": "Degraded", "message": "Chamfer is not supported yet.", "subject": "history"}]
+            });
+            let summary = crate::i18n::result_summary(&FileView::from_report(&report).loss_summary);
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.inputs = vec![PathBuf::from("synthetic-2.f3d")];
+                    app.size_inputs = Some(app.inputs.clone());
+                    app.out_dir = Some(PathBuf::from("converted"));
+                    app.found_version = Some("0.44.1".into());
+                    app.checker = Ok(PathBuf::from("solidcraft-cli"));
+                    app.rows = vec![Row {
+                        input: PathBuf::from("synthetic-2.f3d"),
+                        output: Some(PathBuf::from("converted/synthetic-2.sc")),
+                        status: Status::Converted,
+                        progress: None,
+                        job: None,
+                        size: Some(100_000),
+                        report: Some(report),
+                    }];
+                    app.estimate_key = Some(app.current_estimate_key());
+                    app
+                });
+            h.ctx.set_theme(theme);
+            h.run_steps(16);
+            h.get_by_label(&summary).click_accesskit();
+            h.run_steps(16);
+            h.get_by_label(crate::i18n::text(
+                crate::i18n::Locale::De,
+                crate::i18n::Text::ReportPanelQuestion,
+            ));
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("result-row-de-{name}.png")))
+                .unwrap();
+        }
+    }
+
+    #[test]
     fn a_card_brings_the_report_panel_to_its_file() {
         use egui_kittest::kittest::Queryable;
         let mut harness = egui_kittest::Harness::builder()
