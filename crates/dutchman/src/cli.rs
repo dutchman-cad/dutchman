@@ -2520,7 +2520,10 @@ mod output_tests {
                 }
             }
             for subcommand in command.get_subcommands_mut() {
-                check(subcommand);
+                // Pilot prints its own, separately versioned help.
+                if subcommand.get_name() != "pilot" {
+                    check(subcommand);
+                }
             }
         }
 

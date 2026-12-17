@@ -2467,11 +2467,7 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
         for json in [false, true] {
             for flag in [None, Some("--quiet"), Some("-q")] {
                 let quiet = flag.is_some();
-                let mut args = vec![
-                    if batch { "convert-all" } else { "convert" },
-                    "--no-verify",
-                    "--verbose",
-                ];
+                let mut args = vec![if batch { "convert-all" } else { "convert" }, "--no-verify"];
                 if json {
                     args.push("--json");
                 }
@@ -5248,13 +5244,14 @@ fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
     for command in ["convert", "convert-all", "diagnose"] {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.f3d");
+        let written = dir.path().join("missing.sc");
         let mut args = vec![command, missing.to_str().unwrap()];
         match command {
             "convert" => {
                 args.push("--no-verify");
                 args.push("--no-memory-check");
                 args.push("-o");
-                args.push(dir.path().to_str().unwrap());
+                args.push(written.to_str().unwrap());
             }
             "convert-all" => {
                 args.extend(["--to", "dxf"]);

@@ -58,6 +58,16 @@ def links(text):
     return set(LINK.findall(text))
 
 
+# A built executable also carries its dependencies' strings, which link to their own
+# repositories' docs/ folders. Bare paths in Dutchman's own code are covered by the source
+# scan, so from a binary only links into this repository are checked.
+OWN_LINK = re.compile(r"dutchman-cad/dutchman/(?:blob|tree)/[\w.-]+/(" + LINK.pattern + ")")
+
+
+def binary_links(text):
+    return set(OWN_LINK.findall(text))
+
+
 def source_links(root):
     for path in sorted((root / "crates").glob("*/src/**/*.rs")):
         if "tests" in path.parts or path.name in ("tests.rs",) or path.stem.endswith("_tests"):
@@ -93,7 +103,7 @@ def main():
     args = parser.parse_args()
     references = list(source_links(args.root))
     for binary in args.binary:
-        references.extend((str(binary), link) for link in links(binary.read_bytes().decode("utf-8", errors="replace")))
+        references.extend((str(binary), link) for link in binary_links(binary.read_bytes().decode("utf-8", errors="replace")))
     failures = check(args.root, references)
     for failure in failures:
         print(failure)

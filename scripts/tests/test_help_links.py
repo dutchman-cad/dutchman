@@ -39,3 +39,9 @@ class HelpLinks(unittest.TestCase):
             'https://github.com/dutchman-cad/dutchman/blob/main/docs/web.md#open-in-solidcraft'
             '\x00see docs/report-anon.md).'
         ), {'docs/web.md#open-in-solidcraft', 'docs/report-anon.md'})
+
+    def test_binary_strings_check_only_this_repository(self):
+        self.assertEqual(mod.binary_links(
+            'https://github.com/dutchman-cad/dutchman/blob/main/docs/web.md#open-in-solidcraft'
+            '\x00see docs/formats/iges.md and docs/render-jobs.md.'
+        ), {'docs/web.md#open-in-solidcraft'})
