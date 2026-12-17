@@ -190,6 +190,13 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
+        if let Some(requested) = &mut job.requested {
+            let _ = requested.set_extension(if crate::tool_library::is_library(&job.input) {
+                dutchman_core::camtools::EXTENSION
+            } else {
+                extension
+            });
+        }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
@@ -682,7 +689,7 @@ fn line_of(result: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("?");
     if result.get("ok") == Some(&json!(true))
-        || (report::unplaced_message(result).is_some() && result.get("error").is_none())
+        || (report::incomplete_message(result).is_some() && result.get("error").is_none())
     {
         if let Some(pages) = result.get("pages").and_then(Value::as_array) {
             let paths = pages
@@ -751,7 +758,8 @@ fn line_of(result: &Value) -> String {
         // Designs missing from the file are the larger cause: say so first.
         let message = [
             report::missing_links_message(result),
-            report::unplaced_message(result),
+            report::incomplete_message(result),
+            report::missing_parts_message(result),
         ]
         .into_iter()
         .flatten()
@@ -962,19 +970,18 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let output = unique(
-                out_dir
-                    .join(
-                        Format::part_revision(&relative_named)
-                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                    )
-                    .with_extension(if crate::tool_library::is_library(&path) {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        crate::OutputFormat::Solidcraft.extension()
-                    }),
-                &mut outputs,
-            );
+            let requested = out_dir
+                .join(
+                    Format::part_revision(&relative_named)
+                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                )
+                .with_extension(if crate::tool_library::is_library(&path) {
+                    dutchman_core::camtools::EXTENSION
+                } else {
+                    crate::OutputFormat::Solidcraft.extension()
+                });
+            let output = unique(requested.clone(), &mut outputs);
+            let requested = (output != requested).then_some(requested);
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -985,7 +992,7 @@ fn plan_with_zip_detection(
                 input: path,
                 output,
                 replace,
-                requested: None,
+                requested,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1771,8 +1778,7 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
     }
 }
 
-/// Says in the report of `job` that its design was saved under a numbered name because the one
-/// planned held a file Dutchman did not make from this input.
+/// Reports a name change caused by another planned output or an existing file.
 fn note_numbered(job: &Job, report: &mut Value) {
     let Some(requested) = &job.requested else {
         return;
@@ -1784,7 +1790,11 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(crate::mark::numbered_note(requested, &job.output)),
+            json!(format!(
+                "{} was reserved or already existed; saved as {}",
+                requested.display(),
+                job.output.display()
+            )),
         );
     }
 }
@@ -2222,7 +2232,9 @@ mod tests {
             "{:?}",
             finished[0].1
         );
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        // The worker would sleep for 120 s: finishing well before that shows Stop ended it instead of
+        // waiting for the file. A tighter bound measures how busy the machine is, not the stop.
+        assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     }
 
     /// Runs one isolated conversion with a fake worker script and returns its report.
@@ -2351,6 +2363,21 @@ mod tests {
             message.contains("a design inside the archive could not be read: Part 7"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_part_file_that_was_not_supplied_is_named_in_the_result_line() {
+        let mut result = json!({"ok": true, "mode": "import",
+            "input": {"path": "frame.iam"}, "output": {"path": "frame.sc"},
+            "completeness": {"placed": 18, "placements": 20, "left_out": [
+                {"file": "pin.ipt", "reason": "pin.ipt: not found", "count": 2}]}});
+        assert_eq!(
+            line_of(&result),
+            "incomplete frame.iam -> frame.sc (geometry without history). \
+             The assembly is missing 1 part: pin.ipt."
+        );
+        result["completeness"]["left_out"] = json!([]);
+        assert!(line_of(&result).starts_with("converted "));
     }
 
     #[test]

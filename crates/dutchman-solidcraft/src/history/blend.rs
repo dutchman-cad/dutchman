@@ -879,6 +879,19 @@ fn group(
         Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
+        Some("native" | "resolved") if ctx.source.is_some() => {
+            let source = ctx.source.ok_or("its stored source model is missing")?;
+            let id = feature.get("id").and_then(Value::as_str).ok_or("its feature identity is missing")?;
+            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id)? else {
+                return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
+                    "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
+                } else {
+                    super::unsupported_selection("edge", Some("native"))
+                });
+            };
+            let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
+            stored_inputs(feature, &selection, &state, ctx)?
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
         }
@@ -1123,6 +1136,15 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    stored_inputs(feature, selection, state, ctx)
+}
+
+fn stored_inputs(
+    feature: &Value,
+    selection: &Value,
+    state: &Value,
+    ctx: &Context,
+) -> Result<(Vec<Input>, Vec<V3>), String> {
     let ids = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)
@@ -3787,6 +3809,53 @@ mod tests {
         // Nothing near enough, or more combinations than allowed: no candidates.
         assert!(super::candidates(&proof(vec![straight_input(50.0)]), &bodies, 24).is_none());
         assert!(super::candidates(&proof(vec![a.clone(), a]), &bodies, 3).is_none());
+    }
+
+    #[test]
+    fn edge_candidate_work_stops_are_repeatable_with_slow_measurements() {
+        use super::super::{
+            infer::{self, Fit, Measure},
+            History,
+        };
+        let input = straight_input(0.5);
+        let bodies = vec![(
+            "Synthetic body".to_owned(),
+            vec![rebuilt(&straight_input(0.0)), rebuilt(&straight_input(1.0))],
+        )];
+        let history = History {
+            features: vec![json!({"id":1,"type":"fillet","name":"Treatment","radius":"1 mm"})],
+            next_id: 2,
+            ..History::default()
+        };
+        for delay in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(2),
+        ] {
+            for _ in 0..4 {
+                let mut measure = |_: &History, _: std::time::Duration| {
+                    std::thread::sleep(delay);
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    })
+                };
+                let result = crate::work::with_limit("edge selection inference", 1, || {
+                    infer::edges(
+                        &history,
+                        0,
+                        0,
+                        &proof(vec![input.clone()]),
+                        &bodies,
+                        &mut measure,
+                    )
+                });
+                let why = result.unwrap().unwrap_err();
+                assert_eq!(
+                    why,
+                    "edge selection inference exhausted its work budget of 1 proof steps"
+                );
+            }
+        }
     }
 
     #[test]
