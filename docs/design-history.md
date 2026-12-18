@@ -326,3 +326,5 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+Chamfer sets measured by face offsets retain their stated distances; other
+measurement conventions remain reported as not supported yet.
