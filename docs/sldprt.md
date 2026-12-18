@@ -322,6 +322,12 @@ An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
 
+Resolved point ends of extrudes map to fixed distances along the sketch normal,
+including reversed and two-sided travel. The report says that the end no longer
+follows the point. The point must be finite and ahead of the start on its selected
+side. Starts on the sketch plane and finite offsets from it are supported; other
+starts and unresolved points keep the existing refusal.
+
 Outside cuts use a padded enclosing rectangle with the profile loops as holes.
 Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches
