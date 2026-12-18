@@ -281,6 +281,10 @@ files are not found, its card names them: **Search a folder…** or **Find a fil
 again, searching there too. The app follows the system's light or dark setting, or can be set to
 Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 
+Below a result for a format we are still teaching Dutchman to read, the window may invite you to
+help: it links the short test-file recipes and our Discord, for example "type /volunteer in our
+Discord (https://discord.gg/yTcseBEdeu)". Both links open in your browser.
+
 ## SolidCraft version
 
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
