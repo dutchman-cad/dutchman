@@ -233,7 +233,7 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         if kind(target) != Some("feature_result")
-            || !pick.as_object().is_some_and(|pick| pick.len() == 1)
+            || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS)
         {
             return Err(
                 "its seeds are not whole feature results, which is all that is projected yet"
@@ -1213,6 +1213,30 @@ mod tests {
         assert!(project_seeds(unknown, layout)
             .unwrap_err()
             .contains("not part of the history"));
+    }
+
+    #[test]
+    fn a_seed_may_carry_its_own_native_name_but_not_a_domain_or_context() {
+        let layout = json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0))}});
+        let seed = |extra: Value| {
+            let mut pick = json!({"target": {"kind": "feature_result", "value": feature_id(1)}});
+            pick.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"kind": "features", "features":
+                {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}}})
+        };
+        let named =
+            json!({"native": {"codec": "test", "value": {"kind": "integers", "value": [4]}}});
+        let value = project_seeds(seed(named), layout.clone()).unwrap();
+        assert_eq!(value["seeds"][0]["kind"], "feature");
+        let why = project_seeds(
+            seed(json!({"domain": {"kind": "fragment", "value": {"index": 0, "count": 2}}})),
+            layout,
+        )
+        .unwrap_err();
+        assert!(why.contains("whole feature results"), "{why}");
     }
 }
 
