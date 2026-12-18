@@ -1249,6 +1249,11 @@ fn swept_profile(value: &Value) -> Option<Value> {
         } else {
             &value["value"]
         };
+        // A historical profile keeps its input anchor: the faces belong to the state before
+        // the feature, which the projector must prove from the stored evaluation.
+        if value["kind"] == "historical" {
+            return body::selection(&json!({"kind":"historical","value":{"faces":ids}}), "face");
+        }
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
     }
     // The projection names exact regions, not the old profile index. Their

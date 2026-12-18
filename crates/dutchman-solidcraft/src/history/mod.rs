@@ -6345,8 +6345,14 @@ mod tests {
             .result
             .unwrap_err();
         assert_eq!(err, "no feature in the history builds geometry");
-        let loss = report.losses().first().unwrap();
-        assert_eq!(loss.subject, "feature \"Hidden\"");
+        // The design layer's own notes about the feature may come first; the suppression is
+        // reported under the feature's described name.
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.subject == "feature \"Hidden\"")
+            .unwrap_or_else(|| panic!("{:?}", report.losses()));
+        assert!(loss.detail.contains("suppressed in the source"), "{loss:?}");
     }
 
     #[test]

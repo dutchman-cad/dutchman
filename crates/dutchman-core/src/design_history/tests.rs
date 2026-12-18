@@ -3363,6 +3363,13 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
 
 #[test]
 fn no_effect_options_preserve_projected_geometry() {
+    // The projected history holds the sketch row first; the options belong to the swept row.
+    let swept = |ir: &CadIr| {
+        rows(ir)
+            .into_iter()
+            .find(|row| operation(row)["kind"] != "sketch")
+            .unwrap()
+    };
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
         (
@@ -3402,8 +3409,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            operation(&swept(&ir)),
+            operation(&swept(&baseline)),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3424,10 +3431,12 @@ fn no_effect_options_preserve_projected_geometry() {
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
             assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
-                lit(json!(true))
+                operation(&swept(&ir))["value"]["outside"],
+                lit(json!(true)),
+                "{:#}",
+                swept(&ir)
             );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_ne!(operation(&swept(&ir)), operation(&swept(&baseline)));
         } else {
             assert_eq!(result.unprojected, 1);
         }

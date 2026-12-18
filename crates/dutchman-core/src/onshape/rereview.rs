@@ -24,10 +24,40 @@ fn extrude(native: &str, source: &str) -> Value {
         {"parameterId":"entities","queries":[{"btType":"BTMIndividualSketchRegionQuery-140","featureId":source}]},
         {"parameterId":"endBound","value":"BLIND"},{"parameterId":"depth","expression":"2 mm"}]})
 }
+/// One solid whose top face is a closed rectangle of four stored edges. The edge named "edge" is
+/// the straight edge the fillet and axis fixtures pick; "face" is the face they terminate at.
 pub(super) fn body() -> Value {
-    json!({"id":"body","type":"SOLID","edges":[{"id":"edge","curve":{"type":"LINE","origin":{"x":0.0},"direction":{"x":1.0}},
-        "geometry":{"startPoint":{"x":0.0},"endPoint":{"x":0.02},"midPoint":{"x":0.01},"startVector":{"x":1.0},"endVector":{"x":1.0}}}],
-        "faces":[{"id":"face","surface":{"type":"PLANE","origin":{"z":0.002},"normal":{"z":1.0}},"loops":[]}],"vertices":[]})
+    let points = [
+        [0.0, 0.0, 0.002],
+        [0.02, 0.0, 0.002],
+        [0.02, 0.01, 0.002],
+        [0.0, 0.01, 0.002],
+    ];
+    let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+    let edges: Vec<Value> = (0..4)
+        .map(|index| {
+            let (a, b) = (points[index], points[(index + 1) % 4]);
+            let direction = [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+            ][index];
+            json!({"id": if index == 0 { "edge".to_owned() } else { format!("side{index}") },
+                "curve":{"type":"LINE","origin":point(a),"direction":point(direction)},
+                "geometry":{"startPoint":point(a),"endPoint":point(b),
+                    "midPoint":point(std::array::from_fn(|i| f64::midpoint(a[i], b[i]))),
+                    "startVector":point(direction),"endVector":point(direction)},
+                "vertices":[]})
+        })
+        .collect();
+    let coedges: Vec<Value> = edges
+        .iter()
+        .map(|edge| json!({"edgeId":edge["id"],"orientation":true}))
+        .collect();
+    json!({"id":"body","type":"SOLID","edges":edges,
+        "faces":[{"id":"face","surface":{"type":"PLANE","origin":point(points[0]),"normal":point([0.0,0.0,1.0])},
+            "loops":[{"isOuter":true,"coedges":coedges}]}],"vertices":[]})
 }
 fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
     let mut members = BTreeMap::from([
@@ -464,6 +494,16 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
                 l.code.as_deref() == Some("decode/record.undecoded")
                     && l.detail.contains("bodydetails/1.json")
                     && l.detail.contains("topology exceeds the row limit")
+            } else if datum == "index" {
+                l.code.as_deref() == Some("onshape/record.malformed")
+                    && l.detail.contains("bodydetails index")
+            } else if matches!(datum, "body" | "sketch") {
+                // A feature that reads neither member is unaffected, so nothing is lost.
+                true
+            } else if datum == "step" {
+                // The unreadable final export is dropped by name and the history is kept.
+                l.code.as_deref() == Some("decode/record.unreadable")
+                    && l.detail.contains("partstudios/studio/export.step")
             } else {
                 l.code.as_deref() == Some("onshape/member.not-supported")
             }
