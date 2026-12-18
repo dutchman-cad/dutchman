@@ -2361,6 +2361,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_boundary_read_refuses_more_input_states_than_the_limit() {
+        let feature = json!({"id": "feature"});
+        let selection = json!({"state": "state#0", "faces": ["face"]});
+        let state = |i: usize| {
+            json!({"id": format!("state#{i}"), "input_of": "feature", "faces": ["face"],
+                "edge_geometry": []})
+        };
+        let at_limit =
+            json!({"feature_input_topologies": (0..10_000).map(state).collect::<Vec<_>>()});
+        let reason = boundaries(&feature, &selection, &Context::testing(&at_limit)).err();
+        assert!(
+            reason
+                .as_ref()
+                .is_none_or(|reason| !reason.contains("face resolution limit")),
+            "{reason:?}"
+        );
+        let over = json!({"feature_input_topologies": (0..10_001).map(state).collect::<Vec<_>>()});
+        let reason = boundaries(&feature, &selection, &Context::testing(&over)).err();
+        assert_eq!(
+            reason.as_deref(),
+            Some("its input topology exceeds the face resolution limit")
+        );
+    }
+
+    #[test]
     fn next_face_coverage_checks_the_profile_interior() {
         let rectangle = |z: f64, low: f64, high: f64| {
             let corners = [

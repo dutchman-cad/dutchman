@@ -137,7 +137,7 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
 }
 
 #[test]
-fn used_point_is_carried_by_the_primitive_it_places() {
+fn a_datum_point_ordered_after_the_features_around_it_builds_nothing() {
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
@@ -150,12 +150,16 @@ fn used_point_is_carried_by_the_primitive_it_places() {
         .iter()
         .find(|f| f.kind == "datum_point")
         .unwrap();
-    // The design layer states the attached primitive's resolved frame, so the point is not
-    // needed to place it.
+    // The design orders the point after the features around it, so nothing uses it.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("its resolved placement is carried by the features that use it")));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("helper not converted")),
+        "{:?}",
+        report.losses()
+    );
 }
 
 #[test]
@@ -248,31 +252,14 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
         dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    // This two-Body recipe has a separate replay body-count mismatch. Verify the helper's
-    // source-plane mapping independently of that unrelated body grouping.
-    assert!(mapping.features.is_ok());
-    let attached = mapping
-        .features
-        .as_ref()
-        .unwrap()
-        .iter()
-        .find(|feature| {
-            feature.get("name").and_then(serde_json::Value::as_str) == Some("Sketch001")
-        })
-        .unwrap();
-    assert_eq!(
-        attached.pointer("/plane/plane/origin"),
-        Some(&serde_json::json!([0.0, 0.0, 20.0]))
+    // This recipe has two Bodies. The design layer declines a scope of several modeling
+    // timelines as a whole, so no history is mapped yet and the helper has nothing to carry;
+    // the helper's source-plane mapping is covered by the unit tests of `history::helpers`.
+    let reason = mapping.features.as_ref().err().unwrap();
+    assert!(
+        reason.contains("design-only history is not mapped"),
+        "{reason}"
     );
-    let helper = mapping
-        .outcomes
-        .iter()
-        .find(|f| f.name.as_deref() == Some("DatumReference"))
-        .unwrap();
-    assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("its source plane is carried by the sketches")));
 }
 
 #[test]

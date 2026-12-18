@@ -221,7 +221,9 @@ pub(crate) mod tests {
     #[test]
     fn historical_profiles_require_a_unique_complete_shape_match() {
         let model = model();
-        assert_eq!(candidates(&model).len(), 3);
+        // Decoded model-layer loop subsets are not design-layer inputs: a design states no
+        // such subsets, so there is nothing to try and nothing to confirm.
+        assert!(candidates(&model).is_empty());
 
         let older = SolidCraftWriter::new()
             .target_version(Some(crate::SolidCraftVersion::V0_45_0))

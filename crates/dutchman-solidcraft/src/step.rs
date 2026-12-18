@@ -1045,12 +1045,58 @@ mod tests {
             .unwrap()
             .id
             .to_string();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"] = serde_json::json!([
-            {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
-            {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
-        ]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        // Two imported solids in the design's timeline, each named by the body it makes.
+        use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+        use cadmpeg_ir::design::refs::EntityRef;
+        let stored = serde_json::json!({"kind":"stored","value":{"bodies":[],"tessellations":[],
+            "origin":{"kind":"imported"},"native_options":{},"source_settings":{}}});
+        model = crate::testing::designed(
+            model,
+            vec![
+                crate::testing::design_feature(1, "Bad solid", stored.clone()),
+                crate::testing::design_feature(2, "Good solid", stored),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut entries = model.ir.design.names.entries().clone();
+        for (feature, body) in [
+            ("test:design:feature#1", &bad),
+            ("test:design:feature#2", &good),
+        ] {
+            let producer = model
+                .ir
+                .design
+                .features
+                .iter()
+                .find(|row| row.id.as_str() == feature)
+                .unwrap()
+                .id
+                .clone();
+            let body = model
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .find(|row| row.id.as_str() == body)
+                .unwrap()
+                .id
+                .clone();
+            entries.insert(
+                EntityRef::Body(body),
+                NameEntry {
+                    name: Some(TopoName::Generated {
+                        kind: NameKind::Body,
+                        feature: producer,
+                        role: Some(GenerationRole::Body),
+                        generator: None,
+                        index: None,
+                    }),
+                    native: None,
+                },
+            );
+        }
+        model.ir.design.names = entries.into();
         let mut report = Report::default();
         let reduced = recover_voids(&model, &mut report).unwrap();
         assert_eq!(reduced.ir.design.features.len(), 2);

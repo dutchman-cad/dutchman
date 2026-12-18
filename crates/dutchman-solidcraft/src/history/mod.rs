@@ -6345,7 +6345,12 @@ mod tests {
             .result
             .unwrap_err();
         assert_eq!(err, "no feature in the history builds geometry");
-        let loss = report.losses().first().unwrap();
+        // The design layer's own notes come first; the mapper's note names the feature.
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.detail == "suppressed in the source; left out")
+            .unwrap();
         assert_eq!(loss.subject, "feature \"Hidden\"");
     }
 

@@ -274,3 +274,58 @@ impl Rows for Value {
 pub(crate) fn design_with(model: Model, features: impl Rows, parameters: impl Rows) -> Model {
     design::with_design(model, features.rows(), Vec::new(), parameters.rows())
 }
+
+/// The unit cube with a history of its own: a sketch of a 10 mm square, a base extrude of it and then joins of the same square up to
+/// `count` features, stated as model rows and read into a design. Repeated joins of the same
+/// square leave one 10 mm cube throughout.
+pub(crate) fn square_history(count: u32) -> Model {
+    use serde_json::json;
+    let mut model = crate::testing::cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sketch = "synthetic:model:sketch#square";
+    wire["model"]["sketches"] = json!([{"id":sketch,"placement":{"kind":"resolved","frame":{
+        "origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}},
+        "profiles":[(0..4).map(|i| json!({"entity":format!("synthetic:model:sketch-entity#square{i}"),"reversed":false})).collect::<Vec<_>>()]}]);
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    wire["model"]["sketch_entities"] = Value::Array(
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| {
+                json!({"id":format!("synthetic:model:sketch-entity#square{i}"),"sketch":sketch,"construction":false,
+                    "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}},"endpoint_refs":[]})
+            })
+            .collect(),
+    );
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["parameters"] = json!([]);
+    let extrude = |op: &str| {
+        json!({"kind":"extrude","value":{
+            "profile":{"kind":"planar","value":{"kind":"sketch_profiles","value":{"sketch":sketch,"profiles":[0]}}},
+            "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},"op":op}})
+    };
+    let mut features = vec![
+        crate::testing::feature(
+            1,
+            0,
+            "Square",
+            json!({"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":sketch}}}),
+        ),
+        crate::testing::feature(2, 1, "Base", extrude("new_body")),
+    ];
+    for i in 3..=count {
+        let mut feature = crate::testing::feature(
+            i,
+            u64::from(i) - 1,
+            &format!("Synthetic block {i}"),
+            extrude("join"),
+        );
+        feature["id"] = json!(format!("synthetic:model:feature#{i}"));
+        features.push(feature);
+    }
+    wire["model"]["features"] = Value::Array(features);
+    model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+    model
+}

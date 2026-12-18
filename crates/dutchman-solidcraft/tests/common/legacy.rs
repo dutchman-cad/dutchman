@@ -1244,12 +1244,15 @@ fn swept_profile(value: &Value) -> Option<Value> {
         // The projector spells a historical face profile `historical`; older
         // hand-written fixtures spell it `historical_faces`. Both carry faces
         // inside the selection payload, unlike the plain `faces` list.
-        let ids = if value["kind"] != "faces" {
-            &value["value"]["faces"]
-        } else {
-            &value["value"]
-        };
-        return body::selection(&json!({"kind":"faces","value":ids}), "face");
+        // A face of the feature's own input state is read in that state; a plain list is
+        // final geometry, which the selection reader marks as current.
+        if value["kind"] != "faces" {
+            return body::selection(
+                &json!({"kind":"historical","value":{"faces":value["value"]["faces"]}}),
+                "face",
+            );
+        }
+        return body::selection(&json!({"kind":"faces","value":value["value"]}), "face");
     }
     // The projection names exact regions, not the old profile index. Their
     // boundaries are installed after the sketch entities have been translated.
@@ -1714,7 +1717,11 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("direction".to_owned(), resolved(direction));
     }
     if let Some(face) = value.get("face").filter(|face| !face.is_null()) {
-        out.insert("start".to_owned(), body::selection(face, "face")?);
+        // A hole starts on a face it enters, so its pick is read in the state before the
+        // hole, also when the face it resolves to is one the final geometry still holds.
+        let mut start = body::selection(face, "face")?;
+        start["at"] = json!({"kind":"input"});
+        out.insert("start".to_owned(), start);
     }
     let shape = &value["shape"];
     let construction = &shape["construction"];

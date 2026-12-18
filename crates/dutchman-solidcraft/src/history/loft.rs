@@ -36,7 +36,7 @@ const SEVERAL_LOOPS: &str = "a loft section that takes several loops of its sket
 yet: whether the inner loops are holes in the lofted shape is not known";
 
 /// How many of its sketch's loops a section selects, when it selects whole loops by kind
-/// (the whole sketch, or a list of its profiles). Other selections name their regions.
+/// (the whole sketch, or a list of its profiles), or by the regions it states.
 fn loops_selected(section: &Value, ctx: &Context) -> usize {
     let section = super::profile::planar(section);
     let value = section.get("value");
@@ -52,6 +52,11 @@ fn loops_selected(section: &Value, ctx: &Context) -> usize {
         }),
         Some("sketch_profiles") => value
             .and_then(|value| value.get("profiles"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len),
+        // A design states each region a section takes: several regions are several loops.
+        Some("sketch_regions") => value
+            .and_then(|value| value.get("regions"))
             .and_then(Value::as_array)
             .map_or(0, Vec::len),
         _ => 0,

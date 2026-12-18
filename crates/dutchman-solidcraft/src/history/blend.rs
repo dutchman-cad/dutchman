@@ -3563,6 +3563,21 @@ mod tests {
         let selection = json!({"value": {"state": "state", "edges": ["ellipse"]}});
         let reason = super::historical(&json!({"id": "blend"}), &selection, &ctx).unwrap_err();
         assert!(reason.contains("closed input curves other than proven circles"));
+        // An input edge with no stored carrier is named for that, not called a non-circle.
+        let mut uncarried = model.clone();
+        uncarried["feature_input_topologies"][0]["edge_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("carrier");
+        let mut uncarried_ctx = Context::testing(&uncarried);
+        uncarried_ctx.target_version = ctx.target_version;
+        let reason =
+            super::historical(&json!({"id": "blend"}), &selection, &uncarried_ctx).unwrap_err();
+        assert!(
+            reason.contains("no resolved historical curve carrier"),
+            "{reason}"
+        );
+        assert!(!reason.contains("other than proven circles"), "{reason}");
         let mut circular_source = model.clone();
         circular_source["feature_input_topologies"][0]["edge_geometry"][0]["carrier"]["curve"] = json!({"kind": "circle",
             "center": {"x": 0, "y": 0, "z": 10}, "axis": {"x": 0, "y": 0, "z": 1}, "radius": 5});

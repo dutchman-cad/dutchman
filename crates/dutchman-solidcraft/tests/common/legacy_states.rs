@@ -1,6 +1,6 @@
 //! Synthetic stored states for the sampled input topology used by history fixtures.
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn rows(v: &Value, key: &str) -> Vec<Value> {
     v[key].as_array().cloned().unwrap_or_default()
@@ -92,27 +92,46 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .is_some_and(|id| id.starts_with("test:input-"))
     });
 
+    // Read the timeline once: each input finds its container by member id, so a design with
+    // many features costs a lookup per input rather than a copy of every container.
+    let containers = rows(&wire["design"], "containers");
+    let scopes = rows(&wire["design"], "scopes");
+    let members_of: Vec<Vec<Value>> = containers
+        .iter()
+        .map(|c| rows(&c["value"], "members"))
+        .collect();
+    let mut home: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (c, members) in members_of.iter().enumerate() {
+        for (at, member) in members.iter().enumerate() {
+            if member["kind"] == "feature" {
+                if let Some(id) = member["value"].as_str() {
+                    home.entry(id.to_owned()).or_insert((c, at));
+                }
+            }
+        }
+    }
+    // Later inputs at the same position replace earlier ones; keep the last of each.
+    let mut pushed: Vec<Option<Value>> = Vec::new();
+    let mut latest: BTreeMap<String, usize> = BTreeMap::new();
+    let mut replaced: BTreeSet<String> = BTreeSet::new();
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
-        let containers = rows(&wire["design"], "containers");
-        let Some(container) = containers.iter().find(|c| {
-            rows(&c["value"], "members")
-                .iter()
-                .any(|m| m["kind"] == "feature" && &m["value"] == feature)
-        }) else {
+        let Some(&(c, at)) = feature.as_str().and_then(|id| home.get(id)) else {
             continue;
         };
-        let members = rows(&container["value"], "members");
-        let at = members.iter().position(|m| &m["value"] == feature).unwrap();
+        let (Some(container), Some(members)) = (containers.get(c), members_of.get(c)) else {
+            continue;
+        };
         let position = if at == 0 {
             json!({"kind":"start","value":container["value"]["id"]})
         } else {
             json!({"kind":"after","value":members[at-1]})
         };
-        let scope = rows(&wire["design"], "scopes")
-            .into_iter()
+        let scope = scopes
+            .iter()
             .find(|s| rows(s, "roots").contains(&container["value"]["id"]))
-            .unwrap();
+            .unwrap()
+            .clone();
         let id = |kind: &str, n: usize| format!("test:input-{index}:{kind}#{n}");
         let mut bodies = rows(input, "bodies");
         if bodies.is_empty() {
@@ -262,11 +281,19 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         {
             arena.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
-        evaluations.retain(|e| {
-            e["scope"] != scope["definition"] || e["of"] != json!({"kind":"state","value":position})
-        });
-        evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
+        let key = format!("{}|{}", scope["definition"], position);
+        replaced.insert(key.clone());
+        if let Some(earlier) = latest.get(&key).and_then(|slot| pushed.get_mut(*slot)) {
+            *earlier = None;
+        }
+        latest.insert(key, pushed.len());
+        pushed.push(Some(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}})));
     }
+    evaluations.retain(|e| {
+        let of = &e["of"];
+        !(of["kind"] == "state" && replaced.contains(&format!("{}|{}", e["scope"], of["value"])))
+    });
+    evaluations.extend(pushed.into_iter().flatten());
     super::store_evaluations(wire, evaluations);
 }
 

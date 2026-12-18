@@ -194,6 +194,9 @@ pub(super) fn project(
         )),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
+        // A spreadsheet builds no geometry: its cells are read as parameters, so the history
+        // keeps it as a structural node.
+        Some("spreadsheet") => Ok((json!({"kind": "tree_node", "value": {}}), Vec::new())),
         Some("native")
             if text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next())
                 == Some("tree_node") =>
