@@ -326,3 +326,6 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+A revolve that runs through all from its profile plane is a full turn and stays editable.
+Through all from any other start is still reported as not supported yet.
