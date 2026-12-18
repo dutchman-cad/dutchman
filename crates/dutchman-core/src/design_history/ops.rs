@@ -244,19 +244,27 @@ pub(super) fn project(
             let value = payload(operation);
             refuse_stated(
                 value,
-                &["occurrence", "source_settings"],
+                &[
+                    "occurrence",
+                    "placement",
+                    "base",
+                    "native_options",
+                    "source_settings",
+                ],
                 PLACEMENT_REFUSALS,
             )?;
             if text(value, "occurrence").is_none() {
                 return Err("the occurrence it places is not resolved".into());
             }
+            fixed_placement(value)?;
+            known_options(value, PLACE_OPTIONS)?;
             Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
         }
         Some("place_set") => {
             let value = payload(operation);
             refuse_stated(
                 value,
-                &["occurrences", "source_settings"],
+                &["occurrences", "native_options", "source_settings"],
                 PLACEMENT_REFUSALS,
             )?;
             if !value
@@ -266,6 +274,7 @@ pub(super) fn project(
             {
                 return Err("the occurrences it places are not resolved".into());
             }
+            known_options(value, PLACE_SET_OPTIONS)?;
             Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
         }
         Some("component_pattern") => {
@@ -281,16 +290,80 @@ pub(super) fn project(
 
 /// What a placement states beyond the occurrence it names, each refused by name.
 const PLACEMENT_REFUSALS: &[(&str, &str)] = &[
-    ("placement", "a placement of its own"),
     ("scale", "a scale of its own"),
-    ("base", "what its placement is relative to"),
     ("constraints", "constraints of its own"),
     ("packaged", "whether the occurrence is free to move"),
-    (
-        "native_options",
-        "options of the source that are not established, such as members it could not join to an occurrence",
-    ),
 ];
+
+/// The source options a placement states as facts about the move it records: who owned the
+/// occurrence before and after, and the stored matrices. They move no body.
+const PLACE_OPTIONS: &[&str] = &[
+    "f3d:source_owner",
+    "f3d:target_owner",
+    "f3d:source_world_transform_cm",
+    "f3d:target_transform_cm",
+    "f3d:target_owner_collection",
+];
+
+/// The records of an insert that join no occurrence: the occurrences it does name are placed,
+/// and the decoder reports the others as unread.
+const PLACE_SET_OPTIONS: &[&str] = &["f3d:insert_members"];
+
+/// A placement that states its own pose is read only as a stored matrix in the parent's
+/// frame: the occurrence's pose lives in the assembly and the step moves no body. A
+/// placement built from inputs or from steps other than a stored matrix, a base other than
+/// the parent, or a base with no placement is refused by name.
+fn fixed_placement(value: &Value) -> Result<(), String> {
+    let base = value.get("base").filter(|base| stated(base));
+    let Some(placement) = value.get("placement").filter(|placement| stated(placement)) else {
+        return match base {
+            None => Ok(()),
+            Some(_) => Err(
+                "it states what its placement is relative to, which is not projected yet".into(),
+            ),
+        };
+    };
+    if base.and_then(Value::as_str) != Some("parent") {
+        return Err(
+            "it states a placement of its own that is not relative to the parent, which is not projected yet"
+                .into(),
+        );
+    }
+    let fixed = placement.get("inputs").is_none_or(|inputs| !stated(inputs))
+        && ["solution", "mode", "resolved", "resolved_in"]
+            .iter()
+            .all(|key| placement.get(*key).is_none_or(|v| !stated(v)))
+        && placement
+            .get("after")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                !steps.is_empty()
+                    && steps
+                        .iter()
+                        .all(|step| step.get("kind").and_then(Value::as_str) == Some("fixed"))
+            });
+    if fixed {
+        Ok(())
+    } else {
+        Err(
+            "it states a placement of its own that is not a stored matrix, which is not projected yet"
+                .into(),
+        )
+    }
+}
+
+/// Refuses any stated source option outside `known`, naming it.
+fn known_options(value: &Value, known: &[&str]) -> Result<(), String> {
+    let Some(options) = value.get("native_options").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    match options.keys().find(|key| !known.contains(&key.as_str())) {
+        None => Ok(()),
+        Some(key) => Err(format!(
+            "it states the source option {key}, which is not established, so it is not projected yet"
+        )),
+    }
+}
 
 /// The datum features `value` names, each once.
 fn datum_references(
