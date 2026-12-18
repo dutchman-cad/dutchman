@@ -980,8 +980,10 @@ fn input_topology_in(
     });
     // The feature whose end state is the input the consumer reads, so a pick pinned
     // to that state is recognized as an input pick.
-    if let (None, Some(previous)) = (pinned, &place.input_after) {
-        state["input_after"] = json!(previous.as_str());
+    if let (None, Some(previous), Some(fields)) =
+        (pinned, &place.input_after, state.as_object_mut())
+    {
+        fields.insert("input_after".to_owned(), json!(previous.as_str()));
     }
     Some(state)
 }
