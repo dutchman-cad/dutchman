@@ -1015,15 +1015,15 @@ fn a_repeated_empty_timeline_is_declined() {
         .contains("repeated or cyclic"));
 }
 
-fn construction(resolved: Value) -> Value {
+pub(crate) fn construction(resolved: Value) -> Value {
     json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
 }
 
-fn xyz(v: [f64; 3]) -> Value {
+pub(crate) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
 
-fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
+pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
     let value = if element == "points" {
         json!([construction])
     } else {
