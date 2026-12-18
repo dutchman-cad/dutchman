@@ -6522,6 +6522,18 @@ mod paste_inputs {
                 refused_fetch_text(&mut h, output.path(), fetch),
                 format!("{message} Signed in to Onshape as Test designer.")
             );
+            h.run_steps(4);
+            // No document came, so the card names the link and offers nothing about a file.
+            assert_eq!(h.state().rows()[0].input, PathBuf::from("Onshape link"));
+            assert!(h.query_by_label_contains("Failed").is_some());
+            for hidden in [
+                "Report this file…",
+                "Add matching STEP",
+                "Is there a problem? Is something missing?",
+            ] {
+                assert!(h.query_by_label(hidden).is_none(), "{hidden} is shown");
+            }
+            assert!(h.query_by_label_contains("reads geometry").is_none());
         }
     }
 
