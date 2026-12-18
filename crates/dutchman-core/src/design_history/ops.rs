@@ -1681,8 +1681,11 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
         }
         match term.pointer("/propagation/kind").and_then(Value::as_str) {
             Some("off") => {}
-            Some("connected" | "minimal") => {
-                return Err("its edge selection extends its picks along a tangent chain whose edges are not stated, which is not supported yet".to_owned())
+            // SolidCraft's fillet and chamfer run on along tangent edges from the edges they
+            // are given, as the source's blend does, so the seeds are the picks.
+            Some("connected") => connected_by_tangency(term.pointer("/propagation/value"))?,
+            Some("minimal") => {
+                return Err("its edge selection continues past its picks only where it cannot end otherwise, which is not supported yet".to_owned())
             }
             _ => {
                 return Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned())
@@ -1695,6 +1698,30 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
         );
     }
     Ok(seeds)
+}
+
+/// Whether a connected propagation is the tangent chain SolidCraft runs a blend on along: one
+/// that asks for tangent (G1) continuity or states none, with no angle or gap tolerance of its
+/// own. A stricter or looser continuity, a tolerance, or a continuity the source names without
+/// a meaning is refused by name.
+fn connected_by_tangency(propagation: Option<&Value>) -> Result<(), String> {
+    let stated = |key: &str| {
+        propagation
+            .and_then(|value| value.get(key))
+            .is_some_and(|value| !value.is_null())
+    };
+    if stated("angle") || stated("gap") {
+        return Err("its edge selection extends its picks along a tangent chain with its own angle or gap tolerance, which is not supported yet".to_owned());
+    }
+    if stated("continuity")
+        && propagation
+            .and_then(|value| value.pointer("/continuity/kind"))
+            .and_then(Value::as_str)
+            != Some("g1")
+    {
+        return Err("its edge selection extends its picks along a chain of a continuity other than tangent, which is not supported yet".to_owned());
+    }
+    Ok(())
 }
 
 fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
@@ -2420,20 +2447,54 @@ mod blend_tests {
             read(&chained).unwrap()["value"]["edges"],
             json!(["e1", "e2"])
         );
+        // Accepted: seeds on a tangent chain, with no stated result, are the edges SolidCraft
+        // runs the blend on along from.
+        for value in [
+            json!({}),
+            json!({"continuity":{"kind":"g1"}}),
+            json!({"continuity":{"kind":"g1"},"angle":null,"gap":null}),
+        ] {
+            let chain = rule(
+                term(
+                    json!({"kind":"explicit"}),
+                    Some(json!({"kind":"connected","value":value})),
+                ),
+                json!([]),
+            );
+            assert_eq!(read(&chain).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        }
         // Refused by name: the chain, the rule, the removal and the unresolved pick.
         let refused = |selection: Value, needle: &str| {
             let message = read(&selection).unwrap_err();
             assert!(message.contains(needle), "{message}");
         };
+        for (value, needle) in [
+            (json!({"continuity":{"kind":"g2"}}), "other than tangent"),
+            (
+                json!({"continuity":{"kind":"native","value":"x"}}),
+                "other than tangent",
+            ),
+            (json!({"continuity":{}}), "other than tangent"),
+            (json!({"angle":{"kind":"literal","value":0.1}}), "tolerance"),
+            (json!({"gap":{"kind":"literal","value":0.1}}), "tolerance"),
+        ] {
+            refused(
+                rule(
+                    term(
+                        json!({"kind":"explicit"}),
+                        Some(json!({"kind":"connected","value":value})),
+                    ),
+                    json!([]),
+                ),
+                needle,
+            );
+        }
         refused(
             rule(
-                term(
-                    json!({"kind":"explicit"}),
-                    Some(json!({"kind":"connected","value":{}})),
-                ),
+                term(json!({"kind":"explicit"}), Some(json!({"kind":"minimal"}))),
                 json!([]),
             ),
-            "tangent chain",
+            "only where it cannot end",
         );
         refused(
             rule(term(json!({"kind":"explicit"}), None), json!([])),
