@@ -1350,6 +1350,7 @@ impl App {
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
         self.intake.min_interval = self.onshape.min_interval;
+        self.intake.onshape_user = self.onshape.user().map(str::to_owned);
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1500,7 +1501,18 @@ impl App {
                                 self.intake.resumable = self.intake.last_onshape.clone();
                                 self.intake.stop_remaining = remaining;
                             }
+                            // Onshape refused the document itself (404 or 403): no file was
+                            // fetched, so the card names the link and offers nothing to report.
+                            let refused = stop.is_none()
+                                && (why.contains(dutchman::onshape::NOT_FOUND)
+                                    || why.contains(dutchman::onshape::NO_ACCESS));
                             if let Some(row) = row.and_then(|index| self.rows.get_mut(index)) {
+                                if refused {
+                                    row.input = PathBuf::from(crate::i18n::text(
+                                        self.onshape_locale,
+                                        crate::i18n::Text::OnshapeLinkRow,
+                                    ));
+                                }
                                 row.status = if stop.is_some() {
                                     Status::Stopped
                                 } else {
@@ -1513,6 +1525,7 @@ impl App {
                                     "desktop/download"
                                 };
                                 row.report = Some(serde_json::json!({ "ok": false,
+                                    "refused_fetch": refused,
                                     "error": { "code": code, "message": why } }));
                             }
                             if stop.is_none() {
@@ -3098,7 +3111,7 @@ impl App {
             )
             .show(ctx, |ui| self.actions_ui(ui, ctx, view.summary.as_deref()));
 
-        if ctx.available_rect().width() < crate::WIDE_BREAKPOINT {
+        if ctx.available_rect().width() < crate::WIDE_BREAKPOINT && !self.only_refused_fetches() {
             egui::TopBottomPanel::bottom("narrow-report")
                 .frame(
                     Frame::new()
@@ -5878,16 +5891,16 @@ impl App {
         if !running {
             if let Some(pitch) = view.invitation.as_deref().map(crate::i18n::pitch_text) {
                 ui.horizontal_wrapped(|ui| {
-                    for (index, part) in pitch.split(json::FIXTURES_URL).enumerate() {
-                        if index > 0 {
-                            ui.hyperlink_to(json::FIXTURES_URL, json::FIXTURES_URL);
-                        }
-                        for (index, text) in part.split(json::DISCORD_URL).enumerate() {
-                            if index > 0 {
-                                ui.hyperlink_to(json::DISCORD_URL, json::DISCORD_URL);
-                            }
-                            if !text.is_empty() {
+                    // The text carries its own spaces; the layout's gap between a label and a
+                    // link would show as "( https://... )".
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for part in invitation_parts(&pitch) {
+                        match part {
+                            InvitationPart::Text(text) => {
                                 ui.label(text);
+                            }
+                            InvitationPart::Link(url) => {
+                                ui.hyperlink_to(url, url);
                             }
                         }
                     }
@@ -6149,7 +6162,7 @@ impl App {
         let reportable = |index: &usize| {
             self.rows
                 .get(*index)
-                .is_some_and(|row| row.status != Status::Stopped)
+                .is_some_and(|row| row.status != Status::Stopped && !refused_fetch(row))
         };
         self.report_row
             .filter(reportable)
@@ -6158,7 +6171,15 @@ impl App {
 
     /// The full report panel in the narrow page, reached by scrolling or the pinned bar.
     /// Numbered steps lead to Discord, with GitHub as the backup and rarer tools under More.
+    /// Every row is a fetch Onshape refused (404 or 403): no file came, so nothing to report.
+    fn only_refused_fetches(&self) -> bool {
+        !self.rows.is_empty() && self.rows.iter().all(refused_fetch)
+    }
+
     fn report_panel(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
+        if self.only_refused_fetches() {
+            return;
+        }
         self.report_heading(ui, view);
         self.report_panel_body(ui, view);
     }
@@ -6678,6 +6699,7 @@ fn row_ui(
         && !stopped
         && !tool_library
         && !drawing
+        && !refused_fetch(row)
         && !row.report.as_ref().is_some_and(present::is_board_report);
     let bundle =
         crate::onshape::is_bundle(&row.input) && row.input.is_file() && row.report.is_some();
@@ -6949,7 +6971,7 @@ fn row_ui(
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
         }
     }
-    if row.status != Status::Converting {
+    if row.status != Status::Converting && !refused_fetch(row) {
         if let Some(status) = &view.capability {
             ui.label(crate::i18n::format_line(status));
         }
@@ -6991,7 +7013,7 @@ fn row_ui(
                 action = Some(Action::Notice(message));
             }
         }
-        if row.report.is_some() && report_this_file(ui) {
+        if row.report.is_some() && !refused_fetch(row) && report_this_file(ui) {
             action = Some(Action::OpenReport(index));
         }
         return action;
@@ -7132,7 +7154,7 @@ fn row_ui(
             }
             // Every finished file has the way to report it, whatever the card says: Dutchman
             // never decides for you that a result has no problem.
-            if report_this_file(ui) {
+            if !refused_fetch(row) && report_this_file(ui) {
                 action = Some(Action::OpenReport(index));
             }
         });
@@ -7365,6 +7387,15 @@ fn test_diagnostics_folder() -> Option<PathBuf> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// Whether Onshape refused the linked document (404 or 403), so no file was fetched.
+fn refused_fetch(row: &Row) -> bool {
+    row.report
+        .as_ref()
+        .and_then(|report| report.get("refused_fetch"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
 }
 
 /// The card's way into the "Is there a problem?" panel for its file.
@@ -7713,6 +7744,32 @@ fn board_mask_supported() -> bool {
             .and_then(|info| info.read_options)
             .is_some_and(|v| v.get("mask").is_some())
     })
+}
+
+/// One piece of the invitation to help: plain text, or a link shown as its own address.
+#[derive(Debug, PartialEq)]
+enum InvitationPart<'a> {
+    Text(&'a str),
+    Link(&'static str),
+}
+
+/// Cuts the invitation at its two links, keeping every character of the text.
+fn invitation_parts(pitch: &str) -> Vec<InvitationPart<'_>> {
+    let mut parts = Vec::new();
+    for (index, part) in pitch.split(json::FIXTURES_URL).enumerate() {
+        if index > 0 {
+            parts.push(InvitationPart::Link(json::FIXTURES_URL));
+        }
+        for (index, text) in part.split(json::DISCORD_URL).enumerate() {
+            if index > 0 {
+                parts.push(InvitationPart::Link(json::DISCORD_URL));
+            }
+            if !text.is_empty() {
+                parts.push(InvitationPart::Text(text));
+            }
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -10775,3 +10832,47 @@ mod activity_screenshots {
 }
 
 mod format_expectations;
+
+#[cfg(test)]
+mod invitation_tests {
+    use super::*;
+
+    /// The links sit inside parentheses; no gap may open next to them, in text or layout.
+    #[test]
+    fn invitation_has_no_space_inside_parentheses() {
+        let pitch = format!(
+            "Want to help? If you have Fusion: {} or type /volunteer in our Discord ({}). Thanks.",
+            json::FIXTURES_URL,
+            json::DISCORD_URL
+        );
+        let parts = invitation_parts(&pitch);
+        assert!(parts.contains(&InvitationPart::Link(json::DISCORD_URL)));
+        assert!(parts.contains(&InvitationPart::Link(json::FIXTURES_URL)));
+        let shown: String = parts
+            .iter()
+            .map(|part| match part {
+                InvitationPart::Text(text) => *text,
+                InvitationPart::Link(url) => url,
+            })
+            .collect();
+        assert_eq!(shown, pitch);
+        assert!(!shown.contains("( ") && !shown.contains(" )"));
+        assert!(shown.contains(&format!("({})", json::DISCORD_URL)));
+    }
+
+    /// The real invitation, which is the same text in every language.
+    #[test]
+    fn real_invitation_has_no_space_inside_parentheses() {
+        let report = serde_json::json!({"ok": false, "input": {"program": "Fusion"}});
+        let pitch = json::fixtures_pitch([&report]).unwrap();
+        let shown: String = invitation_parts(&pitch)
+            .iter()
+            .map(|part| match part {
+                InvitationPart::Text(text) => *text,
+                InvitationPart::Link(url) => url,
+            })
+            .collect();
+        assert!(!shown.contains("( ") && !shown.contains(" )"));
+        assert!(shown.contains(&format!("({})", json::DISCORD_URL)));
+    }
+}
