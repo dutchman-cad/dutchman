@@ -853,6 +853,7 @@ fn decode_native(
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
         && !has_sketch_content(&ir)
+        && !onshape_history_without_final_shape(format, &ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -1203,6 +1204,13 @@ fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
             .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
     });
     design_sketches_only && has_entities
+}
+
+/// An Onshape bundle whose final STEP export cannot be read still holds its feature history. The
+/// history is written, and the conversion says it has no final shape to check it against, instead
+/// of refusing a design whose features were read.
+fn onshape_history_without_final_shape(format: Format, ir: &cadmpeg_ir::CadIr) -> bool {
+    format == Format::OnshapeBundle && !ir.design.features.is_empty()
 }
 
 /// A decoder can identify linked components even when their designs are unavailable.
