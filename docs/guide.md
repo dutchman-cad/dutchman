@@ -667,6 +667,12 @@ The desktop app uses one combined update check and prompt for Dutchman, the Elec
 module and the CAD Lifeboat app. Electronics updates are checked automatically under the same
 automatic-update switch. See [Desktop updates](desktop.md#updates).
 
+**Settings > Export from inside Fusion and Inventor** installs the export add-ins that run inside
+those programs: each row says whether the program and its add-in were found, and **Install Fusion
+add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
+See [Export from inside Fusion](fusion.md#export-from-inside-fusion) and
+[Export from inside Inventor](inventor.md#export-from-inside-inventor).
+
 **Settings > Privacy** has the one switch for the optional daily conversion counts, which are
 off unless you say yes when the app first asks. Turning it off stops sending at once and deletes
 the counts not sent yet; **Show the pending report** shows exactly what would be sent. See
@@ -1806,6 +1812,8 @@ text reports and CLI summaries show one count line. Expand the group for the ind
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
+
+In German mode, the desktop also translates plain-language result notes, report actions, help cards, input source headings, completion counts, checker hints, and the footer. Saved reports and logs keep their original wording.
 
 ### Review a completed batch
 
