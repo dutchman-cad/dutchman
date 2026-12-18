@@ -3761,6 +3761,53 @@ fn placed_occurrences_stand_as_component_markers() {
     }
 }
 
+#[test]
+fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
+    let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":{}}]});
+    for (name, operation) in [
+        (
+            "a moved occurrence with its stored pose",
+            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent","placement":fixed,
+                "native_options":{
+                    "f3d:source_owner":{"kind":"integer","value":2},
+                    "f3d:target_owner":{"kind":"integer","value":3},
+                    "f3d:source_world_transform_cm":{"kind":"list","value":[]}},
+                "source_settings":{"f3d:item_kind":{"kind":"text","value":"CutPaste"}}}}),
+        ),
+        (
+            "an insert with members that join no occurrence",
+            json!({"kind":"place_set","value":{"occurrences":["occ:1","occ:2"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[
+                    {"kind":"integer","value":4}]}},
+                "source_settings":{}}}),
+        ),
+        (
+            "a single occurrence of an insert with an unjoined member",
+            json!({"kind":"place_set","value":{"occurrences":["occ:1"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}");
+        let kinds: Vec<_> = rows(&ir).iter().map(operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
 fn operation_kind(row: &Value) -> String {
     operation(row)["kind"].as_str().unwrap().to_owned()
 }
@@ -3778,8 +3825,35 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"place_set","value":{"occurrences":["occ:1"],
-                "native_options":{"f3d:insert_members":[3]}}}),
-            "members it could not join",
+                "native_options":{"f3d:insert_members_unknown":[3]}}}),
+            "the source option f3d:insert_members_unknown",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent"}}),
+            "what its placement is relative to",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","base":"own_occurrence",
+                "placement":{"inputs":[],"after":[{"kind":"fixed","value":{}}]}}}),
+            "not relative to the parent",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent",
+                "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":{}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent",
+                "placement":{"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","scale":{"kind":"uniform"}}}),
+            "a scale of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","native_options":{"f3d:mode":{"kind":"text","value":"copy"}}}}),
+            "the source option f3d:mode",
         ),
         (
             json!({"kind":"place_set","value":{"occurrences":[]}}),
