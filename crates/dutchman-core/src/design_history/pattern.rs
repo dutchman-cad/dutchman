@@ -28,6 +28,7 @@ const KEYS: &[&str] = &[
     "instances",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 pub(super) fn project(
@@ -175,7 +176,7 @@ pub(super) fn generated_seeds(
     let mut bodies = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "native", "witness"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick
@@ -359,7 +360,11 @@ enum Placed {
 }
 
 fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
-    refuse_stated(run, &["spacing", "sides", "seed", "increments"], &[])?;
+    refuse_stated(
+        run,
+        &["spacing", "sides", "seed", "increments", "native"],
+        &[],
+    )?;
     if run
         .get("increments")
         .and_then(Value::as_array)
@@ -581,7 +586,7 @@ fn difference(start: &Value, end: &Value) -> Option<[f64; 3]> {
 }
 
 fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["first", "second", "seed_only"], &[])?;
+    refuse_stated(layout, &["first", "second", "seed_only", "native"], &[])?;
     if let Some(flag) = layout.get("seed_only").filter(|flag| !flag.is_null()) {
         if super::json::literal(flag).and_then(Value::as_bool) != Some(false) {
             return Err(
@@ -657,7 +662,7 @@ enum Run {
 }
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
-    refuse_stated(run_value, &["direction", "run"], &[])?;
+    refuse_stated(run_value, &["direction", "run", "native"], &[])?;
     let direction = resolved(run_value.get("direction"), "", "direction").or_else(|reason| {
         run_value
             .get("direction")
@@ -697,7 +702,11 @@ fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
 }
 
 fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["axis", "angular", "radial", "orientation"], &[])?;
+    refuse_stated(
+        layout,
+        &["axis", "angular", "radial", "orientation", "native"],
+        &[],
+    )?;
     if layout.get("radial").is_some_and(|radial| !radial.is_null()) {
         return Err(
             "its radial run is not projected: SolidCraft circular patterns have none".to_owned(),
@@ -757,7 +766,7 @@ fn path(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<Value, String> {
-    refuse_stated(layout, &["path", "run", "orientation"], &[])?;
+    refuse_stated(layout, &["path", "run", "orientation", "native"], &[])?;
     match layout.get("orientation").map(kind) {
         None | Some(Some("fixed")) => {}
         Some(_) => {
@@ -804,7 +813,7 @@ fn path(
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {
-    refuse_stated(layout, &["plane", "stitch_tolerance"], &[])?;
+    refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
@@ -1237,6 +1246,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(why.contains("whole feature results"), "{why}");
+    }
+
+    #[test]
+    fn the_sources_record_name_for_a_pattern_has_no_design_effect() {
+        let native = json!({"codec": "test", "value": {"kind": "integers", "value": [325]}});
+        assert!(super::refuse_stated(&json!({"native": native}), super::KEYS, &[]).is_ok());
+        assert!(super::refuse_stated(&json!({"twist": true}), super::KEYS, &[]).is_err());
     }
 }
 
