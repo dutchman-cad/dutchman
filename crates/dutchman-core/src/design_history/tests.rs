@@ -3752,7 +3752,7 @@ fn placed_occurrences_stand_as_component_markers() {
         let mut report = Report::default();
         let written = project(&mut ir, &mut report).unwrap();
         assert_eq!(written.unprojected, 0, "{name}");
-        let kinds: Vec<_> = rows(&ir).iter().map(operation_kind).collect();
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
         assert_eq!(
             kinds,
             ["sketch", "extrude", "insert_component", "sketch", "extrude"],
@@ -3761,7 +3761,7 @@ fn placed_occurrences_stand_as_component_markers() {
     }
 }
 
-fn operation_kind(row: &Value) -> String {
+fn row_operation_kind(row: &Value) -> String {
     operation(row)["kind"].as_str().unwrap().to_owned()
 }
 
