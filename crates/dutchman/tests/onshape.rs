@@ -3797,8 +3797,12 @@ fn a_missing_document_names_every_cause_and_a_refused_one_says_no_access() {
         let mut mock = Mock::default();
         mock.replies
             .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
-        mock.replies
-            .push_back(response(status, json!({"message": "not repeated"})));
+        // Onshape answers these with a JSON body.
+        let mut refused = response(status, json!({"message": "not repeated"}));
+        refused
+            .headers
+            .insert("content-type".into(), "application/json;charset=UTF-8".into());
+        mock.replies.push_back(refused);
         let error = run(&mut mock, &dir, PS, 50).err().unwrap();
         assert_eq!(error.message, expected);
     }
