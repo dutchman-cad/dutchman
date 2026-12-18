@@ -238,10 +238,59 @@ pub(super) fn project(
             "the source states only its own kind",
             text(payload(operation), "kind"),
         )),
+        // Placing an occurrence moves no body: its pose lives in the assembly, so the step
+        // stands as the same component marker the source's own component record gives.
+        Some("place") => {
+            let value = payload(operation);
+            refuse_stated(
+                value,
+                &["occurrence", "source_settings"],
+                PLACEMENT_REFUSALS,
+            )?;
+            if text(value, "occurrence").is_none() {
+                return Err("the occurrence it places is not resolved".into());
+            }
+            Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
+        }
+        Some("place_set") => {
+            let value = payload(operation);
+            refuse_stated(
+                value,
+                &["occurrences", "source_settings"],
+                PLACEMENT_REFUSALS,
+            )?;
+            if !value
+                .get("occurrences")
+                .and_then(Value::as_array)
+                .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.is_string()))
+            {
+                return Err("the occurrences it places are not resolved".into());
+            }
+            Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
+        }
+        Some("component_pattern") => {
+            Err("repeating components along a layout is not supported yet".into())
+        }
+        Some("mirror_components") => {
+            Err("mirroring components across a plane is not supported yet".into())
+        }
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
 }
+
+/// What a placement states beyond the occurrence it names, each refused by name.
+const PLACEMENT_REFUSALS: &[(&str, &str)] = &[
+    ("placement", "a placement of its own"),
+    ("scale", "a scale of its own"),
+    ("base", "what its placement is relative to"),
+    ("constraints", "constraints of its own"),
+    ("packaged", "whether the occurrence is free to move"),
+    (
+        "native_options",
+        "options of the source that are not established, such as members it could not join to an occurrence",
+    ),
+];
 
 /// The datum features `value` names, each once.
 fn datum_references(
