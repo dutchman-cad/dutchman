@@ -132,6 +132,15 @@ impl Curve {
             _ => self == other,
         }
     }
+    // Two different carriers on one line, or on one circle. A pick of each that
+    // covers the same stretch (checked by the caller) names one boundary edge.
+    fn same_line_or_circle(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Line(..), Self::Line(..)) => self.shares_stretch(other),
+            (Self::Round(c, r, ..), Self::Round(d, s, ..)) => one_circle(c, r, d, s),
+            _ => false,
+        }
+    }
     // Whether two lines on one line, or two arcs on one circle, run together
     // over some length. Meeting end to end is not sharing.
     fn shares_stretch(self, other: Self) -> bool {
@@ -646,7 +655,7 @@ pub(super) fn ring(
                 .get("interval")
                 .and_then(Value::as_array)
                 .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
-            c.same_carrier(*other)
+            (c.same_carrier(*other) || c.same_line_or_circle(*other))
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
@@ -655,8 +664,8 @@ pub(super) fn ring(
             duplicates += 1;
             continue;
         }
-        // Two carriers offering one stretch of the boundary leave no proof of
-        // which of them bounds it.
+        // Two carriers offering part of one stretch (not the exact same stretch,
+        // which was merged above) leave no proof of which of them bounds it.
         let span = c.span(a, b);
         if spans
             .iter()
@@ -914,8 +923,48 @@ mod tests {
             let boundary = close(&[("bottom", 0, count)]);
             assert_coincident(&boundary, &curves, "carriers");
         }
-        let both = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
-        assert_coincident(&both, &curves, "carriers");
+        let whole = close(&[("bottom", 0, 1), ("extra", 0, 1)]);
+        assert_coincident(&whole, &curves, "carriers");
+    }
+
+    #[test]
+    fn the_same_stretch_picked_on_two_carriers_is_one_edge() {
+        let curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("extra", line((4., 0.), (14., 0.))),
+        ]);
+        // The second half of bottom and the first half of extra both run 4 to 10.
+        for pieces in [
+            [("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)],
+            [("bottom", 0, 2), ("extra", 0, 2), ("bottom", 1, 2)],
+        ] {
+            let resolved = ring(&close(&pieces), &curves).unwrap();
+            assert_eq!(resolved.as_array().unwrap().len(), 5);
+            assert_intervals(&resolved, &[(0., 0.4), (0.4, 1.)]);
+        }
+        // Part of the stretch only: still refused, whole pieces overlapping 4 to 10.
+        let partial = json!([{"entity":"bottom"}, {"entity":"extra"},
+            {"entity":"right"}, {"entity":"top"}, {"entity":"left"}]);
+        assert_coincident(&partial, &curves, "carriers");
+    }
+
+    #[test]
+    fn the_same_arc_picked_on_two_carriers_is_one_edge() {
+        let at = |degrees: f64| {
+            let angle = degrees.to_radians();
+            (10. * angle.cos(), 10. * angle.sin())
+        };
+        let curves = sketch(&[
+            ("a", arc(0., 180.)),
+            ("b", arc(90., 270.)),
+            ("chord", line(at(180.), at(90.))),
+        ]);
+        // a from 90 to 180 and b from 90 to 180 are one stretch.
+        let boundary = json!([edge("a", 1, 2), edge("b", 0, 2), {"entity":"chord"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 2);
+        let partial = json!([{"entity":"a"}, {"entity":"b"}]);
+        assert_coincident(&partial, &curves, "circles");
     }
 
     #[test]
@@ -946,8 +995,14 @@ mod tests {
         ];
         let resolved = ring(&close(&pieces), &curves).unwrap();
         assert_eq!(resolved.as_array().unwrap().len(), 8);
+        // The pieces of a and b that run 3 to 4 are one edge, so the side is
+        // complete up to 4 and no longer reaches the corner.
         let both = close(&[("a", 0, 2), ("a", 1, 2), ("b", 0, 3)]);
-        assert_coincident(&both, &curves, "carriers");
+        assert!(ring(&both, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
+        let whole = json!([{"entity":"a"},{"entity":"b"}]);
+        assert_coincident(&whole, &curves, "carriers");
     }
 
     #[test]
