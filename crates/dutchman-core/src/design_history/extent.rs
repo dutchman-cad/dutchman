@@ -99,7 +99,11 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
 pub(super) fn plane(value: &Value) -> Result<Value, String> {
-    super::ops::refuse_stated(value, &["inputs", "after", "resolved_in", "resolved"], &[])?;
+    super::ops::refuse_stated(
+        value,
+        &["inputs", "after", "resolved_in", "resolved", "native"],
+        &[],
+    )?;
     if ["inputs", "after", "resolved_in"].iter().any(|key| {
         value.get(key).is_some_and(|v| match v {
             Value::Array(a) => !a.is_empty(),
@@ -196,9 +200,10 @@ pub(super) fn faces(
 // Native labels are provenance, never topology identities.
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if value.get("at") != Some(&json!({"kind":"input"}))
-        || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")
-    {
+    if value.get("at") != Some(&json!({"kind":"input"})) {
+        return Err("its extent faces are read in a state other than its input".into());
+    }
+    if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
         return Err("its extent faces are not named input picks".into());
     }
     let picks = value
@@ -306,7 +311,7 @@ fn face_surface_input(
         return Ok(false);
     };
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-    super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
     if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
         || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),
             Some([face]) if kind(face) == Some("face"))
@@ -337,7 +342,7 @@ pub(super) fn extrude_selected(
             let construction = payload(limit);
             super::ops::refuse_stated(
                 construction,
-                &["inputs", "after", "resolved", "resolved_in"],
+                &["inputs", "after", "resolved", "resolved_in", "native"],
                 &[],
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
@@ -353,7 +358,9 @@ pub(super) fn extrude_selected(
                     .and_then(Value::as_array)
                     .is_none_or(|v| !v.is_empty())
                 {
-                    return Err("its limit construction is not supported yet".into());
+                    return Err(format!(
+                        "its limit construction states {field}, which are not projected yet"
+                    ));
                 }
             }
             if construction
@@ -773,11 +780,31 @@ mod face_operand_tests {
         construction["after"] = json!(["test:design:feature#1"]);
         assert!(plane(&construction).is_err());
     }
+
+    #[test]
+    fn a_constructed_plane_may_carry_the_sources_own_name() {
+        let construction = json!({"inputs":[],"after":[],"resolved_in":{},
+            "native":{"codec":"test","value":{"kind":"integers","value":[7]}},
+            "resolved":{"origin":{"x":0.0,"y":0.0,"z":12.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+        assert_eq!(plane(&construction).unwrap()["origin"]["z"], 12.0);
+    }
 }
 
 #[cfg(test)]
 mod input_proof_tests {
     use super::*;
+
+    #[test]
+    fn input_faces_name_the_field_that_stops_them() {
+        let states = vec![json!({"id":"input","input_of":"f","faces":["input-face"]})];
+        let other_state = json!({"at":{"kind":"current"},"picks":{"kind":"named","value":[]}});
+        let why = input_faces(&other_state, "f", &states).unwrap_err();
+        assert!(why.contains("state other than its input"), "{why}");
+        let unread = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+        let why = input_faces(&unread, "f", &states).unwrap_err();
+        assert!(why.contains("not named input picks"), "{why}");
+    }
 
     #[test]
     fn to_face_proves_input_ids_and_unique_witnesses() {
