@@ -2372,7 +2372,9 @@ mod tests {
             json!({"feature_input_topologies": (0..10_000).map(state).collect::<Vec<_>>()});
         let reason = boundaries(&feature, &selection, &Context::testing(&at_limit)).err();
         assert!(
-            reason.is_none_or(|reason| !reason.contains("face resolution limit")),
+            reason
+                .as_ref()
+                .is_none_or(|reason| !reason.contains("face resolution limit")),
             "{reason:?}"
         );
         let over = json!({"feature_input_topologies": (0..10_001).map(state).collect::<Vec<_>>()});
