@@ -3725,3 +3725,85 @@ fn an_incomplete_base_mesh_stops_by_name() {
         .and_then(Value::as_str)
         == Some("mesh_import")));
 }
+
+#[test]
+fn placed_occurrences_stand_as_component_markers() {
+    for (name, operation) in [
+        (
+            "one occurrence",
+            json!({"kind":"place","value":{"occurrence":"occ:1","constraints":[],
+                "native_options":{},"source_settings":{"f3d:item_kind":{"kind":"text","value":"NewComponent"}}}}),
+        ),
+        (
+            "several occurrences",
+            json!({"kind":"place_set","value":{"occurrences":["occ:1","occ:2"],
+                "native_options":{},"source_settings":{}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}");
+        let kinds: Vec<_> = rows(&ir).iter().map(operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
+fn operation_kind(row: &Value) -> String {
+    operation(row)["kind"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn placements_it_cannot_map_are_refused_by_name() {
+    for (operation, reason) in [
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","placement":{"after":[]}}}),
+            "a placement of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"occ:1","constraints":[{"id":"j"}]}}),
+            "constraints of its own",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":["occ:1"],
+                "native_options":{"f3d:insert_members":[3]}}}),
+            "members it could not join",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":[]}}),
+            "the occurrences it places are not resolved",
+        ),
+        (
+            json!({"kind":"component_pattern","value":{}}),
+            "repeating components along a layout is not supported yet",
+        ),
+        (
+            json!({"kind":"mirror_components","value":{}}),
+            "mirroring components across a plane is not supported yet",
+        ),
+    ] {
+        let mut ir = design_only(vec![feature(1, "Placed", operation)], Vec::new(), None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{reason}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{reason}"
+        );
+    }
+}
