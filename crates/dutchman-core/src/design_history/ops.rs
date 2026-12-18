@@ -1750,7 +1750,7 @@ fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
     let mut seeds = Vec::new();
     for term in terms {
         if term.pointer("/rule/kind").and_then(Value::as_str) != Some("explicit") {
-            return Err("its edge selection is a rule (edges of faces, loops or other) whose result is not stated, which is not supported yet".to_owned());
+            return Err("its edge selection is a rule (edges of faces, loops, or other) whose result is not stated, which is not supported yet".to_owned());
         }
         match term.pointer("/propagation/kind").and_then(Value::as_str) {
             Some("off") => {}
