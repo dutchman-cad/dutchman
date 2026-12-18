@@ -692,8 +692,10 @@ fn entity_points(pick: Value) -> impl FnOnce(&mut Value) {
 #[test]
 fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
     let entity = json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#22"});
-    let pick = json!({"target": entity, "resolved": [entity],
-        "witness": {"kind": "native", "value": 7}, "native": 7});
+    let pick = json!({"target": entity,
+        "resolved": [{"kind": "vertex", "value": "test:design:vertex#5"}],
+        "witness": {"point": {"x": 1.0, "y": 2.0, "z": 0.0}, "curves": []},
+        "native": {"codec": "fusion", "value": {"kind": "text", "value": "pt"}}});
     let row = hole_row(hole(bore(4.0), entity_points(pick)));
     assert_eq!(
         row["value"]["profile"],
@@ -703,19 +705,10 @@ fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
 }
 
 #[test]
-fn a_point_pick_whose_resolved_entities_miss_its_target_is_refused() {
-    let pick = json!({
-        "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
-        "resolved": [{"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}]});
-    let why = refusal(hole(bore(4.0), entity_points(pick)));
-    assert!(why.contains("resolved entities do not include"), "{why}");
-}
-
-#[test]
 fn a_point_pick_with_another_field_names_it() {
     let pick = json!({
         "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
-        "domain": {"kind": "split"}});
+        "domain": {"kind": "containing", "value": {"x": 0.0, "y": 0.0, "z": 0.0}}});
     let why = refusal(hole(bore(4.0), entity_points(pick)));
     assert!(why.contains("states its domain"), "{why}");
 }
