@@ -926,6 +926,7 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
             "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":selected_id}}]}}}},
         "direction":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}},
         "shape":{"kind":"bore","diameter":{"kind":"literal","value":1.0}},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}},
         "extent":{"kind":"through_all"},"series":[],"native_options":{},"source_settings":{}}});
     let ir = design_only(
         vec![
@@ -936,6 +937,18 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         vec![(sketch, entities)],
         None,
     );
+    // The hole reads the plate's historical input body, rather than relying on
+    // the unrelated final geometry arena as an implicit target.
+    let mut typed = crate::ir_wire::to_value(&ir).unwrap();
+    typed["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#plate", "scope":"test:design:product-definition#1",
+        "status":"current", "of":{"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature_id(2)}}},
+        "content":{"base":{"kind":"empty"},"delta":{
+            "records":ir.geometry,"removed":[],"names":[],"owners":{},"members":{},
+            "instance_bodies":[],"poses":[]}}
+    }]);
+    let ir = crate::ir_wire::from_value(typed).unwrap();
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
     assert!(
         validation.is_ok(),
@@ -1994,8 +2007,10 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             let hole = holes[0].as_u64().unwrap() as usize;
             assert_ne!(outer, hole);
             let profiles = wire["model"]["sketches"][0]["profiles"].as_array().unwrap();
-            assert_eq!(profiles[outer].as_array().unwrap().len(), 4);
-            assert_eq!(profiles[hole].as_array().unwrap().len(), 4);
+            // Each source boundary is a whole circle, represented by one
+            // exact carrier rather than the legacy reader's four arcs.
+            assert_eq!(profiles[outer].as_array().unwrap().len(), 1);
+            assert_eq!(profiles[hole].as_array().unwrap().len(), 1);
         } else {
             assert!(result
                 .report()
