@@ -557,7 +557,7 @@ impl Component<'_> {
     }
 }
 
-/// Up to this many losses are listed one by one; more are summarised by component.
+/// Up to this many losses are listed one by one; more are summarized by component.
 pub const LISTED: usize = 12;
 
 /// The components [`grouped_lines`] lists before saying how many more there are.
@@ -1209,7 +1209,7 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
             dutchman_core::InferredAgainst::OriginalShape => "original_shape",
             dutchman_core::InferredAgainst::StoredBodies => "stored_bodies",
         },
-        // Whole nanometres, as millimetres.
+        // Whole nanometres, as millimeters.
         "deviation_mm": inferred.deviation_nm.map(|nm| nm as f64 / 1e6),
     })
 }
@@ -2279,6 +2279,7 @@ mod tests {
             (Some("0.64.0"), "current", None),
             (Some("0.65.0"), "current", None),
             (Some("0.66.0"), "current", None),
+            (Some("0.67.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),

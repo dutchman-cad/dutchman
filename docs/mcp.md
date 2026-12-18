@@ -691,7 +691,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.60). The rolling 14-day window
-is currently 0.54–0.66; older targets down to 0.18.2 get simplified features.
+is currently 0.55–0.67; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -1256,7 +1256,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.66 patches are current; 0.67 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.67 patches are current; 0.68 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1487,7 +1487,7 @@ containment and closed-form line/conic intersections, never area or finite sampl
 
 `onshape_fetch` accepts `document_url` (required), `out` (optional file path),
 `version` (optional immutable Onshape version ID), `bearer_token_file` (optional private
-local OAuth token file path), `min_interval` (optional least seconds between Onshape API calls, and before the next fetch starts, from 0 to 600; default 0 adds no wait and a 429 still waits for `Retry-After`), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
+local OAuth token file path), `min_interval` (optional least seconds between Onshape API calls, and before the next fetch starts, from 0 to 31536000; default 0 adds no wait and a 429 still waits for `Retry-After`), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
 `dutchman.onshape-fetch/1` in text and structured content, with `isError` on failure.
 API keys remain the default and come from the server's local environment or saved
 connection. Alternatively, use `bearer_token_file` or the server process environment's

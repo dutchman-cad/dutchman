@@ -2,6 +2,7 @@
 
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
+CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
 
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
@@ -82,6 +83,9 @@ The desktop drop zone lists CAD programs on its first format line and circuit bo
 programs on a second line. The board list comes from the installed Electronics module,
 so new readers appear automatically after a module update and app restart. If the module
 cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
+
+A dropped file that is not a supported design, or a folder with no designs in it, is named
+in a line under the list and left out; the other dropped files are still added.
 
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
@@ -317,6 +321,12 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
+
+Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
+This includes `convert`, `convert-all`, and `diagnose`, and suppresses progress even
+with `--verbose` or `--json`. Conversion results and loss reports remain visible;
+the volunteer invitation is hidden. Errors still go to stderr in text mode
+(JSON mode keeps errors in the JSON report), and exit codes stay the same.
 
 Replacing a design is atomic: a failed conversion keeps the old design.
 
@@ -1790,7 +1800,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.67. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.67 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -1929,6 +1939,19 @@ Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
 
+Numeric resource options reject nonnumbers, negative values, and values outside their
+supported range before conversion starts. The error names the option and its range.
+Worker counts (`--jobs`, web `--uploads`, and web `--runs`) are capped at 65,536;
+`--threads` accepts any count and uses at most what the computer has. Integer time limits and scan intervals allow 1–31,536,000 seconds; duration
+options also accept positive fractional seconds and `s`, `m`, or `h` suffixes, up to
+the same limit. Memory and storage limits allow up to 1,073,741,824 MiB;
+`diagnose --memory-limit` allows 0.000001–1,048,576 GB. Onshape `--max-calls`
+allows 0–4,294,967,295 (0 reads only the cache), `--min-interval` allows 0–31,536,000
+seconds, and web `--keep` allows 1–525,600 minutes. Existing defaults stay the same. Zero still means automatic
+for `--threads`, unlimited for `--max-memory`, and no added delay for
+`--min-interval`; `--settle` and web `--min-free` also continue to accept zero.
+Part numbers and feature indices keep their existing meaning, including zero.
+
 Assembly summaries include every omitted placement in the left-out total, including
 unreadable positions, with counts for each reason below it. Missing linked designs
 are listed once each, with copy counts; at most ten design names are shown.
@@ -1981,6 +2004,22 @@ we couldn't read. Faces that SolidCraft merges are not missing.
 
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
+
+### SolidCraft discovery on Linux
+
+An explicit desktop `solidcraft_cli` setting, `--solidcraft`, or `SOLIDCRAFT_CLI`
+takes precedence. Otherwise Dutchman chooses the newest CLI from PATH and install
+folders, then falls back to Flatpak. It probes `io.tangencylabs.solidcraft` before
+`ai.storyteller.solidcraft`, with a three-second deadline per probe. When both are
+installed it chooses the newest CLI version, preferring the newer app ID on a tie.
+Doctor names the Flatpak and its app ID, and the desktop version window says
+`Using: flatpak run <id> (from Flatpak)`.
+
+Verification and replay run through `flatpak run --command=solidcraft-cli <id>`.
+Dutchman stages scratch files in the app’s private cache and checks filesystem
+permissions for other files. If access is unavailable, the message names the path
+and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
+only for folders you want to share, then retry. Dutchman does not change overrides.
 
 ## Activity log
 

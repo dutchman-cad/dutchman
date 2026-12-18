@@ -266,6 +266,7 @@ pub struct App {
     fusion_export: crate::fusion_export::Panel,
     intake: crate::paste::Inbox,
     output_picker: Box<dyn Fn(Sender<Message>, egui::Context)>,
+    files_picker: Box<dyn Fn(Sender<Message>, egui::Context)>,
     clipboard: Box<dyn Fn() -> (Vec<PathBuf>, String)>,
     project_summary: String,
     has_inventor: bool,
@@ -343,7 +344,7 @@ pub struct App {
     salt: Option<dutchman::anon::Salt>,
     /// Shows a file in the system's file manager.
     file_manager: fn(&Path) -> Result<(), String>,
-    /// Frames left to size and centre the window once the monitor is known; none once done or
+    /// Frames left to size and center the window once the monitor is known; none once done or
     /// when a saved window was restored.
     fit_frames: Option<u8>,
     /// Whether the main screen's page needed to scroll in the last frame.
@@ -412,6 +413,53 @@ fn dropped_while_running(dropped: &[PathBuf]) -> String {
         many => format!("{} files", many.len()),
     };
     format!("Added {what}. Press Convert when this conversion finishes.")
+}
+
+/// Whether a dropped path can be converted: a file in a known format, a link shortcut or a
+/// project archive, or a folder that holds at least one design. A path that cannot be looked
+/// at is kept, as it always was, so the run reports it.
+fn drop_is_supported(path: &Path) -> bool {
+    if dutchman::share_links::is_url(&path.to_string_lossy()) || worker::is_link_file(path) {
+        return true;
+    }
+    if path.is_dir() {
+        let plan = dutchman::batch::plan(&[path.to_path_buf()], Path::new("."));
+        return !plan.jobs.is_empty() || !plan.problems.is_empty();
+    }
+    if path.is_file() {
+        return dutchman_core::Format::from_path(path).is_some()
+            || dutchman::tool_library::is_library(path)
+            || dutchman::batch::extension_of(path) == "zip";
+    }
+    true
+}
+
+/// The line for dropped files and folders that were left out of the list.
+fn unsupported_drop_notice(skipped: &[PathBuf]) -> String {
+    let name = |path: &Path| {
+        path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    match skipped {
+        [one] if one.is_dir() => {
+            format!(
+                "{} has no supported designs, so it was not added.",
+                name(one)
+            )
+        }
+        [one] => format!(
+            "{} is not a supported design, so it was not added.",
+            name(one)
+        ),
+        [first, rest @ ..] => format!(
+            "{} and {} more are not supported designs, so they were not added.",
+            name(first),
+            rest.len()
+        ),
+        [] => String::new(),
+    }
 }
 
 fn preset_label(preset: Preset) -> &'static str {
@@ -618,10 +666,14 @@ fn places_note(report: &Value, found: Option<&str>) -> String {
                     || i18n::text(locale, Text::SolidCraftChosen).to_owned(),
                     str::to_owned,
                 );
+            // A Flatpak copy runs through a launcher Dutchman keeps in its cache: name the app it
+            // runs, not the launcher's path.
+            let shown = dutchman_solidcraft::flatpak_app_of(std::path::Path::new(cli))
+                .map_or_else(|| cli.to_owned(), |id| format!("flatpak run {id}"));
             i18n::format(
                 locale,
                 Text::SolidCraftUsing,
-                &[("path", cli), ("place", &place)],
+                &[("path", &shown), ("place", &place)],
             )
         })
         .unwrap_or_default();
@@ -808,6 +860,7 @@ impl App {
             fusion_export: crate::fusion_export::Panel::new(),
             intake: crate::paste::Inbox::new(),
             output_picker: Box::new(|sender, ctx| worker::pick(Pick::Output, sender, ctx)),
+            files_picker: Box::new(|sender, ctx| worker::pick(Pick::Files, sender, ctx)),
             clipboard: Box::new(crate::paste::clipboard),
             project_summary: String::new(),
             has_inventor: false,
@@ -1352,6 +1405,15 @@ impl App {
         self.output_picker = Box::new(picker);
     }
 
+    /// Supplies the file picker for UI tests without opening a native dialog.
+    #[doc(hidden)]
+    pub fn set_files_picker_for_test(
+        &mut self,
+        picker: impl Fn(Sender<Message>, egui::Context) + 'static,
+    ) {
+        self.files_picker = Box::new(picker);
+    }
+
     /// Supplies native clipboard contents for UI tests.
     #[doc(hidden)]
     pub fn set_clipboard_for_test(
@@ -1474,7 +1536,7 @@ impl App {
         use crate::i18n::{self, Text};
         let locale = self.onshape_locale;
         let batch = !approval.resume && !self.intake.queue.is_empty();
-        // Centred on the app window and fixed there, like a dialog.
+        // Centered on the app window and fixed there, like a dialog.
         egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
             .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -2768,6 +2830,12 @@ impl App {
             }
             (paths, links)
         });
+        let (dropped, unsupported): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .partition(|path| drop_is_supported(path));
+        if !unsupported.is_empty() {
+            self.notice = Some(unsupported_drop_notice(&unsupported));
+        }
         // A drop during a conversion is kept, never lost: files join the list and links wait in
         // the queue until the current conversion ends.
         if self.running() && !dropped.is_empty() {
@@ -2847,7 +2915,7 @@ impl App {
     }
 
     /// On the first frames of a window with no saved size, sizes it to fit the main screen and
-    /// centres it on its monitor, once the monitor's size is known.
+    /// centers it on its monitor, once the monitor's size is known.
     fn fit_window(&mut self, ctx: &egui::Context) {
         let Some(left) = self.fit_frames else {
             return;
@@ -3308,10 +3376,10 @@ impl App {
             .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), version_font, p.tide))
             .size();
         let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
-        // The mark shares its vertical centre with the title's line, not with the whole brand
-        // column: a centred or bottom-aligned column lets the wide header's subtitle pull the
+        // The mark shares its vertical center with the title's line, not with the whole brand
+        // column: a centered or bottom-aligned column lets the wide header's subtitle pull the
         // title off the mark's line. Both columns start at the row's top; the text drops by what
-        // centres its first line inside the mark's 40 points.
+        // centers its first line inside the mark's 40 points.
         let drop = 20.0 - title_size.y / 2.0;
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             ui.vertical(|ui| {
@@ -3523,7 +3591,7 @@ impl App {
     }
 
     /// The one question before replacing: which of the files already there Dutchman did not make
-    /// from the files being converted. Cancelling keeps them and saves under numbered names.
+    /// from the files being converted. Canceling keeps them and saves under numbered names.
     fn move_result(&mut self, index: usize, target: PathBuf, replace: bool) -> Result<(), String> {
         let row = self
             .rows
@@ -4057,7 +4125,7 @@ impl App {
                         )
                         .clicked()
                     {
-                        worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
+                        (self.files_picker)(self.sender.clone(), ui.ctx().clone());
                     }
                     if ui
                         .add_enabled(
@@ -5931,7 +5999,7 @@ impl App {
                 }
                 Ok(())
             }
-            Action::Reveal(path) => platform::reveal(&path),
+            Action::Reveal(path) => (self.file_manager)(&path),
             Action::KeepUpToDate(source, output) => {
                 (self.sync_add)(&source, &output).map_err(|reason| {
                     crate::i18n::format(
@@ -6091,15 +6159,39 @@ impl App {
     /// The full report panel in the narrow page, reached by scrolling or the pinned bar.
     /// Numbered steps lead to Discord, with GitHub as the backup and rarer tools under More.
     fn report_panel(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
-        self.report_heading(ui);
+        self.report_heading(ui, view);
         self.report_panel_body(ui, view);
     }
 
-    fn report_heading(&mut self, ui: &mut egui::Ui) {
+    fn report_heading(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
         let p = *theme::palette(ui);
         let question =
             crate::i18n::text(self.report_locale, crate::i18n::Text::ReportPanelQuestion);
         let heading = ui.label(RichText::new(question).heading().color(p.ink));
+        let report = self
+            .report_index(view)
+            .and_then(|index| self.rows.get(index))
+            .and_then(|row| row.report.as_ref());
+        heading.context_menu(|ui| {
+            if ui
+                .add_enabled(
+                    report.is_some(),
+                    egui::Button::new(crate::i18n::text(
+                        self.report_locale,
+                        crate::i18n::Text::ReportPanelCopyReport,
+                    )),
+                )
+                .clicked()
+            {
+                if let Some(report) = report {
+                    ui.ctx().copy_text(dutchman::json::full_log(
+                        report,
+                        &dutchman::batch::line(report),
+                    ));
+                }
+                ui.close();
+            }
+        });
         self.report_heading_visible = ui.clip_rect().intersects(heading.rect);
         if std::mem::take(&mut self.reveal_report) {
             heading.scroll_to_me(Some(Align::Min));
@@ -7297,7 +7389,7 @@ fn report_this_file(ui: &mut egui::Ui) -> bool {
 /// The button on every finished card that chooses its file in the report panel.
 pub const REPORT_THIS_FILE: &str = "Report this file…";
 
-/// `text` in `colour`, with each web address in it as a link that opens it.
+/// `text` in `color`, with each web address in it as a link that opens it.
 fn text_with_links(ui: &mut egui::Ui, text: &str, colour: egui::Color32) {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -7388,7 +7480,7 @@ fn missing_ui(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(present::MISSING_HELP).small().color(p.tide));
 }
 
-/// One loss: its level word, coloured, then its subject and message.
+/// One loss: its level word, colored, then its subject and message.
 fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
     let level = loss.level.as_str();
     let colour = match level {
@@ -7507,7 +7599,7 @@ fn panel(ui: &mut egui::Ui, p: &Palette, highlight: bool, body: impl FnOnce(&mut
     );
 }
 
-/// A result card: `surface` with a hairline border, so status and loss colours read on it.
+/// A result card: `surface` with a hairline border, so status and loss colors read on it.
 fn card(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     framed(
         ui,
@@ -7676,7 +7768,7 @@ mod tests {
                     };
                     assert!(
                         docs.contains(&format!("`{path}`")),
-                        "Document saved setting {path}, its purpose, and its default in docs/guide.md or docs/desktop-app.md"
+                        "Document saved setting {path}, its purpose, and its default in docs/guide.md"
                     );
                     check(value, &path, docs);
                 }
@@ -9746,7 +9838,7 @@ mod tests {
             );
         });
         harness.run_steps(2);
-        // Inspect the actual rendered paragraph, including the coloured severity prefix.
+        // Inspect the actual rendered paragraph, including the colored severity prefix.
         let output = harness.output();
         let galley = output
             .shapes
@@ -9827,7 +9919,7 @@ mod tests {
     }
 
     #[test]
-    fn result_labels_keep_their_history_colours() {
+    fn result_labels_keep_their_history_colors() {
         for palette in [&theme::DAY, &theme::NIGHT] {
             for (report, label, colour) in [
                 (
@@ -10428,6 +10520,91 @@ mod result_file_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod replace_screenshots {
     use super::*;
+
+    #[test]
+    #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn solidcraft_flatpak_screenshots() {
+        use egui_kittest::kittest::Queryable;
+
+        let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let directory = if directory.is_absolute() {
+            directory
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(directory)
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+        let temp = tempfile::tempdir_in(&directory).unwrap();
+        let cli = temp
+            .path()
+            .join("cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+        assert_eq!(
+            dutchman_solidcraft::flatpak_app_of(&cli).as_deref(),
+            Some("io.tangencylabs.solidcraft")
+        );
+        for (found, theme, name) in [
+            (true, egui::Theme::Light, "solidcraft-flatpak-light.png"),
+            (true, egui::Theme::Dark, "solidcraft-flatpak-dark.png"),
+            (
+                false,
+                egui::Theme::Light,
+                "solidcraft-flatpak-missing-light.png",
+            ),
+            (
+                false,
+                egui::Theme::Dark,
+                "solidcraft-flatpak-missing-dark.png",
+            ),
+        ] {
+            let cli = cli.clone();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(move |cc| {
+                    crate::worker::convert_in_process_for_tests();
+                    crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
+                    let mut app = App::new(cc);
+                    app.sync_state_path = None;
+                    app.preview_search_for_test(&[
+                        ("SOLIDCRAFT_CLI", "unset"),
+                        ("PATH", "not_found"),
+                        ("beside Dutchman", "not_found"),
+                        ("Flatpak", "not_found"),
+                    ]);
+                    assert!(!app.search_note.is_empty());
+                    if found {
+                        app.preview_solidcraft(Some("0.60.0"));
+                        // The window says where the copy in use was found: the Flatpak.
+                        // A neutral home folder in the picture, not the CI runner's temporary one.
+                        let shown = "/home/you/.cache/solidcraft-flatpak/io.tangencylabs.solidcraft/solidcraft-cli";
+                        app.search_note = super::places_note(
+                            &serde_json::json!({"outcome": "found", "cli": shown, "places": [
+                                {"place": "SOLIDCRAFT_CLI", "outcome": "unset"},
+                                {"place": "PATH", "outcome": "not_found"},
+                                {"place": "beside Dutchman", "outcome": "not_found"},
+                                {"place": "Flatpak", "outcome": "found", "path": shown},
+                            ]}),
+                            Some("0.60.0"),
+                        );
+                        assert!(!app.search_note.is_empty());
+                        app.checker = Ok(cli);
+                    }
+                    app.solidcraft_open = true;
+                    app
+                });
+            harness.ctx.set_theme(theme);
+            harness.run_steps(16);
+            if found {
+                harness
+                    .get_by_label_contains("flatpak run io.tangencylabs.solidcraft (from Flatpak)");
+            }
+            let image = harness.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image.save(directory.join(name)).unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
