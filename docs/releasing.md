@@ -344,7 +344,7 @@ A Linux job runs on one of our `flyer` runners while there is a place in their s
 GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
 to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
-The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
+The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.89
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
