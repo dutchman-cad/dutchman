@@ -1474,6 +1474,40 @@ fn screenshots() {
         "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
+    // The invitation to help under a result for a format we are still teaching Dutchman.
+    let creo = work.path().join("creo.prt");
+    let nx = work.path().join("nx.prt");
+    std::fs::write(&creo, b"#UGC:2").unwrap();
+    std::fs::write(&nx, b"SPLMSSTR").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([creo.clone(), nx.clone()]);
+        harness
+            .state_mut()
+            .set_out_dir(work.path().join(format!("invitation-{name}")));
+        convert(&mut harness);
+        harness.run_steps(8);
+        assert_eq!(
+            harness
+                .query_all_by_label_contains("Want to help Dutchman read Creo, NX better?")
+                .count(),
+            1
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "invitation-to-help",
+            name,
+            "Two designs in formats Dutchman is still learning: one invitation, with the recipe and Discord links.",
+        );
+    }
     for (theme, name) in [
         (ThemePreference::Light, "light"),
         (ThemePreference::Dark, "dark"),
