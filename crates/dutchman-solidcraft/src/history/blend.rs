@@ -86,6 +86,8 @@ const PLANES: usize = 100_000;
 const LINES: usize = 1_000_000;
 const SIDES: &str = "the two faces of its input edge cannot be told apart on SolidCraft's replay before it, so which face takes the distance cannot be proven yet";
 const RING_SIDES: &str = "the faces of its circular input edge are not proven to be a plane square to its axis and a coaxial cylinder on SolidCraft's replay before it, so where the chamfer runs cannot be proven yet";
+/// Why a chamfer's reference face stays refused. A reason follows it where one is known.
+pub(crate) const REFERENCE: &str = "its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face";
 const SQUARE: &str =
     "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
 const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
@@ -183,6 +185,9 @@ pub(crate) struct Unequal {
     faces: Vec<SourceFace>,
     /// The source's final circular edges, for chamfers on full circles.
     circles: Vec<CutCircle>,
+    /// For an input edge the source's reference face settles: its midpoint, the unit normal of
+    /// the plane the first distance runs along, and that of the plane the second runs along.
+    firsts: Vec<(V3, V3, V3)>,
 }
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
@@ -428,7 +433,15 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
-            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+            if ![
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                "reference",
+                "reference_flip",
+            ]
+            .contains(&key.as_str())
                 && stated(value)
             {
                 return Err(what(key));
@@ -596,7 +609,9 @@ fn smooth_continuation(
             group.get("spec"),
             group.get("tangency_weight"),
             group.get("dutchman_curvature"),
-            group.get(LISTED)
+            group.get(LISTED),
+            group.get("reference"),
+            group.get("reference_flip")
         ])
     };
     let selection = |group: &Value| {
@@ -682,7 +697,9 @@ fn without_taken(
         group.get("radius"),
         group.get("spec"),
         group.get("tangency_weight"),
-        group.get("dutchman_curvature")
+        group.get("dutchman_curvature"),
+        group.get("reference"),
+        group.get("reference_flip")
     ]);
     let selection = group.get("edges");
     let state = selection
@@ -935,9 +952,16 @@ fn group(
                 .to_owned(),
         ),
         Some((distance, second)) => {
+            let firsts = match group.get("reference").filter(|v| !v.is_null()) {
+                Some(reference) => {
+                    first_planes(feature, group, reference, selection, &inputs, ctx)?
+                }
+                None => Vec::new(),
+            };
             Some(Unequal {
                 distance,
                 second,
+                firsts,
                 faces: if inputs.iter().any(|input| input.straight) {
                     source_faces(ctx)?
                 } else {
@@ -987,6 +1011,134 @@ fn group(
         );
     }
     Ok((Value::Object(out), pending))
+}
+
+/// The planes of the two faces each of `inputs` runs between, in the order the source's chamfer
+/// measures its distances: the reference face's first, unless `reference_flip` swaps them. Each
+/// is `(the input's midpoint, first plane's normal, second plane's normal)`. Every edge must
+/// belong to the one stored input topology the reference names, border exactly two faces of it
+/// of which exactly one is the reference's, and both must be planes through the edge, meeting
+/// at an angle. Anything unproven keeps [`REFERENCE`]'s refusal, with the reason.
+fn first_planes(
+    feature: &Value,
+    group: &Value,
+    reference: &Value,
+    selection: &Value,
+    inputs: &[Input],
+    ctx: &Context,
+) -> Result<Vec<(V3, V3, V3)>, String> {
+    let refuse = |why: &str| format!("{REFERENCE}; here, {why}");
+    if reference.get("kind").and_then(Value::as_str) != Some("historical")
+        || selection.get("kind").and_then(Value::as_str) != Some("historical")
+    {
+        return Err(refuse(
+            "its reference face and its edges are not both faces and edges of one stored input topology",
+        ));
+    }
+    let state_id = reference
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .filter(|id| selection.pointer("/value/state").and_then(Value::as_str) == Some(id))
+        .ok_or_else(|| refuse("its reference face is not in the input topology of its edges"))?;
+    let state = ctx
+        .row("feature_input_topologies", state_id)
+        .filter(|state| state.get("input_of") == feature.get("id"))
+        .ok_or_else(|| refuse("its input topology is missing"))?;
+    let named = reference
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .filter(|faces| !faces.is_empty() && faces.len() <= LIMIT)
+        .ok_or_else(|| refuse("its reference faces are missing"))?;
+    let ids = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() == inputs.len())
+        .ok_or_else(|| refuse("its edges are not those it was proven on"))?;
+    let rows = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 10_000)
+    };
+    let (edges, surfaces) = rows("edge_geometry")
+        .zip(rows("face_geometry"))
+        .ok_or_else(|| refuse("its input faces have no stored geometry"))?;
+    let flip = match group.get("reference_flip") {
+        None | Some(Value::Null) => false,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| refuse("which side it flips to is not a stated yes or no"))?,
+    };
+    let plane = |face: &str| -> Result<(V3, V3), String> {
+        let mut found = surfaces
+            .iter()
+            .filter(|row| row.get("face").and_then(Value::as_str) == Some(face));
+        let surface = found
+            .next()
+            .filter(|_| found.next().is_none())
+            .and_then(|row| row.get("surface"))
+            .ok_or_else(|| refuse("a face of its edge has no single stored surface"))?;
+        if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+            return Err(refuse("a face of its edge is not a plane"));
+        }
+        let origin = v3(surface.get("origin"));
+        let normal = v3(surface.get("normal")).and_then(unit);
+        origin
+            .zip(normal)
+            .ok_or_else(|| refuse("a face of its edge has no stated plane"))
+    };
+    let mut planes = Vec::new();
+    for (input, id) in inputs.iter().zip(ids) {
+        let mut samples = edges.iter().filter(|row| row.get("edge") == Some(id));
+        let sample = samples
+            .next()
+            .filter(|_| samples.next().is_none())
+            .ok_or_else(|| refuse("its edge has no single stored geometry"))?;
+        let faces: Vec<&str> = sample
+            .get("faces")
+            .and_then(Value::as_array)
+            .map(|faces| faces.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let &[a, b] = faces.as_slice() else {
+            return Err(refuse("its edge does not border exactly two stored faces"));
+        };
+        if a == b {
+            return Err(refuse("its edge does not border exactly two stored faces"));
+        }
+        let held = |face: &str| named.iter().any(|name| name.as_str() == Some(face));
+        let (reference_face, other) = match (held(a), held(b)) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            (false, false) => {
+                return Err(refuse(
+                    "its reference face is not a face of one of its edges",
+                ))
+            }
+            (true, true) => {
+                return Err(refuse(
+                    "its reference faces name both faces of one of its edges",
+                ))
+            }
+        };
+        let ((origin, on_reference), (other_origin, on_other)) =
+            (plane(reference_face)?, plane(other)?);
+        let through =
+            |origin: V3, normal: V3| dot(sub(input.point, origin), normal).abs() <= TOLERANCE;
+        if !through(origin, on_reference)
+            || !through(other_origin, on_other)
+            || parallel(on_reference, on_other)
+        {
+            return Err(refuse(
+                "its two planes do not meet at an angle along the edge",
+            ));
+        }
+        planes.push(if flip {
+            (input.point, on_other, on_reference)
+        } else {
+            (input.point, on_reference, on_other)
+        });
+    }
+    Ok(planes)
 }
 
 /// Recovery may fill gaps, but cannot replace evidence already recorded at this step.
@@ -2207,13 +2359,20 @@ pub(crate) fn cuts(
             };
             let mut orders: Vec<Cut> = [(a, b), (b, a)]
                 .into_iter()
+                .filter(|(first, second)| unequal.follows_reference(input, *first, *second))
                 .filter_map(|(first, second)| unequal.cut(input, body, first, second))
                 .filter(|cut| cut.shown(unequal))
                 .collect();
             if orders.len() > 1 {
                 return Err(BOTH.to_owned());
             }
-            orders.pop().ok_or_else(|| UNSHOWN.to_owned())
+            orders.pop().ok_or_else(|| {
+                if unequal.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
+                    format!("{REFERENCE}; here, the source's final body has no chamfer face on the side its reference face puts the first distance")
+                } else {
+                    UNSHOWN.to_owned()
+                }
+            })
         })
         .collect()
 }
@@ -2498,6 +2657,18 @@ fn sides(edge: &ReplayedEdge, edges: &[ReplayedEdge]) -> Option<[V3; 2]> {
 }
 
 impl Unequal {
+    /// Whether the faces running `first` and `second` from the `input` edge are the ones the
+    /// source's reference face puts the first and second distance on. True where the source
+    /// states no reference face for this edge.
+    fn follows_reference(&self, input: &Input, first: V3, second: V3) -> bool {
+        self.firsts
+            .iter()
+            .filter(|(at, ..)| near(*at, input.point))
+            .all(|(_, on_first, on_second)| {
+                dot(first, *on_first).abs() <= ANGLE && dot(second, *on_second).abs() <= ANGLE
+            })
+    }
+
     /// Where the chamfer meets the faces running `first` and `second` from the `input` edge of
     /// `body`, with its distance on the first; `None` when they never meet.
     fn cut(&self, input: &Input, body: &str, first: V3, second: V3) -> Option<Cut> {
@@ -4528,6 +4699,90 @@ mod tests {
         notes.losses().first().and_then(|loss| loss.code.clone())
     }
 
+    /// The top front edge of a cube, between its top (Z = 10) and front (Y = 0) faces.
+    fn two_faced_model(front: Value) -> Value {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["a"], "faces": ["top", "front"], "bodies": [], "vertices": [],
+            "edge_geometry": [{"edge": "a", "faces": ["top", "front"],
+                "start": p([0.0, 0.0, 10.0]), "end": p([10.0, 0.0, 10.0]),
+                "interior": p([5.0, 0.0, 10.0]), "tangent": p([1.0, 0.0, 0.0])}],
+            "face_geometry": [
+                {"face": "top", "reversed": false,
+                    "surface": {"kind": "plane", "origin": p([0.0, 0.0, 10.0]), "normal": p([0.0, 0.0, 1.0])}},
+                {"face": "front", "reversed": true, "surface": front}]}]})
+    }
+
+    #[test]
+    fn a_chamfer_reference_face_orders_the_planes_of_its_edge() {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let front = json!({"kind": "plane", "origin": p([0.0; 3]), "normal": p([0.0, 1.0, 0.0])});
+        let model = two_faced_model(front);
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "f"});
+        let selection = picks(&["a"]);
+        let (inputs, _) = super::historical(&feature, &selection, &ctx).unwrap();
+        let planes = |faces: &[&str], flip: Value| {
+            let reference = json!({"kind": "historical", "value": {"state": "st", "faces": faces}});
+            let group = json!({"reference_flip": flip});
+            super::first_planes(&feature, &group, &reference, &selection, &inputs, &ctx)
+        };
+        let (top, side) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        let at = [5.0, 0.0, 10.0];
+        assert_eq!(
+            planes(&["front"], json!(false)).unwrap(),
+            vec![(at, side, top)]
+        );
+        assert_eq!(
+            planes(&["front"], json!(true)).unwrap(),
+            vec![(at, top, side)]
+        );
+        assert_eq!(
+            planes(&["top"], json!(false)).unwrap(),
+            vec![(at, top, side)]
+        );
+        assert_eq!(
+            planes(&["top"], Value::Null).unwrap(),
+            vec![(at, top, side)]
+        );
+        for (faces, flip, why) in [
+            (
+                vec!["elsewhere"],
+                json!(false),
+                "not a face of one of its edges",
+            ),
+            (
+                vec!["top", "front"],
+                json!(false),
+                "both faces of one of its edges",
+            ),
+            (vec!["top"], json!("yes"), "not a stated yes or no"),
+        ] {
+            let error = planes(&faces, flip).unwrap_err();
+            assert!(error.starts_with(super::REFERENCE), "{error}");
+            assert!(error.contains(why), "{error}");
+        }
+        // Another state's faces, or a face that is not a plane, prove nothing.
+        let other = json!({"kind": "historical", "value": {"state": "other", "faces": ["top"]}});
+        let error = super::first_planes(&feature, &json!({}), &other, &selection, &inputs, &ctx);
+        assert!(error.unwrap_err().contains("not in the input topology"));
+        let cylinder = json!({"kind": "cylinder", "origin": p([0.0; 3]), "axis": p([0.0, 0.0, 1.0]), "radius": 4.0});
+        let model = two_faced_model(cylinder);
+        let ctx = Context::testing(&model);
+        let reference = json!({"kind": "historical", "value": {"state": "st", "faces": ["top"]}});
+        let error =
+            super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx);
+        assert!(error.unwrap_err().contains("is not a plane"));
+        // Two planes that never meet, or miss the edge, are not its faces.
+        let apart =
+            json!({"kind": "plane", "origin": p([0.0, 0.0, 3.0]), "normal": p([0.0, 0.0, 1.0])});
+        let model = two_faced_model(apart);
+        let ctx = Context::testing(&model);
+        let error =
+            super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx);
+        assert!(error.unwrap_err().contains("do not meet at an angle"));
+    }
+
     #[test]
     fn witness_carriers_select_exactly_one_rebuilt_edge() {
         let model = blend_edges();
@@ -5339,6 +5594,7 @@ mod tests {
             second,
             faces,
             circles: Vec::new(),
+            firsts: Vec::new(),
         }
     }
 
@@ -5406,6 +5662,55 @@ mod tests {
             &[],
         );
         assert!(error.unwrap_err().contains("cannot be told apart"));
+    }
+
+    /// A final body that shows the chamfer both ways round leaves the order open; the source's
+    /// reference face closes it, and a reference the body does not bear out stays refused.
+    #[test]
+    fn a_reference_face_settles_which_face_takes_the_first_distance() {
+        let input = top_front(0.0);
+        let at = input.point;
+        let cuts = |unequal: &super::Unequal| {
+            super::cuts(
+                unequal,
+                std::slice::from_ref(&input),
+                &vec![cube("A", 0.0)],
+                &[],
+            )
+        };
+        let two = super::Second::Distance(3.0);
+        let mut both = unequal(two, vec![top_first(0.0), front_first(0.0)]);
+        assert!(cuts(&both).unwrap_err().contains("both ways round"));
+        // The top face (normal up) first, then the front face (normal along Y).
+        both.firsts = vec![(at, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0])];
+        let found = cuts(&both).unwrap();
+        assert!(
+            super::near(found[0].points[0], [5.0, 1.0, 10.0]),
+            "{found:?}"
+        );
+        assert!(
+            super::near(found[0].points[1], [5.0, 0.0, 7.0]),
+            "{found:?}"
+        );
+        both.firsts = vec![(at, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
+        let found = cuts(&both).unwrap();
+        assert!(
+            super::near(found[0].points[0], [5.0, 0.0, 9.0]),
+            "{found:?}"
+        );
+        // Planes that are neither of the edge's faces.
+        both.firsts = vec![(at, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])];
+        let error = cuts(&both).unwrap_err();
+        assert!(error.contains("no reference-face selector"), "{error}");
+        // The source's body shows the top face first only, so a reference putting the front
+        // face first contradicts it.
+        let mut shown = unequal(two, vec![top_first(0.0)]);
+        shown.firsts = vec![(at, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
+        let error = cuts(&shown).unwrap_err();
+        assert!(error.contains("no reference-face selector"), "{error}");
+        // A reference for another edge leaves this one to the body alone.
+        shown.firsts = vec![([50.0, 0.0, 10.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
+        assert!(cuts(&shown).is_ok());
     }
 
     /// Two cubes whose top front edges lie on one line, chamfered the opposite way round: A with
@@ -5688,6 +5993,7 @@ mod tests {
             second,
             faces: Vec::new(),
             circles,
+            firsts: Vec::new(),
         };
         let cuts = |unequal: &super::Unequal, faces: &[Vec<crate::verify::ReplayedFace>]| {
             super::cuts(
@@ -5762,6 +6068,7 @@ mod tests {
             second: super::Second::Distance(2.0),
             faces: Vec::new(),
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
+            firsts: Vec::new(),
         };
         pending.unequal = Some(unequal.clone());
         let before = vec![
