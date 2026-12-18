@@ -681,3 +681,41 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         .unwrap_err()
         .contains("ambiguous"));
 }
+
+fn entity_points(pick: Value) -> impl FnOnce(&mut Value) {
+    move |hole| {
+        hole["positions"]["value"] = json!({"points": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [pick]}}});
+    }
+}
+
+#[test]
+fn a_point_pick_with_resolved_and_witness_projects_from_its_target() {
+    let entity = json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#22"});
+    let pick = json!({"target": entity, "resolved": [entity],
+        "witness": {"kind": "native", "value": 7}, "native": 7});
+    let row = hole_row(hole(bore(4.0), entity_points(pick)));
+    assert_eq!(
+        row["value"]["profile"],
+        json!({"kind": "sketch_entities", "value": {"sketch": sketch_id(2),
+            "entities": ["test:design:sketch-entity#22"]}})
+    );
+}
+
+#[test]
+fn a_point_pick_whose_resolved_entities_miss_its_target_is_refused() {
+    let pick = json!({
+        "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
+        "resolved": [{"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}]});
+    let why = refusal(hole(bore(4.0), entity_points(pick)));
+    assert!(why.contains("resolved entities do not include"), "{why}");
+}
+
+#[test]
+fn a_point_pick_with_another_field_names_it() {
+    let pick = json!({
+        "target": {"kind": "sketch_entity", "value": "test:design:sketch-entity#22"},
+        "domain": {"kind": "split"}});
+    let why = refusal(hole(bore(4.0), entity_points(pick)));
+    assert!(why.contains("states its domain"), "{why}");
+}

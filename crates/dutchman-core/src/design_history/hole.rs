@@ -454,15 +454,24 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
-            return Err(
-                "a point pick states more than its target, which is not projected yet".to_owned(),
-            );
+        let fields = pick.as_object().ok_or("a point pick is malformed")?;
+        if let Some(field) = fields
+            .keys()
+            .find(|field| !matches!(field.as_str(), "target" | "resolved" | "witness" | "native"))
+        {
+            return Err(format!(
+                "a point pick states its {field}, which is not projected yet"
+            ));
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         let id = payload(target)
             .as_str()
             .ok_or("a point pick is malformed")?;
+        if !resolved_agrees(target, pick.get("resolved")) {
+            return Err(format!(
+                "a point pick's resolved entities do not include its target {id}"
+            ));
+        }
         let owner = match kind(target) {
             Some("sketch") => {
                 whole = true;
@@ -507,6 +516,23 @@ fn points(
         row.insert("profile_filter".to_owned(), json!("all"));
     }
     Ok(carrier)
+}
+
+/// Whether a pick's resolved entities agree with its target. The target decides the projection;
+/// `resolved` is only a cross-check, so it disagrees only when it lists sketch entities and the
+/// target entity is not among them.
+fn resolved_agrees(target: &Value, resolved: Option<&Value>) -> bool {
+    if kind(target) != Some("sketch_entity") {
+        return true;
+    }
+    let Some(entities) = resolved.and_then(Value::as_array) else {
+        return true;
+    };
+    let mut listed = entities
+        .iter()
+        .filter(|entity| kind(entity) == Some("sketch_entity"))
+        .peekable();
+    listed.peek().is_none() || listed.any(|entity| payload(entity) == payload(target))
 }
 
 /// The filter name of the sketch geometry that gives positions.
