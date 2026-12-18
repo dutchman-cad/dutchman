@@ -5813,7 +5813,7 @@ impl App {
                     // The text carries its own spaces; the layout's gap between a label and a
                     // link would show as "( https://... )".
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for part in invitation_parts(pitch) {
+                    for part in invitation_parts(&pitch) {
                         match part {
                             InvitationPart::Text(text) => {
                                 ui.label(text);
