@@ -4657,6 +4657,7 @@ fn typed_part(
         .cloned()
         .collect();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
+    crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
         &mut ir.design,
@@ -6403,6 +6404,67 @@ mod tests {
 
     fn selected_layout_profile() -> Value {
         json!({"kind": "sketch_profiles", "value": {"sketch": "synthetic:model:sketch#layout", "profiles": [0]}})
+    }
+
+    /// A second component's sketch drawn on a face of the first component's body reaches that
+    /// face, its shell and its region, but not the body. The slice must not carry that shell
+    /// along: a STEP restatement of the part counts a shell with no body as one more body.
+    #[test]
+    fn a_slice_drops_the_shell_of_a_body_another_component_owns() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let block_body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let face = wire["geometry"]["faces"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut ring = wire["geometry"]["bodies"][0].clone();
+        ring["id"] = json!("synthetic:test:body#ring");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(ring);
+        wire["model"]["product_definitions"] = json!([
+            {"id": "f3d:model:component#block", "kind": "part", "label": "Block", "bodies": [block_body], "bom_properties": {}},
+            {"id": "f3d:model:component#ring", "kind": "part", "label": "Ring", "bodies": ["synthetic:test:body#ring"], "bom_properties": {}},
+        ]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The sketch is only a row of the slicing document: the typed model has no such field.
+        document["model"]["product_definitions"][1]["sketches"] =
+            json!(["synthetic:test:sketch#on-block"]);
+        document["model"]["sketches"] =
+            json!([{"id": "synthetic:test:sketch#on-block", "face": face}]);
+        let ring = only(
+            &model,
+            &document,
+            &["synthetic:test:body#ring"],
+            HistoryOwner::Unknown,
+            "Ring".to_owned(),
+        )
+        .unwrap();
+        let geometry = &ring.ir.geometry;
+        assert_eq!(geometry.bodies.len(), 1);
+        assert!(geometry.regions.is_empty(), "{:?}", geometry.regions);
+        assert!(geometry.shells.is_empty());
+        assert!(geometry.faces.is_empty());
+        assert!(geometry.loops.is_empty());
+        assert!(geometry.coedges.is_empty());
+        let block = only(
+            &model,
+            &document,
+            &[block_body.as_str()],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(block.ir.geometry.faces.len(), 6);
     }
 
     fn slice_repeated_sketch(model: &Model) -> Model {
