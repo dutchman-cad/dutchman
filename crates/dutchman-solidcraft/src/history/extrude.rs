@@ -120,6 +120,21 @@ pub(crate) fn map(
         .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
+    // A sketch that closes no region has nothing to extrude; SolidCraft would refuse it.
+    if !surface
+        && !face_profile
+        && !spatial_profile
+        && thin.is_none()
+        && profiles.get("type").and_then(Value::as_str) == Some("all")
+    {
+        if let Some(ends) = super::open_profile::open_ends(ctx, &sketch_id) {
+            return Err(format!(
+                "its profile sketch is open: {ends} curve ends touch no other curve, so it \
+                 closes no region; the source closes it against existing faces or leaves it \
+                 open, which is not supported yet"
+            ));
+        }
+    }
     let mut outside_proof = false;
     let mut outside_bounds = None;
     if definition.get("outside").is_some_and(|value| {

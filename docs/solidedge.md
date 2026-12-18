@@ -127,3 +127,12 @@ same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
+
+An extrude or cutout whose sketch closes no region (its curves leave free ends that touch no
+other curve) is no longer sent to SolidCraft only to be refused. Dutchman checks the lines and
+arcs of the sketch first; when they provably close nothing, the feature keeps the stored
+geometry and the history line says "its profile sketch is open", with the number of free ends.
+This is the case for a profile the source closes against existing faces, such as a rib or a
+side-closed cutout, which is not supported yet. A sketch with any curve Dutchman cannot judge
+(a spline, say), any pair of curves that might cross, or ends within a micrometer of another curve is
+left to SolidCraft, as before.
