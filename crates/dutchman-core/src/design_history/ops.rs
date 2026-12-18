@@ -1614,6 +1614,89 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
         .flatten()
 }
 
+/// The picks a blend selection states, in source order. A rule's cached result is used when
+/// it is stated. Without one, only seeds of an explicit rule with propagation off are the
+/// edges themselves; a rule whose result the source does not state is refused by name. A pick
+/// that is an alias of another in the same selection adds no edge; one that did not resolve
+/// is refused.
+fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
+    const EMPTY: &str = "its input edge selection is empty or exceeds the blend limit";
+    let value = selection.pointer("/picks/value");
+    let listed = if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
+        let stated = value
+            .and_then(|rule| rule.get("resolved"))
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty());
+        match stated {
+            Some(picks) => picks.iter().collect(),
+            None => rule_seeds(value)?,
+        }
+    } else {
+        value
+            .and_then(Value::as_array)
+            .ok_or(EMPTY)?
+            .iter()
+            .collect()
+    };
+    if listed.is_empty() || listed.len() > 256 {
+        return Err(EMPTY.to_owned());
+    }
+    let mut picks = Vec::new();
+    for pick in listed {
+        match pick.pointer("/resolution/kind").and_then(Value::as_str) {
+            None => picks.push(pick),
+            Some("alias") => {}
+            Some("unresolved") => {
+                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned())
+            }
+            Some(_) => {
+                return Err("one of its edge picks has a resolution that is not supported yet".to_owned())
+            }
+        }
+    }
+    if picks.is_empty() {
+        return Err(EMPTY.to_owned());
+    }
+    Ok(picks)
+}
+
+/// The seeds of a rule that states no result, where they are the whole selection.
+fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
+    let terms = rule
+        .and_then(|rule| rule.get("terms"))
+        .and_then(Value::as_array)
+        .filter(|terms| !terms.is_empty() && terms.len() <= 256)
+        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    if rule
+        .and_then(|rule| rule.get("excluded"))
+        .and_then(Value::as_array)
+        .is_some_and(|excluded| !excluded.is_empty())
+    {
+        return Err("its edge selection removes edges by a rule whose result is not stated, which is not supported yet".to_owned());
+    }
+    let mut seeds = Vec::new();
+    for term in terms {
+        if term.pointer("/rule/kind").and_then(Value::as_str) != Some("explicit") {
+            return Err("its edge selection is a rule (edges of faces, loops or other) whose result is not stated, which is not supported yet".to_owned());
+        }
+        match term.pointer("/propagation/kind").and_then(Value::as_str) {
+            Some("off") => {}
+            Some("connected" | "minimal") => {
+                return Err("its edge selection extends its picks along a tangent chain whose edges are not stated, which is not supported yet".to_owned())
+            }
+            _ => {
+                return Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned())
+            }
+        }
+        seeds.extend(
+            term.get("seeds")
+                .and_then(Value::as_array)
+                .ok_or("its input edge selection is empty or exceeds the blend limit")?,
+        );
+    }
+    Ok(seeds)
+}
+
 fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
     // An explicitly unread operand is a known blend with an unresolved pick.
     // Keep its dimensions and kind so the writer can explain the refusal.
@@ -1632,17 +1715,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = selection
-        .pointer(
-            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
-                "/picks/value/resolved"
-            } else {
-                "/picks/value"
-            },
-        )
-        .and_then(Value::as_array)
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)
-        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    let picks = blend_picks(selection)?;
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -1703,7 +1776,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .iter()
         .map(|pick| resolve_blend_edge(pick, state, members))
         .collect();
-    let edges = edges?;
+    let mut edges = edges?;
+    let mut seen = std::collections::HashSet::new();
+    edges.retain(|id| seen.insert(*id));
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
@@ -2300,6 +2375,95 @@ mod blend_tests {
         let mut scoped = selection;
         scoped["picks"]["value"][0]["domain"] = json!({});
         assert!(blend_edges(&scoped, "blend", &[]).is_err());
+    }
+
+    #[test]
+    fn blend_rules_without_a_stated_result_read_only_what_they_state() {
+        let sample = |id: &str, x: f64| json!({"edge":id,"start":{"x":x,"y":0.,"z":0.},"end":{"x":x+1.,"y":0.,"z":0.},"interior":{"x":x+0.5,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
+        let state = json!({"id":"before","input_of":"blend","edges":["e1","e2"],"edge_geometry":[sample("e1",0.),sample("e2",5.)]});
+        let seed = |id: &str| json!({"target":{"kind":"edge","value":id}});
+        let rule = |term: Value, excluded: Value| json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[term],"excluded":excluded}}});
+        let term = |kind: Value, propagation: Option<Value>| {
+            let mut term = json!({"rule":kind,"seeds":[seed("e1"),seed("e2")]});
+            if let Some(propagation) = propagation {
+                term["propagation"] = propagation;
+            }
+            term
+        };
+        let read =
+            |selection: &Value| blend_edges(selection, "blend", std::slice::from_ref(&state));
+        // Accepted: explicit seeds with propagation off are the edges.
+        let off = rule(
+            term(json!({"kind":"explicit"}), Some(json!({"kind":"off"}))),
+            json!([]),
+        );
+        assert_eq!(read(&off).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        // Accepted: an empty cached result falls back to the same seeds.
+        let mut empty = off.clone();
+        empty["picks"]["value"]["resolved"] = json!([]);
+        assert_eq!(read(&empty).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        // Accepted: an alias adds no edge of its own.
+        let mut alias = off.clone();
+        alias["picks"]["value"]["terms"][0]["seeds"][1] =
+            json!({"target":{"kind":"edge","value":"e1"},"resolution":{"kind":"alias"}});
+        assert_eq!(read(&alias).unwrap()["value"]["edges"], json!(["e1"]));
+        // A stated chain result is still used.
+        let mut chained = rule(
+            term(
+                json!({"kind":"explicit"}),
+                Some(json!({"kind":"connected","value":{}})),
+            ),
+            json!([]),
+        );
+        chained["picks"]["value"]["resolved"] = json!([seed("e1"), seed("e2")]);
+        assert_eq!(
+            read(&chained).unwrap()["value"]["edges"],
+            json!(["e1", "e2"])
+        );
+        // Refused by name: the chain, the rule, the removal and the unresolved pick.
+        let refused = |selection: Value, needle: &str| {
+            let message = read(&selection).unwrap_err();
+            assert!(message.contains(needle), "{message}");
+        };
+        refused(
+            rule(
+                term(
+                    json!({"kind":"explicit"}),
+                    Some(json!({"kind":"connected","value":{}})),
+                ),
+                json!([]),
+            ),
+            "tangent chain",
+        );
+        refused(
+            rule(term(json!({"kind":"explicit"}), None), json!([])),
+            "whether it extends",
+        );
+        refused(
+            rule(
+                term(
+                    json!({"kind":"of","value":{"kind":"edge"}}),
+                    Some(json!({"kind":"off"})),
+                ),
+                json!([]),
+            ),
+            "rule",
+        );
+        refused(
+            rule(
+                term(json!({"kind":"explicit"}), Some(json!({"kind":"off"}))),
+                json!([term(json!({"kind":"explicit"}), None)]),
+            ),
+            "removes edges",
+        );
+        let mut unresolved = off;
+        unresolved["picks"]["value"]["terms"][0]["seeds"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"not_found"});
+        refused(unresolved, "did not resolve");
+        refused(
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[],"excluded":[]}}}),
+            "empty",
+        );
     }
 
     #[test]
