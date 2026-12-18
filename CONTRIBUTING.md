@@ -231,6 +231,15 @@ To build against a commit of cadmpeg's `main` instead of a local checkout, run
 `scripts/use-cadmpeg-main.sh <cadmpeg commit sha>`. It moves every pin to that commit and
 updates `Cargo.lock`; do not commit what it changes either.
 
+### Update the conversion text report golden
+
+The conversion text report golden is in
+`crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
+built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
+normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+it after an intentional report change, run the same command with
+`DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
+
 ### Check one file quickly
 
 A `--release` build takes a long time, and a plain debug build converts a large design too
@@ -306,7 +315,8 @@ number to set for unused allowances.
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
-  `get()` and checked arithmetic. Every call into cadmpeg is guarded against panics.
+  `get()` and checked arithmetic. Compile-time helpers follow the same rule; keep lint
+  allowances scoped to `#[cfg(test)]` code. Every call into cadmpeg is guarded against panics.
 - **Treat file contents as hostile.** Cap sizes and loop counts that come from a file.
 - **Messages are for people.** Say what happened and what to do next, plainly, in sentence
   case. Say "not supported yet" for a gap in Dutchman or cadmpeg; don't call the user's file
@@ -423,6 +433,29 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Offline script tests
+
+The Python script tests use synthetic data and mocked HTTP responses. Run
+`python3 -m unittest discover -s scripts/tests -v` without network access; discovery
+must finish within two minutes. Subprocess checks have ten-second timeouts, and
+polling tests use a finite fake clock instead of waiting for wall time.
+
+On Linux, `sudo unshare --net -- bash scripts/test-scripts-offline.sh` runs every
+test file with a 60-second limit, then discovery with a 120-second limit. CI runs
+this audit and uploads per-file logs and `results.txt`, including exit codes and
+elapsed seconds. Exit code 124 identifies a timeout. Logs default to
+`.lane/script-tests/`. The HTTP tests mock transport, so they need no listening
+sockets or external services.
+
+### Check American English
+
+Run `python3 scripts/check-american-english.py` to check prose and production Rust
+strings under `crates/*/src`. The Rust check covers messages, report reasons, and
+desktop labels, including raw strings. It skips comments, test files, test-only
+items marked `#[cfg(test)]` or `#[test]`, and bare machine-readable tokens outside
+message and label calls. Keep quoted text from other programs verbatim; record
+those exceptions in `scripts/american-english-allowlist.txt` with a reason.
 
 ### Check message wording
 
