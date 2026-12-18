@@ -848,3 +848,26 @@ We can rebuild a plain through-all hole without a stored input evaluation when i
 native body pick names the sole earlier extrusion and its sketch point and plane
 prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
 planes that do not establish an inward drilling direction remain unsupported.
+
+Fetch troubleshooting:
+
+- **401 / 403 (`onshape/auth`)**: Onshape refused authentication or document access.
+  Check that the API keys can read the document. For a bearer token, obtain a fresh
+  token with read access and replace its file or environment variable; for a saved
+  sign-in, run `dutchman onshape login` and retry.
+- **404 (`onshape/response`)**: Check that the linked tab still exists in the selected
+  workspace or version, update Dutchman, and retry. An initial Part Studio probe
+  returning 404 can be normal for an Assembly link: Dutchman resolves the tab type
+  and fetches the assembly instead.
+- **409 (`onshape/response`)**: Onshape reported a conflict. Stop editing and retry,
+  or copy an immutable version link (`/v/`) instead of a workspace link (`/w/`).
+- **429 (`onshape/throttle`)**: Dutchman honors `Retry-After` (seconds or HTTP date)
+  for up to three retries. If throttling persists, retry later with the same cache.
+  A wait longer than ten minutes is reported immediately and is never shortened.
+- **5xx (`onshape/response`)**: Onshape reported a server error; retry later.
+- **Connection failure or timeout (`onshape/transport`)**: Check the connection and
+  retry the same link to reuse cached replies.
+- **Malformed link (`onshape/url`)**: Open the Part Studio or Assembly tab and copy
+  its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
+  version (`/v/`) links work; workspace fetches check that the document did not
+  change while being fetched. A document-only address does not select a tab.

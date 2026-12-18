@@ -713,6 +713,110 @@ fn formats_markdown_matches_the_formats_page() {
     );
 }
 
+// Compare the published tables with JSON independently of the Markdown renderer.
+#[test]
+fn formats_json_matches_readme_and_guide_tables() {
+    let out = dutchman(&["formats", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let report = json_of(&out);
+    let mut expected = std::collections::BTreeMap::new();
+    for format in report["formats"].as_array().unwrap() {
+        let id = format["id"].as_str().unwrap();
+        // These pages describe release builds, which include FreeCAD.
+        if id == "freecad_document" && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let name = if id == "unclassified_part" {
+            "Unidentified part (Creo or NX)"
+        } else {
+            format["name"].as_str().unwrap().split(" (").next().unwrap()
+        };
+        // The table lists the files named in the format's display name, as `formats --markdown`
+        // writes it; an alternate spelling such as `.onshapebundle` is still read.
+        let extensions = format["name"]
+            .as_str()
+            .unwrap()
+            .split_once(" (")
+            .map_or("", |(_, files)| files.trim_end_matches(')'))
+            .split(", ")
+            .filter(|file| !file.is_empty())
+            .map(|file| format!("`{file}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reads = if id == "iges" {
+            "recognized, not converted"
+        } else {
+            format["words"].as_str().unwrap()
+        };
+        let converts = if id == "iges" {
+            "import it in SolidCraft directly (File > Import)"
+        } else if format["status"] == "not_supported" && id != "module_board" {
+            "not yet"
+        } else {
+            format["converts"].as_str().unwrap()
+        };
+        assert!(expected
+            .insert(
+                name.to_owned(),
+                (extensions, reads.to_lowercase(), converts.to_lowercase()),
+            )
+            .is_none());
+    }
+    for (path, page) in [
+        ("README.md", include_str!("../../../README.md")),
+        ("docs/guide.md", include_str!("../../../docs/guide.md")),
+    ] {
+        let table = page
+            .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+            .unwrap_or_else(|| panic!("{path}: missing formats table"))
+            .1
+            .split_once("<!-- /formats -->")
+            .unwrap_or_else(|| panic!("{path}: missing formats table end"))
+            .0;
+        let mut actual = std::collections::BTreeMap::new();
+        for line in table.lines().filter(|line| line.starts_with("| ")) {
+            let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+            assert_eq!(cells.len(), 5, "{path}: malformed row: {line}");
+            let name = cells[0];
+            if name == "Format" || (name == "FreeCAD document" && !cfg!(feature = "freecad")) {
+                continue;
+            }
+            assert!(
+                actual
+                    .insert(
+                        name.to_owned(),
+                        (
+                            cells[1].to_owned(),
+                            cells[2].to_lowercase(),
+                            cells[4].to_lowercase(),
+                        ),
+                    )
+                    .is_none(),
+                "{path}: duplicate format: {name}"
+            );
+        }
+        // The circuit board row lists the extensions of the bundled electronics module; a build
+        // without the module reports only the ones Dutchman recognizes itself, so require
+        // those to be in the documented list rather than equal to it.
+        if let (Some(documented), Some(reported)) = (
+            actual.get_mut("Circuit board"),
+            expected.get("Circuit board"),
+        ) {
+            for extension in reported.0.split(", ") {
+                assert!(
+                    documented.0.split(", ").any(|listed| listed == extension),
+                    "{path}: circuit board extension {extension} missing from the table"
+                );
+            }
+            documented.0.clone_from(&reported.0);
+        }
+        assert_eq!(
+            actual, expected,
+            "{path}: update formats, extensions, and conversion words from dutchman formats --json"
+        );
+    }
+}
+
 #[test]
 fn formats_describes_the_included_board_module() {
     for option in [None, Some("--json"), Some("--markdown")] {
@@ -1120,7 +1224,7 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     // Records STEP has no place for change nothing the person sees: they wait for --verbose.
     assert!(!stderr.contains("step/native."), "{stderr}");
     assert!(!stderr.contains("export/native."), "{stderr}");
-    assert!(!stderr.contains("source-native record(s)"), "{stderr}");
+    assert!(!stderr.contains("source-native records"), "{stderr}");
     // The summary reader that produced this diagnostic no longer participates
     // in conversion. Exercise the public note renderer with explicit report
     // data so truncation and verbose coverage do not depend on that path.
@@ -3138,6 +3242,48 @@ fn repro_cli_writes_a_private_kit_and_reports_success_or_failure() {
     }
 }
 
+#[test]
+fn shared_reports_never_include_home_directory_or_absolute_input_path() {
+    for fixture_name in ["generated_unit_cube.f3d", "container_metadata_only.f3d"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home/alice-example");
+        let designs = home.join("Designs");
+        std::fs::create_dir_all(&designs).unwrap();
+        // Both fixtures are synthetic; exercise successful and failed conversions.
+        let input = designs.join("part.f3d");
+        std::fs::copy(fixture(fixture_name), &input).unwrap();
+        for (command, shared) in [
+            ("diagnose", "diagnose/report.txt"),
+            ("investigate", "summary.md"),
+            ("repro", "kit/anonymous.json"),
+        ] {
+            // Keep outputs under the same fake home to catch output-path leaks too.
+            let out = home.join(command);
+            let mut args = vec![
+                command,
+                input.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ];
+            if command == "investigate" {
+                args.push("--no-compare");
+            }
+            // A design that cannot be read exits non-zero but still writes its shareable report.
+            let output = dutchman(&args);
+            let text = std::fs::read_to_string(out.join(shared)).unwrap_or_else(|error| {
+                panic!(
+                    "{command} on {fixture_name} wrote no {shared} ({error}): {}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+            assert!(!text.contains("alice-example"), "{shared}: {text}");
+            assert!(!text.contains(input.to_str().unwrap()), "{shared}: {text}");
+            assert!(!text.contains(home.to_str().unwrap()), "{shared}: {text}");
+        }
+    }
+}
+
 // ---- dutchman diagnose, convert --part and the memory stop ----
 
 fn dutchman_with(args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -4814,4 +4960,100 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "import"));
+}
+
+#[test]
+fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(first.join("A.f3d"), &bytes).unwrap();
+    std::fs::write(second.join("A.f3d"), &bytes).unwrap();
+    let archive = dir.path().join("project.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    zip.start_file("A.f3d", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&bytes).unwrap();
+    zip.finish().unwrap();
+    // Loose files in a zip go into a folder named after the zip, so they collide with a folder
+    // input that holds a subfolder of that name.
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("project")).unwrap();
+    std::fs::write(tree.join("project").join("A.f3d"), &bytes).unwrap();
+    // Separate source folders also work on case-insensitive source filesystems.
+    let lower = dir.path().join("lower");
+    std::fs::create_dir(&lower).unwrap();
+    std::fs::write(lower.join("a.f3d"), &bytes).unwrap();
+    for (case, inputs, folder, requested, expected) in [
+        ("folders", vec![first.clone(), second], "", "A.sc", "A-2.sc"),
+        ("zip", vec![tree, archive], "project", "A.sc", "A-2.sc"),
+        (
+            "case",
+            vec![first.join("A.f3d"), lower.join("a.f3d")],
+            "",
+            "a.sc",
+            "a-2.sc",
+        ),
+    ] {
+        for replace in [false, true] {
+            let out = dir.path().join(format!("{case}-{replace}"));
+            let mut args = vec![
+                "convert-all",
+                "--json",
+                "--no-verify",
+                "--out-dir",
+                out.to_str().unwrap(),
+            ];
+            if replace {
+                args.push("--replace");
+            }
+            args.extend(inputs.iter().map(|path| path.to_str().unwrap()));
+            let result = dutchman(&args);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let report = json_of(&result);
+            assert_eq!(report["converted"], 2, "{report}");
+            let results = report["results"].as_array().unwrap();
+            let paths: std::collections::BTreeSet<_> = results
+                .iter()
+                .map(|r| {
+                    let path = r["output"]["path"].as_str().unwrap();
+                    assert!(std::path::Path::new(path).is_file());
+                    dutchman_core::safe_output::portable_path_key(std::path::Path::new(path))
+                })
+                .collect();
+            assert_eq!(paths.len(), 2);
+            let saved = out.join(folder);
+            let listing: Vec<_> = std::fs::read_dir(&saved)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert!(
+                saved.join("A.sc").is_file(),
+                "{case} replace={replace}: {listing:?} {report}"
+            );
+            assert!(
+                saved.join(expected).is_file(),
+                "{case} replace={replace}: expected {expected} in {listing:?} {report}"
+            );
+            let renamed = results
+                .iter()
+                .find(|r| r["output"]["note"].is_string())
+                .unwrap();
+            let requested = saved.join(requested);
+            assert_eq!(
+                renamed["output"]["requested_path"],
+                requested.to_str().unwrap()
+            );
+            assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
 }

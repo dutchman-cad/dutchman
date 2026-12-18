@@ -610,6 +610,10 @@ Outside-cut bounds regressions also construct selected-loop profiles and two-sid
 in code using the same generic block fixture; no CAD files are added.
 
 
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
 The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
 SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
 synthetic future container format, plain text named `.sc`, and Unicode paths.
@@ -625,3 +629,12 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
+The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
+an unclosed module body, an unterminated string, and a call ending after an argument's
+equals sign. No external designs or files are used.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.

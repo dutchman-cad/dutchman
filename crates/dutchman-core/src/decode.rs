@@ -238,9 +238,9 @@ fn finish_recovered(
             Ok(model)
         }
         Err(Error::EmptyExport(message)) => Err(Error::EmptyExport(format!(
-            "{message} The file also ends early: its zip end record is missing, so only the {} part(s) before that point could be read.",
-            recovered.kept
-        ))),
+            "{message} The file also ends early: its zip end record is missing, so only the {} {word_part} before that point could be read.",
+            recovered.kept,
+                word_part = if recovered.kept == 1 { "part" } else { "parts" }))),
         Err(error @ Error::Decode(_)) => Err(Error::EmptyExport(format!(
             "{error}. {}",
             incomplete_sentence(&note)
@@ -2553,11 +2553,8 @@ pub fn omit_bodies(
             .bodies
             .retain(|body| !failed.contains(body.as_str()));
     }
-    for configuration in &mut ir.model.configurations {
-        if let Some(bodies) = &mut configuration.bodies {
-            bodies.retain(|body| !failed.contains(body.as_str()));
-        }
-    }
+    // Configuration membership lives in the design layer's stored states, not in body lists
+    // on the model, so there is no configuration list to prune here.
     ir.model
         .appearance_bindings
         .retain(|binding| match &binding.target.entity {
