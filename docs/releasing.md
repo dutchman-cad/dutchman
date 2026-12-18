@@ -280,7 +280,7 @@ nightly) starts from an older cache of the same toolchain, or from scratch, with
 Job time limits keep one hung job from holding a release. `native-build` stops at 150 minutes (a
 cached build takes about 55; 0.6.1's candidate had one Windows job hang for over three hours while
 the rest finished in under an hour). `build` keeps 300 because an uncached Windows run measured 176
-minutes. The packaging, check and promotion jobs have limits sized to their work, and the two jobs
+minutes. The packaging, check, and promotion jobs have limits sized to their work, and the two jobs
 that wait for CI on the release commit (`ci-gate`, and `find` in `release.yml`) allow the 360-minute
 wait of `scripts/require-green-ci.py` plus slack.
 
@@ -288,7 +288,7 @@ The final tag never repeats the candidate's build. `release-build.yml` runs only
 and by hand; the release tag runs `release.yml`, which downloads the newest successful candidate
 run's artifacts for exactly the tagged commit (checked by `scripts/find-release-run.sh` against the
 run's head SHA). Candidates are built with the final `X.Y.Z` as their version, so those files already
-carry the release version in every binary, manifest and installer, and the tag itself is the only
+carry the release version in every binary, manifest, and installer, and the tag itself is the only
 mark of a candidate; `release.yml` still checks every checksum, the exact file set, the plugin
 manifests and `dutchman --version` on what it publishes, then regenerates the published checksums.
 Nothing embeds the tag name, so no artifact is rebuilt at release time. When there is no such
