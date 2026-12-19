@@ -613,6 +613,26 @@ fn to_design(wire: &mut Value) {
             .iter()
             .map(|row| {
                 let mut feature = ctx.feature(row);
+                // A projected native row with a projection reason says the first read
+                // lacked context (for example a rail sketch added by the next edit), not
+                // that the source states a native feature. Keep the stated operation so
+                // the edited design is read again with its new context.
+                if row.pointer("/definition/value/kind") == Some(&json!("native"))
+                    && row
+                        .pointer("/definition/value/value/projection_reason")
+                        .is_some()
+                {
+                    if let Some(original) = original_design
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| rows.iter().find(|old| old["id"] == row["id"]))
+                        .filter(|old| {
+                            old.pointer("/definition/operation/kind") != Some(&json!("native"))
+                        })
+                    {
+                        feature["definition"] = original["definition"].clone();
+                    }
+                }
                 // Reuse decoded operands for unchanged definitions, including copied
                 // templates whose identity or timeline position the fixture changed.
                 // Rebuilding those through the partial adapter can lose editable inputs.
