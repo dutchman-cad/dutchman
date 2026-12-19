@@ -668,7 +668,7 @@ fn region_uses(
 }
 
 /// The loops of the sketch's profile table, each its members (`{entity, reversed}`) in order.
-fn loops(sketch: &Value) -> Vec<&[Value]> {
+pub(super) fn loops(sketch: &Value) -> Vec<&[Value]> {
     let mut out = Vec::new();
     for profile in sketch
         .get("profiles")

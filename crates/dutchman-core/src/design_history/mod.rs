@@ -532,6 +532,38 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             ),
         }
     }
+    // 3D sketches no timeline row binds stay reference geometry the same way: a later feature
+    // may name their curves, and an owner whose own sketch has no stated plane still leaves them.
+    for record in json::rows(&design, "spatial_sketches") {
+        let Some(id) = text(record, "id") else {
+            continue;
+        };
+        if out
+            .spatial_sketches
+            .iter()
+            .any(|row| text(row, "id") == Some(id))
+        {
+            continue;
+        }
+        match spatial::project(&design, id) {
+            Ok((mut row, entities, constraints)) => {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("construction_notes");
+                    if let Some(profiles) = plan.spatial_profiles.sketches.get(id) {
+                        fields.insert("profiles".into(), json!(profiles));
+                    }
+                }
+                out.spatial_sketches.push(row);
+                out.spatial_entities.extend(entities);
+                out.spatial_constraints.extend(constraints);
+            }
+            Err(reason) => report.push(
+                Severity::Info,
+                text(record, "name").unwrap_or(id),
+                format!("reference 3D sketch not supported yet: {reason}"),
+            ),
+        }
+    }
     // Output identity is optional: never use it to select timeline members.
     let historical_bodies: BTreeSet<&str> = plan
         .input_topologies
@@ -752,6 +784,7 @@ impl Plan {
                     "datum"
                         | "extrude"
                         | "sweep"
+                        | "helical_sweep"
                         | "loft"
                         | "revolve"
                         | "hole"

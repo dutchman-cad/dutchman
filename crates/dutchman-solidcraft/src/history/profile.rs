@@ -198,6 +198,34 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
             {
                 return Ok((sketch.to_owned(), selection));
             }
+            // The design layer states a whole, hole-free loop selection as profile indices,
+            // whether the source listed loops or picked regions. Such a selection reads as the
+            // region picks it came from: the one loop of a one-loop sketch is every profile, and
+            // loops that share an edge or cross bound their regions by points.
+            if indices
+                .iter()
+                .zip(&loops)
+                .all(|(index, ring)| !needs_split(ctx, sketch, index, ring))
+            {
+                if indices.len() == 1
+                    && indices.first().and_then(Value::as_u64) == Some(0)
+                    && profile_count(ctx, sketch) == 1
+                {
+                    return Ok((sketch.to_owned(), json!({"type": "all"})));
+                }
+                let picked: Vec<Value> = indices
+                    .iter()
+                    .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
+                    .collect();
+                if shares_an_edge(&picked, ctx, sketch) || loops_cross(&picked, ctx, sketch) {
+                    if let Some(points) = region_points(&picked, ctx, sketch, mapped) {
+                        return Ok((
+                            sketch.to_owned(),
+                            json!({"type": "points", "points": points}),
+                        ));
+                    }
+                }
+            }
             let mut selected = Vec::new();
             for (index, ring) in indices.iter().zip(loops) {
                 if needs_split(ctx, sketch, index, &ring) {
@@ -537,6 +565,71 @@ fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Opt
     }
     // `crossing::nesting` takes at most `MAX_LINES` (128) loops, none repeated, so this pick is
     // always within what SolidCraft loads.
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
+}
+
+/// What an outside cut takes from its region sketch: the enclosing rectangle and the profile's
+/// loops under even-odd nesting, so the rectangle's ring and the holes inside the profile go and
+/// the profile's own material stays. SolidCraft's `all` takes every region of the sketch, the
+/// profile's island too, so the whole boundaries are stated. `entities` are the region's rows,
+/// the profile's then the enclosure's `outside-boundary-` lines; `source` is the profile sketch's
+/// row, whose loops those entities keep. `None` when no unique nesting is found.
+pub(super) fn outside_selection(
+    source: &Value,
+    entities: &[Value],
+    mapped: &Mapped,
+) -> Option<Value> {
+    let named: BTreeSet<&str> = entities
+        .iter()
+        .filter_map(|entity| entity.get("id").and_then(Value::as_str))
+        .collect();
+    let mut table: Vec<Vec<Value>> = super::crossing::loops(source)
+        .into_iter()
+        .filter(|members| {
+            !members.is_empty()
+                && members.iter().all(|member| {
+                    member
+                        .get("entity")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| named.contains(id))
+                })
+        })
+        .map(<[Value]>::to_vec)
+        .collect();
+    let enclosure: Vec<Value> = entities
+        .iter()
+        .filter_map(|entity| entity.get("id").and_then(Value::as_str))
+        .filter(|id| id.starts_with("outside-boundary-"))
+        .map(|id| json!({"entity": id, "reversed": false}))
+        .collect();
+    if enclosure.is_empty() || table.len() + 1 > MAX_WHOLE_PROFILES {
+        return None;
+    }
+    table.push(enclosure);
+    let row = json!({"profiles": table});
+    let refs: Vec<&Value> = entities.iter().collect();
+    let wanted: Vec<usize> = (0..table.len()).collect();
+    let nesting = super::crossing::nesting(&row, &refs, &wanted)?;
+    let ring = |index: usize| -> Option<Vec<String>> {
+        let ids = table
+            .get(index)?
+            .iter()
+            .map(|uses| {
+                curve_ids(
+                    uses.get("entity"),
+                    mapped,
+                    uses.get("reversed").and_then(Value::as_bool) == Some(true),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        Some(canonical_loop(ids.into_iter().flatten().collect(), mapped))
+    };
+    let mut whole = Vec::with_capacity(nesting.len());
+    for (outer, holes) in nesting {
+        let holes = holes.into_iter().map(ring).collect::<Option<Vec<_>>>()?;
+        whole.push(json!({"outer": ring(outer)?, "holes": holes}));
+    }
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
 }
 

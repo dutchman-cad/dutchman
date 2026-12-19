@@ -183,8 +183,17 @@ pub(super) fn project(
             if matches.next().is_some() {
                 return Err("its historical input topology is ambiguous".into());
             }
-            if geometry.pointer("/surface/kind").and_then(Value::as_str) != Some("plane") {
-                return Err("a neutral face that is not planar is not supported yet".into());
+            match geometry.pointer("/surface/kind").and_then(Value::as_str) {
+                Some("plane") => {}
+                // A surface the decode does not state says nothing about the face's side.
+                None | Some("unknown") => {
+                    return Err(
+                        "its neutral face's side is not stated by its input topology".into(),
+                    )
+                }
+                Some(_) => {
+                    return Err("a neutral face that is not planar is not supported yet".into())
+                }
             }
             let mut normal = geometry
                 .pointer("/surface/normal")

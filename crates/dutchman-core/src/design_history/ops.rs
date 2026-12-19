@@ -1082,8 +1082,17 @@ fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
-    let (selected, dependencies) =
-        swept_profile(operation.get("profile"), feature, plan, sketches)?;
+    // A profile the source did not read is an unresolved profile, as for a revolve: the
+    // mapper names it, and may stand in the stored result when the source proves the sketch
+    // absent from its design.
+    let (selected, dependencies) = match operation.get("profile") {
+        Some(profile)
+            if profile.pointer("/picks/kind").and_then(Value::as_str) == Some("unread") =>
+        {
+            (json!({"kind": "unresolved"}), Vec::new())
+        }
+        profile => swept_profile(profile, feature, plan, sketches)?,
+    };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     if let Some(outside) = operation.get("outside") {
