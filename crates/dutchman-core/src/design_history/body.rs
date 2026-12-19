@@ -630,7 +630,9 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .ok_or("its splitting tool kind is missing")?;
     let tool = match tool_kind {
         "body" => json!({"kind":"body","value":selection}),
-        "face" => json!({"kind":"faces","value":selection}),
+        // An unresolved native tool may be faces: keep it, so the writer names the native
+        // reference it cannot resolve instead of an opaque unsupported tool.
+        "face" | "native" => json!({"kind":"faces","value":selection}),
         "feature_result" => {
             let planes = named(Some(selection), "feature_result")?;
             if planes.len() != 1 {

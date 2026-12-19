@@ -198,6 +198,29 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
             {
                 return Ok((sketch.to_owned(), selection));
             }
+            // The one loop of a one-loop sketch whose other curves bound no profile: they
+            // are written as construction, so the loop's curves are all the sketch has and
+            // every profile is exactly the pick. A sketch without such curves keeps its
+            // listed loop, so a written design does not change.
+            if let ([only], [ring]) = (indices.as_slice(), loops.as_slice()) {
+                if only.as_u64() == Some(0)
+                    && profile_count(ctx, sketch) == 1
+                    && !needs_split(ctx, sketch, only, ring)
+                {
+                    if let Some(source) = ctx.row("sketches", sketch) {
+                        let entities = sketch_entities(ctx, sketch);
+                        let demoted = super::crossing::demoted(
+                            source,
+                            &entities,
+                            ctx.arena("features"),
+                            crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+                        );
+                        if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
+                            return Ok((sketch.to_owned(), json!({"type": "all"})));
+                        }
+                    }
+                }
+            }
             // The design layer states a whole, hole-free loop selection as profile indices,
             // whether the source listed loops or picked regions. Loops that share an edge or
             // cross bound their regions by points, as region picks do; any other selection
@@ -211,7 +234,10 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                     .iter()
                     .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
                     .collect();
-                if shares_an_edge(&picked, ctx, sketch) || loops_cross(&picked, ctx, sketch) {
+                if shares_an_edge(&picked, ctx, sketch)
+                    || loops_cross(&picked, ctx, sketch)
+                    || picked_loops_touch(&picked, ctx, sketch)
+                {
                     if let Some(points) = region_points(&picked, ctx, sketch, mapped) {
                         return Ok((
                             sketch.to_owned(),
@@ -1410,6 +1436,48 @@ fn loops_cross(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
                 .any(|b| super::crossing::rings_cross(a, b))
         })
     })
+}
+
+/// Whether two different loops among the picked whole-loop regions use one curve or cross each
+/// other. SolidCraft then splits them where they meet, so the regions are named by points.
+fn picked_loops_touch(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
+    let entities = sketch_entities(ctx, sketch);
+    let loops: Vec<&Value> = regions
+        .iter()
+        .filter_map(|region| region.get("outer"))
+        .collect();
+    let members: Vec<Option<&[Value]>> = loops
+        .iter()
+        .map(|index| source_members(ctx, sketch, index).ok())
+        .collect();
+    let ids = |members: &[Value]| -> BTreeSet<String> {
+        members
+            .iter()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    };
+    for (i, a) in members.iter().enumerate() {
+        let Some(a) = *a else { continue };
+        for (j, b) in members.iter().enumerate().skip(i + 1) {
+            let Some(b) = *b else { continue };
+            if loops.get(i) == loops.get(j) {
+                continue;
+            }
+            if !ids(a).is_disjoint(&ids(b)) {
+                return true;
+            }
+            if let (Some(ra), Some(rb)) = (
+                super::crossing::loop_ring(a, &entities),
+                super::crossing::loop_ring(b, &entities),
+            ) {
+                if super::crossing::rings_cross(&ra, &rb) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Each region named by a point strictly inside its trimmed boundary, clear of holes
