@@ -6944,10 +6944,13 @@ fn overlapping_crossing_curves_keep_the_refusal() {
         &SolidCraftWriter::new().verification(Verification::Off),
     );
     assert_reference_sketches(&document, 1);
+    // The design layer reads the doubled line's fragments first and refuses the loop as one
+    // that is not uniquely closed; the mapper's own crossed-profile refusal is the fallback.
+    let line = history_line(&report);
     assert!(
-        history_line(&report).contains("a profile crossed by its own sketch's curves"),
-        "{}",
-        history_line(&report)
+        line.contains("a profile crossed by its own sketch's curves")
+            || line.contains("fragment boundary is not uniquely closed"),
+        "{line}"
     );
 }
 
@@ -7649,11 +7652,9 @@ fn body_patterns_resolve_generated_and_input_state_seeds() {
         "state": "synthetic:history-input:state#0", "bodies": ["synthetic:history-input:body#0"],
         "native": "selection"}});
     for (selection, state_bodies, mapped) in [
-        (
-            generated.clone(),
-            json!(["synthetic:history-input:body#0"]),
-            true,
-        ),
+        // The state before the pattern is the state after its producer, which holds the body
+        // the producer made.
+        (generated.clone(), json!(["synthetic:cube:body#0"]), true),
         (
             historical.clone(),
             json!(["synthetic:history-input:body#0"]),
@@ -12761,10 +12762,15 @@ fn unsupported_plane_and_vertex_extrude_ends_name_the_blocker() {
                     "first": side, "second": {"termination": {"kind": "through_all"}}});
             }
         });
-        let (_, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        // From SolidCraft 0.52 a two-sided extrude with both ends at objects is rebuilt as two
+        // one-sided extrudes (see the split test above), so only older targets refuse it.
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let writer = if change == "symmetric" {
+            writer.target_version(Some("0.51.0".parse().unwrap()))
+        } else {
+            writer
+        };
+        let (_, report) = convert(&model, &writer);
         assert!(
             history_line(&report).contains(reason),
             "{}",
@@ -14452,6 +14458,13 @@ fn a_face_end_does_not_silently_reverse_the_extrude() {
 /// Synthetic sketch additions on the example cube; every relation is tested alone so
 /// another relation cannot hide a missing mapping by already determining the sketch.
 fn sketch_relation_history(definition: Value) -> Model {
+    sketch_relation_history_with(definition, None)
+}
+
+/// `sketch_relation_history` with a parameter row the relation names, stated before the fixture
+/// bridge reads the history: a relation naming a parameter that does not exist yet is read as
+/// a dimension with an unresolved parameter, and a later edit of the model view cannot undo it.
+fn sketch_relation_history_with(definition: Value, parameter: Option<Value>) -> Model {
     let mut model = cube_with_history(10.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let rows = wire["model"]["sketch_entities"].as_array_mut().unwrap();
@@ -14487,6 +14500,12 @@ fn sketch_relation_history(definition: Value) -> Model {
     wire["model"]["sketch_constraints"] = json!([{
         "id": "f3d:model:sketch-constraint#1", "sketch": SKETCH, "definition": definition,
     }]);
+    if let Some(parameter) = parameter {
+        wire["model"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(parameter);
+    }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -14735,15 +14754,17 @@ fn fixed_curves_hold_the_radius_and_ellipse_radius_dimensions_use_the_minor_radi
             definition["entities"] =
                 json!(["f3d:model:sketch-entity#5", "f3d:model:sketch-entity#6"]);
         }
-        let mut model = sketch_relation_history(definition);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let value = if kind == "repeated_diameter" {
             4.0
         } else {
             2.0
         };
-        wire["model"]["parameters"].as_array_mut().unwrap().push(json!({"id": "f3d:model:parameter#3", "name": "round_size", "expression": format!("{value} mm"), "value": {"kind": "length", "value": value}, "ordinal": 0, "dependencies": [], "properties": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let model = sketch_relation_history_with(
+            definition,
+            Some(
+                json!({"id": "f3d:model:parameter#3", "name": "round_size", "expression": format!("{value} mm"), "value": {"kind": "length", "value": value}, "ordinal": 0, "dependencies": [], "properties": {}}),
+            ),
+        );
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -14927,14 +14948,13 @@ fn static_pattern_and_projected_copy_relations_map_to_point_and_radius_associati
 
 #[test]
 fn vertical_axis_angles_use_a_fixed_construction_axis_and_keep_the_parameter() {
-    let mut model = sketch_relation_history(json!({"kind": "angle_to_axis", "axis": "vertical",
-        "entity": "f3d:model:sketch-entity#1", "parameter": "f3d:model:parameter#3"}));
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["parameters"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "f3d:model:parameter#3", "name": "theta", "expression": "90 deg", "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "ordinal": 0, "dependencies": [], "properties": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let model = sketch_relation_history_with(
+        json!({"kind": "angle_to_axis", "axis": "vertical",
+        "entity": "f3d:model:sketch-entity#1", "parameter": "f3d:model:parameter#3"}),
+        Some(
+            json!({"id": "f3d:model:parameter#3", "name": "theta", "expression": "90 deg", "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "ordinal": 0, "dependencies": [], "properties": {}}),
+        ),
+    );
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -16562,8 +16582,11 @@ fn closed_circle_blends_keep_older_targets_and_non_circular_curves_refused() {
         "{report:?}"
     );
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
-    wire["model"]["feature_input_topologies"][0]["edge_geometry"][0]["tangent"] =
-        json!({"x": 1.0, "y": 0.0, "z": 0.0});
+    // The design layer derives an edge's samples from its stored carrier, so a tangent cannot
+    // disagree with it. A closed edge whose stored arc is only half the circle is the
+    // carrier a closed blend cannot prove to be a whole circle.
+    wire["model"]["feature_input_topologies"][0]["edge_geometry"][0]["carrier"]["range"] =
+        json!([0.0, std::f64::consts::PI]);
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
@@ -29275,6 +29298,9 @@ fn solid_edge_design_profiles_without_a_plane_are_not_invented() {
         .as_object_mut()
         .unwrap()
         .remove("resolved");
+    // The fixture bridge keeps the model view when it differs from what the edited design
+    // projects, so the view states the unresolved placement too.
+    wire["model"]["sketches"][0]["placement"] = json!({"kind": "unresolved"});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = projected(model);
     assert!(!document["features"]
@@ -29797,7 +29823,10 @@ fn sketch_only_edits_refresh_the_unchanged_extrusions_profile() {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let features = wire["model"]["features"].clone();
     wire["model"]["sketch_constraints"] = json!([]);
-    wire["model"]["sketch_entities"] = json!([circle(1, [5.0, 5.0], 3.0)]);
+    // The extrude's end-cap proof compares the swept region with the source's 100 mm² cap, so
+    // the circle that replaces the square has the same area.
+    let radius = 10.0 / std::f64::consts::PI.sqrt();
+    wire["model"]["sketch_entities"] = json!([circle(1, [5.0, 5.0], radius)]);
     wire["model"]["sketches"][0]["profiles"] =
         json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
     assert_eq!(wire["model"]["features"], features);
@@ -31419,7 +31448,10 @@ fn variable_fillet_box(radii: &[(f64, f64)], law: &str, reversed: bool) -> Model
     feature["definition"]["operation"]["value"]["sets"][0]["section"]["size"] = json!({
         "kind": "variable", "value": {"points": points, "law": {"kind": law},
             "chain_start": {"at": {"kind": "input"}, "picks": {"kind": "named",
-                "value": [{"target": {"kind": "vertex", "value": vertex}}]}}}});
+                "value": [{"target": {"kind": "entity", "value": {"kind": "generated",
+                    "value": {"kind": "vertex", "feature": common::feature_id(1),
+                        "index": usize::from(reversed)}}},
+                    "resolved": [{"kind": "vertex", "value": vertex}]}]}}}});
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..base

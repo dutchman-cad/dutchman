@@ -71,6 +71,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     restore_closed_profiles(&mut wire);
+    resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);
     sweeps::resolve_vertices(&mut wire);
     sweeps::spatial_profiles(&mut wire);
@@ -227,6 +228,51 @@ fn requests_loops(value: &Value, sketch: &Value) -> bool {
         Value::Object(fields) => fields.values().any(|v| requests_loops(v, sketch)),
         Value::Array(rows) => rows.iter().any(|v| requests_loops(v, sketch)),
         _ => false,
+    }
+}
+
+/// A body operand a fixture states only as `native` belongs to the one captured body the
+/// feature consumes, when that capture says which model body it is a state of: a decode that
+/// kept the capture resolves the operand to that body.
+fn resolve_native_consumed_bodies(wire: &mut Value) {
+    let captures: Vec<(String, String)> = wire
+        .pointer("/model/history_bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|capture| {
+            Some((
+                capture.get("consumed_by")?.as_str()?.to_owned(),
+                capture.get("state_of")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    if captures.is_empty() {
+        return;
+    }
+    let Some(features) = wire
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let id = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut owned = captures.iter().filter(|(consumer, _)| consumer == id);
+        let (Some((_, body)), None) = (owned.next(), owned.next()) else {
+            continue;
+        };
+        let Some(operation) = feature.pointer_mut("/definition/value/value") else {
+            continue;
+        };
+        if let Some(targets) = operation.get_mut("targets") {
+            if targets.get("kind").and_then(Value::as_str) == Some("native") {
+                *targets = json!({"kind": "resolved", "value": {"bodies": [body]}});
+            }
+        }
     }
 }
 
