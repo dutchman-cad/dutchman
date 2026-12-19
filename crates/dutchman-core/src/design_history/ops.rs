@@ -867,7 +867,7 @@ fn feature_profile(selection: &Value) -> Option<&str> {
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
-    if pick.as_object()?.len() != 1 {
+    if !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
         return None;
     }
     let target = pick.get("target")?;
@@ -3240,6 +3240,38 @@ mod boolean_target_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod feature_profile_tests {
     use super::*;
+    #[test]
+    fn annotated_feature_profiles_keep_the_producer_and_dependency() {
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+            "native":{"codec":"f3d","integers":[17]},
+            "witness":{"curve":{"kind":"line"}}}]}});
+        assert_eq!(
+            feature_profile(&source),
+            Some("test:design:feature#producer")
+        );
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let (profile, dependencies) = swept_profile(
+            Some(&source),
+            "test:design:feature#consumer",
+            &plan,
+            &Sketches::new(&design),
+        )
+        .unwrap();
+        assert_eq!(
+            profile,
+            json!({"kind":"feature","value":"test:design:feature#producer"})
+        );
+        assert_eq!(dependencies, vec!["test:design:feature#producer"]);
+        for field in ["context", "domain", "resolved", "unknown"] {
+            let mut selection = source.clone();
+            selection["picks"]["value"][0][field] = json!({});
+            assert_eq!(feature_profile(&selection), None, "{field}");
+        }
+    }
+
     #[test]
     fn bare_feature_results_keep_identity_and_contextual_picks_do_not_collapse() {
         let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
