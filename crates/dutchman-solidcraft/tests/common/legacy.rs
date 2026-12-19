@@ -2447,6 +2447,7 @@ mod unused_sketch_tests {
         assert!(missing.sketch(&sketches[0]).is_none());
         let mut changed = Ctx {
             owners: BTreeMap::from([("test:design:sketch#1".to_owned(), "new-owner".to_owned())]),
+            native: Default::default(),
         };
         changed.retain_stated_owners(&design, &features);
         assert_eq!(changed.owners["test:design:sketch#1"], "new-owner");
