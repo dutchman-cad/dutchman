@@ -423,9 +423,9 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        // Different picks can resolve to the same input body. Membership above
+        // proves the identity before treating the operands as a set.
+        bodies.insert(body.to_owned());
     }
     Ok(bodies.into_iter().collect())
 }
@@ -457,35 +457,6 @@ fn named_with_resolved_native(
     {
         return Err("its body selection is not at its input state".into());
     }
-    // Preserve a plain-language duplicate reason even when the typed selection
-    // reader rejects repeated resolved identities before projection can inspect them.
-    if let Some(picks) = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
-    {
-        let mut seen = BTreeSet::new();
-        for pick in picks {
-            if let Some(resolved) = pick
-                .get("resolved")
-                .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
-            {
-                for target in resolved
-                    .iter()
-                    .filter(|target| kind(target) == Some(expected))
-                {
-                    if let Some(id) = payload(target).as_str() {
-                        if !seen.insert(id) {
-                            return Err("its body selection repeats a body".into());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -503,6 +474,11 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        // Validate each pick without letting duplicate resolved identities across
+        // picks obscure their otherwise identical meaning.
+        let single = json!({"at":value.get("at"),"picks":{"kind":"named","value":[pick]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(single)
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
         let target = pick.get("target").ok_or("its body target is missing")?;
         // The source's own name for a pick and the geometry it witnesses sit beside the target.
         // They are provenance: the resolved identity alone binds the body.
@@ -533,10 +509,11 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if seen.insert(id) {
+            out.push(id.to_owned());
+        } else if expected != "body" {
             return Err("its body selection repeats a body".into());
         }
-        out.push(id.to_owned());
     }
     Ok(out)
 }

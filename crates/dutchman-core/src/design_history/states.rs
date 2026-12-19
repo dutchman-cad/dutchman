@@ -838,10 +838,19 @@ fn input_topology_in(
             return None;
         }
         (*index.pinned_evaluations.get(position)?)?
+    } else if let Some(evaluation) = index.pinned_evaluations.get(&place.before) {
+        // Adjacent container boundaries can share a traversal rank. The exact
+        // position before this consumer is stronger evidence than that rank.
+        (*evaluation)?
     } else {
         let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
         (*evaluation)?
     };
+    if evaluation.scope != place.scope.definition
+        || evaluation.configuration != place.scope.active_configuration
+    {
+        return None;
+    }
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
