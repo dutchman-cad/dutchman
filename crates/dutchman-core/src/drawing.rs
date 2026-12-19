@@ -85,8 +85,6 @@ pub struct Options {
     /// Give each view its effective scale: the page's when the view follows the page, its
     /// projection group's when it has none of its own, and a named loss when none is found.
     pub effective_scale: bool,
-    /// Name the perspective a view loses when it is drawn orthographic.
-    pub perspective_loss: bool,
 }
 
 /// The most sheets, views and drawing objects read from one file.
@@ -669,7 +667,7 @@ fn plan_records(
                         ])
                         .unwrap_or([0.0, 0.0, 1.0])
                     };
-                    if options.perspective_loss && drawing.perspective.is_some() {
+                    if drawing.perspective.is_some() {
                         report.push_coded(
                             Severity::Degraded,
                             name(drawing),
@@ -1371,7 +1369,6 @@ mod tests {
             &mut report,
             Options {
                 effective_scale: true,
-                ..Options::default()
             },
         );
         assert_eq!(
@@ -1397,7 +1394,6 @@ mod tests {
         }
         let settings = Options {
             effective_scale: true,
-            ..Options::default()
         };
         let mut report = Report::default();
         let plan = plan_with(&model, &mut report, settings);
@@ -1415,21 +1411,18 @@ mod tests {
     }
 
     #[test]
-    fn perspective_loss_is_named_only_when_asked() {
+    fn perspective_loss_is_named_by_default() {
+        let orthographic = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0])],
+        );
         let mut far = member("Far", RIGHT.0, RIGHT.1, [80.0, 0.0]);
         far.perspective = PositiveLength::new(400.0);
         let model = group_model(Some(ProjectionAngle::Third), vec![far]);
-        let mut by_default = Report::default();
-        let default_plan = plan(&model, &mut by_default);
-        assert!(!codes(&by_default, "Far").contains(&code::VIEW_PERSPECTIVE_DROPPED));
-        let settings = Options {
-            perspective_loss: true,
-            ..Options::default()
-        };
         let mut report = Report::default();
-        let asked = plan_with(&model, &mut report, settings);
+        let drawn = plan(&model, &mut report);
         // The view is still drawn, from the same direction and place.
-        assert_eq!(asked, default_plan);
+        assert_eq!(drawn, plan(&orthographic, &mut Report::default()));
         assert_eq!(codes(&report, "Far"), [code::VIEW_PERSPECTIVE_DROPPED]);
         assert!(!codes(&report, "Front").contains(&code::VIEW_PERSPECTIVE_DROPPED));
     }

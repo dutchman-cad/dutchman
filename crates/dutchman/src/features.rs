@@ -72,40 +72,6 @@ pub fn with_drawing_effective_scale<T>(enabled: bool, run: impl FnOnce() -> T) -
     run()
 }
 
-/// Whether a TechDraw perspective view, drawn orthographic, gets a named loss. Only an
-/// explicit "1" in `DUTCHMAN_FEATURE_DRAWING_PERSPECTIVE_LOSS` enables it while drawing support
-/// grows.
-pub fn drawing_perspective_loss() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(enabled) = TEST_DRAWING_PERSPECTIVE_LOSS.get() {
-        return enabled;
-    }
-    std::env::var("DUTCHMAN_FEATURE_DRAWING_PERSPECTIVE_LOSS")
-        .ok()
-        .as_deref()
-        == Some("1")
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static TEST_DRAWING_PERSPECTIVE_LOSS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// Run a test with the drawing perspective loss setting on or off for this thread, restoring it
-/// even on unwind.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn with_drawing_perspective_loss<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TEST_DRAWING_PERSPECTIVE_LOSS.set(self.0);
-        }
-    }
-    let _restore = Restore(TEST_DRAWING_PERSPECTIVE_LOSS.replace(Some(enabled)));
-    run()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,16 +104,5 @@ mod tests {
         });
         assert_eq!(TEST_DRAWING_EFFECTIVE_SCALE.get(), None);
         assert_eq!(drawing_effective_scale(), before);
-    }
-
-    #[test]
-    fn drawing_perspective_loss_is_off_unless_overridden() {
-        let before = drawing_perspective_loss();
-        with_drawing_perspective_loss(true, || {
-            assert!(drawing_perspective_loss());
-            with_drawing_perspective_loss(false, || assert!(!drawing_perspective_loss()));
-        });
-        assert_eq!(TEST_DRAWING_PERSPECTIVE_LOSS.get(), None);
-        assert_eq!(drawing_perspective_loss(), before);
     }
 }
