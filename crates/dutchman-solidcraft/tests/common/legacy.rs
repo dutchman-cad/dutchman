@@ -924,6 +924,12 @@ impl Ctx {
                 ["dutchman:tangent_propagation"] =
                 json!({"kind":"text","value":lit(propagation.clone())});
         }
+        for key in ["historical_face_sketch", "historical_face_profiles"] {
+            if let Some(text) = row.pointer(&format!("/source_properties/{key}")) {
+                out["definition"]["operation"]["value"]["source_settings"]
+                    [format!("dutchman:{key}")] = json!({"kind":"text","value":lit(text.clone())});
+            }
+        }
         if row["name"].is_null() {
             out.as_object_mut().unwrap().remove("name");
         }
