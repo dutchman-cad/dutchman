@@ -1251,8 +1251,8 @@ fn swept_profile(value: &Value) -> Option<Value> {
         };
         // A historical profile keeps its input anchor: the faces belong to the state before
         // the feature, which the projector must prove from the stored evaluation.
-        // A hand-written `historical_faces` row that names its stored state is the same thing.
-        if value["kind"] == "historical" || value["value"].get("state").is_some() {
+        // A hand-written `historical_faces` row is the same thing.
+        if value["kind"] != "faces" {
             return body::selection(&json!({"kind":"historical","value":{"faces":ids}}), "face");
         }
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
