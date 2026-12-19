@@ -14,7 +14,7 @@ struct Fake {
     failing: Vec<usize>,
     first_feature: usize,
     features: usize,
-    /// The part fails only beside its neighbours.
+    /// The part fails only beside its neighbors.
     only_together: bool,
     /// The part converts when tried again: the ranking's failure does not repeat.
     never_again: bool,
@@ -249,7 +249,7 @@ fn a_state_file_is_refused_for_another_design_and_holds_no_path() {
 }
 
 #[test]
-fn a_part_that_fails_only_beside_its_neighbours_is_narrowed_there() {
+fn a_part_that_fails_only_beside_its_neighbors_is_narrowed_there() {
     let mut fake = Fake {
         only_together: true,
         ..Fake::design()
@@ -301,7 +301,7 @@ fn a_failure_that_does_not_repeat_is_said_to_and_gets_no_signature() {
     let (state, _) = narrowed(&mut fake, &settings());
     assert_eq!(status(&state), "not_repeated");
     assert_eq!(state.signature, None);
-    // Each failing part, alone and with its neighbours.
+    // Each failing part, alone and with its neighbors.
     assert_eq!(fake.tried.len(), 4);
 }
 
@@ -359,22 +359,10 @@ fn part(name: &str, features: u64) -> Model {
     let mut ir = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let rows: Vec<Value> = (1..=features)
         .map(|at| {
-            json!({"id": format!("test:design:feature#{}", at + 1000), "name": format!("SecretFeature{at}"),
-                "definition": {"operation": {"kind": "native", "value": {"kind": "test:Mystery", "native_options": {}, "source_settings": {}}}}})
+            json!({"id": format!("f3d:model:feature#{}", at + 1000), "ordinal": at, "name": format!("SecretFeature{at}"), "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
         })
         .collect();
-    if !rows.is_empty() {
-        let members: Vec<Value> = rows
-            .iter()
-            .map(|row| json!({"kind": "feature", "value": row["id"]}))
-            .collect();
-        let design = &mut ir["design"];
-        design["scopes"] = json!([{"definition": "test:design:product-definition#1", "roots": ["test:design:container#1"],
-            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
-        design["containers"] = json!([{"kind": "ordered", "value": {"id": "test:design:container#1", "kind": "timeline",
-            "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
-        design["features"] = Value::Array(rows);
-    }
+    ir["model"]["features"] = Value::Array(rows);
     model.ir = dutchman_core::ir_wire::from_value(ir).unwrap();
     model.name = name.to_owned();
     model

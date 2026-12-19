@@ -1,8 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../../dutchman-solidcraft/tests/common/mod.rs"]
-mod common;
-
 use std::collections::BTreeMap;
 
 use dutchman_core::{Error, Mode, Model, Report, Writer};
@@ -45,7 +42,7 @@ fn pad_with(extent: Value) -> Model {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "Synthetic".to_owned(),
         source_file: None,

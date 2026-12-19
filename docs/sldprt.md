@@ -22,7 +22,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted).
+State at the cadmpeg commit pinned in `Cargo.toml` (`ca79146b3a`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry and FreeCAD edge fixes added).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -35,6 +35,10 @@ up to the first feature that doesn't map yet; the [blockers below](#what-still-s
 name that feature for each kind.
 
 ## Parts (`.sldprt`)
+
+If a part ends early or its storage header cannot be read, Dutchman says the file
+looks incomplete. Open the original in SolidWorks, save it again, and convert the
+saved copy. The reader detail comes from cadmpeg and is kept for diagnosis.
 
 A solid region with closed internal voids goes through the STEP fallback as one solid with
 its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
@@ -50,7 +54,7 @@ the source application and convert that file instead.
 | Bodies with no face whose bounds can be written (for example a lone face whose edges have no curve). | Stops: "the model has no solids or surfaces SolidCraft can import". Faces that can be bounded convert as surfaces, with the rest reported. |
 | Losses: an unverified SolidWorks version, configurations inferred from geometry, opaque carriers, derived body hierarchy. | Printed as Degraded, with cadmpeg's loss code. |
 | Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. An unused parameter whose value is outside the range SolidCraft stores (SolidWorks writes about 1.8e308 for unbounded values) is left out and listed in the report; a referenced one stops the conversion. |
-| Feature history from the Keywords XML: extrusions with their operation, extent and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
+| Feature history from the Keywords XML: extrusions with their operation, extent, and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
 | Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
 
 A part saved with several configurations converts in the configuration it was saved in.
@@ -79,7 +83,7 @@ with its own resolved placement. A consumer needing a missing frame still stops 
 
 Shells map a resolved thickness and inward or outward direction with faces from their
 own historical input topology and one earlier named target body. Native selections,
-final-body faces, unsupported offset modes and unresolved historical boundaries remain
+final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
@@ -91,6 +95,13 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+### Public parts checked
+
+Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts, and the two
+NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
+with the same body count as its own STEP copy where the corpus has one, and the same volume and
+bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+
 ## What still stops history
 
 History replays in order and keeps every editable feature before the first one that doesn't
@@ -101,17 +112,17 @@ SolidWorks set:
 
 | Feature | What the report says | Issue |
 |---|---|---|
-| Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
+| Extrudes | Typed thin walls with a whole-sketch projection carry their decoded inside/outside thickness to SolidCraft 0.44 or newer. Directional left/right walls remain unsupported. Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
-| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
+| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
 | Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |
-| Sheet metal | Sheet-Metal, Corner Relief and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
+| Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
@@ -121,7 +132,7 @@ bodies. It does not establish that the source design repeats nothing. The decode
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
 
-Each needs the decoder to supply the missing reference, profile or feature type first; Dutchman
+Each needs the decoder to supply the missing reference, profile, or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
 guesswork. Geometry fidelity of the imported shape is tracked in
 [#867](https://github.com/dutchman-cad/dutchman/issues/867).
@@ -148,6 +159,12 @@ up to three distinct part file names it looked for, followed by `...` when more 
 Repeated placements of one missing file use one name in that summary. "Beside the assembly"
 also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
+
+Missing external part diagnostics name each referenced file and the assembly folder searched,
+along with the project search locations. Copy the parts beside the assembly with their
+referenced names, or zip the project with its parts and convert the ZIP. Available parts
+still convert when other references are missing.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores
@@ -273,3 +290,16 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.

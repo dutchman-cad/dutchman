@@ -124,9 +124,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             )?
         };
         face_side = face_profile.is_some();
-        bound = ctx
-            .bound_parameter(feature, angle.abs())
-            .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
+        bound = ctx.owned_parameter(feature, "AlongAngle", angle.abs());
     }
     if surface && TAU - angle <= FULL_TURN {
         return Err(

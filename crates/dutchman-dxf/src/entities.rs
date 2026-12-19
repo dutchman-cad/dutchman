@@ -1,4 +1,4 @@
-//! Small ASCII DXF R2000 encoder. Coordinates and text heights are millimetres.
+//! Small ASCII DXF R2000 encoder. Coordinates and text heights are millimeters.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -263,7 +263,7 @@ impl Entity {
                         .is_some_and(|(start, end)| start < end)
                 {
                     return Err(Error::Encode(
-                        "DXF spline has unsupported degree, knots or weights".into(),
+                        "DXF spline has unsupported degree, knots, or weights".into(),
                     ));
                 }
                 tag(out, 100, "AcDbSpline");

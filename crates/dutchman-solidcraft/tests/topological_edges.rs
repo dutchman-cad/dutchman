@@ -4,8 +4,6 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-mod common;
-
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +23,7 @@ fn feature(id: &str, ordinal: u64, definition: Value) -> Value {
 
 fn model(wire: &Value) -> Model {
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,
@@ -458,11 +456,11 @@ fn topological_paths_prove_every_edge_and_refuse_ambiguous_or_split_bodies() {
 fn topological_closed_sweep_paths_keep_the_traversal_refusal() {
     let mut wire = path_wire();
     wire["model"]["features"][2]["definition"]["value"]["value"]["path"]["value"]["edges"] =
-        json!(["test:historical:edge#ring"]);
+        json!(["ring"]);
     let state = &mut wire["model"]["feature_input_topologies"][0];
-    state["edges"] = json!(["test:historical:edge#ring"]);
+    state["edges"] = json!(["ring"]);
     state["edge_geometry"] = json!([sample(
-        "test:historical:edge#ring",
+        "ring",
         [5.0, 0.0, 0.0],
         [-5.0, 0.0, 0.0],
         [5.0, 0.0, 0.0],
@@ -824,7 +822,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [-1.0, 0.0, 0.0],
         ),
         sample(
-            "test:historical:edge#second",
+            "second",
             [-5.0, 0.0, 0.0],
             [0.0, -5.0, 0.0],
             [5.0, 0.0, 0.0],
@@ -840,7 +838,7 @@ fn topological_closed_chains_refuse_unproven_traversal_with_twist_and_scale() {
             [1.0, 0.0, 0.0],
         ),
         sample(
-            "test:historical:edge#second",
+            "second",
             [10.0, 0.0, 0.0],
             [10.0, 5.0, 0.0],
             [10.0, 10.0, 0.0],

@@ -1,7 +1,9 @@
 # The desktop app
 
 The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
-never smaller than 520 by 420.
+never smaller than 520 by 420. In a wide window, the choices and results columns scroll
+separately above the Convert bar. The results scrollbar includes the batch summary and
+private upload review, so its Send and Cancel buttons can be brought fully into view.
 
 ## Fusion tool libraries
 
@@ -41,7 +43,7 @@ paths or reports.
 Each file converts in its own process, so running low on memory or a crash ends that file and not the app, and closing the app ends what is still converting. A file stopped because it ran out of memory alongside others converts again on its own at the end of the run, and its card says so. On Windows these processes open no terminal windows.
 
 While a file converts, its card shows the design-read count and a separate running-step
-line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket: 12 s**. The time belongs
+line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket in SolidCraft: 12 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The time belongs
 to that step and updates every five seconds, even while the count stays at, for example,
 261 of 264. Parallel conversion shows the current step that has run longest. Reading,
 checking the decoded model, and saving also have their own stage lines.
@@ -49,11 +51,11 @@ checking the decoded model, and saving also have their own stage lines.
 During a folder run, the bottom bar keeps the longest-running file visible below the
 completed-file count, even when its card is offscreen. It shows the filename, stage and
 current step on two lines, for example **Assembly.iam: building history (2 other files running)** above
-**Still checking Bracket (rebuilt history): 1 min 1 s**. The other-running count excludes queued and finished files;
+**Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The other-running count excludes queued and finished files;
 selection follows total file time, even when a part's step clock resets.
 
 Times use one format throughout: **45 s**, **1 min 1 s**, **2 min**, **1 h 5 min**, or **1 h**.
-Past the usual duration the line says **Still checking Bracket: 1 min 1 s**.
+Past the usual duration the line says **Still checking Bracket in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**.
 While a design's history is built, the card names the feature it is on, such as
 **Feature 29 of 37 · Extrude 1**, and, while SolidCraft checks that feature by measurement,
 adds a short note that features checked by measurement take longer.
@@ -106,12 +108,12 @@ your Onshape API calls."; above 50 calls it asks you to continue first. See
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
-Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part and STEP
+Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part, and STEP
 counts before conversion. A new folder beside the input, named `Project (SolidCraft)`,
 is selected automatically; **Choose…** can select another output folder. Existing folders
 receive a numbered alternative.
@@ -141,9 +143,9 @@ of extracted data. Paths outside the project are refused and symbolic links are 
 Temporary files are removed when the conversion and its retained retry rows are released.
 Inventor and SolidWorks assembly references select the top-level roots, which convert
 with their parts resolved inside the project; unused parts convert afterwards. A same-name STEP export beside
-a native file is kept as a fallback if the native conversion fails.
+a native file is kept as a fallback if the native conversion fails. It is not used when the native result kept feature history and lacks only some geometry; that result is reported as partial.
 
-The **Inventor project** row under **Advanced** (the folder, **Automatic** and **Choose…**) appears only for inputs containing Inventor files.
+The **Inventor project** row under **Advanced** (the folder, **Automatic**, and **Choose…**) appears only for inputs containing Inventor files.
 Available memory is labeled as memory and hidden when unknown. Automatic SolidCraft
 selection compares the versions found on PATH, beside Dutchman and in installed applications, choosing
 the newest; `SOLIDCRAFT_CLI` remains an explicit override.
@@ -166,8 +168,8 @@ in this order:
 4. On Linux, a Flatpak install of SolidCraft (`io.tangencylabs.solidcraft`, or the older
    `ai.storyteller.solidcraft`), only when nothing above was found. A Flatpak puts no program
    on `PATH`, so Dutchman runs `flatpak run --command=solidcraft-cli` for you through a small
-   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and shares the folders
-   of the files it hands over with the app. The search list shows this place as `Flatpak`.
+   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and checks filesystem permissions before handing files to the app. Checks use the
+   app’s own cache for scratch files. Dutchman never grants filesystem access automatically. The search list shows this place as `Flatpak`.
 
 Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 to 4: only `SOLIDCRAFT_CLI` is used.
 Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.
@@ -190,10 +192,10 @@ The window has three numbered steps, one under another, then a row with **Conver
 **2. Choose where to save them** has **Save to**, the output folder (cut in the middle when
 it is long), and **Choose…**. **3. Pick how to convert them** holds the conversion options,
 each label before its control: **Preset**, **Advanced** (**Part positions**, **Up axis** and
-the **Keep** checkboxes), **Output format**, **Existing files** and **Checks**. Mechanical
+the **Keep** checkboxes), **Output format**, **Existing files**, and **Checks**. Mechanical
 designs and other designs use the same layout.
 
-Open `dutchman-gui`, add design files, folders or project ZIPs, and press
+Open `dutchman-gui`, add design files, folders, or project ZIPs, and press
 **Convert**. Convert stays visible while you scroll through settings or results. The
 **Preset** selector starts at **Standard**:
 
@@ -270,7 +272,7 @@ wraps at spaces.
 
 A converted design opens in SolidCraft from its card, in the SolidCraft the version pill shows
 when you chose a `solidcraft-cli`: on macOS the `.app` that `solidcraft-cli` sits in (`open -a`),
-on Linux the `solidcraft` app, AppImage or Flatpak of the same install, on Windows the
+on Linux the `solidcraft` app, AppImage, or Flatpak of the same install, on Windows the
 `SolidCraft.exe` beside it. If that install has only the command-line tool, the card says so and
 opens nothing. With no `solidcraft-cli` chosen it is the app that `SOLIDCRAFT_APP` names, else
 `solidcraft` on `PATH` or beside Dutchman, else the system's app for `.sc` files, and the status
@@ -279,19 +281,27 @@ files are not found, its card names them: **Search a folder…** or **Find a fil
 again, searching there too. The app follows the system's light or dark setting, or can be set to
 Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 
+Before anything has converted, the results area says to add a design and press **Convert**, in
+English or German. In the Fusion export window, a search that matches no design says so and
+suggests clearing it or typing a shorter part of the name.
+
+Below a result for a format we are still teaching Dutchman to read, the window may invite you to
+help: it links the short test-file recipes and our Discord, for example "type /volunteer in our
+Discord (https://discord.gg/yTcseBEdeu)". Both links open in your browser.
+
 ## SolidCraft version
 
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.61 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.68 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
 When space is limited, header controls sit on a second row below the title and version,
 so Settings, the SolidCraft status, themes, problem reports, and updates stay reachable.
 The logo stays level with the title at every window width.
-Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
+Settings, the SolidCraft status, **Update**, **Donate**, and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens
 the Discord invite) beside Settings; each only opens your browser. **Settings** has **Show the
@@ -308,7 +318,7 @@ tool that is too slow to answer, as SolidCraft's can be the first time it runs, 
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.52, because 0.53's evaluation is slow), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.60), even when history checking is off. **Match installed SolidCraft (0.60 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.68 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -418,9 +428,9 @@ Copy lets you save it elsewhere,
 using the same filename by default. Every card in a batch uses the same log; retries keep
 the other cards linked to their original run.
 
-Log names include UTC date and time, Dutchman version and result, for example
+Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
-completed runs use `converted`, `failed` or `stopped`. **Open diagnostics folder** opens the
+completed runs use `converted`, `failed`, or `stopped`. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.
@@ -429,6 +439,20 @@ bundle described in that review; the log stays local. The copied Discord DM name
 log so you can attach it without guessing which file belongs to the run. An older log's
 version is shown as an advisory notice, such as "This log is from Dutchman 0.2.5; this is
 0.2.6." It never blocks conversion.
+
+For a completed batch, **Send these N files privately** opens one review of the
+problem files only. It lists each source attachment and the exact summary metadata.
+Nothing is sent before **Send**. Send uploads each summary and original source through
+the same cloud report inbox, with per-file sending, sent, too-large, or failure results.
+The same request and attachment limits apply. Too-large files are named in the review;
+use the original file with the private-send card's DM/upload-link route instead.
+There is no automatic summary-only substitution. The review explains that uploads go privately
+to us, logs stay on this computer, and the files are never used as public tests.
+
+The batch group headings and private-send entry button follow the app language override
+(`DUTCHMAN_LANGUAGE=de` for German). CI screenshot comparisons cover both languages
+at 1280×800 in day and night themes. Private review captures show the heading,
+consent and first file at the top, then scroll to show Send and Cancel at the bottom.
 
 Onshape result cards also offer **Show bundle** and **Send to Dutchman**. The fetched
 `.onshape-bundle` stays beside the `.sc` with the same base name after the app closes,
@@ -461,6 +485,11 @@ Once a day at most, where update checks run, the app reads a newer copy from
 about your files. `DUTCHMAN_UPDATE_CHECK=0`, turning off automatic update checks, and source
 builds all stop it, and the built-in copy is used.
 
+Right-click the report panel's heading and choose **Copy report** to copy the selected
+file's complete text report, including all loss notes. This is the same text that
+`dutchman convert --log FILE` writes. Reports can contain private file names and paths;
+review the text before sharing it.
+
 ## Provided as is, and your files
 
 The bottom of the main window says: "Dutchman is in active development and provided as is. Keep a
@@ -488,12 +517,12 @@ A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --
 is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
-SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.61), the default is the recommended version: a
-SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
-Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.60) is
+older than the newest supported release (0.68), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.60 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.60, not 0.68. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
-default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
 
@@ -593,7 +622,7 @@ Dutchman can be closed while a download is still running.
   release programs beside the Windows executable identify a portable folder. Dutchman
   downloads and verifies the ZIP, stages all three programs and bundled guidance on the
   install volume, renames each file the package lists (the three programs and the files under
-  `docs`, `skills` and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
+  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
   them. Your own files, including other files inside `docs` or `skills`, are never moved.
   If replacement fails, it attempts to restore the originals and explains any recovery
   needed. The running app keeps working; **Restart now** becomes available once conversions
@@ -646,7 +675,7 @@ the included copy. Downloads are verified before replacement. Errors appear in S
 
 The first time the app starts it asks whether to send daily conversion counts: formats and
 outcomes with rough sizes and times. The question says that Dutchman never sends your files,
-file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+file names, paths, or design content. Sharing is off unless you choose **Send daily conversion
 counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
 Nothing is counted or sent before you say yes, and closing the question leaves it for the next
 start.
@@ -810,7 +839,12 @@ SolidCraft can open a converted design's actions directly in Dutchman:
 
 When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
 when switched on, including when it was stopped. Switching off saves the folder
-setting. Quitting Sync turns the switch off within a second.
+setting. Quitting Sync turns the switch off within a second. **About Dutchman Sync**, beside
+the switch, opens the [Dutchman Sync](keep-up-to-date.md#dutchman-sync) page of the guide in
+your browser.
+After one file converts to a design, its card offers **Keep it up to date** (with the line "Will
+you keep editing this file? Dutchman Sync converts it again whenever it changes."), which opens
+Dutchman Sync with that file's folder and the output folder already added.
 Sync's first-run source/output picker closes after **Start** and shows a notification.
 Open its status window from the tray or launcher. At startup, Auto-update off leaves
 sources alone; Auto-update on prepares only sources without an output.
@@ -841,3 +875,17 @@ includes FreeCAD documents containing TechDraw pages.
 Update failure cards state what happened, with recovery actions on their buttons. The
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
+
+SolidCraft checking keeps the running progress bar below full until conversion finishes.
+Measured estimate uncertainty is displayed as a range. When checking time cannot be
+estimated, the conversion estimate excludes it: the check runs afterward and shows its
+elapsed time. Turn off **Check feature history in SolidCraft** to skip checking.
+The GUI screenshot workflow covers the Dutchman Sync first-screen explanation and the
+post-conversion offer in English and German at 1280×800, in Day and Night themes.
+Its artifacts include side-by-side language comparisons for checking text fit.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.68. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.

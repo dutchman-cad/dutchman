@@ -441,12 +441,7 @@ fn iso_metric_class(class: &str) -> bool {
 
 /// `a`, `a and b`, or `a, b, and c`.
 fn series(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
+    dutchman_core::join_list(items, dutchman_core::Conjunction::And)
 }
 
 /// ISO 261 coarse pitches, for a metric designation that gives no pitch.
@@ -913,7 +908,7 @@ struct Round {
     high: f64,
 }
 
-/// How far, in millimetres, a point may be from the cylinder and still be on it.
+/// How far, in millimeters, a point may be from the cylinder and still be on it.
 const ON: f64 = 1e-6;
 
 impl Round {
@@ -1037,17 +1032,28 @@ fn entry_face(
         .and_then(|s| s.get("value"))
     {
         if let Some(entry) = super::face_profile::curved_hole_face(feature, value, ctx)? {
-            return Ok(PlanarFace {
-                point: entry.point,
-                normal: entry.normal,
-                u: [0.0; 3],
-                v: [0.0; 3],
-                corners: Vec::new(),
-                entry: Some(entry),
-            });
+            return Ok(replayed(entry));
         }
+        return earlier_face(feature, selection, ctx).or_else(|reason| {
+            match super::face_profile::replayed_hole_face(feature, value, ctx) {
+                Ok(Some(entry)) => Ok(replayed(entry)),
+                _ => Err(reason),
+            }
+        });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// An entry face whose existence replay proves.
+fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
+    PlanarFace {
+        point: entry.point,
+        normal: entry.normal,
+        u: [0.0; 3],
+        v: [0.0; 3],
+        corners: Vec::new(),
+        entry: Some(entry),
+    }
 }
 
 fn earlier_face(
@@ -1306,28 +1312,10 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         .row("sketches", &sketch_id)
         .and_then(|row| row.get("profiles"))
         .and_then(Value::as_array)?;
-    // Whole-sketch design picks need not carry stored region boundaries. In that
-    // case prove the cap from every non-construction profile curve; the checks
-    // below still require a bijection onto the candidate face's straight edges.
-    let inferred;
-    let uses = match profiles.as_slice() {
-        [profile] => profile.as_array()?,
-        [] if selection.get("type").and_then(Value::as_str) == Some("all") => {
-            inferred = super::profile::sketch_entities(ctx, &sketch_id)
-                .into_iter()
-                .filter(|entity| {
-                    entity.get("construction").and_then(Value::as_bool) != Some(true)
-                        && !matches!(
-                            entity.pointer("/geometry/kind").and_then(Value::as_str),
-                            Some("point" | "reference_line")
-                        )
-                })
-                .map(|entity| serde_json::json!({"entity": entity.get("id")}))
-                .collect::<Vec<_>>();
-            &inferred
-        }
-        _ => return None,
+    let [profile] = profiles.as_slice() else {
+        return None;
     };
+    let uses = profile.as_array()?;
     let outer = &face.corners;
     if uses.len() != outer.len() || dot(face.normal, sketch.normal).abs() < 1.0 - 1e-9 {
         return None;
@@ -1345,7 +1333,6 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
         _ => return None,
     };
     [0.0, direction * length].into_iter().find_map(|height| {
-        let mut matched = BTreeSet::new();
         let all = uses.iter().all(|entry| {
             let Some(curve) = entry
                 .get("entity")
@@ -1368,8 +1355,7 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
             let close = |a: V3, b: V3| dot(sub(a, b), sub(a, b)) < 1e-16;
             outer.iter().enumerate().any(|(i, a)| {
                 outer.get((i + 1) % outer.len()).is_some_and(|b| {
-                    ((close(start, *a) && close(end, *b)) || (close(start, *b) && close(end, *a)))
-                        && matched.insert(i)
+                    (close(start, *a) && close(end, *b)) || (close(start, *b) && close(end, *a))
                 })
             })
         });
@@ -1468,7 +1454,7 @@ fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-/// The sketch points holes are drilled at, with their positions in the sketch: the centres of
+/// The sketch points holes are drilled at, with their positions in the sketch: the centers of
 /// its circles and arcs, and its points, as far as `filter` takes each, in the sketch's order.
 fn locations(
     sketch: &Mapped,
@@ -1573,81 +1559,6 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
-    }
-
-    #[test]
-    fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
-        for duplicate in [false, true] {
-            let ids = ["a", "b", "c", "d"];
-            let entities: Vec<_> = ids
-                .iter()
-                .map(|id| {
-                    json!({
-                        "id": id, "sketch": "s", "construction": false,
-                        "geometry": {"kind": "line"}
-                    })
-                })
-                .collect();
-            let model = json!({
-                "features": [{"id":"base", "ordinal":0, "definition":{
-                    "kind":"operation", "value":{"kind":"extrude", "value":{
-                        "profile":{"kind":"sketch", "value":"s"}, "op":"new_body",
-                        "extent":{"kind":"one_sided", "side":{"termination":{"kind":"blind", "length":10.0}}}
-                    }}
-                }}],
-                "sketches":[{"id":"s", "profiles":[]}],
-                "sketch_entities": entities
-            });
-            let mut ctx = Context::testing(&model);
-            ctx.feature_names
-                .insert("base".to_owned(), "Base".to_owned());
-            let mut mapped = sketch();
-            mapped.origin = [0.0; 3];
-            mapped.points = vec![
-                ("p0".to_owned(), [0.0, 0.0]),
-                ("p1".to_owned(), [10.0, 0.0]),
-                ("p2".to_owned(), [10.0, 10.0]),
-                ("p3".to_owned(), [0.0, 10.0]),
-            ];
-            mapped.shapes.clear();
-            for (i, id) in ids.iter().enumerate() {
-                let start = if duplicate && i == 3 { 0 } else { i };
-                mapped.shapes.insert(
-                    (*id).to_owned(),
-                    Shape::Curve(Curve {
-                        pieces: Vec::new(),
-                        index: i,
-                        id: format!("c{i}"),
-                        kind: "line",
-                        start: Some(start),
-                        end: Some((start + 1) % 4),
-                        center: None,
-                    }),
-                );
-            }
-            ctx.sketches.insert("s".to_owned(), mapped);
-            let face = PlanarFace {
-                point: [0.0, 0.0, 10.0],
-                normal: [0.0, 0.0, 1.0],
-                u: [1.0, 0.0, 0.0],
-                v: [0.0, 1.0, 0.0],
-                entry: None,
-                corners: vec![
-                    [0.0, 0.0, 10.0],
-                    [10.0, 0.0, 10.0],
-                    [10.0, 10.0, 10.0],
-                    [0.0, 10.0, 10.0],
-                ],
-            };
-            assert_eq!(
-                earlier_cap(&json!({"ordinal":1}), &face, &ctx),
-                if duplicate {
-                    None
-                } else {
-                    Some([0.0, 0.0, 1.0])
-                }
-            );
-        }
     }
 
     #[test]

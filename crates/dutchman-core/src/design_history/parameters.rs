@@ -1,5 +1,6 @@
-//! Complete reads of a scope's design parameters, spreadsheet cells included, and the binding of
-//! a dimension to a parameter's resolved value for the projection ([`Binder`]).
+//! Complete parameter reads, and the binding of a dimension to a parameter's resolved value
+//! for the projection ([`Binder`]). Only the binding is called by the projection; the scoped
+//! [`read`] is not called by a converter yet.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,20 +21,19 @@ const MAX_TEXT: usize = 65_536;
 pub struct Parameter {
     pub id: String,
     pub owner: Option<String>,
-    /// The A1 address of the spreadsheet cell the parameter holds, when it is one.
-    pub cell: Option<String>,
-    /// The parameters its expression names, by identity, in order of first use.
-    pub dependencies: Vec<String>,
     pub entry: ParameterEntry,
 }
 
-pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Parameter, String> {
-    view.read_design_first(definition, |scope, record| {
-        let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
-        if let Some(reason) = super::configuration::overridden(&configurations, record) {
-            return Err(reason);
+pub(crate) fn read(
+    view: &ReadView,
+    definition: &str,
+    legacy: impl FnOnce(Scope<'_>) -> Vec<Parameter>,
+) -> ScopeRead<Parameter, String> {
+    view.read_design_first(definition, legacy, |scope, record| {
+        if record.get("active_configuration").is_some() {
+            return Err("parameter configuration overrides are not supported yet".into());
         }
-        let timeline = super::timeline::scoped::read(view, definition);
+        let timeline = super::timeline::scoped::read(view, definition, |_| Vec::new());
         if timeline.source != Source::Design && timeline.fallback != Some(Fallback::EmptyDesign) {
             return Err(format!(
                 "parameter owner order is not established: {:?}",
@@ -62,34 +62,6 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             entry.0 = entry.0.saturating_add(1);
         }
     }
-    // The container a parameter may be owned by, in arena order: after every feature.
-    let mut containers: BTreeMap<&str, (usize, Option<&str>)> = BTreeMap::new();
-    for (index, container) in scope.design.rows("containers").iter().enumerate() {
-        let container = payload(container);
-        if let Some(id) = text(container, "id") {
-            containers.insert(id, (index, text(container, "name")));
-        }
-    }
-    // The address of each spreadsheet cell, by the parameter that holds it.
-    let mut cells: BTreeMap<&str, &str> = BTreeMap::new();
-    for sheet in scope.design.rows("spreadsheets") {
-        let list = sheet
-            .get("cells")
-            .and_then(Value::as_array)
-            .ok_or("the spreadsheet's cells list is not stated")?;
-        if list.len() > MAX_RECORDS {
-            return Err("the spreadsheet has too many cells".into());
-        }
-        for cell in list {
-            let (Some(address), Some(parameter)) = (text(cell, "address"), text(cell, "parameter"))
-            else {
-                return Err("a spreadsheet cell has no address or parameter".into());
-            };
-            if cells.insert(parameter, address).is_some() {
-                return Err("a cell parameter belongs to more than one sheet".into());
-            }
-        }
-    }
     let mut ids = BTreeSet::new();
     let mut positions = BTreeSet::new();
     let mut ordered = Vec::new();
@@ -104,70 +76,35 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         }
         let owner = match row.get("owner") {
             None => None,
-            Some(value) if matches!(kind(value), Some("feature" | "container")) => Some((
-                kind(value) == Some("container"),
+            Some(value) if kind(value) == Some("feature") => Some(
                 payload(value)
                     .as_str()
                     .ok_or("a parameter owner has no id")?,
-            )),
+            ),
             Some(_) => return Err("this parameter owner kind is not supported yet".into()),
         };
         let rank = match owner {
             None => 0,
-            Some((false, id)) => ranks
+            Some(id) => ranks
                 .get(id)
                 .and_then(|index| index.checked_add(1))
                 .ok_or_else(|| format!("the parameter owner {id} is outside the scope"))?,
-            Some((true, id)) => containers
-                .get(id)
-                .and_then(|(index, _)| index.checked_add(members.len())?.checked_add(1))
-                .ok_or_else(|| format!("the parameter owner {id} is outside the scope"))?,
         };
-        // A source that lists the parameters of an owner in several lists states no one
-        // position for them; their order is then the order of their identities.
-        let position = row.get("position").and_then(Value::as_u64);
-        if let Some(position) = position {
-            if !positions.insert((rank, position)) {
-                return Err("parameter positions within an owner are ambiguous".into());
-            }
+        let position = row
+            .get("position")
+            .and_then(Value::as_u64)
+            .ok_or("a parameter's source position is not stated")?;
+        if !positions.insert((rank, position)) {
+            return Err("parameter positions within an owner are ambiguous".into());
         }
-        ordered.push((rank, position.unwrap_or(u64::MAX), id, row, owner));
+        ordered.push((rank, position, row, owner));
     }
-    ordered.sort_by_key(|(rank, position, id, _, _)| (*rank, *position, *id));
-    let mut spellings: BTreeMap<&str, Spelling<'_>> = BTreeMap::new();
-    for row in rows {
-        let Some(id) = text(row, "id") else { continue };
-        let owner = row
-            .get("owner")
-            .map(|owner| payload(owner).as_str().unwrap_or(""));
-        let owner_name = match row.get("owner") {
-            Some(value) if kind(value) == Some("container") => owner
-                .and_then(|id| containers.get(id))
-                .and_then(|(_, name)| *name),
-            Some(_) => owner
-                .and_then(|id| features.get(id))
-                .and_then(|(_, name)| *name),
-            None => None,
-        };
-        spellings.insert(
-            id,
-            Spelling {
-                name: text(row, "name"),
-                cell: cells.get(id).copied(),
-                owner,
-                owner_name,
-            },
-        );
-    }
+    ordered.sort_by_key(|(rank, position, _, _)| (*rank, *position));
     let mut out = Vec::new();
-    for (_, _, _, row, owner) in ordered {
+    for (_, _, row, owner) in ordered {
         let feature = match owner {
             None => None,
-            Some((true, id)) => containers
-                .get(id)
-                .and_then(|(_, name)| *name)
-                .map(str::to_owned),
-            Some((false, id)) => match features.get(id) {
+            Some(id) => match features.get(id) {
                 None => return Err("a parameter's feature is missing".into()),
                 Some((count, _)) if *count > 1 => {
                     return Err(format!("the parameter owner {id} is ambiguous"));
@@ -175,13 +112,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
                 Some((_, name)) => name.map(str::to_owned),
             },
         };
-        let cell = text(row, "id").and_then(|id| cells.get(id).copied());
-        // Only a spreadsheet cell has no alias to name it.
-        let name = match (text(row, "name"), cell) {
-            (Some(name), _) => name,
-            (None, Some(_)) => "",
-            (None, None) => return Err("an unnamed parameter is not supported yet".into()),
-        };
+        let name = text(row, "name").ok_or("an unnamed parameter is not supported yet")?;
         if name.len() > MAX_TEXT {
             return Err("a parameter name is too long".into());
         }
@@ -189,35 +120,14 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         let definition = row
             .get("definition")
             .ok_or("a parameter has no definition")?;
-        let (expression, dependencies) = match kind(definition) {
-            Some("expression") => {
-                let (pieces, unplaced) = pieces(payload(definition))?;
-                let from = row
-                    .get("owner")
-                    .map(|owner| payload(owner).as_str().unwrap_or(""));
-                let mut dependencies: Vec<String> = Vec::new();
-                for piece in &pieces {
-                    if let Piece::Parameter(id) = piece {
-                        if !dependencies.contains(id) {
-                            dependencies.push(id.clone());
-                        }
-                    }
-                }
-                for id in unplaced {
-                    if !dependencies.contains(&id) {
-                        dependencies.push(id);
-                    }
-                }
-                (render(&pieces, from, &spellings)?, dependencies)
-            }
-            Some("driven" | "unset") => (String::new(), Vec::new()),
+        let expression = match kind(definition) {
+            Some("expression") => expression(payload(definition))?,
+            Some("driven" | "unset") => String::new(),
             _ => return Err("this parameter definition is not supported yet".into()),
         };
         out.push(Parameter {
             id: text(row, "id").ok_or("a parameter has no id")?.into(),
-            owner: owner.map(|(_, id)| id.to_owned()),
-            cell: cell.map(str::to_owned),
-            dependencies,
+            owner: owner.map(str::to_owned),
             entry: ParameterEntry {
                 name: name.into(),
                 value,
@@ -317,206 +227,61 @@ fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>)
     Ok((Some(value), display))
 }
 
-/// A piece of an expression: source text, or a reference the design resolved.
-enum Piece {
-    Text(String),
-    /// A parameter of this document, by identity.
-    Parameter(String),
-    /// A parameter of a document that was not read, by its source name.
-    External(String),
-}
-
-/// The pieces of an expression and the references it states without placing them in its text.
-fn pieces(value: &Value) -> Result<(Vec<Piece>, Vec<String>), String> {
-    let mut out = Vec::new();
-    let mut length = 0usize;
-    let mut push = |piece: Piece, out: &mut Vec<Piece>| -> Result<(), String> {
-        if let Piece::Text(text) | Piece::External(text) = &piece {
-            length = length.saturating_add(text.len());
-        }
-        if length > MAX_TEXT || out.len() >= MAX_RECORDS {
-            return Err("a parameter expression is too long".into());
-        }
-        out.push(piece);
-        Ok(())
-    };
-    let mut unplaced = Vec::new();
+fn expression(value: &Value) -> Result<String, String> {
+    // Preserve source text without interpreting its dialect or substituting its cache.
     match kind(value) {
         Some("source") => {
-            let inner = payload(value);
-            let tokens = inner
+            let tokens = value
                 .get("tokens")
                 .and_then(Value::as_array)
                 .ok_or("a source expression has no tokens")?;
             if tokens.len() > MAX_RECORDS {
                 return Err("a source expression has too many tokens".into());
             }
+            let mut result = String::new();
             for token in tokens {
-                match kind(token) {
-                    Some("text") => push(
-                        Piece::Text(
-                            payload(token)
-                                .as_str()
-                                .ok_or("an expression token has no text")?
-                                .to_owned(),
-                        ),
-                        &mut out,
-                    )?,
-                    Some("reference") => push(reference(payload(token))?, &mut out)?,
-                    _ => return Err("an expression token is neither text nor a reference".into()),
+                if kind(token) != Some("text") {
+                    return Err("source reference spelling is not supported yet".into());
                 }
-            }
-            for other in inner
-                .get("unplaced")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice)
-            {
-                if let Piece::Parameter(id) = reference(other)? {
-                    unplaced.push(id);
+                let part = payload(token)
+                    .as_str()
+                    .ok_or("an expression token has no text")?;
+                if result.len().saturating_add(part.len()) > MAX_TEXT {
+                    return Err("a parameter expression is too long".into());
                 }
+                result.push_str(part);
             }
+            Ok(result)
         }
-        Some("neutral") => {
-            let inner = payload(value);
-            if inner
-                .get("measures")
-                .and_then(Value::as_array)
-                .is_some_and(|measures| !measures.is_empty())
-            {
-                return Err("an expression measures the geometry".into());
-            }
-            let refs = inner
-                .get("refs")
-                .and_then(Value::as_array)
-                .ok_or("a neutral expression states no references list")?;
-            let text = inner
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or("a neutral expression has no text")?;
-            if text.len() > MAX_TEXT {
-                return Err("a parameter expression is too long".into());
-            }
-            // `$i` is the i-th reference of the list.
-            let mut rest = text;
-            while let Some(at) = rest.find('$') {
-                let (before, after) = rest.split_at(at);
-                push(Piece::Text(before.to_owned()), &mut out)?;
-                let digits = after[1..]
-                    .find(|c: char| !c.is_ascii_digit())
-                    .unwrap_or(after.len() - 1);
-                let index: usize = after[1..=digits]
-                    .parse()
-                    .map_err(|_| "a neutral expression has a malformed reference marker")?;
-                let target = refs
-                    .get(index)
-                    .ok_or("a neutral expression names a reference it does not list")?;
-                push(reference(target)?, &mut out)?;
-                rest = &after[1 + digits..];
-            }
-            push(Piece::Text(rest.to_owned()), &mut out)?;
-        }
-        _ => return Err("this parameter expression is not supported yet".into()),
+        _ => Err("the original text of a neutral expression is not stated".into()),
     }
-    Ok((out, unplaced))
 }
 
-/// The reference a parameter reference states.
-fn reference(value: &Value) -> Result<Piece, String> {
-    if value
-        .get("through")
-        .is_some_and(|through| !through.is_null())
-    {
-        return Err("a reference through an occurrence path is not supported yet".into());
+/// Resolve a dimension by identity, never by a possibly colliding display name.
+pub(crate) fn dimension<'a>(
+    value: &Value,
+    parameters: &'a [Parameter],
+) -> Result<(Option<&'a Parameter>, bool), String> {
+    if parameters.len() > MAX_RECORDS {
+        return Err("too many parameters to bind a dimension".into());
     }
-    let target = value
-        .get("target")
-        .ok_or("a parameter reference has no target")?;
-    match kind(target) {
-        Some("parameter") => Ok(Piece::Parameter(
-            payload(target)
+    match kind(value) {
+        Some("literal") => Ok((None, false)),
+        Some("parameter" | "negated") => {
+            let id = payload(value)
                 .as_str()
-                .ok_or("a parameter reference has no id")?
-                .to_owned(),
-        )),
-        Some("external") => Ok(Piece::External(
-            text(payload(target), "name")
-                .ok_or("an external reference has no name")?
-                .to_owned(),
-        )),
-        _ => Err("this parameter reference is not supported yet".into()),
-    }
-}
-
-/// What a reference to a parameter is spelled from.
-struct Spelling<'a> {
-    name: Option<&'a str>,
-    cell: Option<&'a str>,
-    owner: Option<&'a str>,
-    owner_name: Option<&'a str>,
-}
-
-/// The expression text, with each reference spelled as the mapper binds it: by the name of its
-/// parameter (the address of an unaliased cell), qualified by the name of its owner when the
-/// expression is another owner's. The design layer keeps the resolved reference, not the
-/// spelling the source used.
-fn render(
-    pieces: &[Piece],
-    from: Option<&str>,
-    spellings: &BTreeMap<&str, Spelling<'_>>,
-) -> Result<String, String> {
-    let mut out = String::new();
-    for piece in pieces {
-        match piece {
-            Piece::Text(text) | Piece::External(text) => out.push_str(text),
-            Piece::Parameter(id) => {
-                let target = spellings
-                    .get(id.as_str())
-                    .ok_or("an expression names a parameter the design does not state")?;
-                let name = target
-                    .name
-                    .or(target.cell)
-                    .ok_or("an expression names a parameter that has no name")?;
-                match target.owner_name {
-                    Some(owner)
-                        if target.owner != from
-                            && owner.chars().all(|c| c.is_alphanumeric() || c == '_') =>
-                    {
-                        out.push_str(owner);
-                        out.push('.');
-                        out.push_str(name);
-                    }
-                    _ => out.push_str(name),
-                }
+                .ok_or("a dimension has no parameter id")?;
+            let mut matches = parameters.iter().filter(|parameter| parameter.id == id);
+            let parameter = matches
+                .next()
+                .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
+            if matches.next().is_some() {
+                return Err(format!("dimension parameter {id} is ambiguous"));
             }
+            Ok((Some(parameter), kind(value) == Some("negated")))
         }
-        if out.len() > MAX_TEXT {
-            return Err("a parameter expression is too long".into());
-        }
+        _ => Err("this dimension kind is not supported yet".into()),
     }
-    Ok(expression_units(&out))
-}
-
-/// Spell bracketed quantity literals in the expression syntax the history view uses.
-fn expression_units(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once('[') {
-        out.push_str(before);
-        if before.chars().last().is_some_and(|c| c.is_ascii_digit()) {
-            if let Some((unit, tail)) = after.split_once(']') {
-                if matches!(unit, "mm" | "cm" | "m" | "in" | "ft" | "deg" | "rad" | "ul") {
-                    out.push(' ');
-                    out.push_str(unit);
-                    rest = tail;
-                    continue;
-                }
-            }
-        }
-        out.push('[');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 /// A dimension bound to a parameter, read as the number the design resolved it to.
@@ -524,43 +289,8 @@ fn expression_units(text: &str) -> String {
 pub(super) struct Bound {
     /// The parameter's name in the source.
     pub name: String,
-    /// The resolved value in design units (millimetres, radians), negated for a negated binding.
+    /// The resolved value in design units (millimeters, radians), negated for a negated binding.
     pub value: f64,
-}
-
-/// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
-/// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
-/// a member of an assembly.
-fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
-    match id.split_once(':') {
-        Some((codec, rest)) => match rest.split_once('@') {
-            Some((_, local)) => std::borrow::Cow::Owned(format!("{codec}:{local}")),
-            None => std::borrow::Cow::Borrowed(id),
-        },
-        None => std::borrow::Cow::Borrowed(id),
-    }
-}
-
-/// The parameter row `id` names, in whichever scope of the design holds it: the row of that
-/// exact id, else the one row that differs from it only by a member-document qualifier.
-fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
-    let all = || super::json::rows(design, "parameters");
-    let mut exact = all().filter(|row| text(row, "id") == Some(id));
-    if let Some(row) = exact.next() {
-        return match exact.next() {
-            None => Ok(row),
-            Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
-        };
-    }
-    let wanted = unqualified(id);
-    let mut near = all().filter(|row| text(row, "id").is_some_and(|c| unqualified(c) == wanted));
-    let row = near
-        .next()
-        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-    match near.next() {
-        None => Ok(row),
-        Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
-    }
 }
 
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
@@ -576,7 +306,14 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let id = payload(dimension)
         .as_str()
         .ok_or("a dimension has no parameter id")?;
-    let row = find(design, id)?;
+    let mut matches =
+        super::json::rows(design, "parameters").filter(|row| text(row, "id") == Some(id));
+    let row = matches
+        .next()
+        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
+    if matches.next().is_some() {
+        return Err(format!("dimension parameter {id} is ambiguous"));
+    }
     let name = text(row, "name").unwrap_or(id);
     let (cache, _) =
         amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
@@ -614,6 +351,13 @@ impl<'a> Binder<'a> {
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    /// A binder for a reader that resolves no parameters: a parameter-bound value declines,
+    /// as before parameters were projected.
+    pub(super) fn literal_only() -> Binder<'static> {
+        static NONE: Value = Value::Null;
+        Binder::new(&NONE)
+    }
+
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);

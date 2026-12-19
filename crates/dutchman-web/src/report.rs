@@ -157,6 +157,7 @@ pub struct Card {
     pub losses: Vec<(String, String, String)>,
     /// How many losses of each level, as "2 Dropped, 1 Info".
     pub loss_counts: String,
+    pub developer_details: Vec<(String, String, String)>,
     /// The written design: its name and download link.
     pub download: Option<(String, String)>,
     /// The link to open the design in SolidCraft.
@@ -215,6 +216,11 @@ fn card(result: &Value) -> Card {
         .map(|losses| {
             losses
                 .iter()
+                .filter(|loss| {
+                    dutchman::json::is_shown(loss)
+                        && (!dutchman::json::developer_detail(loss)
+                            || dutchman::json::plain_view(loss).rewritten)
+                })
                 .map(|loss| {
                     let field = |key: &str| {
                         loss.get(key)
@@ -222,7 +228,15 @@ fn card(result: &Value) -> Card {
                             .unwrap_or_default()
                             .to_owned()
                     };
-                    (field("level"), field("subject"), field("message"))
+                    if dutchman::json::plain_view(loss).rewritten {
+                        (
+                            field("level"),
+                            String::new(),
+                            dutchman::json::plain_view(loss).summary,
+                        )
+                    } else {
+                        (field("level"), field("subject"), field("message"))
+                    }
                 })
                 .collect()
         })
@@ -235,7 +249,26 @@ fn card(result: &Value) -> Card {
     {
         losses.retain(|(_, subject, _)| subject != "part positions");
     }
-    losses.sort_by_key(|(level, _, _)| severity(level));
+    let developer_details = dutchman::json::developer_details(result)
+        .into_iter()
+        .map(|loss| {
+            let field = |key| {
+                loss.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            (field("level"), field("subject"), field("message"))
+        })
+        .collect();
+    losses.sort_by_key(|(level, subject, message)| {
+        (
+            dutchman::json::body_priority(
+                &json!({"level":level,"subject":subject,"message":message}),
+            ),
+            severity(level),
+        )
+    });
     let loss_counts = ["Dropped", "Degraded", "Info"]
         .into_iter()
         .map(|level| (level, losses.iter().filter(|l| l.0 == level).count()))
@@ -284,6 +317,7 @@ fn card(result: &Value) -> Card {
         blocked,
         losses,
         loss_counts,
+        developer_details,
         download,
         open: text("/output/open").filter(|_| ok),
         saved: text("/output/saved").filter(|_| ok),
@@ -576,15 +610,10 @@ mod tests {
                 dutchman::issue::NEW_ISSUE), "kind": "no_geometry"}}
         ]});
         let cards = cards(&report);
-        assert_eq!(cards[0].loss_counts, "5 Degraded, 2 Info");
+        assert_eq!(cards[0].loss_counts, "2 Degraded, 2 Info");
         assert_eq!(
             cards[0].losses,
             vec![
-                (
-                    "Degraded".to_owned(),
-                    "f3d/sketch.curve-unprofiled".to_owned(),
-                    "3 notes: curve is not part of any closed profile loop".to_owned()
-                ),
                 (
                     "Degraded".to_owned(),
                     "history".to_owned(),
@@ -599,6 +628,11 @@ mod tests {
                 ("Info".to_owned(), "s".to_owned(), "second: two".to_owned()),
             ]
         );
+        assert_eq!(cards[0].developer_details.len(), 3);
+        assert!(cards[0]
+            .developer_details
+            .iter()
+            .all(|(_, _, text)| text.contains("sketch entity")));
         assert!(
             cards[1].send.is_some(),
             "the card links the issue form itself"
@@ -638,6 +672,33 @@ mod tests {
         assert_eq!(
             outcome(&report),
             "Editable history, 3 of 3 features rebuilt; verified in SolidCraft."
+        );
+    }
+}
+
+#[cfg(test)]
+mod missing_first_tests {
+    use super::*;
+    #[test]
+    fn html_card_keeps_reasons_and_folds_ids_at_the_end() {
+        let report = json!({"results":[{"ok":true,"losses":[
+            {"level":"Degraded","subject":"edge 17","message":"changed curve"},
+            {"level":"Degraded","subject":"feature \"Fillet\"","message":"changed radius"},
+            {"level":"Dropped","subject":"body \"Pin\"","message":"geometry not supported yet"},
+            {"level":"Degraded","subject":"body \"Shell\"","message":"open shell"}
+        ]}]});
+        let cards = cards(&report);
+        let card = &cards[0];
+        assert_eq!(card.developer_details.len(), 1);
+        assert_eq!(card.losses.len(), 3);
+        assert!(card.losses[0].1.contains("Pin"));
+        assert_eq!(card.losses[0].2, "geometry not supported yet");
+        assert!(card.losses[1].1.contains("Shell"));
+        let template = include_str!("../templates/results.html");
+        assert!(template.contains("<details><summary>Developer details ("));
+        assert!(
+            template.find("card.losses %}").unwrap()
+                < template.find("card.developer_details %}").unwrap()
         );
     }
 }

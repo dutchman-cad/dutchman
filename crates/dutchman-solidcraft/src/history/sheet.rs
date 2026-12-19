@@ -32,16 +32,7 @@ pub(super) fn base_flange(
             )
         }
     };
-    let rule =
-        if definition.get("bend_radius").is_none() && definition.get("neutral_factor").is_none() {
-            ctx.sheet_rule(thickness)
-        } else {
-            ctx.sheet_rule_of(
-                thickness,
-                number(definition.get("bend_radius")),
-                number(definition.get("neutral_factor")),
-            )
-        };
+    let rule = ctx.sheet_rule(thickness);
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -316,15 +307,6 @@ pub(super) fn edge_flange(
         .filter(|v| *v > 0.0)
         .ok_or("its flange bend radius is not given")?;
     let base = base_edges(ctx, preceding, false)?;
-    if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
-        return Err(
-            "its flange rule thickness differs from the base sheet; this is not supported yet"
-                .into(),
-        );
-    }
-    if definition.get("neutral_factor").is_some() {
-        return Err("its flange rule k_factor is not supported yet: SolidCraft's edge flange has no K-factor override".into());
-    }
     let picks: Vec<V3> = prove_picks(state, selected, &base)?
         .into_iter()
         .map(|pick| pick.point)
@@ -1040,7 +1022,7 @@ fn rectangle(sketch: &super::sketch::Mapped) -> Option<[V3; 4]> {
     if lines.len() != 4 {
         return None;
     }
-    // The corner farthest from the first is its diagonal; the other two are its neighbours.
+    // The corner farthest from the first is its diagonal; the other two are its neighbors.
     let mut rest = [c1, c2, c3];
     rest.sort_by(|p, q| {
         let (dp, dq) = (difference(*p, c0), difference(*q, c0));

@@ -39,8 +39,10 @@ pub(crate) fn map(
             fields.insert("start".to_owned(), json!({"kind":"profile_plane"}));
         }
     }
-    let definition = &normalized;
-    let thin = super::thin::map(feature, definition, ctx)?;
+    // A typed thin extrusion states its own profile, span, direction and Boolean; the
+    // model-history row of the same feature is not read for them.
+    let thin = super::thin::map(feature, ctx)?;
+    let definition = thin.as_ref().map_or(&normalized, |thin| &thin.definition);
     let reference = definition.get("profile").map(super::profile::planar);
     let face_profile = reference
         .and_then(|profile| profile.get("kind"))
@@ -66,14 +68,14 @@ pub(crate) fn map(
         .and_then(Value::as_str)
         == Some("spatial_sketch_profiles")
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
-    let (sketch_id, profiles) = if let Some((sketch, _)) = &thin {
-        (sketch.clone(), json!({"type":"all"}))
+    let (sketch_id, profiles) = if let Some(thin) = &thin {
+        (thin.sketch.clone(), json!({"type":"all"}))
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
     } else if face_profile {
         // The sketch of the face's boundary runs along the face's outward normal; mapping
         // assumes that side and the replay corrects it, so nothing here may depend on the
-        // side beyond travelling along or against the profile normal.
+        // side beyond traveling along or against the profile normal.
         if !matches!(
             definition
                 .pointer("/direction/kind")
@@ -268,7 +270,7 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             == Some("total");
         if let Some(expression) = first.and_then(|length| {
-            ctx.bound_parameter(feature, length)
+            ctx.bound_parameter(feature, "extent_distance_parameter", length)
                 .or_else(|| ctx.owned_parameter(feature, kind, length))
                 .or_else(|| {
                     (symmetric && total_parameter)
@@ -278,6 +280,13 @@ pub(crate) fn map(
         }) {
             extent.insert("distance".to_owned(), json!(expression));
         }
+    }
+    if let Some(expression) = thin
+        .as_ref()
+        .and_then(|thin| thin.distance_expression.as_ref())
+        .filter(|_| extent.contains_key("distance"))
+    {
+        extent.insert("distance".to_owned(), json!(expression));
     }
     let base = same_side.map_or(0.0, |(low, _)| low);
     let mut start_height = base;
@@ -294,6 +303,13 @@ pub(crate) fn map(
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
+        // A typed start amount bound to a parameter keeps the parameter.
+        if let Some(expression) = thin
+            .as_ref()
+            .and_then(|thin| thin.start_expression.as_ref())
+        {
+            extent.insert("start_offset".to_owned(), json!(expression));
+        }
     }
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane") {
         // A start plane parallel to the sketch is a start offset along the sketch normal.
@@ -519,9 +535,9 @@ pub(crate) fn map(
             fields.insert(BASE_FACE_RESULT.to_owned(), Value::Bool(true));
         }
     }
-    if let Some((_, thin)) = thin {
+    if let Some(thin) = thin {
         if let Some(fields) = out.as_object_mut() {
-            fields.insert("thin".to_owned(), thin);
+            fields.insert("thin".to_owned(), thin.thin);
         }
     }
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
@@ -1125,8 +1141,8 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
 /// Captured historical identity/name bindings take precedence over final output names.
 /// Without final outputs, a sole generated result can instead be named by its producer.
 ///
-/// Each named body's colour is recorded in `ctx.looks` under its name, so the replayed body
-/// keeps the colour the source gave it.
+/// Each named body's color is recorded in `ctx.looks` under its name, so the replayed body
+/// keeps the color the source gave it.
 pub(super) fn body_names(
     feature: &Value,
     ctx: &mut Context,
@@ -1166,7 +1182,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx);
     };
-    let rows: Vec<Option<Value>> = outputs
+    let rows: Vec<Option<&Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
         .collect::<Option<_>>()?;
@@ -1181,8 +1197,13 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
         if !ctx.confirming_consumed_bodies {
             let producer = feature.get("id")?.as_str()?;
-            let made = dutchman_core::design_history::states::made_by(&ctx.source?.ir, producer);
-            if made.len() != 1 {
+            let mut bodies = ctx.source?.ir.model.history_bodies.iter().filter(|body| {
+                body.produced_by
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == producer)
+            });
+            bodies.next()?;
+            if bodies.next().is_some() {
                 return None;
             }
         }
@@ -1197,8 +1218,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let given: Vec<Option<String>> = rows
         .iter()
         .map(|row| {
-            row.as_ref()
-                .and_then(|row| row.get("name"))
+            row.and_then(|row| row.get("name"))
                 .and_then(Value::as_str)
                 .filter(|name| !name.trim().is_empty())
                 .map(str::to_owned)
@@ -1219,7 +1239,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         })
         .collect();
     for ((row, output), name) in rows.iter().zip(outputs).zip(&names) {
-        if let Some(look) = row.as_ref().and_then(|row| row.get("color")).and_then(look) {
+        if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
             ctx.looks.insert(name.clone(), look);
         }
         if let Some(id) = output.as_str() {
@@ -1229,7 +1249,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// A CADIR colour (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
+/// A CADIR color (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
 pub(super) fn look(color: &Value) -> Option<Value> {
     let channel = |key: &str| number(color.get(key)).filter(|c| (0.0..=1.0).contains(c));
     let rgb = [channel("r")?, channel("g")?, channel("b")?].map(|c| (c * 255.0).round() as u8);
@@ -1346,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_become_looks() {
+    fn colors_become_looks() {
         assert_eq!(
             look(&json!({"r": 1.0, "g": 0.5, "b": 0.0, "a": 0.25})),
             Some(json!({"name": "#ff8000", "color": [255, 128, 0], "opacity": 0.25}))

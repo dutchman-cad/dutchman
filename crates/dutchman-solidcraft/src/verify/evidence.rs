@@ -2,7 +2,7 @@
 //! supplement continuous measurements without rejecting periodic seams or free-form
 //! patch splits. Raw counts do not prove surface equivalence or manifoldness.
 use super::*;
-use crate::source_params::ParameterValue;
+use cadmpeg_ir::features::parameters::ParameterValue;
 use dutchman_core::{Model, Report};
 use serde_json::json;
 
@@ -339,8 +339,7 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
             }
         }
     }
-    let source = crate::source_params::of(model);
-    source.iter().take(MAX_ROWS).map(|parameter| {
+    model.ir.model.parameters.iter().take(MAX_ROWS).map(|parameter| {
         let name = names.get(parameter.id.as_str());
         let expected = parameter_value(parameter.value.as_ref());
         let unit = match parameter.value.as_ref() {
@@ -381,7 +380,7 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
         } else {
             skipped("Mapped parameter is absent or renamed after replay")
         };
-        json!({"source_id":parameter.id.as_str(), "name":name, "unit":unit, "written_unit":written_unit, "check":check})
+        json!({"source_id":parameter.id, "name":name, "unit":unit, "written_unit":written_unit, "check":check})
     }).collect()
 }
 
@@ -494,14 +493,16 @@ pub(crate) fn compare_report(
         outcome = Outcome::Unverified("No source bodies were measured".to_owned());
     }
     let (_, names) = crate::history::params::map(model, &mut Report::default());
-    let has_parameter_checks =
-        crate::source_params::of(model)
-            .iter()
-            .take(MAX_ROWS)
-            .any(|parameter| {
-                names.get(parameter.id.as_str()) == Some(&parameter.name)
-                    && parameter_value(parameter.value.as_ref()).is_some()
-            });
+    let has_parameter_checks = model
+        .ir
+        .model
+        .parameters
+        .iter()
+        .take(MAX_ROWS)
+        .any(|parameter| {
+            names.get(parameter.id.as_str()) == Some(&parameter.name)
+                && parameter_value(parameter.value.as_ref()).is_some()
+        });
     let params = if !has_parameter_checks {
         Ok(Vec::new())
     } else {
@@ -706,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn box_centres_do_not_stand_in_for_missing_centroids() {
+    fn box_centers_do_not_stand_in_for_missing_centroids() {
         let mut written = cube();
         written["bodies"][0]
             .as_object_mut()
@@ -735,9 +736,14 @@ mod tests {
     }
 
     fn model() -> Model {
-        use crate::testing::design::{datum, parameter, with_design};
-        let model = Model {
-            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        wire["model"]["parameters"] = json!([{
+            "id":"f3d:model:parameter#1", "name":"depth", "expression":"10 mm",
+            "value":{"kind":"length","value":10}, "ordinal":0,
+            "dependencies":[],"properties":{}
+        }]);
+        Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
             fidelity: None,
             name: "Cube".to_owned(),
             source_file: None,
@@ -746,26 +752,7 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             assembly: None,
-        };
-        with_design(
-            model,
-            vec![datum(1, "XY")],
-            Vec::new(),
-            vec![parameter(1, "depth", "10 mm", "length", Some(10.0), None)],
-        )
-    }
-
-    /// `model` with the rows of its design parameters edited.
-    fn edited(model: &mut Model, edit: impl FnOnce(&mut Vec<Value>)) {
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let rows = wire["design"]["parameters"].as_array_mut().unwrap();
-        edit(rows);
-        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    }
-
-    fn set_expression(row: &mut Value, expression: &str) {
-        row["definition"]["value"]["value"]["tokens"][0]["value"] = json!(expression);
+        }
     }
 
     #[test]
@@ -825,10 +812,13 @@ mod tests {
             assert!(!failed(&report));
         }
         let mut model = model();
-        edited(&mut model, |rows| {
-            set_expression(&mut rows[0], "unsupported()");
-            rows[0].as_object_mut().unwrap().remove("value");
-        });
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"][0]["expression"] = json!("unsupported()");
+        wire["model"]["parameters"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("value");
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let report = parameters(&model, Ok(vec![json!({"parameters":[]})]));
         assert_eq!(report[0]["name"], Value::Null);
         assert_eq!(report[0]["check"]["status"], "not_checked");
@@ -851,23 +841,25 @@ mod tests {
     #[test]
     fn renamed_parameter_identity_is_retained_without_checking_its_value() {
         let mut model = model();
-        edited(&mut model, |rows| {
-            rows[0]["name"] = json!("depth value");
-            rows.push(crate::testing::design::parameter(
-                2,
-                "angle",
-                "90 deg",
-                "angle",
-                Some(std::f64::consts::FRAC_PI_2),
-                None,
-            ));
-        });
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["parameters"][0]["name"] = json!("depth value");
+        let mut angle = wire["model"]["parameters"][0].clone();
+        angle["id"] = json!("f3d:model:parameter#2");
+        angle["name"] = json!("angle");
+        angle["ordinal"] = json!(1);
+        angle["expression"] = json!("90 deg");
+        angle["value"] = json!({"kind":"angle","value":std::f64::consts::FRAC_PI_2});
+        wire["model"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(angle);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let report = parameters(
             &model,
             Ok(vec![json!({"parameters":[
             {"name":"depth_value","unit":"mm","value":11}, {"name":"angle","unit":"rad","value":90} ]})]),
         );
-        assert_eq!(report[0]["source_id"], "synthetic:design:parameter#1");
+        assert_eq!(report[0]["source_id"], "f3d:model:parameter#1");
         assert_eq!(report[0]["name"], "depth_value");
         assert_eq!(report[0]["check"]["status"], "not_checked");
         assert_eq!(report[1]["check"]["status"], "pass");
@@ -919,13 +911,16 @@ mod tests {
             ("depth", "2 + 2"),
         ] {
             let mut model = model();
-            edited(&mut model, |rows| {
-                rows[0]["name"] = json!(name);
-                set_expression(&mut rows[0], expression);
-                if name == "depth" {
-                    rows[0].as_object_mut().unwrap().remove("value");
-                }
-            });
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["parameters"][0]["name"] = json!(name);
+            wire["model"]["parameters"][0]["expression"] = json!(expression);
+            if name == "depth" {
+                wire["model"]["parameters"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("value");
+            }
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
             let mut report = Report::default();
             let outcome = compare_report(
                 &NoParameterReplay,
@@ -1195,7 +1190,7 @@ mod tests {
         joined["edges"] = json!(24);
         joined["face_types"] = json!({"plane":12});
         let mut model = model();
-        model.ir.design.parameters.clear();
+        model.ir.model.parameters.clear();
         for missing_hole in [false, true] {
             let mut drilled = second.clone();
             if missing_hole {

@@ -49,14 +49,6 @@ fn changed(bytes: &[u8], mut edit: impl FnMut(&str, &mut Value)) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-/// The rows of a model-history arena, as the history mappers read them.
-fn arena(model: &Model, name: &str) -> Vec<Value> {
-    dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"][name]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn timeline(model: &Model) -> Value {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"]
@@ -266,7 +258,7 @@ fn built_in_plane_queries_preserve_quoted_identity() {
 }
 
 #[test]
-fn exact_input_edges_are_converted_from_metres_at_the_feature_rollback() {
+fn exact_input_edges_are_converted_from_meters_at_the_feature_rollback() {
     let (model, _) = read(&fixture("plate-fillet")).unwrap();
     let wire = timeline(&model);
     let state = &wire["model"]["feature_input_topologies"][0];
@@ -315,7 +307,7 @@ fn unresolved_edges_never_fall_back_to_final_topology_or_another_rollback() {
         });
         let (model, report) = read(&bytes).unwrap();
         assert_eq!(kinds(&model), ["sketch", "extrude", "native"]);
-        assert!(arena(&model, "feature_input_topologies").is_empty());
+        assert!(model.ir.model.feature_input_topologies.is_empty());
         assert!(
             report
                 .losses()
@@ -431,8 +423,8 @@ fn unsupported_sketch_constraints_keep_exact_curves_with_a_named_loss() {
     });
     let (model, report) = read(&bytes).unwrap();
     assert_eq!(kinds(&model), ["sketch", "native"]);
-    assert_eq!(arena(&model, "sketch_entities").len(), 4);
-    assert_eq!(arena(&model, "sketch_constraints").len(), 1);
+    assert_eq!(model.ir.model.sketch_entities.len(), 4);
+    assert_eq!(model.ir.model.sketch_constraints.len(), 1);
     assert!(report.losses().iter().any(|loss| loss.code.as_deref()
         == Some("onshape/sketch.constraint-not-supported")
         && loss.detail.contains("FREEZE")));
@@ -536,7 +528,7 @@ fn up_to_face_uses_analytic_boundaries_of_that_feature_input() {
         .any(|loss| loss.detail.contains("non-planar terminating")));
 }
 
-/// A synthetic box body in metres: twelve straight edges and six planar faces whose
+/// A synthetic box body in meters: twelve straight edges and six planar faces whose
 /// `orientation` says whether the outward side follows the stored surface normal.
 fn box_body(low: [f64; 3], high: [f64; 3], tag: &str) -> (Vec<Value>, Vec<Value>) {
     let corner = |i: usize| -> [f64; 3] {
@@ -807,7 +799,7 @@ fn rest_zero_defaults_and_empty_constraints_can_be_omitted() {
         "{:?}",
         report.losses()
     );
-    assert!(arena(&model, "sketch_constraints").is_empty());
+    assert!(model.ir.model.sketch_constraints.is_empty());
 }
 
 #[test]
@@ -2049,4 +2041,49 @@ fn derived_boolean_dependencies_follow_stored_operand_order() {
         features[3]["dependencies"],
         json!([features[2]["id"], features[1]["id"]])
     );
+}
+
+/// Mutate only archive members of the owner-authored synthetic fixtures.
+fn incomplete_bundle(bytes: &[u8], missing_reference: bool) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i).unwrap();
+        let name = member.name().unwrap().into_owned();
+        if missing_reference && name.starts_with("references/") {
+            continue;
+        }
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if !missing_reference && name == "partstudios/studio/features.json" {
+            data.truncate(data.len() / 2);
+        }
+        output
+            .start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&data).unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
+    for (fixture_name, missing_reference, missing) in [
+        ("derived", true, "derived Part Studio is missing"),
+        ("plate-fillet", false, "partstudios/studio/features.json"),
+    ] {
+        let original = fixture(fixture_name);
+        let (complete, _) = read(&original).unwrap();
+        let bytes = incomplete_bundle(&original, missing_reference);
+        let (partial, report) = read(&bytes).unwrap();
+        assert!(!partial.ir.geometry.bodies.is_empty());
+        assert_eq!(partial.ir.geometry, complete.ir.geometry);
+        assert_eq!(partial.source_step, complete.source_step);
+        let diagnostics = format!("{:?}", report.losses());
+        assert!(diagnostics.contains(missing), "{diagnostics}");
+        assert!(
+            diagnostics.contains("download the bundle again with CAD Lifeboat"),
+            "{diagnostics}"
+        );
+    }
 }

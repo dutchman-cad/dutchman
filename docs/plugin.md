@@ -31,21 +31,26 @@ design; the plugin never modifies the active design. `wit/craft-plugin.wit` is a
 SolidCraft's `crates/craft-plugin/wit/plugin.wit` (change it there first). No host checkout is
 needed to build or test this component, or to run its unit tests.
 
-Released SolidCraft refuses this package at install: a component's WIT imports are static, so
+SolidCraft releases older than the package's minimum refuse it at install: a component's WIT imports are static, so
 `folders` and `user-storage` cannot be optional, and a release without them (and without the
 `min_host_version` and `file_first` manifest fields) reports the capability or field it lacks.
-`min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
+The legacy package's `min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
 that includes #20425, and 0.52.0 the first that serves `craft:host/limits` (capability `host@0.1`,
 a copy of the WIT in `wit/deps/craft-host/`). The previous package, built against
 `craft:plugin@0.1.0`, is what SolidCraft 0.44 to 0.49.1 can install, and the 0.4.0 package is
 what 0.50.x and 0.51.x can install. This floor is the plugin's own; the writer's 0.18.2
 opens-in floor is separate and unchanged.
 
-SolidCraft's manifest allows no hyphen in an extension, so the Onshape bundle is registered as
-`onshapebundle`. A downloaded `x.onshape-bundle` opens in SolidCraft after it is renamed
-`x.onshapebundle`; Dutchman reads both names as the same format.
+SolidCraft 0.55 and newer register both `.onshape-bundle` and `.onshapebundle`.
+SolidCraft 0.52 and 0.54 reject the entire manifest containing a hyphenated extension
+(confirmed with each release's `solidcraft-cli plugin check`). Packaging also produces
+`dutchman-plugin[-X.Y.Z]-solidcraft-0.52-0.54.zip`, using the same component and a
+manifest with minimum host 0.52.0 and only the `onshapebundle` alias. Install that
+package on 0.52–0.54 and rename the download to `.onshapebundle`. It names no update
+repository, so those releases are not offered the 0.55 package as an update. The main package
+requires 0.55.0; no runtime capability changes.
 
-Open Fusion, Inventor, SolidWorks or FreeCAD files, or designs exported from Onshape, with
+Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The ceilings come from the host: at the start of each import the plugin reads
@@ -56,7 +61,7 @@ capped there whatever a host reports). A host with no fuel or time limit reports
 estimate exceeds, so those two gates never fire; the memory gate always does. Where the host's
 answer is unavailable (the unit tests), the manifest's own figures apply: 1,700 MB, five minutes
 and 100 billion fuel (`preflight::PLUGIN_BUDGET`). A refusal
-is one line that names the limit that fired, what the design needs and what the plugin has
+is one line that names the limit that fired, what the design needs, and what the plugin has
 (`preflight::too_large`), then points to the [Dutchman app download](https://dutchmancad.xyz/download).
 Every place the plugin is the limit ends its message with `notice::needs_app`: one plain line saying what the plugin can't do here, then "Use the Dutchman app" and the download link. Sizes and work use `preflight::too_large`; an opened Onshape download, and an "Incomplete" import (linked or missing parts), add a first report item with the code `dutchman.app` (`report::host`); files the plugin does not open, sizes past its input and output limits, and folder refusals carry the line in the message (`notice::failure`, `notice::folder_access`). A timeout or memory trap raised by SolidCraft itself cannot be reworded by the guest, so the estimate refuses before work for what it can predict. Each line has a unit test.
 
@@ -174,7 +179,7 @@ FreeCAD shapes and consumed Fusion bodies. Stand up adds a +90° X rotation (+Y 
 to a wrapper occurrence only after mapping and checks, preserving editable local features.
 These two opt-in controls are plugin options; they do not add CLI flags.
 
-There is no plugin UI code. The host draws the form, loss report, Open and Cancel controls
+There is no plugin UI code. The host draws the form, loss report, Open, and Cancel controls
 and asks for read access to the selected input's folder (`input_folder`) for assembly
 parts.
 
@@ -185,10 +190,10 @@ Two ways to give the plugin an assembly's parts:
   shows a folder field with **Browse...** in the form. The person picks the folder that holds
   the parts, such as a Fusion export folder, and SolidCraft grants read access to it for that
   one import. The grant is the property key, so the guest reads parts with
-  `folders.read("parts_folder", path, ...)`, `folders.size` and `folders.resolve`, relative to the
+  `folders.read("parts_folder", path, ...)`, `folders.size`, and `folders.resolve`, relative to the
   picked folder; the main file is still read through `source`. The value in the options is only
   a switch: the plugin never opens that path. A default or saved value grants nothing, and a
-  script, `solidcraft-cli` or MCP call that names a folder gets no grant either: SolidCraft
+  script, `solidcraft-cli`, or MCP call that names a folder gets no grant either: SolidCraft
   allows a non-empty folder value there only when an install approval already covers it, and an
   importer manifest cannot declare one (`runtime.permissions.files` is refused for importers).
   So scripts keep using `input_folder`.
@@ -207,20 +212,20 @@ Per-user settings (`user-storage@0.1`) keep the three dialog options. After an i
 (`settings::encode`); SolidCraft publishes it only when it accepts the design, so a failed or
 canceled import saves nothing. The dialog hook (`dialog@0.1`, `dialog-provider.update-fields`) reads
 that key when a file is chosen and replies with a `default` for each option the stored value
-holds validly (`settings::field_defaults`); nothing stored, a damaged value or a value the form
+holds validly (`settings::field_defaults`); nothing stored, a damaged value, or a value the form
 does not offer leaves the manifest's defaults. The parts folder is never stored. The hook reads
 only its own settings, runs no conversion and gets no folder grant. Scripts and MCP pass options
 directly and never run the hook, but an accepted scripted import still saves the options it
 used. There is no network or clock permission and no write grant. The plugin resolves relative part paths and relocates stored absolute paths by their
 longest safe suffix (a suffix through a hidden name such as `.shortcut-targets-by-id` is skipped, because SolidCraft refuses hidden names in a folder read), trying folders nearest the referring assembly first, within the
 granted input folder. SolidWorks and FreeCAD prefer a copy beside the referring assembly.
-It never searches outside the granted folder, Inventor project libraries or the saving
+It never searches outside the granted folder, Inventor project libraries, or the saving
 machine's absolute paths. The host must enforce the folder capability and symlink rules;
 unresolved parts are reported by the normal assembly reader. For `.iam` and `.sldasm` the
 adapter first calls `source.resolve` on the opened file's own name; a permission refusal there
 stops the import before any read, with a message naming the `input_folder` grant and what it is
 for (`notice::folder_access`). A refusal on a later part read gets the same message. The plugin reads
-its fuel, time and memory ceilings from the host (`craft:host/limits`) but cannot change them; a fuel trap is
+its fuel, time, and memory ceilings from the host (`craft:host/limits`) but cannot change them; a fuel trap is
 raised by the host and cannot be reworded by the guest. A missing-part message
 asks you to keep the part in the input folder with its expected name and relative path.
 
@@ -273,7 +278,7 @@ getrandom's `unsupported` backend instead does not compile with getrandom 0.4.3 
 feature (rust-random/getrandom#875 fixes it); after a release with that fix, the backend
 choice replaces the stubs. Buildq uses a worktree-specific target directory under
 `~/builds/buildq-target/dutchman/` (or `~/.cache/buildq/target/dutchman/` without the build
-drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping and one codegen unit
+drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping, and one codegen unit
 to this target and its dependencies; native release settings stay unchanged.
 
 On this target `std::time::Instant::now()` panics and threads cannot start. Dutchman reads
@@ -336,8 +341,8 @@ All generated guest and harness bindings are in `src/adapter.rs`, from
   checked before each member read, each history check and before the design is written;
   mapping runs without host calls, so Cancel takes effect at the next of those steps.
 - The result is the loss report below. Errors: a file that is not supported yet or cannot be read
-  is `invalid-input` with field `file` (`options` and `entry` for bad options or entry
-  names); size budgets are `limit-exceeded`; an error returned by a host import is passed
+  is `invalid-input` with field `file` (`options` and `entry` when options or entry
+  names cannot be used); size budgets are `limit-exceeded`; an error returned by a host import is passed
   back unchanged. A member read, size, or resolution failure aborts the whole conversion,
   even when other members are readable; no further input calls or output writes follow it.
   A missing member (`source.resolve` returns none) remains an ordinary assembly loss.
@@ -352,7 +357,7 @@ options. Member lookups consider at most 64 path components and 4096-byte relati
 Oversize output or report fails before any output is sent. Native decoding still
 materializes each input file and the writer builds the whole ZIP in memory; streaming
 bounds host-call size, not total conversion memory. The host must independently enforce
-its budgets, cancellation and fresh-instance behavior after traps.
+its budgets, cancellation, and fresh-instance behavior after traps.
 
 ## Verification in the host
 
@@ -373,7 +378,7 @@ written as the visible model; one the host can't check (an older SolidCraft with
 reason and stays hidden beside the visible original, as before. It never labels an
 unchecked history verified. A command that fails in the host is an answer
 (`{"error": ...}`) the writer compares like the CLI's; only a transport failure is `Err`.
-Parsing, tolerances and source-coordinate comparisons stay in the writer, and stand-up
+Parsing, tolerances, and source-coordinate comparisons stay in the writer, and stand-up
 is applied after the checks.
 
 The Wasmtime harness refuses evaluation for ordinary fixture comparisons, keeping them
@@ -392,7 +397,7 @@ Sandbox audit:
 - `wit-bindgen` emits unsafe canonical ABI exports (pointer marshalling and linker names).
   The plugin crate uses `deny(unsafe_code)` instead of the workspace's `forbid`, with
   one `allow` around the generated `export!` invocation in `adapter.rs`. There is no
-  handwritten unsafe code. Core, writer and the rest of the workspace keep their lints.
+  handwritten unsafe code. Core, writer, and the rest of the workspace keep their lints.
 - External assembly resolution natively uses `std::fs`: the default-on `source-reader`
   core feature adds a caller-owned reader/resolver seam in `source.rs` and `locate.rs`.
   The reader receives the per-file byte cap and must refuse larger files before producing
@@ -400,10 +405,10 @@ Sandbox audit:
   passes `PartPositions::Smart` and uses one worker.
 - Core scoped workers run serially on wasm (`parallel.rs`). The plugin constructs no
   progress observer, so no heartbeat thread starts.
-- SolidCraft CLI discovery, subprocesses, replay and temporary files are unavailable in
+- SolidCraft CLI discovery, subprocesses, replay, and temporary files are unavailable in
   the sandbox; checks run through the host's `evaluate` import instead (see above).
 - The component imports nothing but `craft:plugin` interfaces: no clock, random,
-  filesystem, environment or network. Time reads use the frozen clock described above.
+  filesystem, environment, or network. Time reads use the frozen clock described above.
 
 ## Loss report
 
@@ -412,12 +417,12 @@ The return value is UTF-8 JSON under 1 MiB, in the shape SolidCraft shows to the
 | Field | Shape and meaning |
 |---|---|
 | `summary` | One line, at most 240 bytes, such as `Partly converted; Losses: 2 Info, 1 Degraded` |
-| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (source order within each severity). One per retained Dutchman loss: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
+| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (geometry/body losses first within each severity, then features/history, then parameters, with source order within each group). One per retained Dutchman loss, except for grouped technical reader notes: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. Degraded or informational reader codes containing `/` without a plain-language row are grouped into one degraded item after dropped losses: “N technical notes from the file reader,” with counts by code family and a pointer to Details; a count of 1 takes the singular (“1 technical note from the file reader”). Dropped losses are never grouped. Every original loss stays in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
 | `details` | The `dutchman.plugin.report/2` report below. When the whole result exceeds 1 MiB, its `losses` array is left out; items are reduced further if needed, retaining the severity priority. |
 
 When losses exceed the item or byte limit, a reserved final item has code
 `dutchman.report.truncated`, title `Conversion report shortened`, severity `info`, and
-subject `report`. Its message says how many losses are omitted from items and whether
+subject `report`. Its message says how many visible rows are omitted from items (the reader-note group counts as one row) and whether
 full loss details were omitted. The notice counts toward the 4096-item limit. A
 `details.truncation` object records `omitted_items` (a nonnegative count) and
 `details_losses_omitted` (a boolean). This additive field is absent in complete reports.
@@ -536,3 +541,11 @@ about description, but the current hook can patch only fields: SolidCraft must
 support localized manifest descriptions before that text can change. Until those
 host changes land, existing hosts continue showing English. No new capability or
 minimum host version is required by the preparation in Dutchman.
+
+Onshape preflight now uses the sum of expanded ZIP member sizes, including feature
+JSON and STEP exports, from the bounded index. It applies the existing provisional
+Onshape memory/time coefficients, without Fusion's fuel formula or native decoding.
+The 1 GiB input budget and assembly part checks remain in force. Synthetic 100 KB,
+2 MB and 20 MB contents exercise the size check; 50 MB contents exceed the fallback
+1,700 MB memory budget with editable history. These are estimates, not measurements
+of conversion memory or proof of the cause of a particular download's refusal.

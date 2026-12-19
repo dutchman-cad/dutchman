@@ -15,11 +15,11 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | What the codec gives | What Dutchman does |
 |---|---|
 | The part B-rep, from one typed ACIS/ASM kernel carrier (verified for ACIS majors 217 and 218). | Converts it: restated as STEP, written as SolidCraft's import container, like Fusion. |
-| No geometry (empty or invalid carrier: blocking `geometry_not_transferred`). | Stops: "no geometry could be read". |
+| No geometry (empty or unreadable carrier: blocking `geometry_not_transferred`). | Stops: "no geometry could be read". |
 | Parameters (closed scalar graphs, including ones whose stored unit type cadmpeg doesn't recognize), with their expression text (`Width / 2 + 5 mm`) and the parameters each one reads. | Mapped to SolidCraft parameters that keep the expression, so editing `Width` in SolidCraft drives every parameter that reads it. User parameters (`Width`) and the `d0`, `d1`, ... parameters Inventor makes for dimensions are both written, the second kind as model parameters. A sketch dimension and a blind extrude distance (one side, or each side of a two-sided extrude) stay driven by their parameter. Unitless numbers in an expression (`ul`) are written plain; an expression with a unit SolidCraft has no name for (`grad`), or with a function SolidCraft lacks, keeps the parameter's value and the report names why. A parameter with no stored expression text (its unit type is only read by record layout) keeps its value. |
 | Planar sketches: points, lines, circles, ellipses, polygons, with typed and native constraints. | Mapped, ellipses as whole ellipses; typed constraints mapped. Of the native ones, a circle center alignment is kept when the circle or arc is built on the point it names (a hole center), and an angle dimension between two lines is kept, driven by its parameter, when that parameter's value matches exactly one of the angles the lines make. A distance dimension measured to an axis line, whose parameter is twice the distance, is kept between a point and a line or between two parallel lines when the parameter's value is exactly twice the distance the sketch shows: it is driven by a model parameter that holds half of the source one (`d7_half` = `(d7) / 2`). The rest are reported as not carried. A right angle (where the angle and its supplement both match) and an angle with no parameter value are reported, because which angle Inventor shows is kept in native flags Dutchman does not read. The report names each constraint it drops by its position in the sketch and, for a dimension, its parameter (`#4 "d3"`). |
 | Periodic (closed) sketch B-splines, with a full knot vector and polynomial or equal-weight poles. | Mapped exactly by endpoint knot insertion into a clamped SolidCraft control spline. Nonuniform spacing and repeated interior knots become chains of exact spline pieces with shared endpoints, up to 200 pieces; uniform splines stay one spline. Unequal weights remain unsupported because SolidCraft control splines have no weights. |
-| Extrude, hole, constant-radius fillet, equal-distance chamfer, when every property, dimension and selection resolves. | Extrude: mapped when cadmpeg resolves its profile to sketch profiles or regions, blind, through all, or to a resolved plane parallel to the sketch (including a placed work plane; after earlier features, as a blind distance on SolidCraft 0.46 or newer); resolved parallel planar faces on earlier named bodies also map. Native face selections, tilted terminating planes, vertex selections, and to-next-face ends are not mapped yet. Holes map where their placement resolves, drilled the way the hole points; constant-radius fillets and equal-setback chamfers map with proven feature input edge geometry (see guide.md). |
+| Extrude, hole, constant-radius fillet, equal-distance chamfer, when every property, dimension, and selection resolves. | Extrude: mapped when cadmpeg resolves its profile to sketch profiles or regions, blind, through all, or to a resolved plane parallel to the sketch (including a placed work plane; after earlier features, as a blind distance on SolidCraft 0.46 or newer); resolved parallel planar faces on earlier named bodies also map. Native face selections, tilted terminating planes, vertex selections, and to-next-face ends are not mapped yet. Holes map where their placement resolves, drilled the way the hole points; constant-radius fillets and equal-setback chamfers map with proven feature input edge geometry (see guide.md). |
 | A through-all cut after a body named by its unique captured feature result, even when that body has no final-model output ID. | Mapped on SolidCraft 0.45 or newer. Missing or ambiguous captured result identities keep the existing refusal. |
 | Resolved revolve with a sketch profile, axis, and fixed angle. | Maps full turns and one-sided partial solid sweeps when selected profile bounds prove the sweep side about the oriented axis; see [revolve coverage](guide.md). |
 | Mirror of features about a work plane. | Mapped as a SolidCraft mirror pattern of those features about that plane. |
@@ -29,7 +29,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | Move, Move Body, and Rotate of whole bodies (`move_body`). | Not mapped yet, and reported. |
 | Split of a solid by a work plane or a surface (`split_body`). | A split of one body by a placed work plane maps to a SolidCraft split. The piece on the side the plane's normal points to keeps the body's name, and the other piece gets its own. When the source's two result bodies can be told apart by side, later features select the right piece; when they cannot, a later feature selecting one is refused. A split by a surface is reported as not supported yet. |
 | Work planes in the browser, including the origin planes. | Read as datum planes; sketches on them keep their placement. |
-| Stored bodies: a base feature, derived part or composite the codec emits as stored geometry (`stored_geometry`) with the bodies it outputs, solids and sheets. | Written as a SolidCraft Import of exactly those bodies at its place in the timeline; later features that map keep their history. One with no output bodies is reported, not guessed. Where the codec cannot name the bodies it keeps the feature native, which stays unmapped. |
+| Stored bodies: a base feature, derived part, or composite the codec emits as stored geometry (`stored_geometry`) with the bodies it outputs, solids, and sheets. | Written as a SolidCraft Import of exactly those bodies at its place in the timeline; later features that map keep their history. One with no output bodies is reported, not guessed. Where the codec cannot name the bodies it keeps the feature native, which stays unmapped. |
 | Features the codec keeps in native form (`native`). | Not mapped; a part whose every feature is native has no history Dutchman can write, and is reported `flattened` with that reason. |
 | Suppression and dependency state: unresolved (`suppressed` absent). | Features are treated as active; verification catches a replay that differs and keeps a replayable editable prefix hidden beside the imported final shape when possible. |
 | Product name: none for the root product definition. | cadmpeg's STEP writer then names the product by its id (`inventor:document:product#root`), which SolidCraft shows as the body name. |
@@ -95,6 +95,41 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+## Export from inside Inventor
+
+A separate add-in, [Dutchman's Inventor exporter](https://github.com/dutchman-cad/dutchman-export-inventor)
+(preview), reads the features of the part or assembly you have open in Inventor and saves it as a
+SolidCraft design with its feature history. Dutchman Convert reads the saved `.ipt` or `.iam` file
+instead. Try the add-in when a converted file keeps the shape but loses features you want to edit.
+
+You need Inventor and SolidCraft 0.61 or newer on the same computer, with Windows 10 or newer. The add-in is
+an early test: it needs more testing with more Inventor versions. It should install on Inventor 2016 to 2024;
+if it can't, it says why and changes nothing.
+Inventor 2025 and newer aren't supported yet.
+
+1. Close Inventor.
+2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
+   **Install Inventor add-in**. Dutchman downloads the add-in's newest release, checks it against
+   the release's checksums, and runs its installer for you.
+3. Start Inventor. If the add-in isn't loaded, open **Tools > Add-Ins**, select
+   **Dutchman Export to SolidCraft**, and check **Loaded**.
+4. Open a part or assembly and choose **Export to SolidCraft** on the **Tools** tab.
+5. Open the saved `.sc` file in SolidCraft.
+
+From a script: `dutchman addin install inventor` (`dutchman addin status` shows what is installed).
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet.
+
+### Without Dutchman
+
+1. Close Inventor.
+2. Download the zip from the
+   [release page](https://github.com/dutchman-cad/dutchman-export-inventor/releases/tag/v0.1.0-preview.2)
+   and unzip it.
+3. Open PowerShell in the unzipped folder and run
+   `powershell -ExecutionPolicy Bypass -File install.ps1`.
+
 ## Upstream gaps, in the order they block history
 
 1. **Native features.** Most Inventor features still come from the codec in native form, so
@@ -102,7 +137,7 @@ and to-face counterbores, countersinks, and chamfered entries retain their point
 2. **Unresolved sketches and profiles.** Some sketches are not bound to their stored geometry
    ("the sketch it binds is not resolved"), and some extrude profiles do not resolve to the
    sketch's loops (profiles built from parts of sketch curves, among them).
-3. **Edge and face selections are native.** Fillet, chamfer and hole carry `Native` edge or
+3. **Edge and face selections are native.** Fillet, chamfer, and hole carry `Native` edge or
    face selections, and an extrude to a face names its face natively. SolidCraft finds edges
    by points on them and faces by points or persistent names, so these need typed historical
    or generated references (cadmpeg's `Historical`/`Generated` selections) before Dutchman can
@@ -159,7 +194,7 @@ as Inventor does, so a project can be converted where it lies:
    links are not searched, and the search stops after 200,000 files and folders.
 
 If the file is not under the project folder, the folders its Inventor project file names are
-searched the same way, in order: the workspace, workgroup and library folders in the `.ipj`,
+searched the same way, in order: the workspace, workgroup, and library folders in the `.ipj`,
 then its imported-components folder in each workspace. The project file is the nearest `.ipj`
 in or above the project folder, else above the assembly, so a project folder given inside a
 larger project still reaches the rest of it. Its paths are taken from its own folder; a path
@@ -190,7 +225,7 @@ Every file found is named as its folder lists it, whatever case the assembly sto
 
 cadmpeg publishes no Inventor part with geometry or history, and Dutchman never uses customer
 files. `crates/dutchman-core/tests/fixtures/inventor_parameter_expressions.ipt` is a CC0 block
-made on purpose in Inventor 2016 with user parameters, model parameters and expressions that read
+made on purpose in Inventor 2016 with user parameters, model parameters, and expressions that read
 each other; `an_inventor_part_keeps_its_parameter_expressions` converts it. `crates/dutchman-core/tests/fixtures/synthetic_cube.ipt` is generated from cadmpeg's own
 synthetic sources (its README has the recipe). History behavior is tested on CADIR built in
 the tests in the shape the Inventor codec emits, until cadmpeg publishes generated Inventor
@@ -217,7 +252,7 @@ history retains one body. A `MANIFOLD_SOLID_BREP` has one outer shell;
 keep an all-closed `SHELL_BASED_SURFACE_MODEL` together; a model mixing open and closed
 shells splits its solids from its sheets. Dutchman retains the encoder's solid-per-region
 STEP representation and reconciles the body grouping during verification. It compares
-the lumps' combined volume, surface area and bounds, and still rejects missing lumps; see
+the lumps' combined volume, surface area, and bounds, and still rejects missing lumps; see
 [How a history is checked](history.md#how-a-history-is-checked).
 
 When no placement survives, the error includes counts for the leading lookup, read, or

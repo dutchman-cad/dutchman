@@ -48,8 +48,8 @@ pub(super) fn resolve(
         .collect();
     model.ir.model.occurrences.retain(|row| {
         !row.native_ref
-            .as_ref()
-            .is_some_and(|id| bookkeeping.contains(id.as_str()))
+            .as_deref()
+            .is_some_and(|id| bookkeeping.contains(id))
     });
     claim_linked_bodies(&mut model, report);
     if model.ir.model.occurrences.len() > MAX_PLACEMENTS {
@@ -216,21 +216,8 @@ pub(super) fn resolve(
         Err(reason) => return Err(Error::Assembly(reason)),
     };
     if let Some(assembly) = &mut assembly {
-        let design_joints: Vec<Value> = model
-            .ir
-            .design
-            .features
-            .iter()
-            .filter_map(|feature| serde_json::to_value(feature).ok())
-            .filter(|feature| {
-                feature
-                    .pointer("/definition/operation/kind")
-                    .and_then(Value::as_str)
-                    == Some("joint")
-            })
-            .collect();
         if joints.is_empty()
-            && design_joints.is_empty()
+            && model.ir.model.assembly_joints.is_empty()
             && objects.iter().any(|object| {
                 object.get("type_name").and_then(Value::as_str) == Some("Assembly::JointGroup")
                     && object
@@ -246,9 +233,12 @@ pub(super) fn resolve(
         }
         for joint in joints {
             let id = joint.get("id").and_then(Value::as_str);
-            if !design_joints
+            if !model
+                .ir
+                .model
+                .assembly_joints
                 .iter()
-                .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
+                .any(|row| row.native_ref.as_deref() == id)
             {
                 assembly.joint_notes.push(JointNote {
                     text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),
@@ -519,8 +509,8 @@ mod tests {
         let body = model.ir.geometry.bodies[0].id.as_str();
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = json!([
-            {"id": "test:assembly:product_definition#part", "kind": "part", "source_name": "TargetPart", "bom_properties": {}, "bodies": []},
-            {"id": "test:assembly:product_definition#body", "kind": "object", "source_name": "Body", "bodies": [body], "bom_properties": {}},
+            {"id": "test:assembly:product_definition#part", "kind": "part", "source_name": "TargetPart", "bom_properties": {}, "bodies": [], "sketches": []},
+            {"id": "test:assembly:product_definition#body", "kind": "object", "source_name": "Body", "bodies": [body], "bom_properties": {}, "sketches": []},
         ]);
         let occurrence = |id: &str, definition: &str, parent: Value, x: f64| {
             json!({
@@ -840,7 +830,7 @@ fn claim(document: &mut Value) -> Claimed {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    // A Body whose history cannot be attributed with certainty keeps today's behaviour:
+    // A Body whose history cannot be attributed with certainty keeps today's behavior:
     // its original Body stays placed and its features stay unowned.
     let mut clean: BTreeMap<String, String> = BTreeMap::new();
     for object in &placed {

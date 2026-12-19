@@ -8,8 +8,9 @@ The Dutchman plugin adds these to SolidCraft's **File > Open**:
   `.sldasm`), Solid Edge files (`.par`, `.psm`, `.asm`) and FreeCAD files (`.FCStd`).
 - Designs exported from Onshape. An Onshape export is a single file ending in `.onshape-bundle`
   that holds the design and its parts. Make it with the Dutchman Convert app or CAD Lifeboat,
-  then open it here. SolidCraft's file list allows no hyphen, so rename the file to
-  `.onshapebundle` first.
+  then open it here. SolidCraft 0.55 and newer accept both `.onshape-bundle` and
+  `.onshapebundle`. On 0.52–0.54, install the separate `solidcraft-0.52-0.54`
+  package and rename the file to `.onshapebundle` first.
 
 The file opens as a new, unsaved design with its editable history where possible. SolidCraft
 shows what could not be carried over in its Import report window, one line per kind of loss.
@@ -20,16 +21,16 @@ just in case.
 
 ## Plugin or desktop app?
 
-The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://dutchmancad.xyz/download
+The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downloaded Onshape file at a time, inside SolidCraft, with no network. The Dutchman Convert app does the rest: it converts whole folders, fetches designs from Onshape with or without an Onshape API key (without a key it goes through CAD Lifeboat), and keeps a folder converted with Sync. When the plugin reaches a limit it says so in one line and points to the app: https://dutchmancad.xyz/download
 
 | What you want | Plugin | Dutchman app |
 |---|---|---|
-| Open one Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD file | Yes | Yes |
+| Open one Fusion, Inventor, SolidWorks, Solid Edge, or FreeCAD file | Yes | Yes |
 | Open an Onshape download (a `.onshape-bundle` file, a saved copy of an Onshape document) | Yes | Yes |
 | Download an Onshape document from its link, with an Onshape API key | No | Yes |
 | Download an Onshape document without an API key (CAD Lifeboat, no keys needed) | No | Yes |
 | Open a Fusion or Google Drive share link | No | Yes |
-| Open a folder, a zip or a batch of files at once | No (one file at a time) | Yes |
+| Open a folder, a zip, or a batch of files at once | No (one file at a time) | Yes |
 | Keep converted designs up to date when the source changes (Sync) | No | Yes |
 | Electronics boards (KiCad, Altium, tscircuit) | No | Yes |
 | Other formats (STEP, CATIA, Creo, NX, Rhino, drawings) | No | Yes |
@@ -39,7 +40,7 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD or downlo
 
 It needs a SolidCraft release that includes plugin importer support (the file-first dialog,
 folder access, a plugin's minimum version, and per-user settings), on the desktop. SolidCraft's
-browser version does not run plugins yet. This plugin needs SolidCraft 0.52.0 or newer, which can tell the plugin how much fuel, time and memory it has. SolidCraft 0.51.2 and older refuse to install it and
+browser version does not run plugins yet. The main package needs SolidCraft 0.55.0 or newer; the separate legacy package needs 0.52.0 or newer, which can tell the plugin how much fuel, time, and memory it has. SolidCraft 0.51.2 and older refuse to install it and
 say which capability or field they lack (0.49.1 says it needs `folders 0.1`): the plugin asks for
 folder access and per-user settings, which they do not have. Update SolidCraft to 0.52.0 or newer,
 or keep the plugin from an earlier Dutchman release, which those versions install.
@@ -49,7 +50,8 @@ or keep the plugin from an earlier Dutchman release, which those versions instal
 1. Download the plugin from <https://dutchmancad.xyz/plugin> (the latest release's
    `dutchman-plugin.zip`). The release also has `dutchman-plugin-X.Y.Z.zip`, the same file, and
    lists `dutchman-plugin-X.Y.Z.zip.sha256`; `dutchman-plugin.zip` is the same file under a name
-   that does not change.
+   that does not change. On SolidCraft 0.52–0.54, choose the release's
+   `dutchman-plugin-X.Y.Z-solidcraft-0.52-0.54.zip` instead.
 2. In SolidCraft, choose **Install plugin...**, then pick the zip. No change to **Max plugin
    fuel** is needed.
 3. Read the confirmation screen: it shows the plugin's name, version, and what it asks for (see
@@ -64,7 +66,11 @@ or keep the plugin from an earlier Dutchman release, which those versions instal
 Installing never runs the plugin. After that, **File > Open** offers the Dutchman file types, and
 Dutchman is listed in the Plugins menu. The dialog asks for the file first and then shows the
 options, so the options are the ones for that file; **File > Open** and drag-and-drop already have
-the file and go straight to the options. **Change file...** keeps the options open. To update, install the newer zip over the old one; to remove it, use **Remove** on its card
+the file and go straight to the options. **Change file...** keeps the options open. Updates now appear inside SolidCraft. Plugins from 0.5.2 and earlier (including 0.5.1)
+need one manual reinstall of the newer zip because their installed manifest names no update
+repository. After that, SolidCraft 0.55 and newer offers future updates. On 0.52–0.54 it offers
+none: install the newer `solidcraft-0.52-0.54` zip over the old one. After moving to SolidCraft
+0.55 or newer, install `dutchman-plugin.zip` once to get updates again. To remove the plugin, use **Remove** on its card
 in **Preferences > Plugins**. Designs you made with it stay as they are.
 
 The package includes a small Dutchman ship icon in SolidCraft's vector icon format,
@@ -140,7 +146,7 @@ with the download link.
 - A file is not one the plugin opens (a link file, a zip, a circuit board, STEP, ...).
 - A file, or the design made from it, is over the plugin's size, or an assembly reads more than 4096 files.
 - SolidCraft has not allowed the plugin to read the folder.
-- The design is too large for the plugin's time, work or memory (the existing size line).
+- The design is too large for the plugin's time, work, or memory (the existing size line).
 
 ## When a file does not convert
 
@@ -159,7 +165,12 @@ what the design needs, what the plugin has, and sends you to the Dutchman app.
 
 ## Options
 
-The dialog shows three options, and a folder field:
+The dialog shows three options, and a folder field. Its titles, help text, and axis
+choices use German when SolidCraft supplies a German dialog locale, and English for
+an English locale. Hosts that supply no locale keep English. See
+[Translations](translations.md) for the catalogs.
+
+The options are:
 
 - **Keep editable history** (on): keep the features Dutchman could map next to the original
   geometry. Turn it off for geometry only.
@@ -203,3 +214,6 @@ The dialog's about line uses the plugin manifest version. Packaging stamps that
 version from the workspace's Cargo version by default (or the explicit release
 version passed to `scripts/package-plugin.sh`); source tests also check that the
 checked-in manifest matches the plugin crate version.
+
+Onshape size checks use expanded bundle contents (feature JSON and STEP exports),
+not the compressed download size. The existing memory, time, and input limits still apply.

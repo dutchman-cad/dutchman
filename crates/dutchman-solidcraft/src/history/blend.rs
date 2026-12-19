@@ -13,7 +13,7 @@
 //!   closed curves other than circles are refused. A closed circle requires the exact carrier
 //!   its input edge stores in the input topology, with a full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
-//!   carrier's centre, axis, radius and analytic length. A circle must have one complete,
+//!   carrier's center, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
 //!   on exactly one body (a history edge id names no body, so two bodies with the same rim are
 //!   refused). Their geometry, not their seams, identifies the circle. Picks use
@@ -56,7 +56,7 @@ use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
 const LIMIT: usize = 256;
-/// How far apart, in millimetres, two positions may be and still be the same.
+/// How far apart, in millimeters, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
 /// How far from square or parallel two unit directions may be.
 const ANGLE: f64 = crate::tolerances::EDGE_DIRECTION;
@@ -65,7 +65,7 @@ const INPUT: &str =
 /// How every failed edge proof's reason starts.
 pub(crate) const UNPROVEN: &str = INPUT;
 const INPUT_NONE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it";
-/// How far, in millimetres, the nearest rebuilt edge must be for the reason to blame the rebuilt
+/// How far, in millimeters, the nearest rebuilt edge must be for the reason to blame the rebuilt
 /// body rather than the tolerance.
 const NEAR: f64 = crate::tolerances::EDGE_BLAME_MM;
 const INPUT_MANY: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it";
@@ -75,7 +75,7 @@ const INPUT_KIND: &str = "its input edge midpoint cannot be proven to select exa
 const INPUT_TANGENT: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it does not run along its tangent";
 const INPUT_SOURCE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: its own source geometry is inconsistent";
 const DIMENSION: &str = "its blend dimension is not a positive finite length";
-/// How far, in millimetres, an unequal chamfer's edges may be from a source face's plane or from
+/// How far, in millimeters, an unequal chamfer's edges may be from a source face's plane or from
 /// SolidCraft's edges.
 const PLANE: f64 = 1e-5;
 /// Most faces of the source's final body an unequal chamfer is looked for on.
@@ -300,6 +300,7 @@ pub(super) fn map(
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
+    refuse_unmodeled(definition, kind, groups)?;
     let curvatures = source_curvatures(feature, kind, groups.len())?;
     if curvatures.iter().any(|v| *v)
         && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
@@ -345,6 +346,102 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+fn stated(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// Words in a source option name that change where or how far a blend runs beyond the radius or
+/// distance this mapping reads.
+const UNMODELED_WORDS: &[&str] = &[
+    "setback", "corner", "overflow", "roll", "miter", "vertex", "keep",
+];
+
+/// Exact defaults named by cadmpeg's pinned Fusion set records. Do not infer defaults from
+/// substrings or coerce types: an unfamiliar spelling or value has unknown semantics.
+fn default_blend_option(kind: &str, key: &str, value: &Value) -> bool {
+    match (kind, key) {
+        ("fillet", "rolling_ball_corner") => value.as_bool() == Some(true),
+        ("chamfer", "corner_type") => value.as_str() == Some("chamfer"),
+        _ => false,
+    }
+}
+
+/// Refuse a blend that states anything its SolidCraft mapping does not carry: vertex setbacks or
+/// corner and overflow options, a group field other than its edges and one size, or a size with
+/// a second value, so the blend never comes through with a size or shape the source did not have.
+fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<(), String> {
+    let what = |key: &str| {
+        format!("it states {key}, which is not supported yet: SolidCraft's blend would not match the source's")
+    };
+    let Some(fields) = definition.as_object() else {
+        return Err("its blend is malformed".to_owned());
+    };
+    for (key, value) in fields {
+        if ![
+            "groups",
+            "flip_direction",
+            "native_options",
+            "source_settings",
+        ]
+        .contains(&key.as_str())
+            && stated(value)
+        {
+            return Err(what(key));
+        }
+    }
+    for arena in ["native_options", "source_settings"] {
+        let Some(options) = definition.get(arena).and_then(Value::as_object) else {
+            continue;
+        };
+        for (key, value) in options {
+            let lower = key.to_ascii_lowercase();
+            if stated(value)
+                && UNMODELED_WORDS.iter().any(|word| lower.contains(word))
+                && !default_blend_option(kind, key, value)
+            {
+                return Err(what(key));
+            }
+        }
+    }
+    let size = if kind == "fillet" { "radius" } else { "spec" };
+    for group in groups {
+        let Some(fields) = group.as_object() else {
+            return Err("its edge group is malformed".to_owned());
+        };
+        for (key, value) in fields {
+            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+                && stated(value)
+            {
+                return Err(what(key));
+            }
+        }
+        let Some(law) = group.get(size).and_then(Value::as_object) else {
+            continue;
+        };
+        let known: &[&str] = match law.get("kind").and_then(Value::as_str) {
+            Some("constant") => &["kind", "radius"],
+            Some("chordal") => &["kind", "chord_length"],
+            Some("distance") => &["kind", "distance"],
+            Some("two_distances") => &["kind", "first", "second"],
+            Some("distance_angle") => &["kind", "distance", "angle"],
+            // Other laws are refused by name where they are read.
+            _ => continue,
+        };
+        for (key, value) in law {
+            if !known.contains(&key.as_str()) && stated(value) {
+                return Err(what(&format!("{key} in its {size}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check before mapping any group: deduplication must not discard a tangent continuation,
@@ -754,6 +851,19 @@ fn group(
         Some("faces_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
+        Some("native" | "resolved") if ctx.source.is_some() => {
+            let source = ctx.source.ok_or("its stored source model is missing")?;
+            let id = feature.get("id").and_then(Value::as_str).ok_or("its feature identity is missing")?;
+            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id)? else {
+                return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
+                    "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
+                } else {
+                    super::unsupported_selection("edge", Some("native"))
+                });
+            };
+            let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
+            stored_inputs(&selection, &state, ctx)?
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
         }
@@ -858,6 +968,14 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    stored_inputs(selection, state, ctx)
+}
+
+fn stored_inputs(
+    selection: &Value,
+    state: &Value,
+    ctx: &Context,
+) -> Result<(Vec<Input>, Vec<V3>), String> {
     let ids = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)
@@ -1111,8 +1229,8 @@ fn named_face(value: &Value, ctx: &Context) -> Result<NamedFace, String> {
 }
 
 fn named_edges(selection: &Value, ctx: &Context) -> Result<Vec<NamedEdge>, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_46_0 {
-        return Err("blend edges named by generated faces need SolidCraft 0.46.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::UNRELEASED {
+        return Err("blend edges named by generated faces are not supported yet for released targets; replay correspondence needs release validation".to_owned());
     }
     let rows = selection
         .pointer("/value/edges")
@@ -2646,7 +2764,7 @@ fn closest(point: V3, edge: &ReplayedEdge) -> (f64, V3) {
         let t = dot(sub(point, edge.start), direction) / length2;
         let gap = distance(point, add(edge.start, scale(direction, t.clamp(0.0, 1.0))));
         // The pick is the edge's own midpoint: on the edge, off the ends where it would touch
-        // the neighbouring edges, and never between two parallel edges.
+        // the neighboring edges, and never between two parallel edges.
         (gap, add(edge.start, scale(direction, 0.5)))
     } else {
         let gap = [edge.start, edge.mid, edge.end]
@@ -3377,6 +3495,53 @@ mod tests {
     }
 
     #[test]
+    fn edge_candidate_work_stops_are_repeatable_with_slow_measurements() {
+        use super::super::{
+            infer::{self, Fit, Measure},
+            History,
+        };
+        let input = straight_input(0.5);
+        let bodies = vec![(
+            "Synthetic body".to_owned(),
+            vec![rebuilt(&straight_input(0.0)), rebuilt(&straight_input(1.0))],
+        )];
+        let history = History {
+            features: vec![json!({"id":1,"type":"fillet","name":"Treatment","radius":"1 mm"})],
+            next_id: 2,
+            ..History::default()
+        };
+        for delay in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(2),
+        ] {
+            for _ in 0..4 {
+                let mut measure = |_: &History, _: std::time::Duration| {
+                    std::thread::sleep(delay);
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    })
+                };
+                let result = crate::work::with_limit("edge selection inference", 1, || {
+                    infer::edges(
+                        &history,
+                        0,
+                        0,
+                        &proof(vec![input.clone()]),
+                        &bodies,
+                        &mut measure,
+                    )
+                });
+                let why = result.unwrap().unwrap_err();
+                assert_eq!(
+                    why,
+                    "edge selection inference exhausted its work budget of 1 proof steps"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn candidates_between_two_parallel_edges_are_picked_on_the_edges_themselves() {
         // Two parallel straight edges 1 mm apart, different lengths, as on a 1 mm land; the
         // source's pick lies halfway between them.
@@ -3840,6 +4005,78 @@ mod tests {
             "bodies": [], "faces": [], "vertices": []}]})
     }
 
+    #[test]
+    fn a_closed_angle_chamfer_keeps_short_edges_and_selection_order() {
+        // Generic tabbed prism, built here rather than copied from a source design.
+        // The two 2 mm shoulders are shorter than the 3 mm chamfer setback.
+        let vertices = [
+            [0.0, 0.0, 12.0],
+            [2.0, 0.0, 12.0],
+            [2.0, -10.0, 12.0],
+            [18.0, -10.0, 12.0],
+            [18.0, 0.0, 12.0],
+            [20.0, 0.0, 12.0],
+            [20.0, 40.0, 12.0],
+            [0.0, 40.0, 12.0],
+        ];
+        let edges: Vec<_> = (0..8)
+            .map(|i| line(vertices[i], vertices[(i + 1) % 8]))
+            .collect();
+        let ids: Vec<_> = (0..8).map(|i| format!("e{i}")).collect();
+        let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let geometry: Vec<_> = edges
+            .iter()
+            .zip(&ids)
+            .map(|(edge, id)| {
+                json!({"edge": id, "start": point(edge.start), "end": point(edge.end),
+                    "interior": point(edge.mid),
+                    "tangent": point(super::sub(edge.end, edge.start)), "faces": []})
+            })
+            .collect();
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ids, "edge_geometry": geometry, "bodies": [], "faces": [], "vertices": []}]});
+        // Exercise the original order and its reverse, with unrelated replay enumeration.
+        for reverse in [false, true] {
+            let mut selection = ids.clone();
+            if reverse {
+                selection.reverse();
+            }
+            let feature = json!({"id": "f"});
+            let group = json!({"edges": {"kind": "historical", "value": {
+                "state": "st", "edges": selection}}, "spec": {"kind": "distance_angle",
+                "distance": 3.0, "angle": std::f64::consts::FRAC_PI_4}});
+            let mut ctx = Context::testing(&model);
+            let (mapped, pending) = super::group(
+                &feature,
+                "chamfer",
+                &group,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+                false,
+            )
+            .unwrap();
+            assert_eq!(mapped["distance"], "3 mm");
+            assert!(mapped.get("angle").is_none());
+            assert!(mapped.get("distance2").is_none());
+            assert!(mapped.get("flip").is_none());
+            assert!(pending.angle_chamfer);
+            assert!(pending.unequal.is_none());
+            let mut expected: Vec<_> = edges.iter().map(|edge| edge.mid).collect();
+            if reverse {
+                expected.reverse();
+            }
+            assert_eq!(mapped["edges"], json!(expected));
+            let mut rebuilt = edges.clone();
+            // Vertical edges supply the third perpendicular direction at each vertex.
+            rebuilt.extend(vertices.map(|p| line(p, [p[0], p[1], 0.0])));
+            rebuilt.reverse();
+            let bodies = vec![("Prism".to_owned(), rebuilt)];
+            let proven = super::prove(&pending, &bodies, &[]).unwrap();
+            assert_eq!(proven.len(), 1);
+            assert_eq!(proven[0].points, expected);
+        }
+    }
+
     fn picks(edges: &[&str]) -> Value {
         json!({"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}})
     }
@@ -3901,6 +4138,105 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn default_blend_options_preserve_mapping_and_other_values_name_the_key() {
+        for (kind, key, default, alternatives) in [
+            (
+                "fillet",
+                "rolling_ball_corner",
+                json!(true),
+                vec![json!(false), json!(1), json!("true")],
+            ),
+            (
+                "chamfer",
+                "corner_type",
+                json!("chamfer"),
+                vec![json!("miter"), json!("blend"), json!("unknown"), json!(1)],
+            ),
+        ] {
+            let groups = if kind == "fillet" {
+                json!([{"edges": picks(&["a"]), "radius": {"kind": "constant", "radius": 2.0}}])
+            } else {
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 2.0}}])
+            };
+            let map = |definition: &Value| {
+                let model = blend_edges();
+                let mut ctx = Context::testing(&model);
+                let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}, "dependencies": [],
+                    "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+                super::map(
+                    &feature,
+                    definition,
+                    &mut ctx,
+                    &mut dutchman_core::Report::default(),
+                )
+                .map(|main| (main, ctx.extra.clone()))
+            };
+            let plain = json!({"groups": groups});
+            let expected = map(&plain).unwrap();
+            let mut defaults = plain.clone();
+            for arena in ["native_options", "source_settings"] {
+                defaults[arena] = json!({key: default.clone()});
+            }
+            assert_eq!(map(&defaults).unwrap(), expected);
+            for arena in ["native_options", "source_settings"] {
+                for value in &alternatives {
+                    let mut definition = plain.clone();
+                    definition[arena] = json!({key: value});
+                    let error = map(&definition).unwrap_err();
+                    assert!(error.contains(key), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blends_with_unmodeled_options_stop_the_history_instead_of_dropping_them() {
+        let plain = |radius: Value| json!([{"edges": picks(&["a"]), "radius": radius}]);
+        let constant = json!({"kind": "constant", "radius": 2.0});
+        assert!(blend("fillet", plain(constant.clone()), json!({}), None).is_ok());
+        let mut extra_size = constant.clone();
+        extra_size["end_radius"] = json!(4.0);
+        let mut group_field = plain(constant.clone());
+        group_field[0]["corner_type"] = json!("setback");
+        for (kind, groups) in [
+            ("fillet", plain(extra_size)),
+            ("fillet", group_field),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]),
+                "spec": {"kind": "distance", "distance": 1.0, "second": 2.0}}]),
+            ),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance",
+                "distance": 1.0}, "setbacks": [{"vertex": "v"}]}]),
+            ),
+        ] {
+            let error = blend(kind, groups, json!({}), None).unwrap_err();
+            assert!(error.contains("not supported yet"), "{error}");
+        }
+        for arena in ["native_options", "source_settings"] {
+            let model = blend_edges();
+            let mut ctx = Context::testing(&model);
+            let definition = json!({"groups": plain(constant.clone()),
+                arena: {"cornerType": "rolling", "other": ""}});
+            let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                "value": {"kind": "fillet", "value": definition.clone()}}, "dependencies": [],
+                "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let error = super::map(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap_err();
+            assert!(error.contains("cornerType"), "{error}");
+            assert!(ctx.blends.is_empty());
+        }
     }
 
     #[test]
@@ -4905,7 +5241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_circle_is_found_by_its_centre_and_radius_wherever_its_seam_lies() {
+    fn a_full_circle_is_found_by_its_center_and_radius_wherever_its_seam_lies() {
         let pending = proof(vec![hole_top()]);
         let found = super::prove(&pending, &vec![holed("A")], &[]).unwrap();
         assert_eq!(found[0].body, "A");
@@ -4938,7 +5274,7 @@ mod tests {
             body.1.push(edge);
             super::prove(&pending, &vec![body], &[]).unwrap_err()
         };
-        // Another radius, or another plane through the same centre.
+        // Another radius, or another plane through the same center.
         let wider = reason(ring(10.0, 3.0, 1.0, ""));
         assert!(wider.contains("closed input edge"), "{wider}");
         let mut tilted = ring(10.0, 2.5, 0.0, "");
@@ -5150,7 +5486,7 @@ mod tests {
         let mut ctx = Context::testing(&model);
         ctx.target_version = "0.18.2".parse().unwrap();
         let reason = super::named_edges(&json!({"value":{"edges":[]}}), &ctx).unwrap_err();
-        assert!(reason.contains("need SolidCraft 0.46.0 or newer"));
+        assert!(reason.contains("replay correspondence needs release validation"));
     }
 
     #[test]

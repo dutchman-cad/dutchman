@@ -9,7 +9,7 @@ part's ACIS binary body in `SAB_DATA` and is written as geometry in the output d
 geometry. cadmpeg attempts to read and project that model into its design layer;
 it reports a history-stream loss when the model cannot be read or projected.
 Where cadmpeg projects it, Dutchman writes the features it can map as editable history:
-the origin point, axes and principal planes, and extrusions, including one whose depth is
+the origin point, axes, and principal planes and extrusions, including one whose depth is
 driven by a parameter (the parameter's name is kept on the feature as a source property).
 The history stops at the first feature it can't map, and the rest of the part comes across
 as geometry, with a loss for each feature that stopped it. When no history rows are written
@@ -21,7 +21,12 @@ If the file cannot be read or has no usable ACIS body, export STEP from Alibre
 Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
 supported yet.
 
-Generated-face selections for curvature-continuous fillets must resolve uniquely on the
+If the file looks incomplete, open the original in Alibre Design, save it again,
+and convert the new copy. Dutchman keeps cadmpeg's reader details in the message
+so the underlying read failure can be diagnosed.
+
+Generated-face selections for curvature-continuous fillets are not supported yet for
+released targets. Their replay proof requires a unique selection on the
 replayed input body. Their edges must be straight, with planar adjacent and end faces;
 otherwise history stops with a geometry-specific reason. Source face indexes and
 unmapped generators still require proven correspondence before they can be replayed.

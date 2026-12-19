@@ -138,7 +138,7 @@ pub const INTERFACE: u64 = 1;
 /// Where to get the electronics module.
 pub const ELECTRONICS_URL: &str = "https://github.com/dutchman-cad/dutchman-electronics";
 
-/// The extensions recognised while the module is absent, so a board file gets "needs the
+/// The extensions recognized while the module is absent, so a board file gets "needs the
 /// electronics module" instead of an unknown-file error. With the module installed, its own
 /// `info` listing decides.
 pub const FALLBACK_EXTENSIONS: &[&str] = &["PcbDoc"];
@@ -420,7 +420,7 @@ pub fn reads_extension(ext: &str) -> bool {
     }
 }
 
-/// The compound suffixes recognised by file name when the module is absent, so a tscircuit
+/// The compound suffixes recognized by file name when the module is absent, so a tscircuit
 /// export gets "install the electronics module" and not "unknown format".
 const FALLBACK_COMPOUND_SUFFIXES: &[&str] = &["circuit.json"];
 
@@ -766,7 +766,7 @@ impl std::str::FromStr for BoardBodies {
             "standard" => Ok(Self::Standard),
             "file" => Ok(Self::File),
             "none" => Ok(Self::None),
-            _ => Err("board bodies must be standard, file or none".to_owned()),
+            _ => Err("board bodies must be standard, file, or none".to_owned()),
         }
     }
 }
@@ -1415,12 +1415,7 @@ fn board_summary(manifest: &Value) -> String {
             if count == 1 { "part" } else { "parts" }
         ));
     }
-    let last = items.pop().unwrap_or_default();
-    if items.is_empty() {
-        format!("{last}.")
-    } else {
-        format!("{} and {last}.", items.join(", "))
-    }
+    format!("{}.", crate::join_list(&items, crate::Conjunction::And))
 }
 
 /// The most `source_inputs` entries kept from one manifest.
@@ -1740,7 +1735,7 @@ cat "$out/manifest.json""#
             super::board_summary(
                 &serde_json::json!({"parts":[{},{},{}],"overlays":[{"kind":"copper"},{"kind":"mask"}]})
             ),
-            "Board, copper, solder mask and 2 parts."
+            "Board, copper, solder mask, and 2 parts."
         );
         assert_eq!(super::board_summary(&serde_json::json!({})), "Board.");
     }

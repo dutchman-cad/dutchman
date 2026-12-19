@@ -399,7 +399,7 @@ fn cube_document(class: [u8; 16]) -> Vec<u8> {
 }
 
 #[test]
-fn the_three_document_kinds_are_recognised_by_suffix_and_route_to_the_solid_edge_codec() {
+fn the_three_document_kinds_are_recognized_by_suffix_and_route_to_the_solid_edge_codec() {
     let part = cube_document(PART_CLASS);
     for (file, expected, extension) in [
         ("x.par", Format::SolidEdgePart, "par"),
@@ -444,7 +444,7 @@ fn a_part_converts_as_geometry_and_the_report_says_the_history_is_not_read() {
         let model = read_bytes(format, &path, &bytes, &mut report).unwrap();
         assert_eq!(model.ir.geometry.bodies.len(), 1, "{file}");
         assert_eq!(model.ir.geometry.faces.len(), 6, "{file}");
-        assert!(model.ir.design.features.is_empty(), "{file}");
+        assert!(model.ir.model.features.is_empty(), "{file}");
         let note = report
             .losses()
             .iter()

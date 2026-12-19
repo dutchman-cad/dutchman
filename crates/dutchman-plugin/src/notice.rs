@@ -36,11 +36,11 @@ pub(crate) fn unsupported_needs_app(file_name: &str, format: Option<Format>) -> 
         .any(|extension| lower.ends_with(extension));
     let board = format == Some(Format::ModuleBoard);
     needs_app(if link {
-        "The plugin can't open a link or download anything: it opens only a CAD file on your computer. The app fetches Onshape, Fusion and Google Drive links."
+        "The plugin can't open a link or download anything: it opens only a CAD file on your computer. The app fetches Onshape, Fusion, and Google Drive links."
     } else if board {
         "The plugin can't open circuit boards. The app converts electronics boards."
     } else {
-        "The plugin opens only Fusion, Inventor, SolidWorks and FreeCAD files and downloaded Onshape files, one file at a time. The app opens more formats, whole folders and batches."
+        "The plugin opens only Fusion, Inventor, SolidWorks, and FreeCAD files and downloaded Onshape files, one file at a time. The app opens more formats, whole folders, and batches."
     })
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn help() -> String {
 
 /// Keep readable feature names while replacing archive paths and opaque byte records.
 pub(crate) fn plain(text: &str) -> String {
-    dutchman_core::clean_refusal(text)
+    dutchman_core::counted_text(&dutchman_core::clean_refusal(text))
         .split_whitespace()
         .map(|word| {
             if word.contains('/')

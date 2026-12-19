@@ -3,16 +3,16 @@
   "id": "dutchman",
   "name": "Dutchman",
   "kind": "plugin",
-  "version": "0.5.2",
+  "version": "0.6.2",
   "licence": "Apache-2.0",
-  "min_app_version": "0.52.0",
+  "min_app_version": "0.55.0",
   "summary": "Open Fusion, Inventor, SolidWorks and FreeCAD files and Onshape bundles in SolidCraft with editable history where possible.",
   "description": "docs/solidcraft-plugin.md",
   "category": "importers",
   "tags": ["fusion", "inventor", "solidworks", "freecad", "onshape", "import"],
   "permissions": ["input_folder"],
   "files": [
-    { "asset": "dutchman-plugin-0.5.2.zip", "role": "package" },
+    { "asset": "dutchman-plugin-0.6.2.zip", "role": "package" },
     { "path": "docs/workshop/workshop-card.png", "role": "image" }
   ]
 }

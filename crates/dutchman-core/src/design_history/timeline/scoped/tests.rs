@@ -38,15 +38,31 @@ fn scopes() -> Value {
     json!([{"definition": "part", "roots": ["root"]}])
 }
 
+fn legacy(_: Scope<'_>) -> Vec<Timeline> {
+    vec![Timeline {
+        definition: "legacy".to_owned(),
+        members: vec!["old".to_owned()],
+        positions: vec![],
+    }]
+}
+
 fn declined(view: &ReadView, reason: &str) {
-    let result = read(view, "part");
-    assert_eq!(result.source, Source::Declined);
-    assert!(result.rows.is_empty(), "{:?}", result.rows);
+    let result = read(view, "part", legacy);
+    assert_eq!(result.source, Source::Legacy);
+    assert_eq!(result.rows, legacy_for_comparison());
     assert!(
         matches!(result.fallback, Some(Fallback::Incomplete(ref detail)) if detail.contains(reason)),
         "{:?}",
         result.fallback
     );
+}
+
+fn legacy_for_comparison() -> Vec<Timeline> {
+    vec![Timeline {
+        definition: "legacy".to_owned(),
+        members: vec!["old".to_owned()],
+        positions: vec![],
+    }]
 }
 
 #[test]
@@ -61,8 +77,8 @@ fn membership_orders_rows_across_independent_scopes() {
             {"definition": "assembly", "roots": ["other"]}
         ]),
     );
-    let part = read(&view, "part");
-    let assembly = read(&view, "assembly");
+    let part = read(&view, "part", legacy);
+    let assembly = read(&view, "assembly", legacy);
     assert_eq!(part.source, Source::Design);
     assert_eq!(part.rows[0].members, ["a", "b"]);
     assert_eq!(assembly.rows[0].members, ["c"]);
@@ -75,7 +91,7 @@ fn nested_membership_and_rollback_are_data_only() {
     let mut nested = container("nested", true, vec![feature("c"), feature("b")]);
     nested["value"]["rollback"] = json!({"kind": "before", "value": feature("b")});
     let view = document(vec![nested, root], scopes());
-    let result = read(&view, "part");
+    let result = read(&view, "part", legacy);
     assert_eq!(result.source, Source::Design);
     assert_eq!(result.rows[0].members, ["a", "c", "b"]);
     assert_eq!(
@@ -113,7 +129,7 @@ fn unordered_singletons_and_empty_containers_need_no_order_guess() {
         ],
         scopes(),
     );
-    let result = read(&view, "part");
+    let result = read(&view, "part", legacy);
     assert_eq!(result.rows[0].members, ["a"]);
     assert_eq!(result.rows[0].positions[0].rollback, Rollback::Unstated);
     assert_eq!(result.rows[0].positions[2].rollback, Rollback::End);
@@ -130,7 +146,7 @@ fn a_group_of_independent_members_needs_no_order() {
         ],
         scopes(),
     );
-    let result = read(&view, "part");
+    let result = read(&view, "part", legacy);
     assert_eq!(result.source, Source::Design);
     assert_eq!(result.rows[0].members, ["b", "c", "a"]);
 }
@@ -209,9 +225,12 @@ fn scope_collisions_are_handled_by_the_layered_boundary() {
             {"definition": "part", "roots": []}, {"definition": "part", "roots": []}
         ]),
     );
-    assert_eq!(read(&view, "part").fallback, Some(Fallback::AmbiguousScope));
     assert_eq!(
-        read(&view, "missing").fallback,
+        read(&view, "part", legacy).fallback,
+        Some(Fallback::AmbiguousScope)
+    );
+    assert_eq!(
+        read(&view, "missing", legacy).fallback,
         Some(Fallback::MissingScope)
     );
 }
@@ -241,7 +260,7 @@ fn one_ordered_branch_inside_an_unordered_container_retains_its_order() {
         ],
         scopes(),
     );
-    let result = read(&view, "part");
+    let result = read(&view, "part", legacy);
     assert_eq!(result.source, Source::Design);
     assert_eq!(result.rows[0].members, ["c", "a"]);
 }

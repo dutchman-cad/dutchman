@@ -226,7 +226,7 @@ platforms below. Each archive holds `dutchman` (the command), `dutchman-mcp` (th
 |---|---|
 | Linux, x86_64 | `dutchman-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux, ARM64 | `dutchman-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS, Apple silicon or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
+| macOS, Apple silicon, or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
 | macOS, Apple silicon (per-chip archive) | `dutchman-VERSION-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel (per-chip archive) | `dutchman-VERSION-x86_64-apple-darwin.tar.gz` |
 | Windows, x86_64 | `dutchman-VERSION-x86_64-pc-windows-msvc.zip` |
@@ -375,9 +375,9 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.43–0.61; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.56–0.68; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
-even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
+even with `--no-verify`, else the default (currently 0.60).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted
 down to 0.18.2. Features that need a newer release block history with a named reason
 and preserve the original geometry as for other blockers.
@@ -394,6 +394,21 @@ or newer only.
 cargo build --release
 cargo test --workspace
 ```
+
+To build the optional combined executable, select its package explicitly:
+
+```sh
+cargo build --release -p dutchman-multicall --bin dutchman
+```
+
+It writes `target/release/dutchman` (`dutchman.exe` on Windows). Run it as
+`dutchman` for the command line, or use `dutchman gui`, `dutchman mcp`, or
+`dutchman web`. The existing `dutchman sync` command keeps its command-line behavior.
+Copies or symlinks named `dutchman-gui`, `dutchman-sync`, `dutchman-mcp`, and
+`dutchman-web` select those programs directly (also with `.exe` on Windows).
+macOS app bundles can name their executable `Dutchman` or `DutchmanSync` to
+launch the desktop app or Sync respectively; these bundle names are case sensitive.
+Existing release packaging continues to use separate executables.
 
 For packagers: the std-only `dutchman-launcher` crate provides a tiny front command for
 installations that ship with Pilot alone. Install its binary as `dutchman`;

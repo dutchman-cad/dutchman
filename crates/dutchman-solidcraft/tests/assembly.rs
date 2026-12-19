@@ -7,8 +7,6 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-mod common;
-
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -141,7 +139,7 @@ fn folders_hold_each_top_designs_features_including_nested_parts() {
     assert!(notes
         .iter()
         .all(|note| note.severity == dutchman_core::Severity::Info));
-    assert_eq!(notes[0].detail, "\"pair\": 1 feature(s) grouped");
+    assert_eq!(notes[0].detail, "\"pair\": 1 feature grouped");
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 5);
     }
@@ -214,7 +212,7 @@ fn each_parts_history_is_reported() {
     part.name = "Ball".to_owned();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, report) = written(&model);
@@ -252,7 +250,7 @@ fn folders_keep_mapped_history_and_its_suppressed_original() {
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, _) = written(&model);
@@ -282,13 +280,14 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
-        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0",
+        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+        "0.66.0", "0.67.0", "0.68.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -411,7 +410,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
                 }
             }
         }
-        empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        empty.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         empty.name = "Spacer".to_owned();
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
@@ -483,7 +482,7 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
             }
         }
     }
-    empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    empty.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     empty.name = "Synthetic empty leaf".into();
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
@@ -760,7 +759,7 @@ fn solidcraft_composes_nested_placements() {
         .map(|b| {
             let min = &b["bbox"]["min"];
             let max = &b["bbox"]["max"];
-            // Corner-independent: the box's centre, rounded to whole millimetres.
+            // Corner-independent: the box's center, rounded to whole millimeters.
             let centre = |axis: usize| {
                 ((min[axis].as_f64().unwrap() + max[axis].as_f64().unwrap()) / 2.0).round() as i64
             };
@@ -847,7 +846,7 @@ fn with_components(nested: bool) -> Model {
         serde_json::json!([placed(0, "block", 0.0), placed(1, "block", 30.0)])
     };
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         name: "blocks".to_owned(),
         ..part
     };
@@ -899,7 +898,7 @@ fn with_sketches() -> Model {
     wire["model"]["parameters"] =
         serde_json::json!([parameter(1, "span", 20.0), parameter(2, "spare", 5.0)]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -956,7 +955,7 @@ fn with_owned_sketch() -> Model {
         .unwrap()
         .push(third);
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1025,7 +1024,7 @@ fn with_sketch_of_a_component_without_bodies() -> Model {
     definitions[1]["sketches"] = serde_json::json!([ids[0]]);
     definitions.push(serde_json::json!({"id": "f3d:model:component#ghost", "kind": "part", "label": "Ghost", "bodies": [], "sketches": [ids[1]], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}));
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1229,7 +1228,7 @@ fn jointed() -> Model {
         joint(1, side(Some(0)), side(Some(1))),
         joint(2, side(None), side(Some(9))),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1272,7 +1271,7 @@ fn fixed_joints_become_rigid_joints_that_hold_the_parts_as_placed() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joint(s)")));
+        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joints")));
 }
 
 #[test]
@@ -1389,7 +1388,7 @@ fn hinged(kind: Value) -> Model {
             side(Some(1), facing(-10.0))
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1498,7 +1497,7 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         serde_json::json!([-10.0, 0.0, 0.0])
     );
     assert!(report.losses().iter().any(|loss| loss.detail
-        == "2 joint(s) written as built (1 revolute, 1 rigid), holding their parts as placed"));
+        == "2 joints written as built (1 revolute, 1 rigid), holding their parts as placed"));
     let kinds: Vec<(&str, u64)> = report
         .joints()
         .iter()
@@ -1533,7 +1532,7 @@ fn joint_offsets_keep_the_written_snaps_closed() {
             // Start off the joint axis so each kind must place the unposed second part.
             wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1]
                 [3] = json!(4.0);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
             model.assembly = dutchman_core::local_assembly(&model).unwrap();
             let (bytes, _) = written(&model);
             let doc = document(&bytes);
@@ -1634,7 +1633,7 @@ fn grounded_hinge() -> Model {
             [0.0, 0.0, 1.0, 7.0],
         ]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1771,7 +1770,7 @@ fn a_joined_part_is_placed_where_its_joint_puts_it_not_where_it_was_stored() {
     let mut model = hinged(serde_json::json!({"kind": "revolute"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["occurrences"][1]["transform"][0][3] = serde_json::json!(70.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let placed = &model.assembly.as_ref().unwrap().placements;
     assert_eq!(placed[1].transform[0][3], 30.0, "{placed:?}");
@@ -1890,7 +1889,7 @@ fn flattened_parts_keep_helper_info_once_per_part() {
         {"id": "test:model:feature#helper", "ordinal": 0, "name": "Unused point", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "datum_point", "value": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
     ]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model);
     let notes: Vec<_> = report
         .losses()
@@ -2104,13 +2103,13 @@ fn mixed_histories() -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     let sphere = serde_json::json!({"id": "test:model:feature#sphere", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []});
     wire["model"]["features"] = serde_json::json!([sphere]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!({"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     // A restatement failure must retry serially and keep its Dropped note at this position.
     part.ir.geometry.faces.clear();
@@ -2130,6 +2129,32 @@ fn mixed_histories() -> Model {
         })
         .collect();
     model
+}
+
+/// Every entry of a written design, in order, except the library picture SolidCraft rendered.
+fn without_picture(design: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    (0..archive.len())
+        .filter_map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (!name.starts_with("cache/thumbnail.")).then_some((name, bytes))
+        })
+        .collect()
+}
+
+/// A report's whole content, except the line about the library picture.
+fn report_without_picture(report: &Report) -> String {
+    let mut text = format!("{report:?}");
+    for loss in report.losses() {
+        if loss.subject == "Parts library picture" {
+            let line = format!("{loss:?}");
+            text = text.replace(&format!(", {line}"), "").replace(&line, "");
+        }
+    }
+    text
 }
 
 #[test]
@@ -2152,9 +2177,14 @@ fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
         .threads(4)
         .write(&model, &mut parallel, &mut parallel_report)
         .unwrap();
-    assert_eq!(serial, parallel);
+    // SolidCraft renders each design's library picture and can refuse one while the machine is
+    // short of memory, so the picture and its report line may differ; nothing else may.
+    assert_eq!(without_picture(&serial), without_picture(&parallel));
     parallel_report.set_threads(1, 1);
-    assert_eq!(format!("{serial_report:?}"), format!("{parallel_report:?}"));
+    assert_eq!(
+        report_without_picture(&serial_report),
+        report_without_picture(&parallel_report)
+    );
 }
 
 /// CADIR face bindings use a BREP namespace independent of the component/body ids.
@@ -2204,13 +2234,13 @@ fn bound_components(mode: &str, stored: bool) -> Model {
     } else {
         json!([])
     };
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
 
 #[test]
-fn component_appearance_bindings_colour_imports_and_stored_solids() {
+fn component_appearance_bindings_color_imports_and_stored_solids() {
     for stored in [false, true] {
         for mode in [
             "uniform",
@@ -2310,7 +2340,7 @@ fn missing_face_appearance_bindings_are_reported() {
     let mut model = bound_components("uniform", false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "f3d:brep/component.smb/brep:entity#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let (_, report) = written(&model);
     assert!(
@@ -2334,9 +2364,9 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
         return;
     };
     for stored in [false, true] {
-        // From SolidCraft 0.26.0, OBJ export writes body colours to a material file and the
+        // From SolidCraft 0.26.0, OBJ export writes body colors to a material file and the
         // appearance list names only faces that override their body. Older releases open the
-        // same coloured design and list every face with its effective colour.
+        // same colored design and list every face with its effective color.
         let current_listing = dutchman_solidcraft::solidcraft_version(
             &dutchman_solidcraft::Verification::With(cli.clone()),
         )
@@ -2371,7 +2401,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
                 .unwrap()["body_names"][0]
                 .clone();
             // Appearance queries address definition bodies. OBJ material export resolves
-            // their colours for each placed body, including the second world-name alias.
+            // their colors for each placed body, including the second world-name alias.
             let mesh = dir.path().join("pair.obj");
             let commands = vec![
                 json!({"command": "appearance.list", "params": {"body": name}}),
@@ -2447,7 +2477,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
 }
 
 #[test]
-fn component_appearance_bindings_do_not_colour_an_unpainted_namesake() {
+fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
     let mut model = bound_components("body", false);
     let assembly = model.assembly.as_mut().unwrap();
     let coloured = assembly.parts[0].clone();
@@ -2581,7 +2611,7 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
         &placed_points(&original, &source),
         &placed_points(&mirrored, &occurrence_rows(&occurrences[1])),
     );
-    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrence(s) placed by a reflection were written with a mirrored copy of their component"));
+    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrences placed by a reflection were written with a mirrored copy of their component"));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         let bodies = evaluate(&cli, &bytes);
         assert_eq!(bodies.len(), 3);
@@ -3091,7 +3121,7 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
     assert!(report.losses().iter().any(|loss| {
         loss.detail
-            .starts_with("3 repeated component(s) written once")
+            .starts_with("3 repeated components written once")
     }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);
@@ -3196,7 +3226,7 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .unwrap()
             .push(json!(body));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -3274,7 +3304,7 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .unwrap()
             .read_to_string(&mut step)
             .unwrap();
-        assert!(step.contains(&format!("PRODUCT('{expected}','{expected}'")));
+        assert!(step.contains(&format!("PRODUCT('root','{expected}'")));
     }
 }
 
@@ -3325,7 +3355,7 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         model.assembly = dutchman_core::local_assembly(&model).unwrap();
         let part = &model.assembly.as_ref().unwrap().parts[0];
         assert!(
@@ -3408,7 +3438,7 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
 }
 
 // Synthetic writer boundary: supply already placed mesh vertices in document
-// millimetres beside an assembly of solids. Native occurrence and Move/Align
+// millimeters beside an assembly of solids. Native occurrence and Move/Align
 // decoding are not exercised by these cases.
 fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     use cadmpeg_ir::ids::ProductDefinitionId;
