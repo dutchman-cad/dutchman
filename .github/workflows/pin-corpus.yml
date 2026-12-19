@@ -76,6 +76,8 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # Two at a time on ours, so the eight shards leave runners for the test jobs.
+      max-parallel: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'pin-corpus') && 2 || 8 }}
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
