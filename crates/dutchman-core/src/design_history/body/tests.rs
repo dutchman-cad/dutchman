@@ -278,3 +278,33 @@ fn native_body_edge_witness_requires_unique_input_ownership() {
     plan.input_topologies[0]["face_owners"] = json!([]);
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
 }
+
+#[test]
+fn repeated_resolved_body_picks_form_one_operand() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["body-a","body-b"]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"body","value":"body-a"}},
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"body-a"}]},
+        {"target":{"kind":"body","value":"body-b"}}
+    ]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["body-a", "body-b"]
+    );
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body-a", "body-b"]
+    );
+    let mut ambiguous = selection.clone();
+    ambiguous["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"body-a"},{"kind":"body","value":"body-b"}]);
+    assert!(named(Some(&ambiguous), "body").is_err());
+    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
+    let mut absent = selection;
+    absent["picks"]["value"][1]["resolved"] = json!([{"kind":"body","value":"absent"}]);
+    assert!(input_bodies(&absent, "consumer", &plan).is_err());
+}

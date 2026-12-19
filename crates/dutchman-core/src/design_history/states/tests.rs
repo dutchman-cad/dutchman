@@ -772,3 +772,19 @@ fn input_after_is_unset_when_only_sketches_come_before_the_consumer() {
     let input = input_topology(&ir, &feature_id(2)).unwrap();
     assert!(input.get("input_after").is_none(), "{input}");
 }
+
+#[test]
+fn exact_input_position_survives_a_shared_traversal_boundary() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let mut index = super::StateIndex::new(&ir);
+    let place = index.outputs.places.get(&feature_id(2)).unwrap();
+    let position = place.before.clone();
+    let rank = *index.outputs.positions.get(&position).unwrap();
+    // Model two container positions sharing this traversal boundary. The
+    // rank alone is ambiguous; the exact stored position remains unique.
+    index.input_evaluations.insert(rank, None);
+    assert!(index.input_topology(&feature_id(2)).is_some());
+    // Two evaluations of the exact position must still be refused.
+    index.pinned_evaluations.insert(position, None);
+    assert!(index.input_topology(&feature_id(2)).is_none());
+}
