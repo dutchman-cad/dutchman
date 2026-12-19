@@ -63,6 +63,68 @@ fn harness() -> Harness<'static, App> {
     h
 }
 
+/// Navigate through the real focus chain: never assign focus or send an accessibility click.
+fn keyboard_activate(h: &mut Harness<'static, App>, label: &str) {
+    for _ in 0..120 {
+        if h.get_by_label(label).accesskit_node().is_focused() {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            return;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn keyboard_main_actions_work_with_tab_and_enter() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REVEALED: AtomicBool = AtomicBool::new(false);
+    for width in [760.0, 1280.0] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            let work = tempfile::tempdir().unwrap();
+            let input = work.path().join("cube.f3d");
+            std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+            let out = work.path().join("out");
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut().set_files_picker_for_test(move |sender, ctx| {
+                sender
+                    .send(dutchman_gui::worker::Message::Picked {
+                        pick: dutchman_gui::worker::Pick::Files,
+                        paths: vec![input.clone()],
+                    })
+                    .unwrap();
+                ctx.request_repaint();
+            });
+            h.state_mut().set_out_dir(out.clone());
+            h.state_mut().set_verify(false);
+            h.state_mut().set_file_manager(|path| {
+                assert_eq!(path.file_name().unwrap(), "cube.sc");
+                assert!(path.exists());
+                REVEALED.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            h.run_steps(8);
+            assert!(h.state().inputs_for_test().is_empty());
+            keyboard_activate(&mut h, "Add files…");
+            assert_eq!(h.state().inputs_for_test().len(), 1);
+            keyboard_activate(&mut h, "Convert");
+            wait_for_conversion(&mut h);
+            assert_eq!(h.state().rows()[0].status, Status::Converted);
+            assert!(out.join("cube.sc").exists());
+            REVEALED.store(false, Ordering::SeqCst);
+            keyboard_activate(&mut h, "Show in folder");
+            assert!(REVEALED.load(Ordering::SeqCst));
+            keyboard_activate(&mut h, "Settings");
+            assert!(h.query_by_label("Show the Donate button").is_some());
+        }
+    }
+}
+
 /// Presses Convert and runs the window until the run is over.
 fn convert(harness: &mut Harness<'static, App>) {
     harness.run_steps(8);
@@ -160,6 +222,15 @@ fn assert_header_fits(h: &Harness<'_, App>, width: f32, update: bool, theme: &st
     let mut rects = Vec::new();
     for label in labels {
         let rect = h.get_by_label(label).rect();
+        if width == 1280.0 && !update {
+            assert!(
+                rect.top() < name.bottom() && rect.bottom() > name.top(),
+                "{label} must share the title's row at 1280: {rect:?}, title {name:?}"
+            );
+        }
+        if width <= 760.0 && label == "Settings" {
+            assert!(rect.top() >= title.bottom(), "{width}: controls must wrap");
+        }
         assert!(
             !rect.intersects(title),
             "{width}: {label} {rect:?} overlaps title {title:?}"
@@ -556,7 +627,7 @@ fn header_controls_share_one_height_and_the_buttons_one_shape() {
 #[test]
 fn header_controls_fit_without_overlapping_the_title() {
     for width in [
-        520.0, 600.0, 760.0, 913.0, 914.0, 1000.0, 1100.0, 1180.0, 1263.0, 1264.0, 1400.0,
+        520.0, 600.0, 760.0, 913.0, 914.0, 1000.0, 1100.0, 1180.0, 1263.0, 1264.0, 1280.0, 1400.0,
     ] {
         for update in [false, true] {
             for (theme, label) in [
@@ -641,7 +712,7 @@ fn the_mark_shares_the_titles_line_at_every_width() {
             let off = mark.center().y - title.center().y;
             assert!(
                 off.abs() <= 2.0,
-                "{width} {theme:?}: mark centre {} is {off:.1} off the title line centre {}",
+                "{width} {theme:?}: mark center {} is {off:.1} off the title line center {}",
                 mark.center().y,
                 title.center().y,
             );
@@ -760,6 +831,133 @@ fn fusion_install_screenshots() {
         );
     }
     std::fs::write(dir.join(format!("index-{language}.md")), index).unwrap();
+}
+
+/// Settings > Export from inside Fusion and Inventor: not installed, installing, installed (with
+/// what to do next), and a failed install, light and dark at 1280x800 and light in a smaller
+/// window. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`; it re-runs itself per language.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn addin_install_screenshots() {
+    use dutchman::addins::{Problem, Program, State};
+    use dutchman_gui::addins_panel::Outcome;
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ADDIN_SHOT_LANGUAGE") else {
+        std::fs::create_dir_all("/tmp/demo").unwrap();
+        for language in ["en", "de"] {
+            let screenshot_state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "addin_install_screenshots"])
+                .env("DUTCHMAN_ADDIN_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &dir)
+                .current_dir("/tmp/demo")
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy().into_owned();
+    let version = "0.1.0-preview.2";
+    let installed = || State::Installed {
+        version: Some(version.into()),
+    };
+    let cases: Vec<(
+        &str,
+        Vec<(Program, State)>,
+        Option<Program>,
+        Vec<(Program, Outcome)>,
+        &str,
+    )> = vec![
+        (
+            "1-not-installed",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::ProgramNotFound),
+            ],
+            None,
+            vec![],
+            "Fusion found without the add-in; Inventor not found.",
+        ),
+        (
+            "2-installing",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::NotInstalled),
+            ],
+            Some(Program::Fusion),
+            vec![],
+            "Installing the Fusion add-in; the other button waits.",
+        ),
+        (
+            "3-installed",
+            vec![
+                (Program::Fusion, installed()),
+                (Program::Inventor, installed()),
+            ],
+            None,
+            vec![
+                (Program::Fusion, Outcome::Installed(version.into())),
+                (Program::Inventor, Outcome::Installed(version.into())),
+            ],
+            "Both installed, each with what to do next in the program.",
+        ),
+        (
+            "4-failed",
+            vec![
+                (Program::Fusion, State::NotInstalled),
+                (Program::Inventor, State::NotAvailable),
+            ],
+            None,
+            vec![(Program::Fusion, Outcome::Failed(Problem::InUse))],
+            "A failed install says why and what to do; Inventor is not available on a Mac.",
+        ),
+    ];
+    let mut index = String::new();
+    for (state, states, running, outcomes, description) in cases {
+        for (theme, preference, size) in [
+            ("day", ThemePreference::Light, egui::vec2(1280.0, 800.0)),
+            ("night", ThemePreference::Dark, egui::vec2(1280.0, 800.0)),
+            ("narrow", ThemePreference::Light, egui::vec2(820.0, 620.0)),
+        ] {
+            if language != "en" && theme != "day" {
+                continue;
+            }
+            let mut harness = Harness::builder()
+                .with_size(size)
+                .build_eframe(|cc| test_app(cc));
+            harness.ctx.set_theme(preference);
+            harness.state_mut().preview_solidcraft(Some("0.66.0"));
+            harness
+                .state_mut()
+                .preview_addins(states.clone(), running, outcomes.clone());
+            harness.run_steps(8);
+            // The last row, so both rows and the heading above them are in view.
+            let last_row = match language.as_str() {
+                "de" => "Inventor-Add-in (früher Test)",
+                _ => "Inventor add-in (early test)",
+            };
+            harness.get_by_label(last_row).scroll_to_me();
+            harness.run_steps(8);
+            if language == "en" && state == "3-installed" {
+                harness.get_by_label(Program::Fusion.next_step());
+            }
+            shot(
+                &mut harness,
+                &dir,
+                &mut index,
+                &format!("addins-{state}-{language}"),
+                theme,
+                description,
+            );
+        }
+    }
+    std::fs::write(dir.join(format!("addins-index-{language}.md")), index).unwrap();
 }
 
 #[test]
@@ -1338,6 +1536,71 @@ fn screenshots() {
         "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
+    // The invitation to help under a result for a format we are still teaching Dutchman.
+    let creo = work.path().join("creo.prt");
+    std::fs::write(&creo, b"#UGC:2").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 960.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        harness.state_mut().add_inputs([creo.clone()]);
+        harness
+            .state_mut()
+            .set_out_dir(work.path().join(format!("invitation-{name}")));
+        convert(&mut harness);
+        harness.run_steps(8);
+        assert_eq!(
+            harness
+                .query_all_by_label_contains("Want to help Dutchman read Creo")
+                .count(),
+            1
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "invitation-to-help",
+            name,
+            "A design in a format Dutchman is still learning: the invitation under its result, with the recipe and Discord links.",
+        );
+    }
+    let note = work.path().join("notes.txt");
+    std::fs::write(&note, "not a design").unwrap();
+    let photo = work.path().join("photo.png");
+    std::fs::write(&photo, "not a design").unwrap();
+    for (theme, name) in [
+        (ThemePreference::Light, "light"),
+        (ThemePreference::Dark, "dark"),
+    ] {
+        let mut harness = screenshot_harness(theme);
+        harness.set_size(egui::vec2(1280.0, 800.0));
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "empty-results",
+            name,
+            "Nothing added yet: the results area says what to do.",
+        );
+        drop_on_window(&mut harness, &[&note, &photo]);
+        harness.run_steps(8);
+        harness.get_by_label(
+            "notes.txt and 1 more are not supported designs, so they were not added.",
+        );
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            "dropped-unsupported",
+            name,
+            "A .txt and a .png dropped on the window: named, and left out of the list.",
+        );
+    }
     for (theme, name) in [
         (ThemePreference::Light, "light"),
         (ThemePreference::Dark, "dark"),
@@ -1427,14 +1690,20 @@ fn screenshots() {
             name,
             "A newer release is available: the Update pill in the header.",
         );
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("newer than the supported range {range}");
+        let older_notice = format!("older than the supported range {range}");
         for (found, case, update, width) in [
             (Some("0.60.0"), "current", false, 1120.0),
-            (Some("0.66.0"), "newer", false, 1120.0),
-            (Some("0.66.0"), "newer-update", true, 1120.0),
+            (Some(newer.as_str()), "newer", false, 1120.0),
+            (Some(newer.as_str()), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.66.0"), "narrow", true, 760.0),
+            (Some(newer.as_str()), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1474,13 +1743,22 @@ fn screenshots() {
             assert!(preview
                 .query_by_label_contains(match case {
                     "newer-update" | "narrow" => "Update Dutchman",
-                    "newer" => "is newer than this Dutchman knows",
-                    "too-old" => "is too old to open Dutchman's designs",
+                    "newer" => newer_notice.as_str(),
+                    "too-old" => older_notice.as_str(),
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
                     _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
+            if case == "narrow" {
+                let notice = preview
+                    .get_by_label_contains(&format!(
+                        "Found SolidCraft {newer}, newer than the supported range"
+                    ))
+                    .rect();
+                assert!(notice.height() > 40.0, "The notice must wrap: {notice:?}");
+                assert!(notice.left() >= 0.0 && notice.right() <= width);
+            }
             let file = format!("00-solidcraft-{case}-{name}.png");
             preview.render().unwrap().save(dir.join(&file)).unwrap();
             index.push_str(&format!(
@@ -1901,9 +2179,15 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
     ) {
         return;
     }
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    let newer = format!("{major}.{}.0", minor + 1);
+    let newer_notice = format!("newer than the supported range {range}");
+    let older_notice = format!("older than the supported range {range}");
     for (found, expected) in [
-        (Some("0.66.0"), "is newer than this Dutchman knows"),
-        (Some("0.17.9"), "is too old to open Dutchman's designs"),
+        (Some(newer.as_str()), newer_notice.as_str()),
+        (Some("0.17.9"), older_notice.as_str()),
         (
             Some("0.24.0"),
             "A newer SolidCraft keeps more of their history.",
@@ -2190,7 +2474,7 @@ fn homebrew_job_survives_window_close_and_offers_restart_on_success() {
 }
 
 #[test]
-fn scoop_confirmation_can_be_cancelled_without_starting_a_process() {
+fn scoop_confirmation_can_be_canceled_without_starting_a_process() {
     let mut harness = harness();
     harness
         .state_mut()
@@ -2742,7 +3026,7 @@ mod consent_e2e {
             json!({"ok": true, "mode": "history", "losses": [{"level": "Degraded", "subject": "feature", "message": "edge selection cannot resolve"}]}),
             // Parts unplaced.
             json!({"ok": true, "mode": "import", "completeness": {"placed": 2, "placed_empty": 1, "placements": 3, "left_out": []}}),
-            // Colours dropped.
+            // Colors dropped.
             json!({"ok": true, "mode": "import", "losses": [{"level": "Dropped", "subject": "appearance", "message": "Color omitted"}]}),
         ];
         for report in cases {
@@ -3939,6 +4223,25 @@ fn plain_notes_screenshots() {
                 .get_by_label_contains(losses_label)
                 .click_accesskit();
             harness.run_steps(8);
+            if language == "german" {
+                for label in [
+                    "1. DESIGNS HINZUFÜGEN",
+                    "Von diesem Computer",
+                    "Dateien hinzufügen…",
+                    "Vorgabe",
+                    "Ausgabeformat",
+                ] {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.0 && rect.right() <= 1280.0 && rect.bottom() <= 800.0,
+                        "{label}: {rect:?}"
+                    );
+                }
+                harness.get_by_label("Einladung öffnen");
+                harness.get_by_label("Kopieren und Direktnachricht öffnen");
+                harness.get_by_label_contains("Schon dabei?");
+                harness.get_by_label_contains("Der Feature-Verlauf dieses Teils");
+            }
             shot(
                 &mut harness,
                 &dir,
@@ -3957,7 +4260,11 @@ fn plain_notes_screenshots() {
             harness.run_steps(8);
             // The results column scrolls; bring its last button into view so the whole list shows.
             harness
-                .get_by_label_contains("Report this file")
+                .get_by_label_contains(if language == "german" {
+                    "Diese Datei melden"
+                } else {
+                    "Report this file"
+                })
                 .scroll_to_me();
             harness.run_steps(8);
             shot(
@@ -4608,7 +4915,7 @@ fn the_default_window_is_never_taller_than_wide() {
 }
 
 #[test]
-fn the_default_size_is_centred_and_capped_at_the_monitor() {
+fn the_default_size_is_centered_and_capped_at_the_monitor() {
     assert_eq!(
         dutchman_gui::fit_size([1920.0, 1080.0]),
         dutchman_gui::FIT_SIZE
@@ -5410,9 +5717,205 @@ fn the_guide_link_names_this_builds_version() {
 }
 
 #[cfg(feature = "test-support")]
+fn check_screenshot_language(test: &str, prefix: &str) -> Option<String> {
+    if let Ok(language) = std::env::var("DUTCHMAN_CHECK_SHOT_LANGUAGE") {
+        return Some(language);
+    }
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = std::fs::canonicalize(directory).unwrap();
+    for language in ["en", "de"] {
+        let state = tempfile::Builder::new()
+            .prefix(".check-state-")
+            .tempdir_in(&directory)
+            .unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--ignored", "--exact", test])
+            .env("DUTCHMAN_CHECK_SHOT_LANGUAGE", language)
+            .env("DUTCHMAN_LANGUAGE", language)
+            .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)
+            .current_dir(state.path());
+        for name in [
+            "HOME",
+            "TMPDIR",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "DUTCHMAN_USER_DIR",
+        ] {
+            let path = state.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            command.env(name, path);
+        }
+        command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
+        assert!(command.status().unwrap().success());
+    }
+    // Each half stays at the app's normal landscape size. Keep the originals as well,
+    // so reviewers can inspect text at 1:1 rather than scaling a wide comparison down.
+    let mut index = String::from("# SolidCraft check: English (left), German (right)\n\n");
+    let mut english: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(prefix) && name.contains("-en-") && name.ends_with(".png")
+        })
+        .collect();
+    english.sort();
+    assert!(
+        !english.is_empty(),
+        "{test} rendered no English screenshots"
+    );
+    for path in english {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let german = directory.join(name.replace("-en-", "-de-"));
+        let left = image::open(&path).unwrap().to_rgba8();
+        let right = image::open(german).unwrap().to_rgba8();
+        assert_eq!(left.dimensions(), (1280, 800));
+        assert_eq!(right.dimensions(), (1280, 800));
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &left, 0, 0);
+        image::imageops::replace(&mut pair, &right, 1280, 0);
+        let paired = name.replace("-en-", "-bilingual-");
+        pair.save(directory.join(&paired)).unwrap();
+        index.push_str(&format!("- [{paired}]({paired})\n"));
+    }
+    std::fs::write(directory.join(format!("{prefix}bilingual.md")), index).unwrap();
+    None
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders check-estimate GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn check_estimate_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("check_estimate_bilingual_screenshots", "check-estimate-")
+    else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    for (theme, label) in [
+        (ThemePreference::Light, "Day"),
+        (ThemePreference::Dark, "Night"),
+    ] {
+        for count in [1, 2] {
+            let mut h = screenshot_harness(theme);
+            h.set_size(egui::vec2(1280.0, 800.0));
+            h.state_mut().preview_solidcraft(Some("0.50.0"));
+            h.state_mut().set_checker_for_test(true);
+            let inputs: Vec<_> = ["Bracket.ipt", "Plate.ipt"]
+                .into_iter()
+                .take(count)
+                .map(PathBuf::from)
+                .collect();
+            h.state_mut().add_inputs(inputs.clone());
+            h.state_mut().set_out_dir(PathBuf::from("converted"));
+            for input in inputs {
+                h.state_mut().set_sizes_for_test(
+                    input,
+                    dutchman::choices::Sizes {
+                        format: dutchman_core::Format::InventorPart,
+                        bytes: 8_000_000,
+                        members: 1,
+                    },
+                    16_000_000_000,
+                );
+            }
+            h.run_steps(16);
+            let expected = if language == "de" {
+                if count == 1 {
+                    "Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt."
+                } else {
+                    "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+                }
+            } else if count == 1 {
+                "The SolidCraft check runs afterward; its elapsed time appears while it runs."
+            } else {
+                "2 designs need about 0.9 GB of memory at peak."
+            };
+            let estimate = h.get_by_label_contains(expected).rect();
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(estimate),
+                "{language} estimate extends beyond the window: {estimate:?}"
+            );
+            let image = h.render().unwrap();
+            assert_eq!(image.dimensions(), (1280, 800));
+            image
+                .save(dir.join(format!("check-estimate-{count}-{language}-{label}.png")))
+                .unwrap();
+        }
+    }
+    // Keep the active check beside the estimates in the same CI artifact/filter.
+    for (theme, label) in [
+        (ThemePreference::Light, "Day"),
+        (ThemePreference::Dark, "Night"),
+    ] {
+        let mut h = screenshot_harness(theme);
+        h.set_size(egui::vec2(1280.0, 800.0));
+        h.state_mut().preview_solidcraft(Some("0.50.0"));
+        h.state_mut().set_checker_for_test(true);
+        h.state_mut()
+            .preview_running_for_test(dutchman_gui::app::Row {
+                input: PathBuf::from("Bracket.ipt"),
+                output: None,
+                status: Status::Converting,
+                report: None,
+                job: None,
+                size: None,
+                progress: Some(dutchman_core::ProgressEvent {
+                    stage: dutchman_core::Stage::Map,
+                    elapsed_ms: 91_000,
+                    designs_read: 1,
+                    designs_total: Some(1),
+                    job: None,
+                    assembly: None,
+                    heartbeat: true,
+                    running: Some(dutchman_core::RunningStep {
+                        kind: dutchman_core::StepKind::CheckingHistory,
+                        name: Some("Bracket".into()),
+                        elapsed_ms: 61_000,
+                        usual_ms: dutchman_core::StepKind::Checking.usual_ms(),
+                        limit_ms: Some(dutchman_solidcraft::DEFAULT_TIMEOUT.as_secs() * 1000),
+                        consequence: Some(
+                            dutchman_core::progress_words::history_limit(false, false).into(),
+                        ),
+                        feature: None,
+                    }),
+                }),
+            });
+        h.run_steps(8);
+        let expected = if language == "de" {
+            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
+        } else {
+            "Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step."
+        };
+        let progress = h.get_by_label_contains(expected).rect();
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                .contains_rect(progress)
+        );
+        let image = h.render().unwrap();
+        assert_eq!(image.dimensions(), (1280, 800));
+        image
+            .save(dir.join(format!("check-estimate-running-{language}-{label}.png")))
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders running-step GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn running_step_screenshots() {
+fn running_step_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("running_step_bilingual_screenshots", "running-")
+    else {
+        return;
+    };
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     for (theme, label) in [
@@ -5421,6 +5924,7 @@ fn running_step_screenshots() {
     ] {
         for seconds in [0, 61, 120, 121] {
             let mut harness = screenshot_harness(theme);
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().preview_solidcraft(Some("0.50.0"));
             harness.state_mut().set_checker_for_test(true);
             harness
@@ -5463,13 +5967,28 @@ fn running_step_screenshots() {
                 .as_ref()
                 .unwrap()
                 .running_line();
-            assert!(harness.query_by_label(&caption).is_some());
+            let line = if language == "en" {
+                harness.get_by_label(&caption).rect()
+            } else {
+                harness
+                    .get_by_label_contains(if seconds >= 120 {
+                        "Zeitlimit"
+                    } else {
+                        "Prüfung"
+                    })
+                    .rect()
+            };
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(line),
+                "{language} running check extends beyond the window: {line:?}"
+            );
             assert!(harness.query_by_label("261 of 264 designs read").is_some());
             assert!(harness.query_by_label("Stop").is_some());
             harness
                 .render()
                 .unwrap()
-                .save(dir.join(format!("running-{seconds}s-{label}.png")))
+                .save(dir.join(format!("running-{seconds}s-{language}-{label}.png")))
                 .unwrap();
         }
     }
@@ -5538,8 +6057,8 @@ fn folder_run_keeps_the_oldest_file_visible_below_the_counts() {
             .preview_folder_running_for_test(PathBuf::from("Project"), rows);
         harness.run_steps(8);
         assert!(harness.query_by_label("1261 of 1293 done").is_some());
-        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history): 1 min 1 s").is_some());
-        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history): 1 min 1 s").rect();
+        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").is_some());
+        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").rect();
         let count = harness.get_by_label("1261 of 1293 done").rect();
         assert!(line.top() >= count.bottom());
         assert!(
@@ -6091,6 +6610,109 @@ mod paste_inputs {
         }
     }
 
+    const NOT_FOUND: &str = "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
+    const NO_ACCESS: &str = "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it.";
+
+    type Fetch =
+        fn(String, &Path, &mut dyn dutchman::onshape::FetchProgress) -> Result<PathBuf, String>;
+
+    /// Onshape answers 404 for this document.
+    fn not_found_fetch(
+        _: String,
+        _: &Path,
+        _: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        Err(NOT_FOUND.into())
+    }
+
+    /// Onshape answers 403 for this document.
+    fn no_access_fetch(
+        _: String,
+        _: &Path,
+        _: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        Err(NO_ACCESS.into())
+    }
+
+    /// Pastes the link with `fetch` standing in for Onshape and returns the failed row's text.
+    fn refused_fetch_text(h: &mut Harness<'static, App>, output: &Path, fetch: Fetch) -> String {
+        h.state_mut().set_out_dir(output.into());
+        h.state_mut().set_verify(false);
+        h.state_mut()
+            .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
+        paste(h, LINK);
+        let started = Instant::now();
+        loop {
+            let text = h
+                .state()
+                .rows()
+                .first()
+                .and_then(|row| row.report.as_ref())
+                .and_then(|report| report.pointer("/error/message"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            if let Some(text) = text {
+                return text;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "no failed row");
+            std::thread::sleep(Duration::from_millis(10));
+            h.step();
+        }
+    }
+
+    #[test]
+    fn a_missing_or_refused_onshape_document_names_the_connected_account() {
+        for (fetch, message) in [
+            (not_found_fetch as Fetch, NOT_FOUND),
+            (no_access_fetch, NO_ACCESS),
+        ] {
+            let output = tempfile::tempdir().unwrap();
+            let mut h = window(true);
+            assert_eq!(
+                refused_fetch_text(&mut h, output.path(), fetch),
+                format!("{message} Signed in to Onshape as Test designer.")
+            );
+            h.run_steps(4);
+            // No document came, so the card names the link and offers nothing about a file.
+            assert_eq!(h.state().rows()[0].input, PathBuf::from("Onshape link"));
+            assert!(h.query_by_label_contains("Failed").is_some());
+            for hidden in [
+                "Report this file…",
+                "Add matching STEP",
+                "Is there a problem? Is something missing?",
+            ] {
+                assert!(h.query_by_label(hidden).is_none(), "{hidden} is shown");
+            }
+            assert!(h.query_by_label_contains("reads geometry").is_none());
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    #[ignore = "renders real GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+    fn onshape_not_found_screenshots() {
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        for (fetch, name) in [(not_found_fetch as Fetch, "404"), (no_access_fetch, "403")] {
+            let output = tempfile::tempdir().unwrap();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.state_mut().preview_onshape(Some("Test designer"));
+            h.state_mut()
+                .set_clipboard_for_test(|| (vec![], String::new()));
+            h.run_steps(8);
+            h.state_mut().set_checker_for_test(true);
+            h.state_mut().preview_solidcraft(Some("0.60.0"));
+            refused_fetch_text(&mut h, output.path(), fetch);
+            h.run_steps(8);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("onshape-{name}-en.png")))
+                .unwrap();
+        }
+    }
+
     /// Names the design after 12 calls, then holds until released.
     fn named_fetch(
         link: String,
@@ -6411,7 +7033,7 @@ mod paste_inputs {
             std::thread::sleep(Duration::from_millis(20));
             h.step();
         }
-        // The window is centred on the app window.
+        // The window is centered on the app window.
         let at = h
             .get_by_label_contains("This document needs about 120")
             .rect()
@@ -7517,15 +8139,15 @@ fn developer_notes_report() -> serde_json::Value {
          "message": "The kernel carrier's delta_state chain does not frame or close; features have no history states."},
         {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
          "subject": "inventor/rse.segment-pair-untyped", "stage": "decode",
-         "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+         "message": "Retained 1 structurally paired RSe segment without record semantics."},
         {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
          "message": "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts"},
         {"level": "Info", "code": "step/attribute.source-record-not-written",
          "subject": "step/attribute.source-record-not-written", "stage": "write",
-         "message": "7 source attribute record(s) were not written to STEP"},
+         "message": "7 source attribute records were not written to STEP"},
         {"level": "Info", "code": "step/native.source-record-omitted",
          "subject": "step/native.source-record-omitted", "stage": "write",
-         "message": "67 source-native record(s) were not represented in STEP"},
+         "message": "67 source-native records were not represented in STEP"},
         {"level": "Info", "code": null, "subject": "history", "stage": "map",
          "message": "flattened: the design carries no feature history"}
     ]})
@@ -7688,15 +8310,15 @@ fn import_notes_screenshots() {
                  "message": "The bodies this feature acts on were confirmed"},
                 {"level": "Info", "code": "f3d/source.unindexed-records-retained",
                  "subject": "f3d/source.unindexed-records-retained", "stage": "decode",
-                 "message": "Retained 3 unindexed record(s) without record semantics."},
+                 "message": "Retained 3 unindexed records without record semantics."},
                 {"level": "Info", "code": null, "subject": "part positions", "stage": "map",
                  "message": "0 parts placed as last shown in the original program (0 directly bound), 0 at current poses, 0 as first placed (smart); 0 holder conflicts"},
                 {"level": "Info", "code": "step/attribute.source-record-not-written",
                  "subject": "step/attribute.source-record-not-written", "stage": "write",
-                 "message": "7 source attribute record(s) were not written to STEP"},
+                 "message": "7 source attribute records were not written to STEP"},
                 {"level": "Info", "code": "step/native.source-record-omitted",
                  "subject": "step/native.source-record-omitted", "stage": "write",
-                 "message": "67 source-native record(s) were not represented in STEP"}
+                 "message": "67 source-native records were not represented in STEP"}
             ]});
             harness
                 .state_mut()
@@ -10163,4 +10785,92 @@ fn sync_window_german_screenshots() {
         pair.save(dir.join(format!("sync-window-german-first-screen-en-de-{name}.png")))
             .unwrap();
     }
+}
+
+/// Drops `paths` on the window the way a file manager does.
+fn drop_on_window(harness: &mut Harness<'static, App>, paths: &[&Path]) {
+    for path in paths {
+        harness.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        });
+    }
+    harness.run_steps(3);
+}
+
+#[test]
+fn a_dropped_file_that_is_not_a_design_is_named_and_left_out_of_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("notes.txt");
+    let image = dir.path().join("photo.png");
+    let design = dir.path().join("bracket.f3d");
+    let empty = dir.path().join("empty folder");
+    std::fs::write(&note, b"plain text").unwrap();
+    std::fs::write(&image, b"\x89PNG").unwrap();
+    std::fs::write(&design, b"synthetic").unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(empty.join("readme.md"), b"text").unwrap();
+
+    let mut harness = harness();
+    drop_on_window(&mut harness, &[&note]);
+    harness.get_by_label("notes.txt is not a supported design, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&empty]);
+    harness.get_by_label("empty folder has no supported designs, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&image, &design, &note]);
+    harness.get_by_label("photo.png and 1 more are not supported designs, so they were not added.");
+    assert_eq!(harness.state().inputs_for_test(), [design]);
+}
+
+/// Copy the conversion's full text, including notes hidden in the panel, through egui's
+/// clipboard output hook. Convert the same synthetic design with the CLI for comparison.
+#[test]
+fn copy_report_matches_convert_text_report() {
+    let (mut harness, work) = ai_result_card(ThemePreference::Light);
+    let row = &harness.state().rows()[0];
+    let log = work.path().join("convert.txt");
+    assert_eq!(
+        dutchman::cli::run(vec![
+            "dutchman".into(),
+            "convert".into(),
+            row.input.clone().into_os_string(),
+            row.output.as_ref().unwrap().clone().into_os_string(),
+            "--no-verify".into(),
+            "--replace".into(),
+            "--log".into(),
+            log.clone().into_os_string(),
+        ]),
+        std::process::ExitCode::SUCCESS,
+    );
+    let heading = "Is there a problem? Is something missing?";
+    harness.get_by_label(heading).scroll_to_me();
+    harness.run_steps(8);
+    let pos = harness.get_by_label(heading).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    let copy_report = if std::env::var("DUTCHMAN_LANGUAGE")
+        .is_ok_and(|language| language == "de" || language == "de-DE")
+    {
+        "Bericht kopieren"
+    } else {
+        "Copy report"
+    };
+    harness.get_by_label(copy_report).click_accesskit();
+    harness.step();
+    assert_eq!(
+        copied_texts(&harness),
+        vec![std::fs::read_to_string(log).unwrap()]
+    );
 }

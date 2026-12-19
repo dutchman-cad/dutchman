@@ -1,5 +1,9 @@
 # The command line
 
+`inspect` and `convert` refuse input files larger than 1 GiB (1,073,741,824 bytes)
+before reading their contents. The error names the file size and cap. Split the
+design into smaller files in the source CAD program, then try again.
+
 ## Continue from a desktop result
 
 The desktop **Ask your AI about this file** prompt reads the installed
@@ -79,7 +83,7 @@ and extracted files are cleaned up after the run.
 The plan reads Inventor and SolidWorks assembly references to select assemblies no other
 assembly in the project references. These convert with parts resolved inside the project,
 followed by parts no assembly uses. Reference cycles remain visible for error reporting. A STEP export beside a same-name native file is used only if native
-conversion fails. The batch report's `plan` describes its conversion list;
+conversion fails (not when the native result kept feature history and lacks only some geometry). The batch report's `plan` describes its conversion list;
 `native_failure` retains the native report when a STEP fallback was attempted.
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
@@ -87,9 +91,9 @@ Everything the desktop app does is also a command. `dutchman convert --help` lis
 ## Fetch an Onshape document at a slower pace
 
 `dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
-(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+(0 to 31536000, default 0) between one Onshape API call and the next, and between one fetch and the
 next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
-`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+`Retry-After`. A value outside 0 to 31536000, or not a number, is refused before any call.
 See [Onshape](onshape.md#before-you-fetch).
 
 ## Output files
@@ -141,7 +145,7 @@ CAD extension selects conversion.
 | `--threads N` | Bound the assembly part workers; `1` is serial (see [Assembly workers](#assembly-workers)). |
 | `--diagnostics`, `--diagnostics-default` | Write an anonymous diagnostic log while converting (see [Diagnostic logs](troubleshooting.md#diagnostic-logs-for-unfinished-runs)). |
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
-| `--quiet` | Hide conversion progress and the volunteer invitation. |
+| `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
@@ -214,9 +218,9 @@ dutchman inspect design_sketch_constraints.f3d
 Fusion archive (.f3d): 1 body, 1 face
 would write: nothing; converting it fails: the model has no solids or surfaces SolidCraft can import
   mapped     sketch "Sketch 1"
-dutchman: Degraded: f3d/feature.edge-reference-lost: 1 source parametric edge reference(s) were marked EDGE_REFERENCE_LOST and have no independent complete selection proof.
-dutchman: Degraded: f3d/sketch.relation-native: 2 sketch relation(s) retain native operands because no unique neutral relation was resolved.
-dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain native operands because no unique neutral dimension was resolved.
+dutchman: Degraded: f3d/feature.edge-reference-lost: 1 source parametric edge reference was marked EDGE_REFERENCE_LOST and has no independent complete selection proof.
+dutchman: Degraded: f3d/sketch.relation-native: 2 sketch relations retain native operands because no unique neutral relation was resolved.
+dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains native operands because no unique neutral dimension was resolved.
 ```
 
 The first line counts the bodies and faces read. The second says whether the design would keep
@@ -225,6 +229,11 @@ fail and why. Then comes each feature of the history
 with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
+
+If the format is recognized but cannot be read yet, plain-text `inspect` says
+“not supported yet,” names the format, and points to `dutchman formats` and
+[the supported formats](formats.md). An unknown extension gets the same support
+pointers. Both refusals exit with code `1`; a successful inspection exits with `0`.
 
 ## List what a file holds: contents
 
@@ -278,8 +287,8 @@ Stage ids are `input` (opening the input and finding part files), `decode` (read
 The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
-A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual
-time it reads **Still checking Bracket: 1 min 1 s**. This is elapsed time,
+A running step reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**. Once it takes longer than its usual
+time it reads **Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)**. This is elapsed time,
 not an estimate of time left. With parallel workers the oldest current step is shown;
 a check takes the place of preparation on its worker until it ends. Completed-read counts
 can stay unchanged while parts are prepared or checked.
@@ -296,6 +305,9 @@ stages, including a named whole-design read or preparation. A whole-file estimat
 assigned to each assembly part or selected-part conversion. Without a matching estimate,
 usual-time thresholds are 10 s for opening, checking the decoded model, and writing;
 30 s for reading a design or preparing a part; and 60 s for a target-application check.
+SolidCraft progress reads **Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)**.
+Later notices use **Still checking** and show elapsed time once, followed by a sentence
+with the designs read when batch counts exist. The skip hint disappears after a timeout.
 These per-step thresholds apply when the existing whole-file estimates cannot describe an
 individual part or subprocess. They are notices, not deadlines.
 
@@ -306,8 +318,8 @@ history)**, so a fresh clock identifies the next evaluation. Blend proofs, retai
 history and converted geometry also identify their check. Blend proofs
 share that budget across their two runs; retained-prefix checking shares it across repair
 attempts. Past a limit the line names the consequence, for example:
-**Bracket took longer than the 2 min check limit: the check stopped, and the history is kept
-unverified.** Writers configured to hide unverified history keep it hidden beside the
+**Bracket: SolidCraft's check passed its 2 min limit and stopped; the history is kept,
+unverified and hidden, beside the imported geometry.** Writers configured to hide unverified history keep it hidden beside the
 visible import. A pattern that needs replay proof falls back to imported geometry, with
 any retained history kept separately. A timed-out blend proof
 leaves the unproven feature out of the editable history. A timed-out prefix check keeps
@@ -390,16 +402,16 @@ dutchman convert-all --jobs 2 --out-dir converted project
 Fusion .f3d: reads geometry
 converted  project/generated_unit_cube.f3d -> converted/generated_unit_cube.sc (geometry without history)
            Degraded: f3d/material.not-transferred: Materials and appearances were not carried over.
-           Info: step/attribute.source-record-not-written: 7 source attribute record(s) were not written to STEP
-           Info: step/native.source-record-omitted: 45 source-native record(s) were not represented in STEP
+           Info: step/attribute.source-record-not-written: 7 source attribute records were not written to STEP
+           Info: step/native.source-record-omitted: 45 source-native records were not represented in STEP
            Info: history: flattened: the design carries no feature history
 Fusion .f3d: reads geometry
 failed     project/sub/container_metadata_only.f3d: cannot read this design: no geometry could be read from this Fusion archive (.f3d) file
 Inventor .ipt: reads geometry
 converted  project/sub/synthetic_cube.ipt -> converted/sub/synthetic_cube.sc (geometry without history)
-           Degraded: inventor/rse.segment-pair-untyped: Retained 1 structurally paired RSe segment(s) without record semantics.
-           Info: step/attribute.source-record-not-written: 7 source attribute record(s) were not written to STEP
-           Info: step/native.source-record-omitted: 67 source-native record(s) were not represented in STEP
+           Degraded: inventor/rse.segment-pair-untyped: Retained 1 structurally paired RSe segment without record semantics.
+           Info: step/attribute.source-record-not-written: 7 source attribute records were not written to STEP
+           Info: step/native.source-record-omitted: 67 source-native records were not represented in STEP
            Info: history: flattened: the design carries no feature history
 2 converted, 1 failed, 1 skipped (not in a format Dutchman knows)
 Want to help Dutchman read Fusion, Inventor better? If you have Fusion, Inventor, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
@@ -539,6 +551,9 @@ source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
 `--settle 0` for files already uploaded.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
@@ -607,7 +622,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.46–0.65.
+default minor (currently 0.60). The current window is 0.56–0.68.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -731,7 +746,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
@@ -774,6 +789,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman diagnose` | Rank parts and isolate a conversion failure. |
 | `dutchman watch` | Convert settled files from an inbox. |
 | `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
+| `dutchman addin status` | Show whether each export add-in is installed. |
+| `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |
@@ -791,6 +809,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 
 | Option | Meaning |
 |---|---|
+| `--activity-log` | Append timestamped process, file, and network activity to the specified file. Recording is off unless requested. |
 | `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
 | `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
 | `--board` | Select a named circuit board from the file. |
