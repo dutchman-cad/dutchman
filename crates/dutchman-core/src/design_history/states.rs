@@ -392,11 +392,23 @@ impl<'a> StateIndex<'a> {
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately
         // captured tool result. Neither form of evidence replaces the other.
-        let mut seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
+        let seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
+        found.extend(self.captured_by(feature, seen));
+        found
+    }
+
+    /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
+    /// the producer stated it, rather than the state of the model where a later feature's input
+    /// was sampled.
+    pub fn made_by_tool(&self, feature: &str) -> Vec<StateBody> {
+        self.captured_by(feature, BTreeSet::new())
+    }
+
+    fn captured_by(&self, feature: &str, mut seen: BTreeSet<String>) -> Vec<StateBody> {
         // A feature's unmerged tool can retain its full result after a later
         // input checkpoint replaces the model state at the same position.
         let Some(place) = self.outputs.places.get(feature) else {
-            return found;
+            return Vec::new();
         };
         let tools = self
             .evaluations
@@ -441,8 +453,7 @@ impl<'a> StateIndex<'a> {
                     .collect::<Vec<_>>()
             })
             .filter(|body| seen.insert(body.id.clone()));
-        found.extend(tools);
-        found
+        tools.collect()
     }
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
@@ -684,6 +695,11 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let mut found = Vec::new();
     for (id, name) in after {
         if before.contains_key(&id) {
+            continue;
+        }
+        // A body the state names without any face states no shape: it is an identity, which
+        // `identity_results` reports, and no body a conversion could read again.
+        if faces(&records, &id).is_empty() {
             continue;
         }
         let state_of = if ir.geometry.bodies.iter().any(|body| body.id.as_str() == id) {
