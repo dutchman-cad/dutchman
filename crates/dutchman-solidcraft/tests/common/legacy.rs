@@ -71,6 +71,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     restore_closed_profiles(&mut wire);
+    resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);
     sweeps::resolve_vertices(&mut wire);
     sweeps::spatial_profiles(&mut wire);
@@ -227,6 +228,51 @@ fn requests_loops(value: &Value, sketch: &Value) -> bool {
         Value::Object(fields) => fields.values().any(|v| requests_loops(v, sketch)),
         Value::Array(rows) => rows.iter().any(|v| requests_loops(v, sketch)),
         _ => false,
+    }
+}
+
+/// A body operand a fixture states only as `native` belongs to the one captured body the
+/// feature consumes, when that capture says which model body it is a state of: a decode that
+/// kept the capture resolves the operand to that body.
+fn resolve_native_consumed_bodies(wire: &mut Value) {
+    let captures: Vec<(String, String)> = wire
+        .pointer("/model/history_bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|capture| {
+            Some((
+                capture.get("consumed_by")?.as_str()?.to_owned(),
+                capture.get("state_of")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    if captures.is_empty() {
+        return;
+    }
+    let Some(features) = wire
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let id = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut owned = captures.iter().filter(|(consumer, _)| consumer == id);
+        let (Some((_, body)), None) = (owned.next(), owned.next()) else {
+            continue;
+        };
+        let Some(operation) = feature.pointer_mut("/definition/value/value") else {
+            continue;
+        };
+        if let Some(targets) = operation.get_mut("targets") {
+            if targets.get("kind").and_then(Value::as_str) == Some("native") {
+                *targets = json!({"kind": "resolved", "value": {"bodies": [body]}});
+            }
+        }
     }
 }
 
@@ -841,6 +887,38 @@ fn references(value: &Value, id: &str) -> bool {
 struct Ctx {
     /// The feature that owns each sketch, by sketch id.
     owners: BTreeMap<String, String>,
+    /// Sketches a native selection takes a profile from: the source states no loop table for
+    /// them, so none is invented from the fixture's profile rows.
+    native: std::collections::BTreeSet<String>,
+}
+
+/// Sketches named by a native `sketch_selection` (`native`) and by any other stated pick
+/// (`stated`), anywhere in a feature definition.
+fn native_selected(
+    value: &Value,
+    native: &mut std::collections::BTreeSet<String>,
+    stated: &mut std::collections::BTreeSet<String>,
+) {
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| native_selected(value, native, stated)),
+        Value::Object(fields) => {
+            if fields.get("kind") == Some(&json!("sketch_selection")) {
+                if let Some(sketch) = fields.get("value").and_then(|v| v["sketch"].as_str()) {
+                    native.insert(sketch.to_owned());
+                }
+                return;
+            }
+            if let Some(sketch) = fields.get("sketch").and_then(Value::as_str) {
+                stated.insert(sketch.to_owned());
+            }
+            fields
+                .values()
+                .for_each(|value| native_selected(value, native, stated));
+        }
+        _ => {}
+    }
 }
 
 impl Ctx {
@@ -875,7 +953,27 @@ impl Ctx {
                 owners.insert(id.to_owned(), owner.to_owned());
             }
         }
-        Self { owners }
+        // Only a sketch every consumer picks natively has no stated loop table; another
+        // feature's resolved pick of the same sketch is evidence of its loops.
+        let (mut native, mut stated) = Default::default();
+        // Only an extrude infers a native profile from the source body check; any other
+        // feature's native pick reads the sketch's loops as before.
+        let mut elsewhere = std::collections::BTreeSet::new();
+        for feature in features {
+            let definition = &feature["definition"];
+            // A sketch feature names its own sketch; that is not a pick of its loops.
+            if definition.pointer("/value/kind") == Some(&json!("sketch")) {
+                continue;
+            }
+            if definition.pointer("/value/kind") == Some(&json!("extrude")) {
+                native_selected(definition, &mut native, &mut stated);
+            } else {
+                native_selected(definition, &mut elsewhere, &mut stated);
+            }
+        }
+        stated.extend(elsewhere);
+        let native = native.difference(&stated).cloned().collect();
+        Self { owners, native }
     }
 
     // An edited owner may no longer consume its earlier sketch (for example a
@@ -919,7 +1017,7 @@ impl Ctx {
             _ => json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {}}),
         };
         let mut row = json!({"id": id, "owner": owner, "plane": plane,
-            "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().map(|ring|
+            "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().filter(|_| !self.native.contains(id)).map(|ring|
                 json!({"kind":"boundary","value":ring.as_array().into_iter().flatten().cloned().collect::<Vec<_>>()})).collect::<Vec<_>>(), "native_options": {}, "source_settings": {}});
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
@@ -943,6 +1041,17 @@ impl Ctx {
             out["definition"]["operation"]["value"]["source_settings"]
                 ["dutchman:tangent_propagation"] =
                 json!({"kind":"text","value":lit(propagation.clone())});
+        }
+        // A historical face pick names the sketch and loops its faces were cut from. The design
+        // layer carries that provenance in the operation's source settings.
+        for key in ["historical_face_sketch", "historical_face_profiles"] {
+            if let Some(text) = row
+                .pointer(&format!("/source_properties/{key}"))
+                .filter(|text| text.is_string())
+            {
+                out["definition"]["operation"]["value"]["source_settings"]
+                    [format!("dutchman:{key}")] = json!({"kind":"text","value":lit(text.clone())});
+            }
         }
         if row["name"].is_null() {
             out.as_object_mut().unwrap().remove("name");
@@ -2423,6 +2532,7 @@ mod unused_sketch_tests {
         assert!(missing.sketch(&sketches[0]).is_none());
         let mut changed = Ctx {
             owners: BTreeMap::from([("test:design:sketch#1".to_owned(), "new-owner".to_owned())]),
+            native: Default::default(),
         };
         changed.retain_stated_owners(&design, &features);
         assert_eq!(changed.owners["test:design:sketch#1"], "new-owner");

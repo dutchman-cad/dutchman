@@ -349,11 +349,14 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = ctx.states()?.made_by(id).into_iter();
-    match (nests.next(), nests.next()) {
+    let states = ctx.states()?;
+    let unique = |mut nests: std::vec::IntoIter<StoredBody>| match (nests.next(), nests.next()) {
         (Some(nest), None) => Some(nest),
         _ => None,
-    }
+    };
+    // A later feature's sampled input can state the body as it stood too. The producer's own
+    // captured result is the one complete body the source keeps for it.
+    unique(states.made_by(id).into_iter()).or_else(|| unique(states.made_by_tool(id).into_iter()))
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.

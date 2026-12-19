@@ -3772,7 +3772,8 @@ fn placed_occurrences_stand_as_component_markers() {
 
 #[test]
 fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
-    let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":{}}]});
+    let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":[
+        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]});
     for (name, operation) in [
         (
             "a moved occurrence with its stored pose",
@@ -3825,7 +3826,7 @@ fn row_operation_kind(row: &Value) -> String {
 fn placements_it_cannot_map_are_refused_by_name() {
     for (operation, reason) in [
         (
-            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"after":[]}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"inputs":[],"after":[]}}}),
             "a placement of its own",
         ),
         (
@@ -3843,12 +3844,14 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"own_occurrence",
-                "placement":{"inputs":[],"after":[{"kind":"fixed","value":{}}]}}}),
+                "placement":{"inputs":[],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
             "not relative to the parent",
         ),
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
-                "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":{}}]}}}),
+                "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
             "not a stored matrix",
         ),
         (

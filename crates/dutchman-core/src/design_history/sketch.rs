@@ -1068,6 +1068,22 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             "coincident" if locus("a").is_some() && locus("b").is_some()
                 && v.get("contact").is_none_or(Value::is_null) =>
                 json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
+            // Two points at one height or one above the other.
+            k @ ("horizontal" | "vertical") if v.get("b").is_some_and(|b| !b.is_null()) => {
+                let point = |key: &str| -> Option<Value> {
+                    let operand = v.get(key)?;
+                    match kind(operand)? {
+                        "entity" => locus(key),
+                        role @ ("start" | "end" | "center") => {
+                            Some(json!({"kind": role, "value": payload(operand)}))
+                        }
+                        _ => None,
+                    }
+                };
+                json!({"kind":"same_coordinate","relation":{
+                    "axis": if k == "vertical" { "u" } else { "v" },
+                    "first": point("a")?, "second": point("b")?}})
+            }
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
             "tangent" if v.get("contact").is_some() => {
                 match roles.contact(sketch, v) {
@@ -1157,6 +1173,19 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 "entities": [], "operands": [], "native_properties": {}}),
         };
         let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        // A dimension whose parameter geometry determines is a reference dimension: it reports
+        // the value the sketch has and drives nothing.
+        let reference = v
+            .get("value")
+            .filter(|quantity| kind(quantity) == Some("parameter"))
+            .and_then(|quantity| payload(quantity).as_str())
+            .and_then(|id| rows(design, "parameters").find(|p| text(p, "id") == Some(id)))
+            .is_some_and(|parameter| {
+                parameter.pointer("/definition/kind").and_then(Value::as_str) == Some("driven")
+            });
+        if let (true, Some(fields)) = (reference, projected.as_object_mut()) {
+            fields.insert("driving".into(), json!(false));
+        }
         // A retained virtual-space relation is counted as a refusal, never
         // interpreted as a relation on ordinary sketch coordinates.
         if kind(relation) == Some("native") && text(v, "kind") == Some("virtual_space") {

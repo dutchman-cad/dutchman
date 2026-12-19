@@ -4,6 +4,45 @@ use serde_json::{json, Value};
 #[path = "legacy_loci.rs"]
 mod loci;
 
+/// Whether the carriers a loop follows exactly once are straight lines forming a closed ring:
+/// every end point is shared by two of them.
+fn closes_once_traced(edges: &[Value], entity_rows: &Value) -> bool {
+    let mut points: Vec<[i64; 2]> = Vec::new();
+    let mut lines = 0usize;
+    for edge in edges {
+        let count = edges
+            .iter()
+            .filter(|other| other["entity"] == edge["entity"])
+            .count();
+        if count != 1 {
+            continue;
+        }
+        let Some(line) = entity_rows
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == edge["entity"]))
+            .map(|row| &row["definition"]["value"])
+            .filter(|curve| curve["kind"] == "line")
+        else {
+            return false;
+        };
+        for end in ["start", "end"] {
+            let (Some(u), Some(v)) = (
+                line["value"][end]["u"].as_f64(),
+                line["value"][end]["v"].as_f64(),
+            ) else {
+                return false;
+            };
+            // Micrometre buckets are ample for synthetic fixtures.
+            points.push([(u * 1e6).round() as i64, (v * 1e6).round() as i64]);
+        }
+        lines += 1;
+    }
+    lines >= 3
+        && points
+            .iter()
+            .all(|point| points.iter().filter(|other| *other == point).count() == 2)
+}
+
 fn operand(id: &Value) -> Value {
     json!({"kind": "entity", "value": id})
 }
@@ -30,10 +69,29 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             }
         }
         wire["design"]["sketch_constraints"] = json!(translated);
+        // A dimension the source does not drive holds a parameter that geometry determines.
+        let driven: Vec<&str> = rows
+            .iter()
+            .filter(|row| row["driving"] == false)
+            .filter_map(|row| row["definition"]["parameter"].as_str())
+            .collect();
+        for parameter in wire["design"]["parameters"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|parameter| {
+                parameter["id"]
+                    .as_str()
+                    .is_some_and(|id| driven.contains(&id))
+            })
+        {
+            parameter["definition"] = json!({"kind": "driven"});
+        }
     }
     let entities: Vec<
         cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
     > = serde_json::from_value(wire["design"]["sketch_entities"].clone()).unwrap_or_default();
+    let entity_rows = wire["design"]["sketch_entities"].clone();
     let Some(features) = wire
         .pointer_mut("/design/features")
         .and_then(Value::as_array_mut)
@@ -168,8 +226,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             };
             // Keep loop grouping so the projector can recover profile indices and
             // the writer can classify curves outside the selected boundaries.
-            // Retraced carriers cannot name a region; keep their entity selection
-            // so the existing ambiguity checks still see the complete operand.
+            // A loop that retraces carriers and is not a closed ring of the carriers it
+            // follows once cannot name a region; keep its entity selection so the existing
+            // ambiguity checks still see the complete operand. A closed ring with retraced
+            // cut lines states its boundary as a region, which the mapper splits at them.
             let retraced_selection = indices.iter().any(|index| {
                 index
                     .as_u64()
@@ -177,12 +237,13 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     .and_then(|i| sketch_row["profiles"].get(i))
                     .and_then(Value::as_array)
                     .is_some_and(|edges| {
-                        edges.iter().enumerate().any(|(i, edge)| {
+                        let retraced = edges.iter().enumerate().any(|(i, edge)| {
                             edges
                                 .iter()
                                 .skip(i + 1)
                                 .any(|other| other["entity"] == edge["entity"])
-                        })
+                        });
+                        retraced && !closes_once_traced(edges, &entity_rows)
                     })
             });
             let mut picks = Vec::new();
@@ -395,6 +456,15 @@ fn constraint(row: &Value) -> Value {
     let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
     let (kind, value) = match kind {
         "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
+        // Two points at one coordinate are a horizontal or vertical relation between them.
+        "same_coordinate" => (
+            if d["relation"]["axis"] == "u" {
+                "vertical"
+            } else {
+                "horizontal"
+            },
+            json!({"a": d["relation"]["first"], "b": d["relation"]["second"]}),
+        ),
         "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature" => {
             (kind, pair())
         }
@@ -436,6 +506,32 @@ fn constraint(row: &Value) -> Value {
             json!({"of": d["entity"], "measure": kind,
             "value": {"kind": "parameter", "value": d["parameter"]}}),
         ),
+        // cadmpeg states Inventor's angle dimension as an angle between its two lines.
+        "native"
+            if d["native_kind"] == "angle_dimension"
+                && d["entities"].as_array().is_some_and(|e| e.len() == 2)
+                && d.get("parameter").is_some_and(|p| !p.is_null()) =>
+        {
+            (
+                "angle",
+                json!({"between": {"kind": "between",
+                    "value": [operand(&d["entities"][0]), operand(&d["entities"][1])]},
+                "value": {"kind": "parameter", "value": d["parameter"]}}),
+            )
+        }
+        // cadmpeg states Inventor's dimension to an axis line as a doubled distance.
+        "native"
+            if d["native_kind"] == "axis_distance_dimension"
+                && d["entities"].as_array().is_some_and(|e| e.len() == 2)
+                && d.get("parameter").is_some_and(|p| !p.is_null()) =>
+        {
+            (
+                "distance",
+                json!({"a": operand(&d["entities"][0]), "b": operand(&d["entities"][1]),
+                "doubled": true,
+                "value": {"kind": "parameter", "value": d["parameter"]}}),
+            )
+        }
         _ => (
             "native",
             json!({"kind": d["native_kind"].as_str().unwrap_or(kind),
