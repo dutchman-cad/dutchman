@@ -1251,7 +1251,8 @@ fn swept_profile(value: &Value) -> Option<Value> {
         };
         // A historical profile keeps its input anchor: the faces belong to the state before
         // the feature, which the projector must prove from the stored evaluation.
-        if value["kind"] == "historical" {
+        // A hand-written `historical_faces` row that names its stored state is the same thing.
+        if value["kind"] == "historical" || value["value"].get("state").is_some() {
             return body::selection(&json!({"kind":"historical","value":{"faces":ids}}), "face");
         }
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
@@ -1719,7 +1720,11 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("direction".to_owned(), resolved(direction));
     }
     if let Some(face) = value.get("face").filter(|face| !face.is_null()) {
-        out.insert("start".to_owned(), body::selection(face, "face")?);
+        // A hole starts on a face of the state before it: a real decode states the pick at the
+        // feature's input, with the final face identities it resolved to.
+        let mut start = body::selection(face, "face")?;
+        start["at"] = json!({"kind":"input"});
+        out.insert("start".to_owned(), start);
     }
     let shape = &value["shape"];
     let construction = &shape["construction"];

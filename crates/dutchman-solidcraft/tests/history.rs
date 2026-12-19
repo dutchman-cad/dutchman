@@ -11610,7 +11610,9 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
             .unwrap()
             .as_array_mut()
             .unwrap()
-            .first_mut()
+            .iter_mut()
+            // The arena lists edges in id order, so the attached edge is not always the first.
+            .find(|row| row["edge"] == "test:sheet:historical-edge#front")
             .unwrap()
             .as_object_mut()
             .unwrap();
