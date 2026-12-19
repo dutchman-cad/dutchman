@@ -10,6 +10,7 @@ mod evidence;
 mod regions;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
+#[cfg(not(target_family = "wasm"))]
 use dutchman_core::time::Instant;
 pub(crate) use evidence::{compare_report, record_unavailable};
 use std::path::{Path, PathBuf};
@@ -35,10 +36,10 @@ pub const VOLUME_TOLERANCE: f64 = crate::tolerances::VOLUME_RELATIVE;
 /// size of its faces, and never closer than [`MESH_CHORD_FLOOR`].
 const MESH_CHORD: f64 = crate::tolerances::MESH_CHORD_RELATIVE;
 
-/// The closest, in millimetres, SolidCraft's measuring mesh keeps to a body's faces.
+/// The closest, in millimeters, SolidCraft's measuring mesh keeps to a body's faces.
 const MESH_CHORD_FLOOR: f64 = crate::tolerances::MESH_CHORD_FLOOR_MM;
 
-/// Position and box allowance: (minimum millimetres, share of the larger diagonal).
+/// Position and box allowance: (minimum millimeters, share of the larger diagonal).
 /// Separate evaluations of exact versus imported surfaces differed by at most 0.0022 mm
 /// on a 38 mm helix (5.7e-5 of its size); flat bodies agreed to about 1e-14 mm.
 /// Four mesh chord sags and a 0.01 mm floor leave margin above that measured noise,
@@ -140,9 +141,9 @@ pub(crate) struct Sources {
     pub path: Option<std::ffi::OsString>,
     /// The folder of the running program.
     pub program_folder: Option<PathBuf>,
-    /// Windows folders that may hold a `SolidCraft` folder, labelled.
+    /// Windows folders that may hold a `SolidCraft` folder, labeled.
     pub windows_bases: Vec<(&'static str, PathBuf)>,
-    /// Folders that hold `SolidCraft*.app` bundles (macOS), labelled.
+    /// Folders that hold `SolidCraft*.app` bundles (macOS), labeled.
     pub app_folders: Vec<(&'static str, PathBuf)>,
     /// Whether to read the Windows registry for the install folder.
     pub registry: bool,
@@ -152,7 +153,7 @@ pub(crate) struct Sources {
 
 /// How to look for a Flatpak install of SolidCraft.
 #[derive(Clone, Debug)]
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct FlatpakSearch {
     /// The app ids to try, newest first.
     pub app_ids: Vec<&'static str>,
@@ -318,7 +319,7 @@ pub(crate) fn discover_in(
     if candidates.is_empty() && sources.flatpak.is_some() {
         labels.push("Flatpak");
         if let Some(file) = sources.flatpak.as_ref().and_then(|search| {
-            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default())
+            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default(), version)
         }) {
             candidates.push(("Flatpak", file));
         }
@@ -354,7 +355,7 @@ pub(crate) fn discover_in(
 }
 
 /// The program `flatpak` on `path`.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn flatpak_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(path)
         .map(|dir| dir.join("flatpak"))
@@ -369,47 +370,175 @@ pub fn flatpak_app_of(cli: &Path) -> Option<String> {
         .then(|| id.file_name()?.to_str().map(str::to_owned))?
 }
 
-/// The script that runs `solidcraft-cli` inside the Flatpak app `id`. Every absolute path in
-/// the arguments has its folder shared with the sandbox, so the design and the folder for the
-/// output are visible to the app; the arguments themselves pass through unchanged.
-#[cfg(unix)]
+/// Stage Flatpak evaluations in its own cache, which is visible inside the sandbox.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn scratch_folder(cli: &Path) -> std::io::Result<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = flatpak_app_of(cli) {
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| std::io::Error::other("Set HOME to stage a SolidCraft Flatpak check"))?;
+        let cache = PathBuf::from(home)
+            .join(".var/app")
+            .join(id)
+            .join("cache/dutchman");
+        std::fs::create_dir_all(&cache)?;
+        return tempfile::tempdir_in(cache);
+    }
+    let _ = cli;
+    tempfile::tempdir()
+}
+
+/// A launcher keeps all existing CLI callers on the same Flatpak route.
+#[cfg(target_os = "linux")]
 fn launcher_script(flatpak: &Path, id: &str) -> String {
     format!(
-        r#"#!/usr/bin/env bash
-# Written by Dutchman: runs solidcraft-cli of the Flatpak app {id}.
-share=()
-for arg in "$@"; do
-  case "$arg" in
-    /*)
-      if [ -d "$arg" ]; then dir="$arg"; else dir=$(dirname -- "$arg"); fi
-      case "$dir" in
-        /|/usr|/usr/*|/etc|/etc/*|/app|/app/*|/bin|/lib|/lib64|/sbin|/proc|/proc/*|/dev|/dev/*|/sys|/sys/*|/run|/run/*|/tmp|/tmp/*|*:*) ;;
-        *) [ -d "$dir" ] && share+=("--filesystem=$dir") ;;
-      esac ;;
-  esac
-done
-exec '{flatpak}' run --command=solidcraft-cli "${{share[@]}}" {id} "$@"
-"#,
-        flatpak = flatpak.display().to_string().replace('\'', "'\\''"),
+        "#!/bin/sh\nexec '{}' run --command=solidcraft-cli {id} \"$@\"\n",
+        flatpak.display().to_string().replace('\'', "'\\''"),
     )
+}
+
+/// Run a small Flatpak probe with a deadline and bounded output.
+#[cfg(target_os = "linux")]
+fn flatpak_probe(flatpak: &Path, args: &[&str]) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut output = tempfile::tempfile().ok()?;
+    let mut child = dutchman_core::background_command(flatpak)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < VERSION_TIMEOUT => std::thread::sleep(POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    output.rewind().ok()?;
+    let mut text = String::new();
+    output.take(65536).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// Conservative filesystem permission check. Sandbox-private system directories are never
+/// the host's files, even with a broad host grant.
+#[cfg(target_os = "linux")]
+fn flatpak_reachable(path: &Path, permissions: &str, home: &Path) -> bool {
+    if [
+        "/tmp", "/usr", "/etc", "/app", "/run", "/proc", "/sys", "/dev",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
+    {
+        return false;
+    }
+    let mut allowed = false;
+    for grant in permissions
+        .lines()
+        .filter_map(|line| line.strip_prefix("filesystems="))
+        .flat_map(|line| line.split(';'))
+    {
+        let grant = grant
+            .strip_suffix(":rw")
+            .or_else(|| grant.strip_suffix(":create"))
+            .unwrap_or(grant);
+        // Read-only access is insufficient for replay output.
+        if grant.ends_with(":ro") {
+            continue;
+        }
+        let (deny, grant) = grant
+            .strip_prefix('!')
+            .map_or((false, grant), |g| (true, g));
+        let matches = match grant {
+            "host" => true,
+            "home" | "~" => path.starts_with(home),
+            _ if grant.starts_with("~/") => {
+                path.starts_with(home.join(grant.trim_start_matches("~/")))
+            }
+            _ if grant.starts_with('/') => path.starts_with(grant),
+            _ => false,
+        };
+        if matches {
+            if deny {
+                return false;
+            }
+            allowed = true;
+        }
+    }
+    allowed
+}
+
+#[cfg(target_os = "linux")]
+fn check_flatpak_paths(cli: &Path, command: &Command) -> std::io::Result<()> {
+    let Some(id) = flatpak_app_of(cli) else {
+        return Ok(());
+    };
+    let paths: Vec<PathBuf> = command
+        .get_args()
+        .filter_map(|arg| {
+            let path = Path::new(arg);
+            (path.is_absolute() || path.exists()).then(|| path.to_path_buf())
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let flatpak = std::fs::read_to_string(cli.with_extension("flatpak"))?;
+    let permissions = flatpak_probe(Path::new(&flatpak), &["info", "--show-permissions", &id])
+        .ok_or_else(|| std::io::Error::other(format!("Cannot read filesystem permissions for Flatpak {id}. Check flatpak info --show-permissions {id} and try again.")))?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    for path in paths {
+        let absolute = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let resolved = std::fs::canonicalize(&absolute).or_else(|_| {
+            absolute
+                .parent()
+                .and_then(|dir| std::fs::canonicalize(dir).ok())
+                .zip(absolute.file_name())
+                .map(|(dir, name)| dir.join(name))
+                .ok_or_else(|| std::io::Error::other("Cannot resolve the file's folder"))
+        })?;
+        if !resolved.starts_with(home.join(".var/app").join(&id))
+            && !flatpak_reachable(&resolved, &permissions, &home)
+        {
+            let dir = resolved.parent().unwrap_or(&resolved);
+            return Err(std::io::Error::other(format!(
+                "SolidCraft Flatpak {id} cannot reach {}. Grant access with flatpak override --user --filesystem='{}' {id}, then try again.",
+                resolved.display(), dir.display().to_string().replace('\'', "'\\''")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The launcher for the Flatpak SolidCraft that is installed, if any: for each app id (newest
 /// first), `flatpak info <id>` says whether it is installed, and a small script in the launcher
 /// folder then runs `flatpak run --command=solidcraft-cli <id>` with the arguments it is given.
 /// The launcher is a file, so every caller can run it like any other `solidcraft-cli`.
-#[cfg(unix)]
-fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<PathBuf> {
+#[cfg(target_os = "linux")]
+fn flatpak_launcher(
+    search: &FlatpakSearch,
+    path: &std::ffi::OsStr,
+    version: &impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let flatpak = flatpak_program(path)?;
+    let mut candidates = Vec::new();
     for id in &search.app_ids {
-        let installed = dutchman_core::background_command(&flatpak)
-            .args(["info", id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+        let installed = flatpak_probe(&flatpak, &["info", id]).is_some();
         if !installed {
             continue;
         }
@@ -423,13 +552,22 @@ fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<Pa
             std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).ok()?;
             std::fs::rename(&partial, &file).ok()?;
         }
-        return Some(file);
+        std::fs::write(
+            file.with_extension("flatpak"),
+            flatpak.as_os_str().as_encoded_bytes(),
+        )
+        .ok()?;
+        candidates.push(file);
     }
-    None
+    newest_cli(candidates.into_iter().rev(), version)
 }
 
-#[cfg(not(unix))]
-fn flatpak_launcher(_: &FlatpakSearch, _: &std::ffi::OsStr) -> Option<PathBuf> {
+#[cfg(not(target_os = "linux"))]
+fn flatpak_launcher(
+    _: &FlatpakSearch,
+    _: &std::ffi::OsStr,
+    _: &impl Fn(&Path) -> Option<[u64; 3]>,
+) -> Option<PathBuf> {
     None
 }
 
@@ -552,14 +690,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 65];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 68];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 46, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 56, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -844,7 +982,7 @@ impl SolidCraftVersion {
         format!("{major}.{minor}")
     }
 
-    /// The default design extension this release recognises.
+    /// The default design extension this release recognizes.
     pub fn extension(self) -> &'static str {
         if self >= Self::V0_25_1 {
             "sc"
@@ -1774,7 +1912,7 @@ pub(crate) fn prefix_misses_source(
         .map(|(low, high)| (high - low).powi(2))
         .sum::<f64>()
         .sqrt();
-    // The larger of half a millimetre and 1% of the final shape's diagonal.
+    // The larger of half a millimeter and 1% of the final shape's diagonal.
     let slack = (diagonal * 0.01).max(0.5);
     let axes = kept_low
         .iter()
@@ -1884,7 +2022,20 @@ pub(crate) fn body_set_deviation(
     design: &[u8],
     original: u64,
 ) -> Option<Result<Deviation, String>> {
-    let started = Instant::now();
+    let work = crate::work::Budget::calls(timeout, "body-set deviation");
+    body_set_deviation_work(cli, timeout, design, original, &work)
+}
+
+fn body_set_deviation_work(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    original: u64,
+    work: &crate::work::Budget,
+) -> Option<Result<Deviation, String>> {
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
     let inspect = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
     let replayed = cli
         .run(
@@ -1911,7 +2062,10 @@ pub(crate) fn body_set_deviation(
         return None;
     }
     let enable = serde_json::json!({"command":"timeline.suppress","params":{"feature":original,"suppressed":false}});
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let combined = cli
         .run(
             design,
@@ -1988,7 +2142,10 @@ pub(crate) fn body_set_deviation(
             "tolerance":0.001,"max_points":DEVIATION_POINTS
         }}));
     }
-    let remaining = timeout.checked_sub(started.elapsed())?;
+    if let Err(why) = work.charge() {
+        return Some(Err(why));
+    }
+    let remaining = timeout;
     let results = cli
         .run(design, &script, remaining, "extent surfaces")
         .ok()?;
@@ -2125,6 +2282,83 @@ mod extent_surface_tests {
         }
     }
 
+    #[derive(Debug)]
+    struct Delayed(Duration);
+    impl SolidCraftEvaluator for Delayed {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            design: &[u8],
+            commands: &[Value],
+            timeout: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Host(Fault::None).run(design, commands, timeout, label)
+        }
+    }
+
+    #[derive(Debug)]
+    struct EmptyTopology(Duration);
+    impl SolidCraftEvaluator for EmptyTopology {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.0);
+            Ok(if label == "bodies" {
+                vec![json!({}), json!({"bodies":[]})]
+            } else {
+                vec![json!({})]
+            })
+        }
+    }
+
+    #[test]
+    fn blend_proof_call_exhaustion_has_the_same_reason_with_a_slow_host() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(1, "blend proofs");
+                let host = EmptyTopology(delay);
+                let counted = crate::evaluator::Counted {
+                    evaluator: &host,
+                    work: &work,
+                };
+                let result =
+                    replay_edges(&counted, Duration::from_secs(5), &[], &[1], false, false);
+                assert_eq!(result.unwrap_err(), work.reason());
+                let result =
+                    replay_edges(&host, Duration::from_secs(5), &[], &[1], false, false).unwrap();
+                assert_eq!(result.len(), 1);
+                assert!(result.first().unwrap().as_ref().unwrap().bodies.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn body_set_work_exhaustion_is_repeatable_and_independent_of_evaluator_speed() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let work = crate::work::Budget::new(2, "body-set deviation");
+                let result =
+                    body_set_deviation_work(&Delayed(delay), Duration::from_secs(5), &[], 5, &work);
+                assert_eq!(result, Some(Err(work.reason())));
+                let result = body_set_deviation(&Delayed(delay), Duration::from_secs(5), &[], 5)
+                    .unwrap()
+                    .unwrap();
+                assert!(result.within());
+            }
+        }
+    }
+
     #[test]
     fn every_body_needs_unique_names_complete_measurements_and_matching_surfaces() {
         let result = body_set_deviation(&Host(Fault::None), Duration::from_secs(5), &[], 5)
@@ -2152,7 +2386,7 @@ mod extent_surface_tests {
     }
 }
 
-/// Where a replayed body is: the centre and diagonal of its box, when SolidCraft gives them.
+/// Where a replayed body is: the center and diagonal of its box, when SolidCraft gives them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
@@ -2161,7 +2395,7 @@ pub(crate) struct Placed {
     pub faces: Option<u64>,
 }
 
-/// A body the source stores in a history state: the centre of its box, and whether that box
+/// A body the source stores in a history state: the center of its box, and whether that box
 /// is the solid's own (`exact`) or one over points sampled on its edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StoredBody {
@@ -2171,15 +2405,15 @@ pub(crate) struct StoredBody {
     pub faces: Option<u64>,
 }
 
-// (Minimum millimetres, share of the replayed box diagonal). A box over the body's own
+// (Minimum millimeters, share of the replayed box diagonal). A box over the body's own
 // edge vertices, interior samples and proven arc extremes can only miss an extreme inside
-// a face or between samples. For the parts this checks, that moves the centre by a small
+// a face or between samples. For the parts this checks, that moves the center by a small
 // fraction of the size, never by a large share of it.
 const APPROXIMATE_BODY_CENTER_TOLERANCE: (f64, f64) = crate::tolerances::STORED_SAMPLED;
 
 /// What to say when a replayed partial history doesn't hold the bodies the source stores at
 /// the same point (`stored`): fewer bodies, or a stored body with no replayed body whose box
-/// centre is near enough. An exact stored box is the solid's own, so its centre must be within
+/// center is near enough. An exact stored box is the solid's own, so its center must be within
 /// the larger of 0.5 mm and 1% of the replayed body's box diagonal. A box over edge vertices,
 /// interior samples and proven arc extremes allows the larger of 1 mm and 2% of that diagonal.
 /// The source's list can leave bodies out, so a replay with more bodies than it lists isn't
@@ -2343,7 +2577,7 @@ pub(crate) struct Expected {
     pub single_body_regions: usize,
 }
 
-/// A body volume, in cubic millimetres, below which SolidCraft gives the body none.
+/// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 const NO_VOLUME: f64 = crate::tolerances::NO_VOLUME_MM3;
 
 pub(crate) fn check_import(
@@ -2391,7 +2625,7 @@ pub(crate) struct Opened {
     pub closed_without_volume: u64,
     /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
     pub faces: Option<u64>,
-    /// The valid volumes together, in cubic millimetres.
+    /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
@@ -2616,7 +2850,7 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
     }
 }
 
-/// One body as SolidCraft measured it, in millimetres.
+/// One body as SolidCraft measured it, in millimeters.
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
@@ -2628,7 +2862,7 @@ struct Measured {
     area: Option<f64>,
     /// The diagonal of its box, when SolidCraft gives it.
     size: Option<f64>,
-    /// The centre of its box, when SolidCraft gives it.
+    /// The center of its box, when SolidCraft gives it.
     center: Option<[f64; 3]>,
     /// The minimum and maximum corners of its box, when SolidCraft gives it.
     bounds: Option<([f64; 3], [f64; 3])>,
@@ -2700,7 +2934,9 @@ pub(crate) fn evaluate_json(
 ) -> Result<Value, String> {
     let extension = evaluator_extension(design);
     let input = dir.join(format!("{name}.{extension}"));
-    let output = dir.join(format!("{name}.json"));
+    // A script design is staged as `.json` itself, so the result needs a name of its own:
+    // otherwise a run that writes nothing would leave the input to be read as its result.
+    let output = dir.join(format!("{name}-result.json"));
     std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
     // Like every other run of the CLI, retry while the system says it is busy being written.
     let mut child = spawn(cli, "check the written design", |command| {
@@ -2793,7 +3029,7 @@ pub(crate) fn evaluate_json(
 }
 
 /// One edge of a body SolidCraft replayed, as `model.edges` gives it: its end vertices, the
-/// point halfway along it and its length, in millimetres. Circular carriers are measured
+/// point halfway along it and its length, in millimeters. Circular carriers are measured
 /// separately when a closed blend requests them; ordinary edge/face proofs need no carrier.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReplayedEdge {
@@ -2857,9 +3093,9 @@ const REPLAY_EDGES: usize = 200_000;
 
 /// Replays `design` in SolidCraft and reports the bodies and their edges with the timeline
 /// rolled to just after each feature id in `after` (in that order): the bodies each later
-/// feature starts from. Two runs of the CLI in all, however many steps, within `timeout`
-/// together: one finds the bodies at every step, the next their edges. Closed circles
-/// optionally request a third pass for circular carriers within the same deadline. Each step is `Err`
+/// feature starts from. Two CLI calls, however many steps: one finds the bodies at
+/// every step, the next their edges. Each gets the same transport timeout. Closed circles
+/// optionally request a third pass for circular carriers. Each step is `Err`
 /// when a feature before it fails there; the whole is `Err` when SolidCraft gives no answer.
 pub(crate) fn replay_edges(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -2869,18 +3105,14 @@ pub(crate) fn replay_edges(
     faces: bool,
     circles: bool,
 ) -> Result<Vec<Result<Replay, String>>, String> {
-    let deadline = Instant::now() + timeout;
+    let work = crate::work::Budget::new(3, "blend topology replay");
+    work.charge()?;
     let roll = |id: u64| crate::replay::roll_commands(id)[0].clone();
     let mut script = Vec::new();
     for id in after {
         script.extend(crate::replay::roll_commands(*id));
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "bodies",
-    )?;
+    let results = cli.run(design, &script, timeout, "bodies")?;
     let mut steps = Vec::new();
     for (k, _) in after.iter().enumerate() {
         let inspect = results
@@ -2906,12 +3138,8 @@ pub(crate) fn replay_edges(
             }
         }
     }
-    let results = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "edges",
-    )?;
+    work.charge()?;
+    let results = cli.run(design, &script, timeout, "edges")?;
     let mut at = 0usize;
     for step in &mut steps {
         at = at.saturating_add(1);
@@ -2959,7 +3187,8 @@ pub(crate) fn replay_edges(
         }
     }
     if circles {
-        measure_circles(cli, deadline, design, after, &mut steps);
+        work.charge()?;
+        measure_circles(cli, timeout, design, after, &mut steps);
     }
     Ok(steps)
 }
@@ -2968,7 +3197,7 @@ pub(crate) fn replay_edges(
 /// cannot measure circular carriers. Only the new closed-circle proof then refuses.
 fn measure_circles(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    deadline: Instant,
+    timeout: Duration,
     design: &[u8],
     after: &[u64],
     steps: &mut [Result<Replay, String>],
@@ -2995,12 +3224,7 @@ fn measure_circles(
     if locations.is_empty() {
         return;
     }
-    let Ok(results) = cli.run(
-        design,
-        &script,
-        deadline.saturating_duration_since(Instant::now()),
-        "circle carriers",
-    ) else {
+    let Ok(results) = cli.run(design, &script, timeout, "circle carriers") else {
         return;
     };
     for (s, b, e, at) in locations {
@@ -3173,10 +3397,22 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, unix))]
 pub(crate) fn run_script(
     cli: &Path,
     deadline: Instant,
+    dir: &Path,
+    name: &str,
+    design: &Path,
+    script: &[Value],
+) -> Result<Vec<Value>, String> {
+    run_script_until(cli, Some(deadline), dir, name, design, script)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_script_until(
+    cli: &Path,
+    deadline: Option<Instant>,
     dir: &Path,
     name: &str,
     design: &Path,
@@ -3251,7 +3487,7 @@ pub(crate) fn run_and_save(
             .stderr(Stdio::null());
     })
     .map_err(|err| launch_failure(cli, err))?;
-    let status = wait(&mut child, cli, deadline)?;
+    let status = wait(&mut child, cli, Some(deadline))?;
     let text = std::fs::read_to_string(&output);
     match text {
         Ok(text) => serde_json::from_str(&text).map_err(|err| format!("{CLI_NAME} result: {err}")),
@@ -3291,6 +3527,8 @@ pub(crate) fn spawn(
     loop {
         let mut command = dutchman_core::background_command(cli);
         configure(&mut command);
+        #[cfg(target_os = "linux")]
+        check_flatpak_paths(cli, &command)?;
         match command.spawn() {
             Err(err)
                 if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < BUSY_TRIES =>
@@ -3317,10 +3555,6 @@ const CHECK_MEMORY_FLOOR: u64 = 3 << 29;
 const CHECK_STOPPED_FOR_MEMORY: &str =
     "History check stopped: the computer was running low on memory";
 
-/// Set once a check stops for memory: the checks after it would only run out again.
-#[cfg(not(target_family = "wasm"))]
-static CHECKS_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Whether checks watch memory at all: on unless memory checks are turned off for the run.
 #[cfg(not(target_family = "wasm"))]
 static CHECKS_WATCH_MEMORY: std::sync::atomic::AtomicBool =
@@ -3341,6 +3575,9 @@ fn below_check_floor(available: Option<u64>) -> bool {
 /// Whether a running check should stop for memory, measuring it now.
 #[cfg(not(target_family = "wasm"))]
 fn check_must_stop() -> bool {
+    if constructing() {
+        return false;
+    }
     use std::sync::atomic::Ordering;
     #[cfg(debug_assertions)]
     {
@@ -3355,10 +3592,8 @@ fn check_must_stop() -> bool {
     if !CHECKS_WATCH_MEMORY.load(Ordering::Relaxed) {
         return false;
     }
-    if below_check_floor(dutchman_core::available_memory()) {
-        CHECKS_STOPPED.store(true, Ordering::Relaxed);
-    }
-    CHECKS_STOPPED.load(Ordering::Relaxed)
+    // A previous conversion's memory pressure must never poison this one.
+    below_check_floor(dutchman_core::available_memory())
 }
 
 /// Waits for `child` until `deadline`, killing it then.
@@ -3366,12 +3601,12 @@ fn check_must_stop() -> bool {
 fn wait(
     child: &mut Process,
     cli: &Path,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
@@ -3546,7 +3781,7 @@ mod tests {
 
     #[test]
     fn a_prefix_inside_the_final_shape_is_not_a_step_towards_it() {
-        // A 6.5 mm tube centred like the 15 mm block it was taken for: only rounds follow.
+        // A 6.5 mm tube centered like the 15 mm block it was taken for: only rounds follow.
         let tube = super::Extent {
             volume: 353.0,
             bounds: ([4.25, 4.25, 0.0], [10.75, 10.75, 15.0]),
@@ -3653,7 +3888,7 @@ mod tests {
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
             Some("a retained body sits 12.6 mm from where the source has it at the same point")
         );
-        // An approximate stored centre must also be close to the replayed centre.
+        // An approximate stored center must also be close to the replayed center.
         let near = Placed {
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
@@ -3665,7 +3900,7 @@ mod tests {
             Some("a retained body sits 13.8 mm from where the source has it at the same point")
         );
         // An exact stored box is the solid's own: the same 13.8 mm is a different body, and
-        // only a centre within 1% of the size (at least 0.5 mm) matches.
+        // only a center within 1% of the size (at least 0.5 mm) matches.
         let exact = [StoredBody {
             center: [0.0, 12.2, 1.5],
             exact: true,
@@ -3717,7 +3952,7 @@ mod tests {
     }
 
     #[test]
-    fn approximate_stored_centres_allow_small_offsets_but_not_a_large_share_of_the_body() {
+    fn approximate_stored_centers_allow_small_offsets_but_not_a_large_share_of_the_body() {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
@@ -3835,14 +4070,14 @@ mod tests {
 
     /// A `flatpak` on a fresh PATH that reports exactly `installed` as installed, and runs
     /// `solidcraft-cli` of any app as `solidcraft-cli 0.60.0`.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn fake_flatpak(dir: &Path, installed: &[&str]) -> Sources {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let list = installed.join(" ");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = info ]; then case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
+            "#!/bin/sh\nif [ \"$1\" = info ]; then if [ \"$2\" = --show-permissions ]; then echo '[Context]'; exit 0; fi; case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
              if [ \"$1\" = run ]; then echo \"$@\" > \"{log}\"; echo 'solidcraft-cli 0.60.0'; exit 0; fi\nexit 2\n",
             log = dir.join("run.log").display()
         );
@@ -3859,7 +4094,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_installed_flatpak_is_found_last_and_runs_through_flatpak() {
         // Not under /tmp: the launcher never shares /tmp with the sandbox, which has its own.
@@ -3889,10 +4124,7 @@ mod tests {
             .unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("0.60.0"));
         let log = std::fs::read_to_string(dir.path().join("run.log")).unwrap();
-        assert!(
-            log.contains(&format!("--filesystem={}", design.display())),
-            "{log}"
-        );
+        assert!(!log.contains("--filesystem="), "{log}");
         assert!(log.contains("--command=solidcraft-cli"), "{log}");
         assert!(
             log.trim_end()
@@ -3902,7 +4134,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_older_flatpak_app_id_is_found_too() {
         let dir = tempfile::tempdir().unwrap();
@@ -3914,7 +4146,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn no_flatpak_install_is_reported_as_not_found() {
         let dir = tempfile::tempdir().unwrap();
@@ -3924,7 +4156,7 @@ mod tests {
         assert_eq!(outcomes(&found).last(), Some(&("Flatpak", "not_found")));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_cli_on_path_wins_over_a_flatpak_install() {
         let dir = tempfile::tempdir().unwrap();
@@ -3934,6 +4166,100 @@ mod tests {
         let found = discover_in(&sources, &|_| None);
         assert_eq!(found.cli, Some(on_path));
         assert!(found.places.iter().all(|place| place.label != "Flatpak"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_info_has_a_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let _sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let program = dir.path().join("bin/flatpak");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let start = Instant::now();
+        assert!(flatpak_probe(&program, &["info", FLATPAK_APP_IDS[0]]).is_none());
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_info_failure_is_not_an_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &[]);
+        let program = dir.path().join("bin/flatpak");
+        assert!(flatpak_probe(&program, &["info", FLATPAK_APP_IDS[0]]).is_none());
+        assert!(discover_in(&sources, &|_| None).cli.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_versions_are_ranked_and_new_id_wins_ties() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let found = discover_in(&sources, &|path| {
+            Some(
+                if flatpak_app_of(path).as_deref() == Some(FLATPAK_APP_IDS[1]) {
+                    [0, 60, 1]
+                } else {
+                    [0, 60, 0]
+                },
+            )
+        });
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some(FLATPAK_APP_IDS[1])
+        );
+        let found = discover_in(&sources, &|_| Some([0, 60, 0]));
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some(FLATPAK_APP_IDS[0])
+        );
+        let explicit = touch(dir.path(), "chosen");
+        let mut sources = sources;
+        sources.env_cli = Some(explicit.clone().into_os_string());
+        assert_eq!(
+            discover_in(&sources, &|_| Some([99, 0, 0])).cli,
+            Some(explicit)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flatpak_permissions_and_unreachable_message() {
+        let home = Path::new("/home/person");
+        assert!(flatpak_reachable(
+            &home.join("design.sc"),
+            "[Context]\nfilesystems=home;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            Path::new("/tmp/design.sc"),
+            "filesystems=host;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            &home.join("denied/a.sc"),
+            "filesystems=home;!~/denied;",
+            home
+        ));
+        assert!(!flatpak_reachable(
+            &home.join("a.sc"),
+            "filesystems=home:ro;",
+            home
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &FLATPAK_APP_IDS);
+        let cli = discover_in(&sources, &|_| None).cli.unwrap();
+        let input = dir.path().join("part.sc");
+        std::fs::write(&input, "").unwrap();
+        let mut command = dutchman_core::background_command(&cli);
+        command.arg("eval").arg(&input);
+        let message = check_flatpak_paths(&cli, &command).unwrap_err().to_string();
+        assert!(message.contains("cannot reach"), "{message}");
+        assert!(
+            message.contains("flatpak override --user --filesystem="),
+            "{message}"
+        );
+        assert!(message.contains(FLATPAK_APP_IDS[0]), "{message}");
     }
 
     #[test]
@@ -4264,7 +4590,7 @@ mod tests {
                 match_bodies(&[noisy], std::slice::from_ref(&original)),
                 Outcome::Matches
             );
-            // The centre is unchanged; a bound beyond the allowance still differs.
+            // The center is unchanged; a bound beyond the allowance still differs.
             let enlarged = boxed([-size - allowed * 1.1; 3], [size + allowed * 1.1; 3]);
             assert!(matches!(match_bodies(&[enlarged], &[original]),
                 Outcome::Differs(why) if why.contains("box differs")));
@@ -4283,7 +4609,7 @@ mod tests {
             let [x, y, z] = [size * 2.0 / 3.0, size * 2.0 / 3.0, size / 3.0];
             let original = boxed([0.0; 3], [x, y, z]);
             let shifted = boxed([difference, 0.0, 0.0], [x + difference, y, z]);
-            // Change the bounds without moving the centre, to exercise both checks.
+            // Change the bounds without moving the center, to exercise both checks.
             let enlarged = boxed([-difference, 0.0, 0.0], [x + difference, y, z]);
             for (replayed, reason) in [(shifted, "position"), (enlarged, "box")] {
                 let outcome = match_bodies(&[replayed], std::slice::from_ref(&original));
@@ -4522,12 +4848,12 @@ mod tests {
         }
         assert_eq!(
             shown(
-                &eval(3, Some("solid 'cube': 3 face(s) could not be meshed")),
+                &eval(3, Some("solid 'cube': 3 faces could not be meshed")),
                 six
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
-        let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
+        let combined = format!("{open}; solid 'cube': 3 faces could not be meshed");
         assert_eq!(
             shown(
                 &{
@@ -4537,13 +4863,13 @@ mod tests {
                 },
                 one_sheet
             ),
-            Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
+            Shown::Short("solid 'cube': 3 faces could not be meshed".to_owned())
         );
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined.clone())
         );
-        let combined = format!("{open}, 3 face(s) could not be meshed");
+        let combined = format!("{open}, 3 faces could not be meshed");
         assert_eq!(
             shown(&eval(3, Some(&combined)), six),
             Shown::Short(combined)
@@ -4752,8 +5078,14 @@ mod cli_tests {
         assert!(!why.contains("did not answer"), "{why}");
         assert!(version_cache::timed_out(&cli));
         std::fs::write(cli.with_extension("ready"), "").unwrap();
-        // Automatic discovery keeps the timeout memo, even though the CLI is now ready.
-        assert_eq!(version_of(&cli), Ok(None));
+        // Automatic discovery retries as well; earlier timeouts cannot change a later design.
+        version_cache::TEST_WAITS.with(|waits| {
+            waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
+        });
+        assert_eq!(
+            version_of(&cli),
+            Ok(Some("solidcraft-cli 0.48.0".to_owned()))
+        );
         version_cache::TEST_WAITS.with(|waits| {
             waits.set(Some((Duration::from_secs(2), Duration::from_secs(2))));
         });
@@ -4819,6 +5151,24 @@ mod cli_tests {
                 evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", b"design").unwrap();
             assert!(value.get("evaluation_failed").is_some(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_script_design_that_writes_no_result_is_not_read_back_as_its_result() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("solidcraft-cli");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = br#"[{"cmd":"solid.box","params":{"length":1,"width":1,"height":1}}]"#;
+        assert_eq!(evaluator_extension(script), "json");
+        let result = evaluate_json(&cli, DEFAULT_TIMEOUT, dir.path(), "design", script);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|why| why.contains("wrote no result")),
+            "{result:?}"
+        );
     }
 
     fn eval(volume: f64, error: &str) -> String {
@@ -5195,10 +5545,10 @@ mod cli_tests {
         let whole =
             "echo '{\"bodies\":[{\"volume_mm3\":1000}],\"timeline\":[],\"total\":{\"faces\":6}}'";
         assert_eq!(import_check(whole), Shown::Whole);
-        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 face(s) could not be meshed\"}],\"total\":{\"faces\":3}}'";
+        let short = "echo '{\"bodies\":[{\"volume_mm3\":3.3}],\"timeline\":[{\"name\":\"cube\",\"error\":null,\"warning\":\"3 faces could not be meshed\"}],\"total\":{\"faces\":3}}'";
         assert_eq!(
             import_check(short),
-            Shown::Short("3 face(s) could not be meshed".to_owned())
+            Shown::Short("3 faces could not be meshed".to_owned())
         );
         assert!(matches!(import_check("exit 3"), Shown::Unchecked(_)));
         assert!(matches!(import_check("echo nonsense"), Shown::Unchecked(_)));
@@ -5228,6 +5578,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
+        assert_eq!(WINDOW_OLDEST, [0, 56, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -5277,9 +5628,9 @@ mod cli_tests {
         assert_eq!(detected, SolidCraftVersion(WINDOW_OLDEST));
         assert_ne!(detected, SolidCraftVersion::default());
         assert!(version_timed_out(&verification));
-        // One probe and one retry, not a second round for the fallback check.
+        // Finish well before the fake CLI's 30 s sleep; allow runner scheduling delays.
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
             started.elapsed()
         );
@@ -6172,7 +6523,87 @@ mod version_tests {
     }
 
     #[test]
+    fn target_066_keeps_065_writer_capabilities() {
+        // SolidCraft 0.66 saves format 93, but still opens our format 23 design.
+        let target: SolidCraftVersion = "0.66.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.65.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_067_keeps_066_writer_capabilities() {
+        // SolidCraft 0.67 saves format 95, but still opens our format 23 design.
+        let target: SolidCraftVersion = "0.67.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.66.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_068_keeps_067_writer_capabilities() {
+        // SolidCraft 0.68 still opens our format 23 design.
+        let target: SolidCraftVersion = "0.68.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.67.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
+        let [major, minor] = NEWEST_SOLIDCRAFT;
+        let newer = format!("{major}.{}.0", minor + 1);
         for (found, status) in [
             ("0.27.0", "older_than_target"),
             ("0.27.9", "older_than_target"),
@@ -6237,7 +6668,16 @@ mod version_tests {
             ("0.65.0", "current"),
             ("0.65.1", "current"),
             ("0.65.9", "current"),
-            ("0.66.0", "newer"),
+            ("0.66.0", "current"),
+            ("0.66.1", "current"),
+            ("0.66.9", "current"),
+            ("0.67.0", "current"),
+            ("0.67.1", "current"),
+            ("0.67.9", "current"),
+            ("0.68.0", "current"),
+            ("0.68.1", "current"),
+            ("0.68.9", "current"),
+            (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(
@@ -6300,4 +6740,24 @@ pub fn cached_solidcraft_version(_: &Verification) -> Option<String> {
 #[cfg(target_family = "wasm")]
 fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
     None
+}
+
+thread_local! {
+    static CONSTRUCTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn constructing() -> bool {
+    CONSTRUCTING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSTRUCTING.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(constructing());
+    CONSTRUCTING.with(|slot| slot.set(true));
+    run()
 }

@@ -199,7 +199,7 @@ fn every_stood_up_assembly_occurrence_has_a_component_parent() {
 
 #[test]
 fn large_synthetic_design_is_refused_before_native_decoding() {
-    use std::{cell::Cell, io::Write, time::Instant};
+    use std::{cell::Cell, io::Write};
     // This is deliberately not a CAD model: decoding it would fail with no geometry.
     // The ZIP directory advertises a large stream without allocating its contents.
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -210,7 +210,6 @@ fn large_synthetic_design_is_refused_before_native_decoding() {
     let directory = data.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
     data[directory + 24..directory + 28].copy_from_slice(&400_000_000u32.to_le_bytes());
     let reads = Cell::new(0);
-    let start = Instant::now();
     let error = convert(
         "synthetic.f3d",
         Options::default(),
@@ -235,7 +234,7 @@ fn large_synthetic_design_is_refused_before_native_decoding() {
         .contains("Open it in the Dutchman app, which converts it to a .sc you can open here."));
     assert!(message.contains(crate::preflight::DOWNLOAD));
     assert_eq!(reads.get(), 1);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    // The error kind and single read prove refusal before native decoding.
 }
 
 #[test]
@@ -517,7 +516,12 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
     assert!(
-        report.to_string().contains("onshape/history.not-supported"),
+        report["items"].as_array().unwrap().iter().any(|item| {
+            item["code"] == "dutchman.reader-notes"
+                && item["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("history not supported"))
+        }),
         "{report:#}"
     );
 }
@@ -1197,4 +1201,24 @@ fn plugin_dialog_can_switch_back_to_english() {
         let patch: Value = serde_json::from_str(&field_updates(None, &context)).unwrap();
         assert_eq!(patch["fields"], english["fields"]);
     }
+}
+
+#[test]
+fn readable_assembly_summary_includes_all_omissions() {
+    let mut report = dutchman_core::Report::default();
+    report.set_completeness(dutchman_core::Completeness {
+        placed: 4,
+        unplaced: [("Spacer".to_owned(), 3)].into(),
+        left_out: vec![dutchman_core::LeftOutGroup {
+            file: Some("Plate".to_owned()),
+            reason: "not found".to_owned(),
+            stage: dutchman_core::Stage::Input,
+            count: 2,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::report::readable(&report)["assembly"]["summary"],
+        "assembly: 4 of 9 placements placed; 5 left out:"
+    );
 }

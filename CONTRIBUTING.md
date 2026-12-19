@@ -122,6 +122,11 @@ The combined build needs the desktop app's platform dependencies. Its
 See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
 Keep argument parsing in the library entry points so both kinds of executable behave alike.
 
+The offline help-link check (`python3 scripts/check-help-links.py`) checks docs paths
+and heading anchors in help annotations, message strings, and web templates against
+`docs/`. The CLI integration test also checks strings in the built executable. Run
+this check when changing a help link or renaming a docs page or heading.
+
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
@@ -154,6 +159,14 @@ The helper bounds accepting by a deadline and restores blocking reads on every p
 
 Windows, macOS, ARM64, Rust 1.88, WebAssembly,
 Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
+The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
+wraps the real web conversion worker in a bounded barrier. It verifies that the default two
+conversion slots can run together, a third upload waits, and each job keeps its own result
+page, report, design download, and ZIP archive. It uses the existing synthetic cube fixture
+and requests different output formats to detect crossed downloads.
+
+Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
+Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
@@ -170,6 +183,13 @@ where `SOLIDCRAFT_CLI` points:
 ```sh
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
+
+The desktop keyboard regression test uses `egui_kittest` to reach Add files, Convert,
+Show in folder, and Settings with Tab and Enter at narrow and wide window sizes in both
+themes. Run it with `cargo test -p dutchman-gui --test ui
+keyboard_main_actions_work_with_tab_and_enter`. File selection and folder launches use
+injected handlers; conversion uses the synthetic cube fixture. Keep these tests on the
+real focus chain rather than assigning focus or clicking accessibility nodes.
 
 ### Refresh the formats JSON golden
 
@@ -231,6 +251,15 @@ To build against a commit of cadmpeg's `main` instead of a local checkout, run
 `scripts/use-cadmpeg-main.sh <cadmpeg commit sha>`. It moves every pin to that commit and
 updates `Cargo.lock`; do not commit what it changes either.
 
+### Update the conversion text report golden
+
+The conversion text report golden is in
+`crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
+built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
+normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+it after an intentional report change, run the same command with
+`DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
+
 ### Check one file quickly
 
 A `--release` build takes a long time, and a plain debug build converts a large design too
@@ -260,6 +289,22 @@ warning at 1280×800 in both themes and English/German locale settings. Its
 currently use English text in both locales. The target selector exposes its full displayed
 label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
 release case; the 0.50 window capture checks the warning about losing feature history.
+
+### Desktop control text
+
+Keep English and German button labels and column headers within **43 Unicode characters**
+(`str::chars().count()`, not UTF-8 bytes). The longest current
+label, the German **In CAD Lifeboat öffnen (ohne API-Schlüssel)**, is exactly 43 characters.
+The `button_and_column_header_strings_stay_within_length_budget` test in
+`crates/dutchman-gui/src/i18n.rs` checks the control inventory in both displayed languages,
+including English fallback for pending translations. Add new button and column-header IDs
+and every conditional label to that inventory. Placeholder names count as written in the
+catalog; user data, such as design names and formatted counts, can be longer.
+
+Keep labels concise instead of raising the budget to make a failing test pass. A character
+budget is an early warning, not a pixel-width guarantee: review English and German screenshots
+when changing control text, especially labels with placeholders. The same test checks controls still written with English literals. Update
+the literal inventory when changing those labels, and use catalog IDs for new controls.
 
 ### Flaky and known-failing tests
 
@@ -298,6 +343,10 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Use American English in documentation, Rust strings, comments, and test function names.
+Run `python3 scripts/check-american-english.py` to check spelling. Keep stable interface
+names and quoted external text in `scripts/american-english-allowlist.txt`, with a reason.
+
 Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
 `scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
 are removed, or remove the entry when the count reaches zero. The check reports the exact
@@ -306,7 +355,8 @@ number to set for unused allowances.
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
-  `get()` and checked arithmetic. Every call into cadmpeg is guarded against panics.
+  `get()` and checked arithmetic. Compile-time helpers follow the same rule; keep lint
+  allowances scoped to `#[cfg(test)]` code. Every call into cadmpeg is guarded against panics.
 - **Treat file contents as hostile.** Cap sizes and loop counts that come from a file.
 - **Messages are for people.** Say what happened and what to do next, plainly, in sentence
   case. Say "not supported yet" for a gap in Dutchman or cadmpeg; don't call the user's file
@@ -391,6 +441,11 @@ decoding, and goes there.
   copy a private design's numbers, names or shapes into a test.
 
 ## Test files
+
+The MCP timeout regression uses a debug-only worker stall on a synthetic fixture and a real
+one-minute `DUTCHMAN_DESIGN_TIME_LIMIT`. Allow a little over a minute for
+`convert_timeout_names_the_limit_and_leaves_no_output`; release builds omit the stall hook
+and this test.
 
 The files in [`crates/dutchman-core/tests/fixtures/`](crates/dutchman-core/tests/fixtures/)
 are synthetic inputs from cadmpeg's test suite, or generated with cadmpeg's own encoders;

@@ -183,6 +183,11 @@ impl Panel {
         }
     }
 
+    /// The connected account's own name, once Onshape has confirmed the keys.
+    pub(crate) fn user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+
     pub(crate) fn connected(&self) -> bool {
         self.connected
     }
@@ -1248,6 +1253,23 @@ pub(crate) fn fetch_paced(
     }
 }
 
+/// A failed fetch's text, naming the connected account when Onshape answered that it could
+/// not find the document or that the account has no access, so a wrong account is plain.
+pub(crate) fn name_account(why: String, user: Option<&str>, locale: i18n::Locale) -> String {
+    match user {
+        Some(user)
+            if why.contains(dutchman::onshape::NOT_FOUND)
+                || why.contains(dutchman::onshape::NO_ACCESS) =>
+        {
+            format!(
+                "{why} {}",
+                i18n::format(locale, Text::OnshapeSignedInAs, &[("user", user)])
+            )
+        }
+        _ => why,
+    }
+}
+
 /// The text the Results card shows for a failed fetch.
 fn failure_message(report: &serde_json::Value) -> String {
     // A fetch the user stopped is shown like a stop at the request limit: resumable.
@@ -1432,6 +1454,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_missing_or_refused_document_names_the_connected_account() {
+        let gone = "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
+        let refused = "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it.";
+        for message in [gone, refused] {
+            assert_eq!(
+                name_account(message.into(), Some("Synthetic user"), i18n::Locale::En),
+                format!("{message} Signed in to Onshape as Synthetic user.")
+            );
+            assert_eq!(
+                name_account(message.into(), None, i18n::Locale::En),
+                message
+            );
+        }
+        let other = "Onshape server error, retry later.";
+        assert_eq!(
+            name_account(other.into(), Some("Synthetic user"), i18n::Locale::En),
+            other
+        );
+    }
+
+    #[test]
     fn a_call_limit_stop_names_no_command_line_option() {
         let report = serde_json::json!({"ok": false, "calls": 50,
             "error": {"code": "onshape/budget", "message": "Onshape call budget reached; raise it with --max-calls"}});
@@ -1560,7 +1603,6 @@ pub(crate) mod tests {
             });
             panel.poll();
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert!(panel.keys_marker());
     }

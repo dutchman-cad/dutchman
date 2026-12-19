@@ -6,7 +6,7 @@ use cadmpeg_ir::report::Severity as CadmpegSeverity;
 /// How much a [`Loss`] matters to the person reading the converted design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
-    /// Detail that has no effect on the geometry (a colour, a note).
+    /// Detail that has no effect on the geometry (a color, a note).
     Info,
     /// Something carried across in a degraded form (history flattened to a body).
     Degraded,
@@ -97,7 +97,7 @@ pub fn read_stage(code: &str) -> Stage {
 /// Stable, name-free categories for appearance assignments left out of the output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppearanceLoss {
-    /// A redundant face colour (retained assignments do not produce a loss).
+    /// A redundant face color (retained assignments do not produce a loss).
     RedundantFace,
     /// A wire body or saved free edge.
     Wire,
@@ -318,6 +318,8 @@ pub struct Report {
     /// design can't be verified complete.
     missing_links: Option<(u64, String)>,
     missing_link_names: Vec<String>,
+    missing_link_designs: Vec<(String, u64)>,
+    missing_link_design_count: usize,
     up_axis: Option<crate::UpAxisReport>,
 }
 
@@ -349,6 +351,22 @@ pub struct LeftOutGroup {
 }
 
 impl Completeness {
+    /// Shared text headline using the report's disjoint placement counts.
+    pub fn summary_headline(placed: u64, placements: u64, empty: u64) -> String {
+        if placed == placements && empty == 0 {
+            return format!("assembly: all {placements} placements placed");
+        }
+        let mut summary = format!("assembly: {placed} of {placements} placements placed");
+        if empty > 0 {
+            summary.push_str(&format!("; {empty} placed empty"));
+        }
+        let omitted = placements.saturating_sub(placed).saturating_sub(empty);
+        if omitted > 0 {
+            summary.push_str(&format!("; {omitted} left out:"));
+        }
+        summary
+    }
+
     /// Every placement recorded, placed or not.
     pub fn placements(&self) -> u64 {
         self.left_out.iter().fold(
@@ -928,7 +946,7 @@ impl Report {
             severity: Severity::Dropped,
             subject: "appearance".to_owned(),
             code: Some(cause.code().to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage: Stage::Map,
         });
     }
@@ -945,7 +963,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: Some(code.to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage: Stage::Map,
         });
     }
@@ -992,7 +1010,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: Some(code.to_owned()),
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage,
         });
     }
@@ -1008,7 +1026,7 @@ impl Report {
             severity,
             subject: subject.into(),
             code: None,
-            detail: detail.into(),
+            detail: crate::counted_text(&detail.into()),
             stage,
         });
     }
@@ -1045,7 +1063,7 @@ impl Report {
                     note.message
                 )
             } else {
-                note.message.clone()
+                crate::counted_text(&note.message)
             },
             stage,
         });
@@ -1492,6 +1510,17 @@ impl Report {
             )
         };
         self.push(Severity::Dropped, "linked components", why.clone());
+        let mut designs = std::collections::BTreeMap::<String, u64>::new();
+        for name in names.iter().filter(|name| !name.is_empty()) {
+            let copies = designs.entry(name.clone()).or_default();
+            *copies = copies.saturating_add(1);
+        }
+        self.missing_link_design_count = designs.len();
+        self.missing_link_designs = names
+            .iter()
+            .filter_map(|name| designs.remove(name).map(|copies| (name.clone(), copies)))
+            .take(200)
+            .collect();
         self.missing_link_names = names
             .iter()
             .filter(|name| !name.is_empty())
@@ -1515,6 +1544,16 @@ impl Report {
     /// Known missing component names, in source order, capped at 200.
     pub fn missing_link_names(&self) -> &[String] {
         &self.missing_link_names
+    }
+
+    /// Known designs and their complete copy counts, capped at 200 distinct designs.
+    pub fn missing_link_designs(&self) -> &[(String, u64)] {
+        &self.missing_link_designs
+    }
+
+    /// Distinct known designs before the display cap.
+    pub fn missing_link_design_count(&self) -> usize {
+        self.missing_link_design_count
     }
 
     /// How many linked or inserted components the file places but doesn't contain, with the

@@ -26,6 +26,7 @@ mod error;
 pub mod estimate;
 mod export_folder;
 mod format;
+mod freecad_losses;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
@@ -92,7 +93,7 @@ pub use progress::{
 #[derive(Clone, Debug)]
 pub struct Model {
     /// The design as cadmpeg's CADIR: exact B-rep, feature history and product structure, in
-    /// millimetres and radians.
+    /// millimeters and radians.
     pub ir: cadmpeg_ir::CadIr,
     /// Where each entity came from in the source file, when the decoder recorded it. Writers
     /// that restate geometry through cadmpeg's encoders pass it on.
@@ -1528,3 +1529,6 @@ pub use progress::{AssemblyProgress, WorkProgress};
 
 mod english;
 pub use english::{join_list, Conjunction};
+
+mod plurals;
+pub use plurals::counted_text;

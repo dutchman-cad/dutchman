@@ -139,7 +139,7 @@ fn folders_hold_each_top_designs_features_including_nested_parts() {
     assert!(notes
         .iter()
         .all(|note| note.severity == dutchman_core::Severity::Info));
-    assert_eq!(notes[0].detail, "\"pair\": 1 feature(s) grouped");
+    assert_eq!(notes[0].detail, "\"pair\": 1 feature grouped");
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 5);
     }
@@ -287,6 +287,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
         "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+        "0.66.0", "0.67.0", "0.68.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -758,7 +759,7 @@ fn solidcraft_composes_nested_placements() {
         .map(|b| {
             let min = &b["bbox"]["min"];
             let max = &b["bbox"]["max"];
-            // Corner-independent: the box's centre, rounded to whole millimetres.
+            // Corner-independent: the box's center, rounded to whole millimeters.
             let centre = |axis: usize| {
                 ((min[axis].as_f64().unwrap() + max[axis].as_f64().unwrap()) / 2.0).round() as i64
             };
@@ -1270,7 +1271,7 @@ fn fixed_joints_become_rigid_joints_that_hold_the_parts_as_placed() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joint(s)")));
+        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joints")));
 }
 
 #[test]
@@ -1496,7 +1497,7 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         serde_json::json!([-10.0, 0.0, 0.0])
     );
     assert!(report.losses().iter().any(|loss| loss.detail
-        == "2 joint(s) written as built (1 revolute, 1 rigid), holding their parts as placed"));
+        == "2 joints written as built (1 revolute, 1 rigid), holding their parts as placed"));
     let kinds: Vec<(&str, u64)> = report
         .joints()
         .iter()
@@ -2239,7 +2240,7 @@ fn bound_components(mode: &str, stored: bool) -> Model {
 }
 
 #[test]
-fn component_appearance_bindings_colour_imports_and_stored_solids() {
+fn component_appearance_bindings_color_imports_and_stored_solids() {
     for stored in [false, true] {
         for mode in [
             "uniform",
@@ -2363,9 +2364,9 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
         return;
     };
     for stored in [false, true] {
-        // From SolidCraft 0.26.0, OBJ export writes body colours to a material file and the
+        // From SolidCraft 0.26.0, OBJ export writes body colors to a material file and the
         // appearance list names only faces that override their body. Older releases open the
-        // same coloured design and list every face with its effective colour.
+        // same colored design and list every face with its effective color.
         let current_listing = dutchman_solidcraft::solidcraft_version(
             &dutchman_solidcraft::Verification::With(cli.clone()),
         )
@@ -2400,7 +2401,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
                 .unwrap()["body_names"][0]
                 .clone();
             // Appearance queries address definition bodies. OBJ material export resolves
-            // their colours for each placed body, including the second world-name alias.
+            // their colors for each placed body, including the second world-name alias.
             let mesh = dir.path().join("pair.obj");
             let commands = vec![
                 json!({"command": "appearance.list", "params": {"body": name}}),
@@ -2476,7 +2477,7 @@ fn solidcraft_inherits_component_appearance_bindings_in_both_placements() {
 }
 
 #[test]
-fn component_appearance_bindings_do_not_colour_an_unpainted_namesake() {
+fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
     let mut model = bound_components("body", false);
     let assembly = model.assembly.as_mut().unwrap();
     let coloured = assembly.parts[0].clone();
@@ -2610,7 +2611,7 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
         &placed_points(&original, &source),
         &placed_points(&mirrored, &occurrence_rows(&occurrences[1])),
     );
-    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrence(s) placed by a reflection were written with a mirrored copy of their component"));
+    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrences placed by a reflection were written with a mirrored copy of their component"));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         let bodies = evaluate(&cli, &bytes);
         assert_eq!(bodies.len(), 3);
@@ -3120,7 +3121,7 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
     assert!(report.losses().iter().any(|loss| {
         loss.detail
-            .starts_with("3 repeated component(s) written once")
+            .starts_with("3 repeated components written once")
     }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);
@@ -3437,7 +3438,7 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
 }
 
 // Synthetic writer boundary: supply already placed mesh vertices in document
-// millimetres beside an assembly of solids. Native occurrence and Move/Align
+// millimeters beside an assembly of solids. Native occurrence and Move/Align
 // decoding are not exercised by these cases.
 fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     use cadmpeg_ir::ids::ProductDefinitionId;

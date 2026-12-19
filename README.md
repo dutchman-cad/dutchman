@@ -65,16 +65,13 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks, and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.5.3
+## What's new in v0.6.2
 
-- **SolidCraft 0.60 is the default target; older targets down to 0.18.2 remain selectable.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
-- **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
-- **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
-- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes, Alibre parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
-- **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
-- **Onshape Part Studio links fetch again:** Dutchman 0.5.1 and 0.5.2 stopped Part Studio fetches with a privacy error, because a table of feature creation IDs in the fetched snapshot was mistaken for account data.
+- **SolidCraft 0.67 is supported:** The default target stays SolidCraft 0.60.
+- **SolidCraft from Flatpak is found on Linux:** Dutchman finds the newest SolidCraft Flatpak CLI, names the Flatpak app in `dutchman doctor` and the desktop app, and explains how to grant access when its sandbox can't reach a file.
+- **More of the desktop app is in German:** This includes result notes, report actions, help cards, input source headings, completion counts, and the footer.
 
-[v0.5.3 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.3) · [Changelog](CHANGELOG.md)
+[v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
@@ -300,4 +297,4 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.68. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
