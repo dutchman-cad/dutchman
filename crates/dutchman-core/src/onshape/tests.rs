@@ -2279,27 +2279,48 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
         );
         super::review::validate(result);
     }
-    let bytes = super::review::edit(
-        &stored_thin_bundle(false, false, "ADD", None),
-        |path, response| {
-            if path.ends_with("bodydetails/2.json") {
-                response["bodies"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"id":"another-body","faces":[],"edges":[],"vertices":[]}));
-            }
-        },
-    );
-    let result = super::review::decode(&bytes);
+    // With a second body in the rollback state, the Boolean scope says which body the wall
+    // joins: a scope naming a body the state lacks keeps the named loss, and one naming the
+    // wall's own target maps.
+    let with_second_body = |scope: &'static str| {
+        super::review::edit(
+            &stored_thin_bundle(false, false, "ADD", None),
+            move |path, response| {
+                if path.ends_with("bodydetails/2.json") {
+                    response["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":"another-body","faces":[],"edges":[],"vertices":[]}));
+                }
+                if path.ends_with("features.json") {
+                    for feature in response["features"].as_array_mut().unwrap() {
+                        for row in feature["parameters"].as_array_mut().into_iter().flatten() {
+                            if row["parameterId"] == "booleanScope" {
+                                row["queries"][0]["deterministicIds"] = json!([scope]);
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    };
+    let thin_loss = |result: &super::review::ResultModel| {
+        result
+            .report()
+            .losses()
+            .iter()
+            .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported"))
+    };
+    let result = super::review::decode(&with_second_body("absent-body"));
+    assert!(thin_loss(&result));
+    super::review::validate(result);
+    let result = super::review::decode(&with_second_body("body"));
     assert_eq!(
         super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
-        "native"
+        "extrude"
     );
-    assert!(result
-        .report()
-        .losses()
-        .iter()
-        .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
+    assert!(!thin_loss(&result));
+    super::review::validate(result);
 }
 
 #[test]

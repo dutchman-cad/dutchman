@@ -3740,12 +3740,12 @@ fn placed_occurrences_stand_as_component_markers() {
     for (name, operation) in [
         (
             "one occurrence",
-            json!({"kind":"place","value":{"occurrence":"occ:1","constraints":[],
-                "native_options":{},"source_settings":{"f3d:item_kind":{"kind":"text","value":"NewComponent"}}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[],
+                "native_options":{},"source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"NewComponent"}}}}}),
         ),
         (
             "several occurrences",
-            json!({"kind":"place_set","value":{"occurrences":["occ:1","occ:2"],
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
                 "native_options":{},"source_settings":{}}}),
         ),
     ] {
@@ -3776,23 +3776,23 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
     for (name, operation) in [
         (
             "a moved occurrence with its stored pose",
-            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent","placement":fixed,
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,
                 "native_options":{
-                    "f3d:source_owner":{"kind":"integer","value":2},
-                    "f3d:target_owner":{"kind":"integer","value":3},
+                    "f3d:source_owner":{"kind":"integer","value":{"kind":"literal","value":2}},
+                    "f3d:target_owner":{"kind":"integer","value":{"kind":"literal","value":3}},
                     "f3d:source_world_transform_cm":{"kind":"list","value":[]}},
-                "source_settings":{"f3d:item_kind":{"kind":"text","value":"CutPaste"}}}}),
+                "source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"CutPaste"}}}}}),
         ),
         (
             "an insert with members that join no occurrence",
-            json!({"kind":"place_set","value":{"occurrences":["occ:1","occ:2"],
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
                 "native_options":{"f3d:insert_members":{"kind":"list","value":[
-                    {"kind":"integer","value":4}]}},
+                    {"kind":"integer","value":{"kind":"literal","value":4}}]}},
                 "source_settings":{}}}),
         ),
         (
             "a single occurrence of an insert with an unjoined member",
-            json!({"kind":"place_set","value":{"occurrences":["occ:1"],
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
                 "native_options":{"f3d:insert_members":{"kind":"list","value":[]}}}}),
         ),
     ] {
@@ -3825,43 +3825,43 @@ fn row_operation_kind(row: &Value) -> String {
 fn placements_it_cannot_map_are_refused_by_name() {
     for (operation, reason) in [
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","placement":{"after":[]}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"after":[]}}}),
             "a placement of its own",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","constraints":[{"id":"j"}]}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[{"id":"j"}]}}),
             "constraints of its own",
         ),
         (
-            json!({"kind":"place_set","value":{"occurrences":["occ:1"],
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
                 "native_options":{"f3d:insert_members_unknown":[3]}}}),
             "the source option f3d:insert_members_unknown",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent"}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent"}}),
             "what its placement is relative to",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","base":"own_occurrence",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"own_occurrence",
                 "placement":{"inputs":[],"after":[{"kind":"fixed","value":{}}]}}}),
             "not relative to the parent",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
                 "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":{}}]}}}),
             "not a stored matrix",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","base":"parent",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
                 "placement":{"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
             "not a stored matrix",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","scale":{"kind":"uniform"}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","scale":{"kind":"uniform"}}}),
             "a scale of its own",
         ),
         (
-            json!({"kind":"place","value":{"occurrence":"occ:1","native_options":{"f3d:mode":{"kind":"text","value":"copy"}}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","native_options":{"f3d:mode":{"kind":"text","value":{"kind":"literal","value":"copy"}}}}}),
             "the source option f3d:mode",
         ),
         (
