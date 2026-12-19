@@ -209,11 +209,13 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 {
                     if let Some(source) = ctx.row("sketches", sketch) {
                         let entities = sketch_entities(ctx, sketch);
+                        // Every release in the supported window reads pinched regions, so
+                        // the curves written as construction are the ones it would demote.
                         let demoted = super::crossing::demoted(
                             source,
                             &entities,
                             ctx.arena("features"),
-                            crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+                            true,
                         );
                         if !demoted.stray.is_empty() || !demoted.crossing.is_empty() {
                             return Ok((sketch.to_owned(), json!({"type": "all"})));
