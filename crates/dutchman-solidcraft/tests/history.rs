@@ -4903,6 +4903,17 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
     }
 }
 
+/// Why the hole of `report` is blocked. A hole's own sketch is a row of its own before it.
+fn hole_reason(report: &Report) -> Option<&str> {
+    report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.kind == "hole")
+        .and_then(|row| row.reason.as_deref())
+}
+
 #[test]
 fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refused() {
     for (rounded, at) in [(true, [0.1, 0.1, 10.0]), (false, [3.0, 5.0, 10.0])] {
@@ -4913,7 +4924,7 @@ fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refus
                 .target_version(Some("0.40.0".parse().unwrap())),
         );
         assert_eq!(
-            report.outcome().unwrap().features[3].reason.as_deref(),
+            hole_reason(&report),
             Some("its placement does not drill into its entry face"),
             "{report:?}",
         );
@@ -4929,10 +4940,7 @@ fn curved_hole_entries_keep_older_targets_open_with_a_named_blocker() {
                 .verification(Verification::Off)
                 .target_version(Some(target.parse().unwrap())),
         );
-        let reason = report.outcome().unwrap().features[3]
-            .reason
-            .as_deref()
-            .unwrap();
+        let reason = hole_reason(&report).unwrap();
         assert!(
             reason.contains("need SolidCraft 0.40.0 or newer")
                 && reason.contains(&format!("target SolidCraft {target}")),
@@ -4950,10 +4958,7 @@ fn curved_hole_entries_require_replay_even_when_the_plane_is_known() {
             .replay(Verification::Off)
             .target_version(Some("0.40.0".parse().unwrap())),
     );
-    let reason = report.outcome().unwrap().features[3]
-        .reason
-        .as_deref()
-        .unwrap();
+    let reason = hole_reason(&report).unwrap();
     assert!(
         reason.contains("SolidCraft's replay") && reason.contains("verification turned off"),
         "{reason}"
@@ -5695,9 +5700,14 @@ fn holes_refuse_unproven_faces_and_unsupported_geometry() {
         wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]
             ["termination"]["length"] = json!(8.0);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        // The default target replays a face no extrusion cap accounts for; SolidCraft 0.18.2
+        // has no such replay, so the cap proof is the only way the face can exist.
         let (_, report) = convert(
             &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.18.2".parse().unwrap()))
+                .replay(Verification::Off),
         );
         assert!(
             history_line(&report).contains("its face is not proven to exist before the hole"),
@@ -9568,8 +9578,14 @@ fn coils_solidcraft_cannot_build_flatten_the_history() {
             outcome.features[0].status,
             dutchman_core::FeatureStatus::Blocked
         );
+        // A history cadmpeg decodes no feature of states that, rather than the row's reason.
+        let stated = if kind == "native" {
+            "no feature history cadmpeg decodes: its one feature is kept in its native form"
+        } else {
+            reason
+        };
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).contains(stated),
             "{}",
             history_line(&report)
         );
@@ -29926,10 +29942,15 @@ fn a_through_all_hole_proves_a_whole_region_extrusion_cap() {
             op["extent"]["side"]["termination"]["length"] = json!(8.0);
         }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let mut writer = SolidCraftWriter::new().verification(Verification::Off);
+        if absent {
+            // The default target replays a face no extrusion cap accounts for; SolidCraft
+            // 0.18.2 has no such replay, so only the cap proof could establish it.
+            writer = writer
+                .target_version(Some("0.18.2".parse().unwrap()))
+                .replay(Verification::Off);
+        }
+        let (_, report) = convert(&model, &writer);
         let line = history_line(&report);
         if absent {
             assert!(

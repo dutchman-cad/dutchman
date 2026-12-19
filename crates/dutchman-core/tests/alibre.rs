@@ -120,13 +120,11 @@ fn a_two_part_assembly_places_both_components_from_the_files_beside_it() {
     assert_eq!(model.ir.model.occurrences.len(), 2);
     assert!(!model.ir.geometry.bodies.is_empty());
     assert!(!has_loss(&report, "alibre/assembly.member-unavailable"));
-    // The parts' feature history is still not written, and the report says so.
-    let note = report
-        .losses()
-        .iter()
-        .find(|loss| loss.code.as_deref() == Some("alibre/history.not-supported"))
-        .unwrap();
-    assert!(note.detail.contains("placements"), "{}", note.detail);
+    // cadmpeg's Alibre reader now carries the parts' feature models in the assembly's design
+    // layer, so the "history is not supported" note, which says no history rows were read,
+    // is dropped as it is for a part with history rows.
+    assert!(!model.ir.design.features.is_empty());
+    assert!(!has_loss(&report, "alibre/history.not-supported"));
 }
 
 #[test]
