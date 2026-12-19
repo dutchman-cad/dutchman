@@ -419,14 +419,23 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    // Look features up by id: a search per evaluation was quadratic on fixtures with
+    // thousands of positions.
+    let mut by_id = std::collections::HashMap::new();
+    for feature in &features {
+        if let Some(id) = feature.get("id").and_then(Value::as_str) {
+            by_id.entry(id).or_insert(feature);
+        }
+    }
     for evaluation in wire["design"]["evaluations"]
         .as_array_mut()
         .into_iter()
         .flatten()
     {
-        let Some(feature) = features
-            .iter()
-            .find(|feature| evaluation.pointer("/of/value/value/value") == feature.get("id"))
+        let Some(&feature) = evaluation
+            .pointer("/of/value/value/value")
+            .and_then(Value::as_str)
+            .and_then(|id| by_id.get(id))
         else {
             continue;
         };
