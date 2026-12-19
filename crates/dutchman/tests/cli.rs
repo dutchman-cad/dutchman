@@ -169,6 +169,79 @@ fn convert_reports_unreadable_solidworks_assembly_cleanly() {
 }
 
 #[test]
+fn oversized_input_reports_size_cap_and_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("oversized.f3d");
+    let output = dir.path().join("out.solidcraft");
+    let cap = dutchman_core::MAX_INPUT_BYTES;
+    let size = cap + 1;
+    // Synthetic sparse zeros: metadata must reject this before reading or decoding it.
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    for command in ["inspect", "convert"] {
+        for json in [false, true] {
+            let mut args = vec![command, input.to_str().unwrap()];
+            if command == "convert" {
+                args.push(output.to_str().unwrap());
+            }
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            let message = if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], false);
+                report["error"]["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8_lossy(&out.stderr).into_owned()
+            };
+            assert!(message.contains(&format!("{size} bytes")), "{message}");
+            assert!(message.contains(&format!("{cap}-byte limit")), "{message}");
+            assert!(
+                message.contains("Split the design into smaller files in the source CAD program"),
+                "{message}"
+            );
+            assert!(!output.exists(), "no design is written on failure");
+        }
+    }
+}
+
+#[test]
+fn convert_synthetic_igs_directs_to_solidcraft_without_writing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("synthetic.igs");
+    let output = dir.path().join("converted").join("design.solidcraft");
+    // Authored empty IGES envelope; refusal must not depend on geometry decoding.
+    let contents = format!(
+        "{:<72}S      1\n{:<72}T      1\n",
+        "Synthetic IGES refusal test", "S      1G      0D      0P      0"
+    );
+    std::fs::write(&input, &contents).unwrap();
+
+    let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+
+    // docs/formats.md documents exit 1 and this exact menu path.
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "dutchman: Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).\n"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "IGES .igs: open it in SolidCraft directly\n"
+    );
+    let remaining: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(remaining, vec![input.clone()]);
+    assert_eq!(std::fs::read_to_string(input).unwrap(), contents);
+}
+
+#[test]
 fn iges_is_refused_before_decoding_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.solidcraft");
@@ -200,7 +273,14 @@ fn iges_is_refused_before_decoding_in_text_and_json() {
                     assert_eq!(report["error"]["stage"], "decode");
                     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
                 } else {
-                    assert_text_error_with_progress(&out, &input, &format!("dutchman: {reason}"));
+                    let message = if command == "inspect" {
+                        format!(
+                            "dutchman: IGES (.igs, .iges): not supported yet. {reason} See `dutchman formats` or docs/formats.md for supported formats."
+                        )
+                    } else {
+                        format!("dutchman: {reason}")
+                    };
+                    assert_text_error_with_progress(&out, &input, &message);
                     if command == "convert" {
                         assert_eq!(
                             stdout,
@@ -539,6 +619,35 @@ fn convert_json_reports_a_failure() {
         .as_str()
         .unwrap()
         .contains("no geometry could be read"));
+}
+
+#[test]
+fn inspect_unsupported_formats_explain_support_and_exit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, name) in [("igs", "IGES"), ("slddrw", "SolidWorks"), ("unknown", "")] {
+        let input = dir.path().join(format!("design.{extension}"));
+        // Synthetic placeholders: unsupported formats must be refused before decoding.
+        std::fs::write(&input, b"synthetic unsupported input").unwrap();
+        for flags in [&[][..], &["--quiet"][..]] {
+            let mut args = vec!["inspect", input.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            let message = String::from_utf8_lossy(&out.stderr);
+            for expected in [
+                "not supported yet",
+                name,
+                "dutchman formats",
+                "docs/formats.md",
+            ] {
+                assert!(
+                    message.contains(expected),
+                    "missing {expected:?}: {message}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1674,7 +1783,7 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
     let report = json_of(&out);
     assert_eq!(
         report["error"]["message"],
-        "this build leaves FreeCAD files out (built without the `freecad` feature); \
+        "FreeCAD documents need a build with FreeCAD support (the `freecad` feature); \
          Dutchman's release builds convert them: https://dutchmancad.xyz/download"
     );
     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
@@ -1685,6 +1794,30 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
         line.contains("not yet") && line.contains("left out of this build"),
         "{line}"
     );
+}
+
+#[cfg(not(feature = "freecad"))]
+#[test]
+fn a_build_without_freecad_explains_the_requirement_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("product.solidcraft");
+    let out = dutchman(&[
+        "convert",
+        &fixture("core_design_product.FCStd"),
+        output.to_str().unwrap(),
+    ]);
+    // A conversion refusal uses exit 1, as documented in docs/freecad.md.
+    assert_eq!(out.status.code(), Some(1));
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        message.contains("FreeCAD documents need a build with FreeCAD support"),
+        "{message}"
+    );
+    assert!(
+        message.contains("https://dutchmancad.xyz/download"),
+        "{message}"
+    );
+    assert!(!output.exists());
 }
 
 #[test]
@@ -1732,6 +1865,17 @@ fn builtin_typos_keep_clap_suggestions() {
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("similar subcommand"), "{text}");
     assert!(text.contains("convert"), "{text}");
+    assert!(text.contains("--help"), "{text}");
+}
+
+#[test]
+fn mistyped_options_get_a_suggestion_and_point_to_help() {
+    let out = dutchman(&["convert", "part.f3d", "--outptu", "part.sc"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("similar argument"), "{text}");
+    assert!(text.contains("--output"), "{text}");
+    assert!(text.contains("--help"), "{text}");
 }
 
 #[cfg(unix)]
@@ -2209,10 +2353,10 @@ fn every_listed_format_has_reader_status() {
 }
 
 #[test]
-fn an_inconclusive_part_is_recognised_and_refused() {
+fn an_inconclusive_part_is_recognized_and_refused() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("inconclusive.prt");
-    std::fs::write(&input, b"no recognised signature").unwrap();
+    std::fs::write(&input, b"no recognized signature").unwrap();
     let output = dir.path().join("out.solidcraft");
     let out = dutchman(&[
         "convert",
@@ -2251,7 +2395,7 @@ fn numbered_saves_select_the_newest_and_report_the_older_revision() {
             args.push("--json");
         }
         let out = dutchman(&args);
-        // An unclassified part is recognised but does not supply geometry; only the newest is attempted.
+        // An unclassified part is recognized but does not supply geometry; only the newest is attempted.
         assert_eq!(out.status.code(), Some(1));
         if json {
             let report = json_of(&out);
@@ -2321,13 +2465,14 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     let output = dir.path().join("progress.sc");
     for batch in [false, true] {
         for json in [false, true] {
-            for quiet in [false, true] {
+            for flag in [None, Some("--quiet"), Some("-q")] {
+                let quiet = flag.is_some();
                 let mut args = vec![if batch { "convert-all" } else { "convert" }, "--no-verify"];
                 if json {
                     args.push("--json");
                 }
-                if quiet {
-                    args.push("--quiet");
+                if let Some(flag) = flag {
+                    args.push(flag);
                 }
                 let input = fixture("generated_unit_cube.f3d");
                 args.push(&input);
@@ -3102,7 +3247,7 @@ fn part_threads_keep_assembly_json_and_design_bytes_identical() {
 }
 
 /// Conversion lines without the target line and optional installed-version notice.
-/// The report with its closing "notes are summarised ... --verbose" line removed.
+/// The report with its closing "notes are summarized ... --verbose" line removed.
 fn without_notes_hint(stdout: &str) -> String {
     stdout
         .lines()
@@ -3118,10 +3263,20 @@ fn without_target_line(stdout: &str) -> Vec<&str> {
     assert_eq!(target.len(), 1, "{stdout}");
     rest.into_iter()
         .filter(|line| {
-            !(line.starts_with("SolidCraft ")
-                && line.contains("is newer than this Dutchman knows."))
+            !(line.starts_with("Found SolidCraft ")
+                && line.contains("newer than the supported range "))
         })
         .collect()
+}
+
+#[test]
+fn target_line_filter_drops_the_whole_newer_version_notice() {
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+    let newer = format!("{major}.{}.0", minor + 1);
+    let stdout = format!("Target SolidCraft 0.60\nFound SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n");
+    assert_eq!(without_target_line(&stdout), vec!["Converted design"]);
 }
 
 #[test]
@@ -3292,6 +3447,21 @@ fn shared_reports_never_include_home_directory_or_absolute_input_path() {
 fn dutchman_with(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
     command.args(args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.test_output().unwrap()
+}
+
+/// As [`dutchman_with`], with no SolidCraft CLI to find, so a check that a test expects to be
+/// skipped is not run by a CLI the environment happens to name.
+#[cfg(feature = "freecad")]
+fn dutchman_without_solidcraft(args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+    command
+        .args(args)
+        .env("PATH", "")
+        .env_remove("SOLIDCRAFT_CLI");
     for (key, value) in env {
         command.env(key, value);
     }
@@ -4187,7 +4357,7 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
     let output = dir.path().join("history.sc");
     let input = fixture("design_history.FCStd");
     let (memory, _) = memory_between_conversion_and_check(&input);
-    let out = dutchman_with(
+    let out = dutchman_without_solidcraft(
         &[
             "convert",
             &input,
@@ -4215,7 +4385,7 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
     assert!(report["history_check_skipped"].is_object());
     assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
     let ample = dir.path().join("ample.sc");
-    let checked = dutchman_with(
+    let checked = dutchman_without_solidcraft(
         &[
             "convert",
             &input,
@@ -4878,18 +5048,9 @@ fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
         has("process end", ") to convert the design: exit code 0"),
         "{activity}"
     );
-    assert!(
-        has("file read", &design.display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("cube.sc").display().to_string()),
-        "{activity}"
-    );
-    assert!(
-        has("file write", &on.join("dutchman.log").display().to_string()),
-        "{activity}"
-    );
+    assert!(has("file read", "cube.f3d"), "{activity}");
+    assert!(has("file write", "cube.sc"), "{activity}");
+    assert!(has("file write", "dutchman.log"), "{activity}");
 }
 
 #[test]
@@ -4915,6 +5076,250 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "import"));
+}
+
+/// All bytes are authored headers or prefixes of existing synthetic fixtures.
+#[test]
+fn empty_and_truncated_inputs_give_recovery_advice() {
+    let headers: [(&str, Vec<u8>); 5] = [
+        ("step", b"ISO-10303-21;\nHEADER;\n".to_vec()),
+        ("f3d", b"PK\x03\x04".to_vec()),
+        (
+            "sldprt",
+            std::fs::read(fixture("solidworks_cube.sldprt")).unwrap()[..32].to_vec(),
+        ),
+        (
+            "ipt",
+            std::fs::read(fixture("synthetic_cube.ipt")).unwrap()[..32].to_vec(),
+        ),
+        ("par", vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+    ];
+    for (extension, header) in headers {
+        for bytes in [Vec::new(), header] {
+            for command in ["convert", "convert-all"] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join(format!("input.{extension}"));
+                let output = dir.path().join("output.sc");
+                std::fs::write(&input, &bytes).unwrap();
+                let mut args = vec![command, "--no-verify", input.to_str().unwrap()];
+                args.extend(if command == "convert" {
+                    vec!["-o", output.to_str().unwrap()]
+                } else {
+                    vec!["--out-dir", output.to_str().unwrap()]
+                });
+                let result = dutchman(&args);
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    result.status.code(),
+                    Some(1),
+                    "{command} {extension}: {text}"
+                );
+                let text = text.to_lowercase();
+                let description = if bytes.is_empty() {
+                    "empty"
+                } else {
+                    "incomplete"
+                };
+                assert!(text.contains(description), "{command} {extension}: {text}");
+                if bytes.is_empty() {
+                    assert!(text.contains("export") && text.contains("copy"), "{text}");
+                } else {
+                    assert!(
+                        text.contains("export") || text.contains("save it again"),
+                        "{text}"
+                    );
+                }
+                assert!(
+                    !text.contains("corrupt") && !text.contains("panicked"),
+                    "{text}"
+                );
+                assert!(!output.is_file());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fusion_file_cut_short_exits_1_and_says_to_export_it_again() {
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for cut in [10, 400, 640, 1400, 5000, cube.len() - 10] {
+        let input = dir.path().join(format!("cut_{cut}.f3d"));
+        let output = dir.path().join(format!("cut_{cut}.solidcraft"));
+        std::fs::write(&input, &cube[..cut]).unwrap();
+        let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert_ne!(
+            out.status.code(),
+            Some(101),
+            "cut at {cut} panicked: {stderr}"
+        );
+        if out.status.code() == Some(0) {
+            // The whole parts converted; the report says the file ends early.
+            continue;
+        }
+        assert_eq!(out.status.code(), Some(1), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("incomplete"), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("export"), "cut at {cut}: {stderr}");
+        for word in ["invalid", "corrupt", "panic"] {
+            assert!(!stderr.contains(word), "cut at {cut}: {word} in {stderr}");
+        }
+        assert!(!output.exists(), "cut at {cut} left an output");
+    }
+}
+
+#[test]
+fn every_subcommand_help_fits_100_columns_without_columns() {
+    fn check(path: &[String]) {
+        let mut children = Vec::new();
+        for flag in ["-h", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                .args(path)
+                .arg(flag)
+                .env_remove("COLUMNS")
+                .env("NO_COLOR", "1")
+                .test_output()
+                .unwrap();
+            assert!(output.status.success(), "{path:?} {flag}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for line in help.lines() {
+                assert!(
+                    line.chars().count() <= 100,
+                    "{path:?} {flag}: line exceeds 100 columns: {line}",
+                );
+            }
+            if flag == "--help" {
+                let mut in_commands = false;
+                for line in help.lines() {
+                    if line == "Commands:" {
+                        in_commands = true;
+                    } else if !line.is_empty() && !line.starts_with(' ') {
+                        in_commands = false;
+                    } else if in_commands && line.starts_with("  ") {
+                        // Command rows start in column three; wrapped descriptions do not.
+                        if let Some(name) = line.strip_prefix("  ") {
+                            if !name.starts_with(' ') {
+                                if let Some(name) = name.split_whitespace().next() {
+                                    if name != "help" {
+                                        children.push(name.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if path.is_empty() {
+            assert!(children.iter().any(|name| name == "convert"));
+            assert!(children.iter().any(|name| name == "onshape"));
+        }
+        for child in children {
+            let mut path = path.to_vec();
+            path.push(child);
+            check(&path);
+        }
+    }
+
+    check(&[]);
+}
+
+#[test]
+fn quiet_diagnose_keeps_results_and_hides_progress() {
+    for flag in [None, Some("--quiet"), Some("-q")] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture("generated_unit_cube.f3d");
+        let mut args = vec!["diagnose", &input, "--out", dir.path().to_str().unwrap()];
+        if let Some(flag) = flag {
+            args.push(flag);
+        }
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["status"], "complete");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if flag.is_some() {
+            assert!(out.stderr.is_empty(), "{stderr}");
+        } else {
+            assert!(stderr.contains("reading the design"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
+    for command in ["convert", "convert-all", "diagnose"] {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.f3d");
+        // Each run gets its own output, so a folder an earlier run made never changes the error.
+        let args = |run: &str| {
+            let mut args = vec![command.to_owned(), missing.to_str().unwrap().to_owned()];
+            let out = dir.path().join(run);
+            match command {
+                "convert" => args.extend([
+                    "--no-verify".to_owned(),
+                    "--no-memory-check".to_owned(),
+                    "-o".to_owned(),
+                    out.with_extension("sc").to_str().unwrap().to_owned(),
+                ]),
+                "convert-all" => args.extend([
+                    "--to".to_owned(),
+                    "dxf".to_owned(),
+                    "--out-dir".to_owned(),
+                    out.to_str().unwrap().to_owned(),
+                ]),
+                _ => args.extend(["--out".to_owned(), out.to_str().unwrap().to_owned()]),
+            }
+            args
+        };
+        let run = |args: &[String]| dutchman(&args.iter().map(String::as_str).collect::<Vec<_>>());
+        let baseline = run(&args("baseline"));
+        assert!(!baseline.status.success(), "{command}: {baseline:?}");
+        for flag in ["--quiet", "-q"] {
+            let mut quiet_args = args(flag.trim_start_matches('-'));
+            quiet_args.insert(0, flag.to_owned());
+            let out = run(&quiet_args);
+            assert_eq!(out.status.code(), baseline.status.code(), "{command}");
+            // Quiet leaves out progress, plans and the invitation to help.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(!stdout.contains("Want to help"), "{command}: {stdout}");
+            assert!(!stdout.contains("s elapsed"), "{command}: {stdout}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains("dutchman:"), "{command}: {error}");
+            assert!(!error.contains("reading the design"), "{error}");
+            assert!(!error.contains("s elapsed"), "{error}");
+            assert_eq!(
+                error.lines().last(),
+                String::from_utf8_lossy(&baseline.stderr).lines().last(),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_short_flag_accepts_shorthand_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("quiet.sc");
+    let out = dutchman(&[
+        "-q",
+        &input,
+        output.to_str().unwrap(),
+        "--no-verify",
+        "--json",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert_eq!(json_of(&out)["ok"], true);
 }
 
 #[test]

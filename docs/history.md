@@ -59,7 +59,7 @@ history, with no flattened-history warning.
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as
     SolidCraft's chord fillet. A two-offset (asymmetric) fillet on square faces maps as SolidCraft's
-    two-distance fillet on SolidCraft 0.58 or newer.
+    two-distance fillet on SolidCraft 0.68 or newer.
 
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
@@ -336,7 +336,7 @@ cutting it elsewhere either way round are refused, saying which. Variable fillet
 chain direction. Their radius positions need a binding to an ordered, directed input chain;
 carrier sample order alone does not establish that binding. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
-two-distance fillet (`type: two_distance`, SolidCraft 0.58 or newer), which has the same elliptical
+two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
 cross-section where the faces are square. CADIR's side convention decides the order:
 for an edge set, `offsets.first` lies on the adjacent face whose loop traverses the seed
 in the edge's own direction; for a face set it lies on the first face set. Seeds must
@@ -878,5 +878,13 @@ keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
 
 SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.68.0 still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
 No command we write changed.

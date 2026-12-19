@@ -24,6 +24,12 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+## Incomplete inputs
+
+A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.
+If either cannot be read, the message names it and asks you to open the original
+in FreeCAD and save a new `.FCStd` copy.
+
 ## What converts
 
 The pinned reader lists child occurrences on their product definitions. Dutchman
@@ -184,7 +190,7 @@ axis, pitch/height/turn law, handedness, reversed direction, and join/cut operat
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
-0.54–0.66. Targets before 0.25 patch 1 block the helix with
+0.56–0.68. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -212,7 +218,13 @@ the mapping and a closed-profile extrusion in SolidCraft independently of that r
 ## Building with FreeCAD
 
 FreeCAD support is the `freecad` cargo feature of `dutchman` and `dutchman-gui`, on by
-default. A build without it says it leaves FreeCAD files out:
+default. Converting a `.FCStd` input in a build without it exits with code 1 and says:
+
+> FreeCAD documents need a build with FreeCAD support (the `freecad` feature);
+> Dutchman's release builds convert them: https://dutchmancad.xyz/download
+
+This message appears on stderr, or in `error.message` with `--json`. Download a release
+build from that link to convert FreeCAD documents. To build without FreeCAD support:
 
 ```sh
 cargo build --release -p dutchman -p dutchman-gui --no-default-features
@@ -296,6 +308,9 @@ with an Info note `drawing.view.written_as_base` saying why, when:
 - its front view was not written, or SolidCraft would not project it.
 
 A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
+
+A view drawn in perspective (`Perspective` on) is written orthographic from the same direction,
+with `drawing.view.perspective_dropped`: SolidCraft drawing views have no perspective.
 
 A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
 its place on the page, one line per line of its `Text`. Its text size becomes the note's
