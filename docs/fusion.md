@@ -1098,7 +1098,7 @@ identity also finds the one body, not two bodies sharing a name.
 
 cadmpeg records, for each body of a feature's input state, the earlier feature that last
 inserted or updated it (`body_writers`). A body selected in that state, such as a Shell,
-Mirror, Move or pattern seed, takes the name its writers give it; this also holds beside
+Mirror, Move, or pattern seed, takes the name its writers give it; this also holds beside
 bodies the history could not name. A writer that only changed the body, such as a cut,
 holds it in its own input state at the same history slot, so that body's writer is followed
 back to the feature that made it. Every writer with one result body must name the body the
