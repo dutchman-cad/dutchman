@@ -915,6 +915,10 @@ impl Ctx {
         let mut elsewhere = std::collections::BTreeSet::new();
         for feature in features {
             let definition = &feature["definition"];
+            // A sketch feature names its own sketch; that is not a pick of its loops.
+            if definition.pointer("/value/kind") == Some(&json!("sketch")) {
+                continue;
+            }
             if definition.pointer("/value/kind") == Some(&json!("extrude")) {
                 native_selected(definition, &mut native, &mut stated);
             } else {
