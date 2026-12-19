@@ -33,6 +33,19 @@ mod tests {
     }
 
     #[test]
+    fn integer_native_ids_on_sketch_picks_do_not_change_the_target() {
+        for target in [
+            json!({"kind":"sketch","value":"s"}),
+            json!({"kind":"sketch_entity","value":"e"}),
+        ] {
+            assert!(states_only(
+                &json!({"target":target,"native":{"codec":"f3d","integers":[7,11]}}),
+                NAME_AND_WITNESS
+            ));
+        }
+    }
+
+    #[test]
     fn occurrence_domain_and_unknown_fields_are_refused() {
         let target = json!({"kind":"sketch_entity","value":"e"});
         for field in ["context", "domain", "resolved", "other"] {

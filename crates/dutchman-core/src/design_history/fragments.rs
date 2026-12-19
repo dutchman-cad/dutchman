@@ -235,6 +235,33 @@ impl Curve {
         (t >= a - EPS && t <= b + EPS).then_some(t.clamp(a, b))
     }
 }
+// Fragment ends are in carrier parameter direction, independent of use direction.
+fn stated_span(c: Curve, ends: &Value) -> Result<(f64, f64), String> {
+    let pair = ends.as_array().ok_or("fragment ends are not stated")?;
+    let [start, end] = pair.as_slice() else {
+        return Err("fragment ends must state two points".into());
+    };
+    let start = point(start)?;
+    let end = point(end)?;
+    let parameter = |p| {
+        c.parameter(p)
+            .filter(|t| near(c.at(*t), p))
+            .ok_or("fragment ends do not lie on their carrier")
+    };
+    let a = parameter(start)?;
+    let mut b = parameter(end)?;
+    if near(start, end) {
+        return Err("coincident fragment ends do not state a unique span yet".into());
+    }
+    if c.closed() && b < a {
+        b += TAU;
+    }
+    if b <= a {
+        return Err("fragment ends oppose their carrier parameter direction".into());
+    }
+    Ok((a, b))
+}
+
 trait Angle {
     fn sub_angle(self, a: f64) -> f64;
 }
@@ -564,41 +591,44 @@ pub(super) fn ring(
             if n == 0 || n > 4096 || k >= n {
                 return Err(format!("fragment {id} has an unsupported index or count"));
             }
-            let mut cuts = Vec::new();
-            for (other, d) in &curves {
-                if other == id || c.same_carrier(*d) {
-                    continue;
-                }
-                let points = match c.cut_ends(*d) {
-                    Some(ends) => ends,
-                    None => intersections(c, *d)?
-                        .into_iter()
-                        .filter(|p| d.parameter(*p).is_some())
-                        .collect(),
-                };
-                for p in points {
-                    if let Some(t) = c.parameter(p) {
-                        // A cut at the seam of a closed curve is its origin,
-                        // never the end of a full turn.
-                        if c.closed() {
-                            cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                        } else if t > a + EPS && t < b - EPS {
-                            cuts.push(t)
+            if let Some(ends) = f.get("ends") {
+                (a, b) = stated_span(c, ends)?;
+            } else {
+                let mut cuts = Vec::new();
+                for (other, d) in &curves {
+                    if other == id || c.same_carrier(*d) {
+                        continue;
+                    }
+                    let points = match c.cut_ends(*d) {
+                        Some(ends) => ends,
+                        None => intersections(c, *d)?
+                            .into_iter()
+                            .filter(|p| d.parameter(*p).is_some())
+                            .collect(),
+                    };
+                    for p in points {
+                        if let Some(t) = c.parameter(p) {
+                            // A cut at the seam of a closed curve is its origin,
+                            // never the end of a full turn.
+                            if c.closed() {
+                                cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
+                            } else if t > a + EPS && t < b - EPS {
+                                cuts.push(t)
+                            }
                         }
                     }
                 }
-            }
-            cuts.sort_by(f64::total_cmp);
-            cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
-            // A single explicit fragment of an unsplit closed carrier starts at
-            // its own parameter origin. Intersected carriers still need cut proof.
-            if c.closed() && n == 1 && cuts.is_empty() {
-                cuts.push(a);
-            }
-            let expected = if c.closed() { n } else { n - 1 };
-            if cuts.len() as u64 != expected {
-                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
-                    eprintln!(
+                cuts.sort_by(f64::total_cmp);
+                cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+                // A single explicit fragment of an unsplit closed carrier starts at
+                // its own parameter origin. Intersected carriers still need cut proof.
+                if c.closed() && n == 1 && cuts.is_empty() {
+                    cuts.push(a);
+                }
+                let expected = if c.closed() { n } else { n - 1 };
+                if cuts.len() as u64 != expected {
+                    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                        eprintln!(
                         "REGION_COUNTS cut_proof closed={} index={} count={} expected={} found={}",
                         c.closed(),
                         k,
@@ -606,34 +636,34 @@ pub(super) fn ring(
                         expected,
                         cuts.len()
                     );
-                }
-                // With an overlap on this curve, the count is what proves the
-                // cuts, so the refusal keeps the overlap's name.
-                if curves
-                    .iter()
-                    .any(|(other, d)| other != id && !c.same_carrier(*d) && c.shares_stretch(*d))
-                {
-                    return Err(format!(
+                    }
+                    // With an overlap on this curve, the count is what proves the
+                    // cuts, so the refusal keeps the overlap's name.
+                    if curves.iter().any(|(other, d)| {
+                        other != id && !c.same_carrier(*d) && c.shares_stretch(*d)
+                    }) {
+                        return Err(format!(
                         "{}: fragment {id} states a piece count the overlap does not give: expected {expected} cuts, found {}",
                         c.coincident_refusal(),
                         cuts.len()
                     ));
+                    }
+                    return Err(format!(
+                        "fragment {id} cut count mismatch: expected {expected}, found {}",
+                        cuts.len()
+                    ));
                 }
-                return Err(format!(
-                    "fragment {id} cut count mismatch: expected {expected}, found {}",
-                    cuts.len()
-                ));
+                if c.closed() {
+                    let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
+                    cuts.push(first + TAU);
+                } else {
+                    cuts.insert(0, a);
+                    cuts.push(b);
+                }
+                let i = usize::try_from(k).map_err(|_| "the fragment index is too large")?;
+                a = *cuts.get(i).ok_or("the fragment start is missing")?;
+                b = *cuts.get(i + 1).ok_or("the fragment end is missing")?;
             }
-            if c.closed() {
-                let first = *cuts.first().ok_or("a closed fragment has no cuts")?;
-                cuts.push(first + TAU);
-            } else {
-                cuts.insert(0, a);
-                cuts.push(b);
-            }
-            let i = usize::try_from(k).map_err(|_| "the fragment index is too large")?;
-            a = *cuts.get(i).ok_or("the fragment start is missing")?;
-            b = *cuts.get(i + 1).ok_or("the fragment end is missing")?;
         }
         // Several picks can name the same bounded carrier and interval. Keep
         // one operand, but never collapse distinct spans merely by endpoints
@@ -668,7 +698,25 @@ pub(super) fn ring(
             ));
         }
         spans.push((c, span));
-        uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
+        let mut row = json!({"entity":id,"interval":[a,b]});
+        let reversed = match edge.get("reversed") {
+            Some(value) => {
+                let reversed = value
+                    .as_bool()
+                    .ok_or("a fragment use direction is not stated")?;
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("reversed".into(), json!(reversed));
+                }
+                reversed
+            }
+            None => false,
+        };
+        let (start, end) = if reversed {
+            (c.at(b), c.at(a))
+        } else {
+            (c.at(a), c.at(b))
+        };
+        uses.push((row, start, end));
     }
     let original = uses.clone();
     let (row, start, mut end) = uses.remove(0);
@@ -677,7 +725,11 @@ pub(super) fn ring(
         let matches: Vec<_> = uses
             .iter()
             .enumerate()
-            .flat_map(|(i, (_, a, b))| [(i, false, *a), (i, true, *b)])
+            .flat_map(|(i, (row, a, b))| {
+                [(i, false, *a), (i, true, *b)]
+                    .into_iter()
+                    .filter(move |(_, reverse, _)| !*reverse || row.get("reversed").is_none())
+            })
             .filter(|(_, _, p)| near(*p, end))
             .collect();
         let [(i, reverse, _)] = matches.as_slice() else {
@@ -685,7 +737,9 @@ pub(super) fn ring(
         };
         let (mut row, a, b) = uses.remove(*i);
         if let Some(o) = row.as_object_mut() {
-            o.insert("reversed".into(), json!(reverse));
+            if !o.contains_key("reversed") {
+                o.insert("reversed".into(), json!(reverse));
+            }
         }
         end = if *reverse { a } else { b };
         ordered.push(row);
@@ -699,6 +753,55 @@ pub(super) fn ring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_fragment_ends_replace_arrangement_numbering_and_keep_direction() {
+        let curves = BTreeMap::from([
+            (
+                "base".into(),
+                json!({"kind":"line","start":{"u":0.,"v":0.},"end":{"u":8.,"v":0.}}),
+            ),
+            (
+                "side".into(),
+                json!({"kind":"line","start":{"u":4.,"v":0.},"end":{"u":0.,"v":3.}}),
+            ),
+            (
+                "back".into(),
+                json!({"kind":"line","start":{"u":0.,"v":0.},"end":{"u":0.,"v":3.}}),
+            ),
+        ]);
+        let boundary = json!([
+            {"entity":"base","fragment":{"index":2,"count":4,"ends":[{"u":0.,"v":0.},{"u":4.,"v":0.}]},"reversed":false},
+            {"entity":"side","reversed":false},
+            {"entity":"back","reversed":true}
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., 0.5]));
+        assert_eq!(resolved[2]["reversed"], true);
+        let mut opposed = boundary.clone();
+        opposed[2]["reversed"] = json!(false);
+        assert!(ring(&opposed, &curves).is_err());
+        let mut unstated = boundary;
+        unstated[0]["fragment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends");
+        assert!(ring(&unstated, &curves).is_err());
+    }
+
+    #[test]
+    fn fragment_ends_validate_carrier_and_wrap_the_closed_seam() {
+        let circle = Curve::Round((0., 0.), 3., 0., TAU, true);
+        let (a, b) = stated_span(circle, &json!([{"u":0.,"v":-3.},{"u":3.,"v":0.}])).unwrap();
+        assert!(b > a && b == TAU);
+        for ends in [
+            json!([{"u":0.,"v":0.},{"u":3.,"v":0.}]),
+            json!([{"u":3.,"v":0.},{"u":3.,"v":0.}]),
+            json!([]),
+        ] {
+            assert!(stated_span(circle, &ends).is_err());
+        }
+    }
 
     #[test]
     fn boundary_refusals_report_counts_without_identifiers() {
