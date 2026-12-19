@@ -285,8 +285,9 @@ getrandom's `unsupported` backend instead does not compile with getrandom 0.4.3 
 feature (rust-random/getrandom#875 fixes it); after a release with that fix, the backend
 choice replaces the stubs. Buildq uses a worktree-specific target directory under
 `~/builds/buildq-target/dutchman/` (or `~/.cache/buildq/target/dutchman/` without the build
-drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping, and one codegen unit
-to this target and its dependencies; native release settings stay unchanged.
+drive). The `plugin` profile in `Cargo.toml` applies `opt-level=z`, fat LTO, stripping,
+and one codegen unit to the component and its dependencies; native release settings stay
+unchanged.
 
 On this target `std::time::Instant::now()` panics and threads cannot start. Dutchman reads
 time through `dutchman_core::time::Instant`, which is `std::time::Instant` natively and a
