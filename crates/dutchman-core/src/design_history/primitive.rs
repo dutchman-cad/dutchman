@@ -85,8 +85,15 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+            // Cadmpeg states a sweep only for partial cylinders and cones.
+            // Its absence denotes a complete solid, in canonical radians.
+            let angle = body
+                .get("angle")
+                .filter(|value| !value.is_null())
+                .map(|value| binder.number(value))
+                .transpose()?
+                .unwrap_or(std::f64::consts::TAU);
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":angle});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
