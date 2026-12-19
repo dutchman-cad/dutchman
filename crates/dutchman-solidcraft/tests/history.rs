@@ -1793,7 +1793,27 @@ fn first_profile() -> Value {
 }
 
 fn convert(model: &Model, writer: &SolidCraftWriter) -> (Value, Report) {
+    convert_reporting(model, writer, Report::default())
+}
+
+/// `convert` for a source whose decode noted that the extrude "Block" names no sketch in its
+/// design: the profile stays native and this loss is the only evidence the sketch is external.
+fn convert_absent_profile(model: &Model, writer: &SolidCraftWriter) -> (Value, Report) {
     let mut report = Report::default();
+    report.push_coded(
+        Severity::Degraded,
+        "feature \"Block\"",
+        "f3d/feature.extrude-profile-sketch-absent",
+        "Profile sketch absent",
+    );
+    convert_reporting(model, writer, report)
+}
+
+fn convert_reporting(
+    model: &Model,
+    writer: &SolidCraftWriter,
+    mut report: Report,
+) -> (Value, Report) {
     let mut bytes = Vec::new();
     writer.write(model, &mut bytes, &mut report).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -9534,7 +9554,14 @@ fn coils_solidcraft_cannot_build_flatten_the_history() {
         assert_eq!(outcome.mode, Mode::Import);
         assert!(matches!(outcome.check, Check::Flattened(_)));
         assert_eq!(outcome.features.len(), 1);
-        assert_eq!(outcome.features[0].kind, "coil");
+        // Lengths that advance opposite ways are unstated in the design, so the projection
+        // itself refuses that coil and the row reaches the mapper as a native feature.
+        let kind = if reason == "its height is not stated" {
+            "native"
+        } else {
+            "coil"
+        };
+        assert_eq!(outcome.features[0].kind, kind);
         assert_eq!(outcome.features[0].reason.as_deref(), Some(reason));
         assert_eq!(
             outcome.features[0].status,
@@ -10102,7 +10129,7 @@ fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
 fn a_missing_recipe_imports_its_stored_result_and_a_later_fillet_maps() {
     let model = fallback_cube(true, true, "new_body");
     let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
-    let (document, report) = convert(&model, &replaying(&cli.path));
+    let (document, report) = convert_absent_profile(&model, &replaying(&cli.path));
     let rows = &report.outcome().unwrap().features;
     assert_eq!(
         rows[1].status,
@@ -10139,7 +10166,7 @@ fn missing_recipes_without_a_stored_result_and_cuts_still_stop() {
         fallback_cube(false, true, "new_body"),
         fallback_cube(true, true, "cut"),
     ] {
-        let (_, report) = convert(&model, &writer);
+        let (_, report) = convert_absent_profile(&model, &writer);
         assert_eq!(
             report.outcome().unwrap().features[1].status,
             dutchman_core::FeatureStatus::Blocked,
@@ -10155,7 +10182,8 @@ fn missing_recipes_without_a_stored_result_and_cuts_still_stop() {
 #[test]
 fn a_missing_recipe_uses_final_geometry_only_without_later_body_changes() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let (document, report) = convert(&fallback_cube(false, false, "new_body"), &writer);
+    let (document, report) =
+        convert_absent_profile(&fallback_cube(false, false, "new_body"), &writer);
     assert_eq!(
         report.outcome().unwrap().features[1].status,
         dutchman_core::FeatureStatus::Mapped,
@@ -10175,7 +10203,7 @@ fn a_missing_recipe_uses_final_geometry_only_without_later_body_changes() {
     assert!(loss.subject.contains("Block"));
     assert!(loss.detail.contains("unresolved"));
     // The final cube exists, but a later fillet would modify it: refuse that source.
-    let (_, report) = convert(&fallback_cube(false, true, "new_body"), &writer);
+    let (_, report) = convert_absent_profile(&fallback_cube(false, true, "new_body"), &writer);
     assert_eq!(
         report.outcome().unwrap().features[1].status,
         dutchman_core::FeatureStatus::Blocked,
@@ -31290,8 +31318,9 @@ fn consecutive_outside_fixture(symmetric: bool, mismatch: bool) -> Model {
     second["name"] = json!("Second outside cut");
 
     if symmetric {
-        second["definition"]["operation"]["value"]["span"] =
-            json!({"kind":"symmetric","limit":{"kind":"through_all"}});
+        // A span unbounded at both ends is the symmetric through-all extent.
+        second["definition"]["operation"]["value"]["span"] = json!({"kind":"between",
+            "start":{"kind":"through_all"},"end":{"kind":"through_all"}});
     }
     features.push(second);
     for container in wire["design"]["containers"].as_array_mut().unwrap() {

@@ -841,6 +841,26 @@ fn references(value: &Value, id: &str) -> bool {
 struct Ctx {
     /// The feature that owns each sketch, by sketch id.
     owners: BTreeMap<String, String>,
+    /// Sketches a native selection takes a profile from: the source states no loop table for
+    /// them, so none is invented from the fixture's profile rows.
+    native: std::collections::BTreeSet<String>,
+}
+
+fn native_selected(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Array(values) => values.iter().for_each(|value| native_selected(value, out)),
+        Value::Object(fields) => {
+            if fields.get("kind") == Some(&json!("sketch_selection")) {
+                if let Some(sketch) = fields.get("value").and_then(|v| v["sketch"].as_str()) {
+                    out.insert(sketch.to_owned());
+                }
+            }
+            fields
+                .values()
+                .for_each(|value| native_selected(value, out));
+        }
+        _ => {}
+    }
 }
 
 impl Ctx {
@@ -875,7 +895,11 @@ impl Ctx {
                 owners.insert(id.to_owned(), owner.to_owned());
             }
         }
-        Self { owners }
+        let mut native = std::collections::BTreeSet::new();
+        for feature in features {
+            native_selected(&feature["definition"], &mut native);
+        }
+        Self { owners, native }
     }
 
     // An edited owner may no longer consume its earlier sketch (for example a
@@ -919,7 +943,7 @@ impl Ctx {
             _ => json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {}}),
         };
         let mut row = json!({"id": id, "owner": owner, "plane": plane,
-            "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().map(|ring|
+            "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().filter(|_| !self.native.contains(id)).map(|ring|
                 json!({"kind":"boundary","value":ring.as_array().into_iter().flatten().cloned().collect::<Vec<_>>()})).collect::<Vec<_>>(), "native_options": {}, "source_settings": {}});
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
