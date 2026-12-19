@@ -307,6 +307,24 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
+/// Marks a placed occurrence whose definition the decoder could not resolve: the source names
+/// the component, but what it holds is not stated, and it holds no bodies, parts or children.
+pub(super) const UNRESOLVED_REFERENCE: &str = "reference_unresolved";
+
+/// Whether a definition is a reference the decoder left unresolved: its members are marked
+/// unstated and it holds nothing the assembly could place.
+fn is_unresolved_reference(definition: &Value) -> bool {
+    let empty = |key: &str| {
+        definition
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
+    };
+    definition.get("unstated").and_then(Value::as_str) == Some("members")
+        && empty("bodies")
+        && empty("occurrences")
+        && empty("representations")
+}
+
 /// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
 /// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
 fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
@@ -486,6 +504,9 @@ impl Products<'_> {
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
             place_at_identity_if_unstated(fields);
+            if is_unresolved_reference(prototype) {
+                fields.insert(UNRESOLVED_REFERENCE.to_owned(), json!(true));
+            }
             fields.insert("id".to_owned(), json!(id));
             fields.insert("ordinal".to_owned(), json!(self.out.len()));
             fields.insert("parent".to_owned(), self.parent_value(parent));
