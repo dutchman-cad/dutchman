@@ -244,9 +244,16 @@ with no WASI adapter:
 
 ```sh
 buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 build --release --target wasm32-unknown-unknown -p dutchman-plugin
-scripts/package-plugin.sh <target>/wasm32-unknown-unknown/release/dutchman_plugin.wasm <folder>
+  cargo +1.98.0 build --profile plugin --target wasm32-unknown-unknown -p dutchman-plugin
+scripts/package-plugin.sh <target>/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm <folder>
 ```
+
+The named `plugin` profile uses size optimization (`z`), fat LTO, one codegen unit,
+abort-on-panic and stripped symbols for the component and its dependencies. Native CLI
+and desktop release builds retain their existing profile. CI's component host tests use
+this same shipping component. These settings previously lived in target-wide rustflags;
+this move is not a measured size reduction. The existing package budget stays in place
+until a fresh measurement supports tightening it.
 
 Install the `wasm32-unknown-unknown` Rust target and the reviewed packager with
 `cargo install --locked wasm-tools --version '=1.263.0'` first (`WASM_TOOLS`
@@ -471,7 +478,7 @@ buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
 The std-only Cargo launcher runs `scripts/measure-plugin-build.sh` through buildq's
 Cargo-only queue. The script uses a fresh temporary target folder and one compiler job, leaves the component
 and `/usr/bin/time -v` output there, and prints their location. It also saves a ready-to-load
-package in `target/dutchman-plugin/`, outside buildq's disposable target cache. This protects
+package in `.lane/plugin-measure.*/package/`, outside buildq's disposable target cache. This protects
 the component from buildq's current cross-target directory trimming. The single-job setting
 bounds compiler concurrency; the initial six-job build reached buildq's 12 GiB scope cap.
 The scope's `memory.peak` measures concurrent build memory; time's maximum RSS measures
