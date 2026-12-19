@@ -11819,16 +11819,14 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let plate = plate_input_index(&wire);
         // The arena lists edges in id order: edit the attached front edge, not the first row.
-        wire["model"]["feature_input_topologies"][plate]["edge_geometry"]
+        let row = wire["model"]["feature_input_topologies"][plate]["edge_geometry"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
             .find(|row| row["edge"] == "test:sheet:historical-edge#front")
-            .map(|row| {
-                row.as_object_mut().unwrap().remove("carrier");
-                row
-            })
-            .unwrap()[field] = point;
+            .unwrap();
+        row.as_object_mut().unwrap().remove("carrier");
+        row[field] = point;
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
