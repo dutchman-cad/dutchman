@@ -331,7 +331,10 @@ mod tests {
             ("e", [10., 0., 4.]),
             ("f", [0., 0., 4.]),
         ] {
-            push("points", json!({"id":id,"position":p}));
+            push(
+                "points",
+                json!({"id":id,"position":{"x":p[0],"y":p[1],"z":p[2]}}),
+            );
             push("vertices", json!({"id":id,"point":id}));
         }
         for (id, a, b) in [
@@ -382,7 +385,8 @@ mod tests {
             }
             push(
                 "surfaces",
-                json!({"id":face,"geometry":{"value":{"kind":"plane","origin":[0.,0.,0.],"normal":normal}}}),
+                json!({"id":face,"geometry":{"value":{"kind":"plane","origin":{"x":0.,"y":0.,"z":0.},
+                    "normal":{"x":normal[0],"y":normal[1],"z":normal[2]}}}}),
             );
             push(
                 "faces",

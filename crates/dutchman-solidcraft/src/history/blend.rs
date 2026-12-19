@@ -4844,8 +4844,13 @@ mod tests {
 
     #[test]
     fn two_offset_fillets_are_written_with_a_setback_on_each_face() {
-        let (fillet, _) =
-            blend("fillet", two_offsets(&["a"], json!(1.0)), json!({}), None).unwrap();
+        let (fillet, _) = blend(
+            "fillet",
+            two_offsets(&["a"], json!(1.0)),
+            json!({}),
+            Some(crate::SolidCraftVersion::V0_68_0),
+        )
+        .unwrap();
         assert_eq!(fillet["type"], "fillet");
         assert_eq!(fillet["style"]["type"], "two_distance");
         assert_ne!(fillet["radius"], fillet["style"]["distance2"]);
@@ -4931,8 +4936,9 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"id": id,
-                "geometry": {"value": {"kind": "plane", "normal": face.normal,
-                    "origin": a}}}));
+                "geometry": {"value": {"kind": "plane",
+                    "normal": {"x": face.normal[0], "y": face.normal[1], "z": face.normal[2]},
+                    "origin": {"x": a[0], "y": a[1], "z": a[2]}}}}));
             topology["loops"]
                 .as_array_mut()
                 .unwrap()
@@ -4958,7 +4964,8 @@ mod tests {
                 topology["points"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!({"id": vertex, "position": position}));
+                    .push(json!({"id": vertex,
+                        "position": {"x": position[0], "y": position[1], "z": position[2]}}));
             }
         }
         let model =
