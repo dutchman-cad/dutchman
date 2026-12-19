@@ -846,18 +846,30 @@ struct Ctx {
     native: std::collections::BTreeSet<String>,
 }
 
-fn native_selected(value: &Value, out: &mut std::collections::BTreeSet<String>) {
+/// Sketches named by a native `sketch_selection` (`native`) and by any other stated pick
+/// (`stated`), anywhere in a feature definition.
+fn native_selected(
+    value: &Value,
+    native: &mut std::collections::BTreeSet<String>,
+    stated: &mut std::collections::BTreeSet<String>,
+) {
     match value {
-        Value::Array(values) => values.iter().for_each(|value| native_selected(value, out)),
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| native_selected(value, native, stated)),
         Value::Object(fields) => {
             if fields.get("kind") == Some(&json!("sketch_selection")) {
                 if let Some(sketch) = fields.get("value").and_then(|v| v["sketch"].as_str()) {
-                    out.insert(sketch.to_owned());
+                    native.insert(sketch.to_owned());
                 }
+                return;
+            }
+            if let Some(sketch) = fields.get("sketch").and_then(Value::as_str) {
+                stated.insert(sketch.to_owned());
             }
             fields
                 .values()
-                .for_each(|value| native_selected(value, out));
+                .for_each(|value| native_selected(value, native, stated));
         }
         _ => {}
     }
@@ -895,10 +907,22 @@ impl Ctx {
                 owners.insert(id.to_owned(), owner.to_owned());
             }
         }
-        let mut native = std::collections::BTreeSet::new();
+        // Only a sketch every consumer picks natively has no stated loop table; another
+        // feature's resolved pick of the same sketch is evidence of its loops.
+        let (mut native, mut stated) = Default::default();
+        // Only an extrude infers a native profile from the source body check; any other
+        // feature's native pick reads the sketch's loops as before.
+        let mut elsewhere = std::collections::BTreeSet::new();
         for feature in features {
-            native_selected(&feature["definition"], &mut native);
+            let definition = &feature["definition"];
+            if definition.pointer("/value/kind") == Some(&json!("extrude")) {
+                native_selected(definition, &mut native, &mut stated);
+            } else {
+                native_selected(definition, &mut elsewhere, &mut stated);
+            }
         }
+        stated.extend(elsewhere);
+        let native = native.difference(&stated).cloned().collect();
         Self { owners, native }
     }
 

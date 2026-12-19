@@ -199,20 +199,14 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 return Ok((sketch.to_owned(), selection));
             }
             // The design layer states a whole, hole-free loop selection as profile indices,
-            // whether the source listed loops or picked regions. Such a selection reads as the
-            // region picks it came from: the one loop of a one-loop sketch is every profile, and
-            // loops that share an edge or cross bound their regions by points.
+            // whether the source listed loops or picked regions. Loops that share an edge or
+            // cross bound their regions by points, as region picks do; any other selection
+            // keeps its listed loops, so a written design does not change.
             if indices
                 .iter()
                 .zip(&loops)
                 .all(|(index, ring)| !needs_split(ctx, sketch, index, ring))
             {
-                if indices.len() == 1
-                    && indices.first().and_then(Value::as_u64) == Some(0)
-                    && profile_count(ctx, sketch) == 1
-                {
-                    return Ok((sketch.to_owned(), json!({"type": "all"})));
-                }
                 let picked: Vec<Value> = indices
                     .iter()
                     .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
