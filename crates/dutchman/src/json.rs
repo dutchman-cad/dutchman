@@ -3095,11 +3095,24 @@ mod compact_loss_tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["bodies"][0]["name"] = json!("Block");
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        wire["model"]["parameters"] = json!([{
-            "id": "synthetic:model:parameter#1", "ordinal": 0,
-            "name": "width", "expression": "7 mm",
-            "value": {"kind": "length", "value": 7.0},
-            "dependencies": [], "properties": {}
+        // The parameter belongs to the design layer: a scope of the cube's product definition
+        // with an empty timeline, and one length parameter of the scope.
+        let definition = wire["model"]["product_definitions"][0]["id"].clone();
+        wire["design"]["scopes"] = json!([{"definition": definition, "roots": ["synthetic:design:container#1"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        wire["design"]["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "synthetic:design:container#1", "kind": "timeline",
+            "members": [], "folders": [], "rollback": {"kind": "end"}}}]);
+        wire["design"]["parameters"] = json!([{
+            "id": "synthetic:design:parameter#1", "scope": definition, "position": 0,
+            "native_options": {}, "source_settings": {},
+            "name": "width",
+            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+            "unit": [{"symbol": "mm", "power": 1}],
+            "definition": {"kind": "expression", "value": {"kind": "source", "value": {
+                "dialect": {"kind": "fusion"},
+                "tokens": [{"kind": "text", "value": "7 mm"}], "unplaced": []}}},
+            "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap(),

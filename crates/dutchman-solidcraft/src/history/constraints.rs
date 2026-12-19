@@ -218,14 +218,16 @@ impl Mapper<'_, '_> {
             "equal_distance" => self.equal_distance(definition),
             "midpoint_coordinate" => self.midpoint_coordinate(definition),
             "coincident" => self.entity_coincident(field("entities")),
-            "coincident_loci" => field("loci")
-                .as_array()
-                .and_then(|loci| {
-                    loci.iter()
-                        .map(|l| self.point(l))
-                        .collect::<Option<Vec<_>>>()
-                })
-                .map(|points| coincident(&points)),
+            "coincident_loci" => field("loci").as_array().and_then(|loci| {
+                match loci
+                    .iter()
+                    .map(|l| self.point(l))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    Some(points) => Some(coincident(&points)),
+                    None => self.center_alignment(loci),
+                }
+            }),
             "point_on_object" => {
                 let p = self.point(field("point"));
                 match (p, self.shape(field("entity"))) {
@@ -1027,6 +1029,27 @@ impl Mapper<'_, '_> {
     }
 
     /// The point a CADIR locus names: a point entity, or a curve's start, end or centre.
+    /// A circle or arc and the sketch point that is its own center: the circle is built on that
+    /// point, so the relation holds by construction and adds no constraint.
+    fn center_alignment(&self, loci: &[Value]) -> Option<Vec<Value>> {
+        let [first, second] = loci else {
+            return None;
+        };
+        let named = |locus: &Value| {
+            (locus.get("kind")?.as_str()? == "entity")
+                .then(|| self.shape(locus.get("value")?))
+                .flatten()
+        };
+        match (named(first)?, named(second)?) {
+            (Shape::Curve(c), Shape::Point(p)) | (Shape::Point(p), Shape::Curve(c))
+                if matches!(c.kind, "circle" | "arc") && c.center == Some(*p) =>
+            {
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+
     fn point(&self, locus: &Value) -> Option<usize> {
         let shape = self.shape(locus.get("value")?)?;
         match (locus.get("kind")?.as_str()?, shape) {

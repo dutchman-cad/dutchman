@@ -16,6 +16,7 @@ use std::rc::Rc;
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::evaluation::Evaluation;
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
@@ -43,15 +44,26 @@ struct Place<'a> {
     scope: &'a DesignScope,
     before: Position,
     after: Position,
+    /// The nearest feature before this one in its own container whose end state is this
+    /// feature's input state: the members between that feature and this one (sketches,
+    /// datums, spreadsheets) leave the bodies as they are. `None` when the walk back reaches the
+    /// start of the container or a nested container.
+    input_after: Option<FeatureId>,
 }
 
+/// A feature's walk-out row: the feature, the position before it, the position after it, and
+/// the feature its input state follows.
+type Walked = (FeatureId, Position, Position, Option<FeatureId>);
+
 /// The members of `container` in order, nested containers flattened, as `(feature, the position
-/// before it, the position after it)`.
+/// before it, the position after it, the feature its input state follows)`. `bodyless` holds the
+/// features that never change a body.
 fn walk(
     containers: &BTreeMap<&str, &Container>,
+    bodyless: &BTreeSet<&str>,
     id: &ContainerId,
     seen: &mut BTreeSet<String>,
-    out: &mut Vec<(FeatureId, Position, Position)>,
+    out: &mut Vec<Walked>,
     positions: &mut BTreeMap<Position, usize>,
 ) {
     if !seen.insert(id.as_str().to_owned()) {
@@ -68,11 +80,25 @@ fn walk(
     };
     let mut before = Position::Start(id.clone());
     positions.insert(before.clone(), out.len());
+    let mut anchor: Option<FeatureId> = None;
     for member in members {
         let after = Position::After(member.clone());
         match member {
-            Member::Feature(feature) => out.push((feature.clone(), before.clone(), after.clone())),
-            Member::Container(inner) => walk(containers, inner, seen, out, positions),
+            Member::Feature(feature) => {
+                out.push((
+                    feature.clone(),
+                    before.clone(),
+                    after.clone(),
+                    anchor.clone(),
+                ));
+                if !bodyless.contains(feature.as_str()) {
+                    anchor = Some(feature.clone());
+                }
+            }
+            Member::Container(inner) => {
+                walk(containers, bodyless, inner, seen, out, positions);
+                anchor = None;
+            }
         }
         positions.insert(after.clone(), out.len());
         before = after;
@@ -94,6 +120,23 @@ impl<'a> OutputIndex<'a> {
             .iter()
             .map(|container| (container.id().as_str(), container))
             .collect();
+        // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
+        // model before it.
+        let bodyless: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| {
+                matches!(
+                    feature.definition.operation,
+                    FeatureOperation::Sketch(_)
+                        | FeatureOperation::SpatialSketch(_)
+                        | FeatureOperation::Spreadsheet(_)
+                        | FeatureOperation::Datum(_)
+                )
+            })
+            .map(|feature| feature.id.as_str())
+            .collect();
         let mut places = BTreeMap::new();
         let mut positions = BTreeMap::new();
         let mut order = Vec::new();
@@ -101,14 +144,22 @@ impl<'a> OutputIndex<'a> {
             let first = order.len();
             let mut seen = BTreeSet::new();
             for root in &scope.roots {
-                walk(&containers, root, &mut seen, &mut order, &mut positions);
+                walk(
+                    &containers,
+                    &bodyless,
+                    root,
+                    &mut seen,
+                    &mut order,
+                    &mut positions,
+                );
             }
-            for (id, before, after) in order.iter().skip(first) {
+            for (id, before, after, input_after) in order.iter().skip(first) {
                 // The scan returned the first occurrence, including across scopes.
                 places.entry(id.as_str().to_owned()).or_insert(Place {
                     scope,
                     before: before.clone(),
                     after: after.clone(),
+                    input_after: input_after.clone(),
                 });
             }
         }
@@ -341,11 +392,23 @@ impl<'a> StateIndex<'a> {
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately
         // captured tool result. Neither form of evidence replaces the other.
-        let mut seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
+        let seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
+        found.extend(self.captured_by(feature, seen));
+        found
+    }
+
+    /// The bodies only a captured result of `feature`'s own tool holds: its complete result, as
+    /// the producer stated it, rather than the state of the model where a later feature's input
+    /// was sampled.
+    pub fn made_by_tool(&self, feature: &str) -> Vec<StateBody> {
+        self.captured_by(feature, BTreeSet::new())
+    }
+
+    fn captured_by(&self, feature: &str, mut seen: BTreeSet<String>) -> Vec<StateBody> {
         // A feature's unmerged tool can retain its full result after a later
         // input checkpoint replaces the model state at the same position.
         let Some(place) = self.outputs.places.get(feature) else {
-            return found;
+            return Vec::new();
         };
         let tools = self
             .evaluations
@@ -390,8 +453,7 @@ impl<'a> StateIndex<'a> {
                     .collect::<Vec<_>>()
             })
             .filter(|body| seen.insert(body.id.clone()));
-        found.extend(tools);
-        found
+        tools.collect()
     }
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
@@ -633,6 +695,11 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let mut found = Vec::new();
     for (id, name) in after {
         if before.contains_key(&id) {
+            continue;
+        }
+        // A body the state names without any face states no shape: it is an identity, which
+        // `identity_results` reports, and no body a conversion could read again.
+        if faces(&records, &id).is_empty() {
             continue;
         }
         let state_of = if ir.geometry.bodies.iter().any(|body| body.id.as_str() == id) {
@@ -921,12 +988,20 @@ fn input_topology_in(
         face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
-    Some(json!({
+    let mut state = json!({
         "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],
-    }))
+    });
+    // The feature whose end state is the input the consumer reads, so a pick pinned
+    // to that state is recognized as an input pick.
+    if let (None, Some(previous), Some(fields)) =
+        (pinned, &place.input_after, state.as_object_mut())
+    {
+        fields.insert("input_after".to_owned(), json!(previous.as_str()));
+    }
+    Some(state)
 }
 
 #[cfg(test)]

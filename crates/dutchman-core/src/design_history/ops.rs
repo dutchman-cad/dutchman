@@ -238,8 +238,130 @@ pub(super) fn project(
             "the source states only its own kind",
             text(payload(operation), "kind"),
         )),
+        // Placing an occurrence moves no body: its pose lives in the assembly, so the step
+        // stands as the same component marker the source's own component record gives.
+        Some("place") => {
+            let value = payload(operation);
+            refuse_stated(
+                value,
+                &[
+                    "occurrence",
+                    "placement",
+                    "base",
+                    "native_options",
+                    "source_settings",
+                ],
+                PLACEMENT_REFUSALS,
+            )?;
+            if text(value, "occurrence").is_none() {
+                return Err("the occurrence it places is not resolved".into());
+            }
+            fixed_placement(value)?;
+            known_options(value, PLACE_OPTIONS)?;
+            Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
+        }
+        Some("place_set") => {
+            let value = payload(operation);
+            refuse_stated(
+                value,
+                &["occurrences", "native_options", "source_settings"],
+                PLACEMENT_REFUSALS,
+            )?;
+            if !value
+                .get("occurrences")
+                .and_then(Value::as_array)
+                .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.is_string()))
+            {
+                return Err("the occurrences it places are not resolved".into());
+            }
+            known_options(value, PLACE_SET_OPTIONS)?;
+            Ok((json!({"kind": "insert_component", "value": {}}), Vec::new()))
+        }
+        Some("component_pattern") => {
+            Err("repeating components along a layout is not supported yet".into())
+        }
+        Some("mirror_components") => {
+            Err("mirroring components across a plane is not supported yet".into())
+        }
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
+    }
+}
+
+/// What a placement states beyond the occurrence it names, each refused by name.
+const PLACEMENT_REFUSALS: &[(&str, &str)] = &[
+    ("scale", "a scale of its own"),
+    ("constraints", "constraints of its own"),
+    ("packaged", "whether the occurrence is free to move"),
+];
+
+/// The source options a placement states as facts about the move it records: who owned the
+/// occurrence before and after, and the stored matrices. They move no body.
+const PLACE_OPTIONS: &[&str] = &[
+    "f3d:source_owner",
+    "f3d:target_owner",
+    "f3d:source_world_transform_cm",
+    "f3d:target_transform_cm",
+    "f3d:target_owner_collection",
+];
+
+/// The records of an insert that join no occurrence: the occurrences it does name are placed,
+/// and the decoder reports the others as unread.
+const PLACE_SET_OPTIONS: &[&str] = &["f3d:insert_members"];
+
+/// A placement that states its own pose is read only as a stored matrix in the parent's
+/// frame: the occurrence's pose lives in the assembly and the step moves no body. A
+/// placement built from inputs or from steps other than a stored matrix, a base other than
+/// the parent, or a base with no placement is refused by name.
+fn fixed_placement(value: &Value) -> Result<(), String> {
+    let base = value.get("base").filter(|base| stated(base));
+    let Some(placement) = value.get("placement").filter(|placement| stated(placement)) else {
+        return match base {
+            None => Ok(()),
+            Some(_) => Err(
+                "it states what its placement is relative to, which is not projected yet".into(),
+            ),
+        };
+    };
+    if base.and_then(Value::as_str) != Some("parent") {
+        return Err(
+            "it states a placement of its own that is not relative to the parent, which is not projected yet"
+                .into(),
+        );
+    }
+    let fixed = placement.get("inputs").is_none_or(|inputs| !stated(inputs))
+        && ["solution", "mode", "resolved", "resolved_in"]
+            .iter()
+            .all(|key| placement.get(*key).is_none_or(|v| !stated(v)))
+        && placement
+            .get("after")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                !steps.is_empty()
+                    && steps
+                        .iter()
+                        .all(|step| step.get("kind").and_then(Value::as_str) == Some("fixed"))
+            });
+    if fixed {
+        Ok(())
+    } else {
+        Err(
+            "it states a placement of its own that is not a stored matrix, which is not projected yet"
+                .into(),
+        )
+    }
+}
+
+/// Refuses any stated source option outside `known`, naming it.
+fn known_options(value: &Value, known: &[&str]) -> Result<(), String> {
+    let Some(options) = value.get("native_options").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    match options.keys().find(|key| !known.contains(&key.as_str())) {
+        None => Ok(()),
+        Some(key) => Err(format!(
+            "it states the source option {key}, which is not established, so it is not projected yet"
+        )),
     }
 }
 
@@ -960,8 +1082,17 @@ fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
-    let (selected, dependencies) =
-        swept_profile(operation.get("profile"), feature, plan, sketches)?;
+    // A profile the source did not read is an unresolved profile, as for a revolve: the
+    // mapper names it, and may stand in the stored result when the source proves the sketch
+    // absent from its design.
+    let (selected, dependencies) = match operation.get("profile") {
+        Some(profile)
+            if profile.pointer("/picks/kind").and_then(Value::as_str) == Some("unread") =>
+        {
+            (json!({"kind": "unresolved"}), Vec::new())
+        }
+        profile => swept_profile(profile, feature, plan, sketches)?,
+    };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     if let Some(outside) = operation.get("outside") {
@@ -1565,6 +1696,116 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
         .flatten()
 }
 
+/// The picks a blend selection states, in source order. A rule's cached result is used when
+/// it is stated. Without one, only seeds of an explicit rule with propagation off are the
+/// edges themselves; a rule whose result the source does not state is refused by name. A pick
+/// that is an alias of another in the same selection adds no edge; one that did not resolve
+/// is refused.
+fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
+    const EMPTY: &str = "its input edge selection is empty or exceeds the blend limit";
+    let value = selection.pointer("/picks/value");
+    let listed = if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
+        let stated = value
+            .and_then(|rule| rule.get("resolved"))
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty());
+        match stated {
+            Some(picks) => picks.iter().collect(),
+            None => rule_seeds(value)?,
+        }
+    } else {
+        value
+            .and_then(Value::as_array)
+            .ok_or(EMPTY)?
+            .iter()
+            .collect()
+    };
+    if listed.is_empty() || listed.len() > 256 {
+        return Err(EMPTY.to_owned());
+    }
+    let mut picks = Vec::new();
+    for pick in listed {
+        match pick.pointer("/resolution/kind").and_then(Value::as_str) {
+            None => picks.push(pick),
+            Some("alias") => {}
+            Some("unresolved") => {
+                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned())
+            }
+            Some(_) => {
+                return Err("one of its edge picks has a resolution that is not supported yet".to_owned())
+            }
+        }
+    }
+    if picks.is_empty() {
+        return Err(EMPTY.to_owned());
+    }
+    Ok(picks)
+}
+
+/// The seeds of a rule that states no result, where they are the whole selection.
+fn rule_seeds(rule: Option<&Value>) -> Result<Vec<&Value>, String> {
+    let terms = rule
+        .and_then(|rule| rule.get("terms"))
+        .and_then(Value::as_array)
+        .filter(|terms| !terms.is_empty() && terms.len() <= 256)
+        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    if rule
+        .and_then(|rule| rule.get("excluded"))
+        .and_then(Value::as_array)
+        .is_some_and(|excluded| !excluded.is_empty())
+    {
+        return Err("its edge selection removes edges by a rule whose result is not stated, which is not supported yet".to_owned());
+    }
+    let mut seeds = Vec::new();
+    for term in terms {
+        if term.pointer("/rule/kind").and_then(Value::as_str) != Some("explicit") {
+            return Err("its edge selection is a rule (edges of faces, loops, or other) whose result is not stated, which is not supported yet".to_owned());
+        }
+        match term.pointer("/propagation/kind").and_then(Value::as_str) {
+            Some("off") => {}
+            // SolidCraft's fillet and chamfer run on along tangent edges from the edges they
+            // are given, as the source's blend does, so the seeds are the picks.
+            Some("connected") => connected_by_tangency(term.pointer("/propagation/value"))?,
+            Some("minimal") => {
+                return Err("its edge selection continues past its picks only where it cannot end otherwise, which is not supported yet".to_owned())
+            }
+            _ => {
+                return Err("its edge selection does not state whether it extends past its picks, which is not supported yet".to_owned())
+            }
+        }
+        seeds.extend(
+            term.get("seeds")
+                .and_then(Value::as_array)
+                .ok_or("its input edge selection is empty or exceeds the blend limit")?,
+        );
+    }
+    Ok(seeds)
+}
+
+/// Whether a connected propagation is the tangent chain SolidCraft runs a blend on along: one
+/// that asks for tangent (G1) continuity or states none, with no angle or gap tolerance of its
+/// own. A stricter or looser continuity, a tolerance, or a continuity the source names without
+/// a meaning is refused by name.
+fn connected_by_tangency(propagation: Option<&Value>) -> Result<(), String> {
+    let stated = |key: &str| {
+        propagation
+            .and_then(|value| value.get(key))
+            .is_some_and(|value| !value.is_null())
+    };
+    if stated("angle") || stated("gap") {
+        return Err("its edge selection extends its picks along a tangent chain with its own angle or gap tolerance, which is not supported yet".to_owned());
+    }
+    if stated("continuity")
+        && propagation
+            .and_then(|value| value.pointer("/continuity/kind"))
+            .and_then(Value::as_str)
+            != Some("g1")
+    {
+        return Err("its edge selection extends its picks along a chain of a continuity other than tangent, which is not supported yet".to_owned());
+    }
+    Ok(())
+}
+
 fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
     // An explicitly unread operand is a known blend with an unresolved pick.
     // Keep its dimensions and kind so the writer can explain the refusal.
@@ -1583,17 +1824,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = selection
-        .pointer(
-            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
-                "/picks/value/resolved"
-            } else {
-                "/picks/value"
-            },
-        )
-        .and_then(Value::as_array)
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)
-        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    let picks = blend_picks(selection)?;
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -1654,7 +1885,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .iter()
         .map(|pick| resolve_blend_edge(pick, state, members))
         .collect();
-    let edges = edges?;
+    let mut edges = edges?;
+    let mut seen = std::collections::HashSet::new();
+    edges.retain(|id| seen.insert(*id));
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
@@ -2251,6 +2484,129 @@ mod blend_tests {
         let mut scoped = selection;
         scoped["picks"]["value"][0]["domain"] = json!({});
         assert!(blend_edges(&scoped, "blend", &[]).is_err());
+    }
+
+    #[test]
+    fn blend_rules_without_a_stated_result_read_only_what_they_state() {
+        let sample = |id: &str, x: f64| json!({"edge":id,"start":{"x":x,"y":0.,"z":0.},"end":{"x":x+1.,"y":0.,"z":0.},"interior":{"x":x+0.5,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
+        let state = json!({"id":"before","input_of":"blend","edges":["e1","e2"],"edge_geometry":[sample("e1",0.),sample("e2",5.)]});
+        let seed = |id: &str| json!({"target":{"kind":"edge","value":id}});
+        let rule = |term: Value, excluded: Value| json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[term],"excluded":excluded}}});
+        let term = |kind: Value, propagation: Option<Value>| {
+            let mut term = json!({"rule":kind,"seeds":[seed("e1"),seed("e2")]});
+            if let Some(propagation) = propagation {
+                term["propagation"] = propagation;
+            }
+            term
+        };
+        let read =
+            |selection: &Value| blend_edges(selection, "blend", std::slice::from_ref(&state));
+        // Accepted: explicit seeds with propagation off are the edges.
+        let off = rule(
+            term(json!({"kind":"explicit"}), Some(json!({"kind":"off"}))),
+            json!([]),
+        );
+        assert_eq!(read(&off).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        // Accepted: an empty cached result falls back to the same seeds.
+        let mut empty = off.clone();
+        empty["picks"]["value"]["resolved"] = json!([]);
+        assert_eq!(read(&empty).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        // Accepted: an alias adds no edge of its own.
+        let mut alias = off.clone();
+        alias["picks"]["value"]["terms"][0]["seeds"][1] =
+            json!({"target":{"kind":"edge","value":"e1"},"resolution":{"kind":"alias"}});
+        assert_eq!(read(&alias).unwrap()["value"]["edges"], json!(["e1"]));
+        // A stated chain result is still used.
+        let mut chained = rule(
+            term(
+                json!({"kind":"explicit"}),
+                Some(json!({"kind":"connected","value":{}})),
+            ),
+            json!([]),
+        );
+        chained["picks"]["value"]["resolved"] = json!([seed("e1"), seed("e2")]);
+        assert_eq!(
+            read(&chained).unwrap()["value"]["edges"],
+            json!(["e1", "e2"])
+        );
+        // Accepted: seeds on a tangent chain, with no stated result, are the edges SolidCraft
+        // runs the blend on along from.
+        for value in [
+            json!({}),
+            json!({"continuity":{"kind":"g1"}}),
+            json!({"continuity":{"kind":"g1"},"angle":null,"gap":null}),
+        ] {
+            let chain = rule(
+                term(
+                    json!({"kind":"explicit"}),
+                    Some(json!({"kind":"connected","value":value})),
+                ),
+                json!([]),
+            );
+            assert_eq!(read(&chain).unwrap()["value"]["edges"], json!(["e1", "e2"]));
+        }
+        // Refused by name: the chain, the rule, the removal and the unresolved pick.
+        let refused = |selection: Value, needle: &str| {
+            let message = read(&selection).unwrap_err();
+            assert!(message.contains(needle), "{message}");
+        };
+        for (value, needle) in [
+            (json!({"continuity":{"kind":"g2"}}), "other than tangent"),
+            (
+                json!({"continuity":{"kind":"native","value":"x"}}),
+                "other than tangent",
+            ),
+            (json!({"continuity":{}}), "other than tangent"),
+            (json!({"angle":{"kind":"literal","value":0.1}}), "tolerance"),
+            (json!({"gap":{"kind":"literal","value":0.1}}), "tolerance"),
+        ] {
+            refused(
+                rule(
+                    term(
+                        json!({"kind":"explicit"}),
+                        Some(json!({"kind":"connected","value":value})),
+                    ),
+                    json!([]),
+                ),
+                needle,
+            );
+        }
+        refused(
+            rule(
+                term(json!({"kind":"explicit"}), Some(json!({"kind":"minimal"}))),
+                json!([]),
+            ),
+            "only where it cannot end",
+        );
+        refused(
+            rule(term(json!({"kind":"explicit"}), None), json!([])),
+            "whether it extends",
+        );
+        refused(
+            rule(
+                term(
+                    json!({"kind":"of","value":{"kind":"edge"}}),
+                    Some(json!({"kind":"off"})),
+                ),
+                json!([]),
+            ),
+            "rule",
+        );
+        refused(
+            rule(
+                term(json!({"kind":"explicit"}), Some(json!({"kind":"off"}))),
+                json!([term(json!({"kind":"explicit"}), None)]),
+            ),
+            "removes edges",
+        );
+        let mut unresolved = off;
+        unresolved["picks"]["value"]["terms"][0]["seeds"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"not_found"});
+        refused(unresolved, "did not resolve");
+        refused(
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[],"excluded":[]}}}),
+            "empty",
+        );
     }
 
     #[test]

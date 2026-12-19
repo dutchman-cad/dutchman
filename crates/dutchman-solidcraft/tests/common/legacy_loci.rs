@@ -113,6 +113,13 @@ pub(super) fn prepare(row: &Value, wire: &mut Value) -> Option<Value> {
                 d["loci"] = json!(mapped);
             }
         }
+        "same_coordinate" => {
+            for field in ["first", "second"] {
+                if let Some(mapped) = locus(&d["relation"][field], wire) {
+                    d["relation"][field] = mapped;
+                }
+            }
+        }
         "distance_loci" | "horizontal_distance" | "vertical_distance" | "tangent_loci" => {
             d["first_curve"] = d["first"]["value"].clone();
             d["second_curve"] = d["second"]["value"].clone();

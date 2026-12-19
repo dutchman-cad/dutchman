@@ -166,7 +166,13 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             let thickness = if value["mode"] == "both_sides" {
                 json!({"kind":"symmetric","value":lit(value.get("thickness")?.clone())})
             } else {
-                json!({"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}})
+                // A source that does not say which way the wall grows states no direction.
+                let side = match value.get("outward").and_then(Value::as_bool) {
+                    Some(true) => json!({"kind":"outside"}),
+                    Some(false) => json!({"kind":"inside"}),
+                    None => json!({"kind":"native","value":"unresolved"}),
+                };
+                json!({"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":side}})
             };
             json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":thickness})
         }
