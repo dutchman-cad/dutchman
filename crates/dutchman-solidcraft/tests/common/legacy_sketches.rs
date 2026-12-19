@@ -194,10 +194,13 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     .and_then(Value::as_array);
                 let edges = boundary.map_or(&[][..], Vec::as_slice);
                 if retraced_selection && !edges.is_empty() {
-                    // A decoded design states a retraced loop by its position in the sketch's
-                    // loop inventory, which keeps the retrace the writer splits it by.
-                    picks.push(json!({"target":{"kind":"sketch_loop_region","value":{
-                        "sketch":sketch,"outer":index,"holes":[]}}}));
+                    for edge in edges {
+                        let pick =
+                            json!({"target":{"kind":"sketch_entity","value":edge["entity"]}});
+                        if !picks.contains(&pick) {
+                            picks.push(pick);
+                        }
+                    }
                 } else {
                     let outer: Vec<_> = edges
                         .iter()
