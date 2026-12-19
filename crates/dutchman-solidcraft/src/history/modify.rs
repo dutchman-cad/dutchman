@@ -795,7 +795,7 @@ pub(super) fn split_face(
             by_sketch = Some(found);
             at
         }
-        _ => return Err("splitting input faces by tools other than one datum plane, flat faces or sketch curves is not supported yet".to_owned()),
+        _ => return Err("splitting input faces by tools other than one datum plane, flat faces, or sketch curves is not supported yet".to_owned()),
     };
     let plane = plane(origin, normal)?;
     let sketch = by_sketch.map(|found| match found.copy {
