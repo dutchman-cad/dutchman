@@ -3364,7 +3364,7 @@ fn snapshot_with(mut fields: Value) -> Response {
     for (key, value) in [
         ("entities", json!([])),
         // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
-        ("createdBy", json!({})),
+        ("featureCreations", json!({})),
         ("variables", json!({})),
         ("sketchPlanes", json!({})),
     ] {
