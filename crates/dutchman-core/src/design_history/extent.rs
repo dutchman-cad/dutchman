@@ -200,9 +200,12 @@ pub(super) fn faces(
 // Native labels are provenance, never topology identities.
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if value.get("at") != Some(&json!({"kind":"input"})) {
-        return Err("its extent faces are read in a state other than its input".into());
-    }
+    let at = value.get("at").ok_or("its extent faces state no state")?;
+    let pinned = match kind(at) {
+        Some("input") if at == &json!({"kind":"input"}) => false,
+        Some("pinned") => true,
+        _ => return Err("its extent faces are read in a state other than its input".into()),
+    };
     if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
         return Err("its extent faces are not named input picks".into());
     }
@@ -213,7 +216,14 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .ok_or("its extent face picks are missing or exceed the limit")?;
     let mut inputs = states
         .iter()
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+        .filter(|s| {
+            if pinned {
+                s.get("selection_at") == Some(at)
+            } else {
+                s.get("selection_at").is_none()
+            }
+        });
     let state = inputs.next().ok_or("its input topology is missing")?;
     if inputs.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -804,6 +814,32 @@ mod input_proof_tests {
         let unread = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
         let why = input_faces(&unread, "f", &states).unwrap_err();
         assert!(why.contains("not named input picks"), "{why}");
+    }
+
+    #[test]
+    fn pinned_extent_faces_read_the_state_their_pin_names() {
+        let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"e"}}});
+        let states = vec![
+            json!({"id":"input","input_of":"f","faces":["input-face"]}),
+            json!({"id":"pinned","input_of":"f","faces":["pinned-face"],"selection_at":pin}),
+        ];
+        let pick = |face: &str| json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":face}]});
+        let pinned = json!({"at":pin,"picks":{"kind":"named","value":[pick("pinned-face")]}});
+        assert_eq!(
+            input_faces(&pinned, "f", &states).unwrap()["value"],
+            json!(["pinned-face"])
+        );
+        let input =
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick("input-face")]}});
+        assert_eq!(
+            input_faces(&input, "f", &states).unwrap()["value"],
+            json!(["input-face"])
+        );
+        let other = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"g"}}});
+        let unstored = json!({"at":other,"picks":{"kind":"named","value":[pick("pinned-face")]}});
+        assert!(input_faces(&unstored, "f", &states)
+            .unwrap_err()
+            .contains("input topology is missing"));
     }
 
     #[test]

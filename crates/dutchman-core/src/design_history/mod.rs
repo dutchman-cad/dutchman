@@ -407,6 +407,28 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // Extent and face selections may also pin their picks to a historical input position.
+    for id in &plan.order.members {
+        let Some(operation) = plan
+            .features
+            .get(id)
+            .and_then(|f| f.pointer("/definition/operation"))
+        else {
+            continue;
+        };
+        if matches!(kind(operation), Some("fillet" | "chamfer")) {
+            continue;
+        }
+        let mut pins = Vec::new();
+        pinned_selections(payload(operation), 0, &mut pins);
+        for at in pins {
+            if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                if !plan.input_topologies.contains(&topology) {
+                    plan.input_topologies.push(topology);
+                }
+            }
+        }
+    }
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -1695,5 +1717,30 @@ fn input_references(value: &Value, id: &str) -> bool {
             (key == "inputs" && contains_reference(value, id)) || input_references(value, id)
         }),
         _ => false,
+    }
+}
+
+/// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
+fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Value>) {
+    if depth > 12 || pins.len() >= 256 {
+        return;
+    }
+    match value {
+        Value::Object(fields) => {
+            if let (Some(at), Some(_)) = (fields.get("at"), fields.get("picks")) {
+                if kind(at) == Some("pinned") && !pins.contains(&at) {
+                    pins.push(at);
+                }
+            }
+            for child in fields.values().take(256) {
+                pinned_selections(child, depth + 1, pins);
+            }
+        }
+        Value::Array(rows) => {
+            for child in rows.iter().take(10_000) {
+                pinned_selections(child, depth + 1, pins);
+            }
+        }
+        _ => {}
     }
 }
