@@ -1414,6 +1414,7 @@ fn local_components_in_document(
         layouts.classify(occurrence, &children, external, 0);
     }
     let mut tree = Tree {
+        studio_steps: std::cell::OnceCell::new(),
         unproven,
         prepared,
         external,
@@ -3810,6 +3811,8 @@ fn prepare_slices<'a>(
 
 /// A design's occurrence tree, turned into parts and sub-assemblies one definition at a time.
 struct Tree<'a> {
+    /// The Part Studio exports of an Onshape design, read the first time a part needs one.
+    studio_steps: std::cell::OnceCell<crate::decode::StudioSteps>,
     unproven: BTreeSet<String>,
     prepared: BTreeMap<Slice<'a>, Model>,
     external: &'a ExternalParts,
@@ -3982,6 +3985,17 @@ impl<'a> Tree<'a> {
         }
     }
 
+    /// Gives `part` the STEP export of the Part Studio its bodies come from, when it has none.
+    fn keep_studio_step(&self, part: &mut Model) {
+        if part.source_step.is_some() || part.ir.geometry.bodies.is_empty() {
+            return;
+        }
+        let steps = self
+            .studio_steps
+            .get_or_init(|| crate::decode::StudioSteps::of(&self.model.ir));
+        part.source_step = steps.for_bodies(part.ir.geometry.bodies.iter().map(|b| b.id.as_str()));
+    }
+
     /// The part an occurrence places: its definition's bodies, and, when components are
     /// placed inside it, those as a sub-assembly beside them. `shared` is for the components
     /// inside it, as for [`Tree::placements`].
@@ -3991,7 +4005,9 @@ impl<'a> Tree<'a> {
             if let Some(part) = self.external_built.get(key) {
                 return Ok(*part);
             }
-            self.parts.push(model.as_ref().clone());
+            let mut copy = model.as_ref().clone();
+            self.keep_studio_step(&mut copy);
+            self.parts.push(copy);
             self.part_definitions.push(None);
             self.part_identities.push(self.layout_identity(id));
             let part = self.parts.len() - 1;
@@ -4153,6 +4169,10 @@ impl<'a> Tree<'a> {
             });
             holder
         };
+        let mut model = model;
+        if model.assembly.is_none() {
+            self.keep_studio_step(&mut model);
+        }
         self.parts.push(model);
         self.part_definitions.push(Some(definition.to_owned()));
         self.part_identities.push(self.layout_identity(id));
