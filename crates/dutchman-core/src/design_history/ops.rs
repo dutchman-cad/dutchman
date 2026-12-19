@@ -468,12 +468,8 @@ pub(super) fn profile<'a>(
             }
             _ => false,
         };
-        if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
-        {
+        // A pick's own native name and witnessed geometry do not change the entity it names.
+        if !same || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -791,6 +787,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "native_options",
     "source_settings",
     "outside",
+    "native",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -801,6 +798,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.

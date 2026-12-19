@@ -46,6 +46,7 @@ mod loft;
 mod ops;
 mod parameters;
 mod pattern;
+mod pick;
 mod plane;
 mod primitive;
 #[cfg(feature = "onshape")]

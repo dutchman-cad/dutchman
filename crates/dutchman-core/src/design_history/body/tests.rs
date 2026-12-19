@@ -15,12 +15,21 @@ fn boolean_options_cannot_disappear() {
         ("tools_after", json!("absorbed")),
         ("new_component", json!({"occurrence":"synthetic"})),
         ("native_options", json!({"unknown":true})),
-        ("source_settings", json!({"unknown":true})),
     ] {
         let mut op = json!({"kind":"combine","value":{"tools_after":"kept","native_options":{},"source_settings":{}}});
         op["value"][key] = value;
         assert!(normalize(&op).is_err());
     }
+}
+#[test]
+fn source_settings_have_no_design_effect() {
+    let mut op = json!({"kind":"split","value":{"native_options":{},"source_settings":{"unknown":true},
+        "mode":{"kind":"mutual"}}});
+    // The settings are not what stops this split: its mode is.
+    let why = normalize(&op).unwrap_err();
+    assert!(!why.contains("source_settings"), "{why}");
+    op["value"]["native_options"] = json!({"unknown":true});
+    assert!(normalize(&op).unwrap_err().contains("native_options"));
 }
 #[test]
 fn unresolved_motion_is_refused() {
@@ -48,6 +57,13 @@ fn resolved_picks_preserve_identity_and_refuse_instance_options() {
         ["test:model:body#1"]
     );
     assert!(named(Some(&selection), "face").is_err());
+    // The source's own name for the pick does not change the identity.
+    selection["picks"]["value"][0]["native"] =
+        json!({"codec":"test","value":{"kind":"integers","value":[4]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:model:body#1"]
+    );
     selection["picks"]["value"][0]["context"] = json!({"occurrence":"instance"});
     assert!(named(Some(&selection), "body").is_err());
 }
