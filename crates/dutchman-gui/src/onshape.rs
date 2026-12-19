@@ -142,6 +142,11 @@ impl Panel {
         panel
     }
 
+    /// The connected account's own name, once Onshape has confirmed the keys.
+    pub(crate) fn user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+
     pub(crate) fn connected(&self) -> bool {
         self.connected
     }
@@ -975,6 +980,23 @@ pub(crate) fn fetch_paced(
     }
 }
 
+/// A failed fetch's text, naming the connected account when Onshape answered that it could
+/// not find the document or that the account has no access, so a wrong account is plain.
+pub(crate) fn name_account(why: String, user: Option<&str>, locale: i18n::Locale) -> String {
+    match user {
+        Some(user)
+            if why.contains(dutchman::onshape::NOT_FOUND)
+                || why.contains(dutchman::onshape::NO_ACCESS) =>
+        {
+            format!(
+                "{why} {}",
+                i18n::format(locale, Text::OnshapeSignedInAs, &[("user", user)])
+            )
+        }
+        _ => why,
+    }
+}
+
 /// The text the Results card shows for a failed fetch.
 fn failure_message(report: &serde_json::Value) -> String {
     // A fetch the user stopped is shown like a stop at the request limit: resumable.
@@ -1139,6 +1161,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_missing_or_refused_document_names_the_connected_account() {
+        let gone = "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check.";
+        let refused = "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it.";
+        for message in [gone, refused] {
+            assert_eq!(
+                name_account(message.into(), Some("Synthetic user"), i18n::Locale::En),
+                format!("{message} Signed in to Onshape as Synthetic user.")
+            );
+            assert_eq!(
+                name_account(message.into(), None, i18n::Locale::En),
+                message
+            );
+        }
+        let other = "Onshape server error, retry later.";
+        assert_eq!(
+            name_account(other.into(), Some("Synthetic user"), i18n::Locale::En),
+            other
+        );
+    }
+
+    #[test]
     fn a_call_limit_stop_names_no_command_line_option() {
         let report = serde_json::json!({"ok": false, "calls": 50,
             "error": {"code": "onshape/budget", "message": "Onshape call budget reached; raise it with --max-calls"}});
@@ -1267,7 +1310,6 @@ pub(crate) mod tests {
             });
             panel.poll();
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(count.load(Ordering::SeqCst), 0);
         assert!(panel.keys_marker());
     }
@@ -1405,7 +1447,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_window_text_reads_as_before_in_a_language_with_every_string_pending() {
-        for locale in [i18n::Locale::En, i18n::Locale::De] {
+        for locale in [i18n::Locale::En, i18n::Locale::Pending] {
             for (text, values, english) in LINES {
                 assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
             }
@@ -1430,28 +1472,28 @@ pub(crate) mod tests {
             );
         h.run_steps(3);
         for english in [
-            "Connect Onshape",
-            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
-            "Paste your Onshape document link (Part Studio or assembly)",
-            "Connected to Onshape as Test designer",
-            "Onshape host for saved API keys",
-            "Open",
-            "Use bearer token file",
+            "Onshape verbinden",
+            "Dutchman liest deine Onshape-Schlüssel aus dem Schlüsselbund zum Abrufen aus Onshape.",
+            "Onshape-Dokumentlink einfügen (Part Studio oder Baugruppe)",
+            "Mit Onshape als Test designer verbunden",
+            "Onshape-Host der gespeicherten API-Schlüssel",
+            "Öffnen",
+            "Bearer-Token-Datei verwenden",
         ] {
             h.get_by_label(english);
         }
-        assert!(h.query_by_label("Access key").is_none());
-        h.get_by_label("Change keys").click_accesskit();
+        assert!(h.query_by_label("Zugriffsschlüssel").is_none());
+        h.get_by_label("Schlüssel ändern").click_accesskit();
         h.run_steps(3);
         for english in [
-            "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
-            "Open the API keys page",
-            "Company Onshape address (Enterprise only)",
-            "Access key",
-            "Secret key",
-            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
-            "Test connection",
-            "Save",
+            "In Onshape unter My account > Developer > API keys erstellen. Erlaube das Lesen deines Profils und deiner Dokumente.",
+            "API-Schlüsselseite öffnen",
+            "Onshape-Firmenadresse (nur Enterprise)",
+            "Zugriffsschlüssel",
+            "Geheimer Schlüssel",
+            "Schlüssel bleiben im Anmeldespeicher dieses Computers. Sie werden nie an Dutchman gesendet.",
+            "Verbindung testen",
+            "Speichern",
         ] {
             h.get_by_label(english);
         }
@@ -1461,10 +1503,10 @@ pub(crate) mod tests {
             .unwrap();
         h.state_mut().poll();
         h.run_steps(3);
-        h.get_by_label("The keys work. Connected as Test designer.");
+        h.get_by_label("Schlüssel funktionieren. Verbunden als Test designer.");
         h.state_mut().preview(None);
         h.run_steps(3);
-        h.get_by_label("Paste your Onshape document link");
+        h.get_by_label("Onshape-Dokumentlink einfügen");
     }
 }
 

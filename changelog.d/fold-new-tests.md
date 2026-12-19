@@ -1,4 +1,4 @@
 ### Docs
 
-- Keep new parity and plugin routing tests in each crate’s shared integration target.
-- Update screenshot test commands and document plugin test features in CONTRIBUTING.md.
+- Build one integration-test binary per crate and omit debug symbols from development and test builds to reduce build time and disk use.
+- Select a test module with `--test all module::`; contributor and CI commands follow the shared layout.

@@ -11,7 +11,7 @@ Their actual boundary edges still determine shell closure; native face associati
 cannot be carried are reported.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and resolved
-sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
+sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
 `mode: partial_history` and verification `partial` distinguish this from full verified
 history. The reason says whether retained features replayed or remain unverified. Later
 sketches with unresolved planes or external geometry are reported and left out. A sketch
@@ -23,6 +23,12 @@ the failed check and its measured difference. Earlier source imports and indepen
 sketches remain available; a successfully replayed body cannot stay merely because
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
+
+## Incomplete inputs
+
+A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.
+If either cannot be read, the message names it and asks you to open the original
+in FreeCAD and save a new `.FCStd` copy.
 
 ## What converts
 
@@ -110,6 +116,14 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
+Native edge picks saved by FreeCAD 1.1.4 can use their resolved design edge when a
+single stored dependency evaluation contains that exact edge. Dutchman still checks
+the sampled geometry against the rebuilt body; missing or ambiguous matches keep
+the final imported shape and explain which binding could not be established.
+
+Dutchman 0.5.0 to 0.6.0 keep only the shape of FreeCAD fillets and chamfers. They aren't
+editable there. The report names each one.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts
@@ -175,9 +189,8 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
-because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.46–0.63. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
+0.56–0.68. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -205,7 +218,13 @@ the mapping and a closed-profile extrusion in SolidCraft independently of that r
 ## Building with FreeCAD
 
 FreeCAD support is the `freecad` cargo feature of `dutchman` and `dutchman-gui`, on by
-default. A build without it says it leaves FreeCAD files out:
+default. Converting a `.FCStd` input in a build without it exits with code 1 and says:
+
+> FreeCAD documents need a build with FreeCAD support (the `freecad` feature);
+> Dutchman's release builds convert them: https://dutchmancad.xyz/download
+
+This message appears on stderr, or in `error.message` with `--json`. Download a release
+build from that link to convert FreeCAD documents. To build without FreeCAD support:
 
 ```sh
 cargo build --release -p dutchman -p dutchman-gui --no-default-features
@@ -289,6 +308,9 @@ with an Info note `drawing.view.written_as_base` saying why, when:
 - its front view was not written, or SolidCraft would not project it.
 
 A rotated group view is projected without its rotation, with `drawing.view.rotation_dropped`.
+
+A view drawn in perspective (`Perspective` on) is written orthographic from the same direction,
+with `drawing.view.perspective_dropped`: SolidCraft drawing views have no perspective.
 
 A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
 its place on the page, one line per line of its `Text`. Its text size becomes the note's
@@ -490,3 +512,10 @@ A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Ch
 `step/` losses as well as the history blocker. SolidCraft import warnings about omitted
 geometry or solids imported as surfaces are also reported by the final opening check,
 even when its timeline reports success.
+
+## What's left out
+
+- Associative sketch references from external geometry and carbon copies are not supported yet; the report names the sketch. Stored geometry can still convert.
+- Spreadsheet grids, formatting, and text cells are left out. Numeric cells and aliases follow the parameter rules above.
+- Source expression bindings that the decoder cannot resolve, including named sketch constraints, are left out; saved dimension values can still convert.
+- Assembly3 and Assembly4 solver and attachment behavior is not supported yet. Stored App::Link placements can still convert; workbench properties are reported by object name.

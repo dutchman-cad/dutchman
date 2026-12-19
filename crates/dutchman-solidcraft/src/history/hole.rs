@@ -908,7 +908,7 @@ struct Round {
     high: f64,
 }
 
-/// How far, in millimetres, a point may be from the cylinder and still be on it.
+/// How far, in millimeters, a point may be from the cylinder and still be on it.
 const ON: f64 = 1e-6;
 
 impl Round {
@@ -1032,17 +1032,28 @@ fn entry_face(
         .and_then(|s| s.get("value"))
     {
         if let Some(entry) = super::face_profile::curved_hole_face(feature, value, ctx)? {
-            return Ok(PlanarFace {
-                point: entry.point,
-                normal: entry.normal,
-                u: [0.0; 3],
-                v: [0.0; 3],
-                corners: Vec::new(),
-                entry: Some(entry),
-            });
+            return Ok(replayed(entry));
         }
+        return earlier_face(feature, selection, ctx).or_else(|reason| {
+            match super::face_profile::replayed_hole_face(feature, value, ctx) {
+                Ok(Some(entry)) => Ok(replayed(entry)),
+                _ => Err(reason),
+            }
+        });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// An entry face whose existence replay proves.
+fn replayed(entry: super::face_profile::EntryFace) -> PlanarFace {
+    PlanarFace {
+        point: entry.point,
+        normal: entry.normal,
+        u: [0.0; 3],
+        v: [0.0; 3],
+        corners: Vec::new(),
+        entry: Some(entry),
+    }
 }
 
 fn earlier_face(
@@ -1443,7 +1454,7 @@ fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-/// The sketch points holes are drilled at, with their positions in the sketch: the centres of
+/// The sketch points holes are drilled at, with their positions in the sketch: the centers of
 /// its circles and arcs, and its points, as far as `filter` takes each, in the sketch's order.
 fn locations(
     sketch: &Mapped,

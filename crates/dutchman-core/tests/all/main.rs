@@ -7,3 +7,9 @@ mod onshape;
 mod preflight;
 mod solid_edge;
 mod source;
+
+mod atomic_replacement;
+
+mod freecad_input_errors;
+
+mod freecad_omissions;

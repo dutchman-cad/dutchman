@@ -21,7 +21,7 @@ mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
-mod faces;
+pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
@@ -78,7 +78,7 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
-    /// The centres of the bodies the source stores in the state right after a feature, by the
+    /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
@@ -110,6 +110,11 @@ pub(crate) struct History {
     pub(crate) blends: Vec<blend::Pending>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
+    /// Ids of sketch features whose source sketch the source states visible.
+    pub(crate) shown: Vec<u64>,
+    /// Whether the source program hides a sketch a later feature builds on, unless the user
+    /// shows it (SolidWorks, Inventor, Solid Edge, FreeCAD, Alibre and Creo do).
+    pub(crate) hides_absorbed: bool,
     /// Names of the bodies the history builds that the source hides (a Fusion body with its
     /// eye off). Imported bodies stay hidden through their STEP's INVISIBILITY; a body the
     /// history rebuilds has no STEP of its own, so the writer lists it in
@@ -229,11 +234,11 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
-/// The bodies the source stores in the state right after `feature`: the centres of their
+/// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
-/// read, or when `body_centers_incomplete` names any body whose centre rests on incomplete
-/// edge evidence, even if that body has a centre entry.
+/// read, or when `body_centers_incomplete` names any body whose center rests on incomplete
+/// edge evidence, even if that body has a center entry.
 fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>> {
     let property = |name: &str| {
         feature
@@ -392,14 +397,22 @@ pub(crate) fn imported(
 }
 
 /// Like [`imported`], for a part whose `step` was restated from its geometry (an assembly
-/// part, whatever text it was read from): the model's own bindings and colours describe it.
+/// part, whatever text it was read from): the model's own bindings and colors describe it.
 pub(crate) fn imported_restated(
     model: &Model,
     step: &str,
     report: &mut Report,
     name_all: bool,
 ) -> Result<History, dutchman_core::Error> {
-    if !name_all && model.ir.model.appearance_bindings.is_empty() {
+    if !name_all
+        && model.ir.model.appearance_bindings.is_empty()
+        && !model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.visible == Some(false))
+    {
         return Ok(History::default());
     }
     let wire = dutchman_core::ir_wire::to_value(&model.ir)
@@ -416,6 +429,7 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
+    let hidden_bodies = hidden_bodies(&ctx);
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -424,6 +438,7 @@ pub(crate) fn imported_restated(
         },
         looks: ctx.looks,
         face_looks,
+        hidden_bodies,
         default_bodies: ctx.default_bodies,
         ..History::default()
     })
@@ -441,7 +456,7 @@ enum Mapped {
 
 impl History {
     /// Names inferred from a STEP default select looks, but must not override
-    /// the import's existing naming behaviour or its automatic body numbering.
+    /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
         for feature in &mut self.features {
             if feature
@@ -602,15 +617,14 @@ impl History {
                 }
             }
         }
-        for id in &mut self.hidden {
+        for id in self.hidden.iter_mut().chain(self.shown.iter_mut()) {
             *id = id.saturating_add(offset);
         }
         self.next_id = self.next_id.saturating_add(offset);
     }
 
-    /// The sketch features that should start hidden: those the source hides, and those no
-    /// feature of the history is built on (kept for reference only).
-    pub(crate) fn hidden_sketches(&self) -> Vec<Value> {
+    /// The ids of the sketch features some feature of the history is built on.
+    fn used_sketches(&self) -> std::collections::BTreeSet<u64> {
         let mut used = std::collections::BTreeSet::new();
         for feature in &self.features {
             for key in ["sketch", "path_sketch"] {
@@ -631,11 +645,34 @@ impl History {
                 }
             }
         }
+        used
+    }
+
+    /// The sketch features no feature of the history is built on, in timeline order: with a
+    /// stopped history, those whose feature is part of the imported shape, and the ones kept
+    /// for reference only.
+    pub(crate) fn folded_sketches(&self) -> Vec<u64> {
+        let used = self.used_sketches();
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
             .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
-            .filter(|id| !used.contains(id) || self.hidden.contains(id))
+            .filter(|id| !used.contains(id))
+            .collect()
+    }
+
+    /// The sketch features that should start hidden: those the source hides, those no
+    /// feature of the history is built on (kept for reference only), and, for a program that
+    /// hides absorbed sketches, those a feature is built on. A sketch the source states visible
+    /// is never listed.
+    pub(crate) fn hidden_sketches(&self) -> Vec<Value> {
+        let used = self.used_sketches();
+        self.features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
+            .filter_map(|feature| feature.get("id").and_then(Value::as_u64))
+            .filter(|id| !self.shown.contains(id))
+            .filter(|id| !used.contains(id) || self.hidden.contains(id) || self.hides_absorbed)
             .map(Value::from)
             .collect()
     }
@@ -792,7 +829,7 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
 /// The model and what has been mapped so far.
 #[derive(Clone)]
-struct Context<'a> {
+pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     /// The CADIR `model` object.
@@ -1539,6 +1576,34 @@ fn cuts_a_body(feature: &Value) -> bool {
     ) && feature.get("type").and_then(Value::as_str) != Some("sketch")
 }
 
+/// Records what a source sketch row states about its display: hidden, shown, or nothing.
+fn note_visibility(history: &mut History, source: &Value, id: u64) {
+    match source.get("visible").and_then(Value::as_bool) {
+        Some(false) => history.hidden.push(id),
+        Some(true) => history.shown.push(id),
+        None => {}
+    }
+}
+
+/// Whether the source program hides a sketch a later feature absorbs, unless the user shows
+/// it. Fusion keeps a per-sketch light bulb and Onshape states none, so they take only what the
+/// file says.
+fn hides_absorbed_sketches(model: &Model) -> bool {
+    model
+        .ir
+        .source
+        .as_ref()
+        .is_some_and(|source| format_hides_absorbed_sketches(source.format()))
+}
+
+/// The registry formats of the programs that hide an absorbed sketch by default.
+fn format_hides_absorbed_sketches(format: &str) -> bool {
+    matches!(
+        format,
+        "sldprt" | "inventor" | "solidedge" | "fcstd" | "alibre" | "creo"
+    )
+}
+
 /// The names of the bodies the history builds whose source body is hidden, once each.
 fn hidden_bodies(ctx: &Context) -> Vec<String> {
     let mut names = Vec::new();
@@ -1682,6 +1747,15 @@ fn map_into(
             final_body: false,
             inferred: None,
         };
+        if source_losses.iter().any(|loss| {
+            loss.code.as_deref() == Some("history/omitted-solid")
+                && feature.get("id").and_then(Value::as_str) == Some(loss.subject.as_str())
+        }) {
+            let reason = "it makes a solid that is left out";
+            refusal::report(feature, reason, report);
+            out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+            continue;
+        }
         if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
             report.push(
                 Severity::Info,
@@ -1905,9 +1979,7 @@ fn map_into(
                     if let (Some(source), Some(id)) =
                         (source, mapped.get("id").and_then(Value::as_u64))
                     {
-                        if source.get("visible").and_then(Value::as_bool) == Some(false) {
-                            history.hidden.push(id);
-                        }
+                        note_visibility(&mut history, source, id);
                     }
                 }
                 let name = ctx.unique_name(&mapped, history.features.iter());
@@ -2089,10 +2161,8 @@ fn map_into(
                     references.sketch_sources.insert(output, id.to_owned());
                 }
                 references.features.push(mapped.clone());
-                if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
-                    if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
-                        history.hidden.push(id);
-                    }
+                if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
+                    note_visibility(&mut history, sketch, id);
                 }
                 history.features.push(mapped);
             }
@@ -2138,10 +2208,8 @@ fn map_into(
                         fields.insert("name".to_owned(), Value::String(name));
                     }
                     references.features.push(mapped.clone());
-                    if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
-                        if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
-                            history.hidden.push(id);
-                        }
+                    if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
+                        note_visibility(&mut history, sketch, id);
                     }
                     history.features.push(mapped);
                 }
@@ -2183,6 +2251,7 @@ fn map_into(
         report.append(appearance_report);
     }
     history.hidden_bodies = hidden_bodies(&ctx);
+    history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
     history.sheet_rules = ctx
@@ -2781,7 +2850,8 @@ pub(crate) fn prove_blends(
                     .unwrap_or(infer::Fit::Unknown);
                 let why = match fit {
                     infer::Fit::Matches(_) => None,
-                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    infer::Fit::Exhausted(why) => Some(why),
+                infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
                     infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
                 };
                 if let Some(why) = why {
@@ -2818,6 +2888,7 @@ pub(crate) fn prove_blends(
                         deviation.max
                     ))
                 }
+                infer::Fit::Exhausted(why) => Some(why),
                 infer::Fit::Differs(why) => Some(format!(
                     "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
                 )),
@@ -2888,10 +2959,8 @@ fn map_unbound_sketches(
         if let Some(fields) = mapped.as_object_mut() {
             fields.insert("name".to_owned(), Value::String(name));
         }
-        if sketch.get("visible").and_then(Value::as_bool) == Some(false) {
-            if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
-                history.hidden.push(id);
-            }
+        if let Some(id) = mapped.get("id").and_then(Value::as_u64) {
+            note_visibility(history, sketch, id);
         }
         references.features.push(mapped.clone());
         history.features.push(mapped);
@@ -3024,6 +3093,43 @@ fn unchanged_geometry(feature: &Value) -> bool {
 }
 
 /// One source feature as a SolidCraft feature, or why it cannot be.
+/// CADIR supplies placed tessellations, rather than a separate mesh transform.
+fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("tessellations").unwrap_or(&Value::Null);
+    if selection.get("kind").and_then(Value::as_str) != Some("tessellations") {
+        return Err(
+            "mesh import needs resolved tessellations; this selection is not supported yet"
+                .to_owned(),
+        );
+    }
+    let ids = selection
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or("mesh import needs resolved tessellation IDs")?;
+    let source = ctx
+        .source
+        .ok_or("mesh import needs decoded mesh geometry")?;
+    let bodies = crate::mesh::bodies(source, ctx.target_version);
+    let mut meshes = Vec::new();
+    for id in ids {
+        let body = bodies.iter().find(|body| Some(body.source_id.as_str()) == id.as_str())
+            .ok_or("mesh import's tessellation is not available as a decoded mesh body; replay is not supported yet")?;
+        meshes.push(json!({"name": body.name, "positions": body.positions,
+            "triangles": body.triangles, "corner_normals": body.corner_normals,
+            "color": body.color}));
+    }
+    if meshes.is_empty() {
+        return Err("mesh import has no decoded mesh bodies to insert".to_owned());
+    }
+    let id = ctx.id();
+    ctx.builds = true;
+    Ok(
+        json!({"id": id, "name": name(feature).unwrap_or("Base Mesh Feature"),
+        "type": "mesh_import", "suppressed": false, "file": "mesh",
+        "meshes": meshes}),
+    )
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
@@ -3043,7 +3149,44 @@ fn map_feature(
     if helpers::is_helper(feature) {
         return helpers::map(feature, ctx, report);
     }
+    if operation_kind(feature) != Some("mesh_import") {
+        {
+            let ids: BTreeSet<&str> = ctx
+                .arena("features")
+                .iter()
+                .filter(|row| operation_kind(row) == Some("mesh_import"))
+                .flat_map(|row| {
+                    operation(row)
+                        .pointer("/tessellations/value")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            row.get("outputs")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            fn uses_mesh(value: &Value, ids: &BTreeSet<&str>) -> bool {
+                match value {
+                    Value::String(id) => ids.contains(id.as_str()),
+                    Value::Array(values) => values.iter().any(|v| uses_mesh(v, ids)),
+                    Value::Object(values) => values.values().any(|v| uses_mesh(v, ids)),
+                    _ => false,
+                }
+            }
+            if uses_mesh(definition, &ids) {
+                return Err(
+                    "an operation using a mesh body as an operand is not supported yet".to_owned(),
+                );
+            }
+        }
+    }
     match operation_kind(feature) {
+        Some("mesh_import") => map_mesh(feature, definition, ctx).map(Mapped::Feature),
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.
         Some("tree_node") => Ok(Mapped::Nothing),
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
@@ -3077,7 +3220,7 @@ fn map_feature(
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
-        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
@@ -3797,6 +3940,57 @@ mod tests {
         // 1 is extruded and shown; 2 is built on by nothing; 3 is lofted but hidden in the
         // source; 4 is built on by nothing.
         assert_eq!(history.hidden_sketches(), [json!(2), json!(3), json!(4)]);
+    }
+
+    #[test]
+    fn programs_that_hide_absorbed_sketches_are_the_documented_ones() {
+        for format in ["sldprt", "inventor", "solidedge", "fcstd", "alibre", "creo"] {
+            assert!(format_hides_absorbed_sketches(format), "{format}");
+        }
+        for format in ["f3d", "onshape", "step", "rhino", "nx"] {
+            assert!(!format_hides_absorbed_sketches(format), "{format}");
+        }
+    }
+
+    #[test]
+    fn an_absorbed_sketch_is_hidden_unless_the_source_shows_it() {
+        let features = vec![
+            json!({"id": 1, "type": "sketch"}),
+            json!({"id": 2, "type": "sketch"}),
+            json!({"id": 3, "type": "sketch"}),
+            json!({"id": 4, "type": "sketch"}),
+            json!({"id": 5, "type": "extrude", "sketch": 1}),
+            json!({"id": 6, "type": "extrude", "sketch": 2}),
+            json!({"id": 7, "type": "extrude", "sketch": 3}),
+        ];
+        // 1 is absorbed and states nothing; 2 is absorbed and shown; 3 is absorbed and hidden;
+        // 4 is built on by nothing and states nothing.
+        let history = |hides_absorbed| History {
+            features: features.clone(),
+            hidden: vec![3],
+            shown: vec![2],
+            hides_absorbed,
+            ..History::default()
+        };
+        assert_eq!(
+            history(true).hidden_sketches(),
+            [json!(1), json!(3), json!(4)]
+        );
+        // Fusion and Onshape state visibility or leave an absorbed sketch shown.
+        assert_eq!(history(false).hidden_sketches(), [json!(3), json!(4)]);
+        // A sketch the source shows is shown even when nothing builds on it.
+        let mut shown = history(true);
+        shown.shown.push(4);
+        assert_eq!(shown.hidden_sketches(), [json!(1), json!(3)]);
+    }
+
+    #[test]
+    fn a_source_sketch_row_states_hidden_shown_or_nothing() {
+        let mut history = History::default();
+        note_visibility(&mut history, &json!({"visible": false}), 1);
+        note_visibility(&mut history, &json!({"visible": true}), 2);
+        note_visibility(&mut history, &json!({}), 3);
+        assert_eq!((history.hidden, history.shown), (vec![1], vec![2]));
     }
 
     #[test]

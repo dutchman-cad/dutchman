@@ -24,3 +24,15 @@ mod tool_library;
 mod watch;
 
 use test_phase::{exclusive_test, parallel_test};
+
+mod exit_codes_docs;
+
+mod help_links;
+
+mod json_docs;
+
+mod onshape_live;
+
+mod skills;
+
+mod text_report;

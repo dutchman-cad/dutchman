@@ -32,7 +32,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
 
 - Converting and checking your files makes **no network connections**. Dutchman reads your
   files, writes the designs and reports where you tell it to, and starts only two kinds of
-  program: itself (one copy per file, so one bad file cannot stop the run) and, if you have it,
+  program: itself (one copy per file, so one unreadable file cannot stop the run) and, if you have it,
   SolidCraft's command-line tool to check the results. On macOS and Windows it also runs `ps` or
   `tasklist` to measure how much memory each file takes. The app's update check says nothing
   about your files; `DUTCHMAN_UPDATE_CHECK=0` turns it off. The desktop app can also share
@@ -47,7 +47,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
    `dutchman` command inside it, which the guide shows how to put on your `PATH`); elsewhere, the release archive. Check that `dutchman --version`
    prints the version.
 2. Optional, recommended: install a current SolidCraft (any release from the last
-   two weeks, currently 0.46–0.63). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
+   two weeks, currently 0.56–0.68). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
    in SolidCraft: whether a feature history replays to the same shape, and whether the
    geometry shows whole, with a volume. Dutchman finds the command-line tool inside an
    installed SolidCraft app (`SolidCraft.app` on macOS, under Program Files on Windows). If

@@ -190,6 +190,13 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
+        if let Some(requested) = &mut job.requested {
+            let _ = requested.set_extension(if crate::tool_library::is_library(&job.input) {
+                dutchman_core::camtools::EXTENSION
+            } else {
+                extension
+            });
+        }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
@@ -556,6 +563,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
             out.push_str(&meaning);
             out.push('\n');
         }
+        let developer_count = report::developer_details(result).len();
         let losses = report::listed_losses(result, verbose);
         if verbose || losses.len() <= report::LISTED {
             for loss in &losses {
@@ -571,6 +579,11 @@ pub fn text(report: &Value, verbose: bool) -> String {
                 out.push_str(&line);
                 out.push('\n');
             }
+        }
+        if !verbose && developer_count > 0 {
+            out.push_str(&format!(
+                "           Developer details ({developer_count})\n"
+            ));
         }
     }
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
@@ -676,7 +689,7 @@ fn line_of(result: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("?");
     if result.get("ok") == Some(&json!(true))
-        || (report::unplaced_message(result).is_some() && result.get("error").is_none())
+        || (report::incomplete_message(result).is_some() && result.get("error").is_none())
     {
         if let Some(pages) = result.get("pages").and_then(Value::as_array) {
             let paths = pages
@@ -745,7 +758,8 @@ fn line_of(result: &Value) -> String {
         // Designs missing from the file are the larger cause: say so first.
         let message = [
             report::missing_links_message(result),
-            report::unplaced_message(result),
+            report::incomplete_message(result),
+            report::missing_parts_message(result),
         ]
         .into_iter()
         .flatten()
@@ -779,7 +793,7 @@ pub struct Plan {
     pub skipped: usize,
     /// Unknown-format files, counted by their extension (see [`extension_of`]).
     pub skipped_by_extension: BTreeMap<String, usize>,
-    /// Older numbered saves omitted in favour of a newer save in the same folder.
+    /// Older numbered saves omitted in favor of a newer save in the same folder.
     pub skipped_revisions: Vec<Value>,
 }
 
@@ -956,19 +970,18 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let output = unique(
-                out_dir
-                    .join(
-                        Format::part_revision(&relative_named)
-                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                    )
-                    .with_extension(if crate::tool_library::is_library(&path) {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        crate::OutputFormat::Solidcraft.extension()
-                    }),
-                &mut outputs,
-            );
+            let requested = out_dir
+                .join(
+                    Format::part_revision(&relative_named)
+                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                )
+                .with_extension(if crate::tool_library::is_library(&path) {
+                    dutchman_core::camtools::EXTENSION
+                } else {
+                    crate::OutputFormat::Solidcraft.extension()
+                });
+            let output = unique(requested.clone(), &mut outputs);
+            let requested = (output != requested).then_some(requested);
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -979,7 +992,7 @@ fn plan_with_zip_detection(
                 input: path,
                 output,
                 replace,
-                requested: None,
+                requested,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1152,7 +1165,10 @@ fn unpack_project(input: &Path) -> Result<tempfile::TempDir, String> {
     let dir = tempfile::Builder::new()
         .prefix("dutchman-project-")
         .tempdir()
-        .map_err(|err| format!("cannot create a private project folder: {err}"))?;
+        .map_err(|_| {
+            "cannot create a private project folder; check the temporary folder's permissions and \
+             free space, then try again"
+        })?;
     let name = input
         .file_name()
         .map(|name| dutchman_serve::upload::safe_name(&name.to_string_lossy()))
@@ -1412,7 +1428,7 @@ fn unique(path: PathBuf, taken: &mut BTreeSet<String>) -> PathBuf {
     let mut n = 2;
     // Reserve portable names even on a case-sensitive source filesystem: outputs
     // may be written to a case-insensitive volume on the same machine; names that differ only
-    // in Unicode normalisation are one name on macOS.
+    // in Unicode normalization are one name on macOS.
     while taken.contains(&dutchman_core::safe_output::portable_path_key(&candidate)) {
         let stem = path
             .file_stem()
@@ -1666,7 +1682,12 @@ struct Journal {
 impl Journal {
     /// Opens the journal at `path`, reading what it records; makes it when it is not there.
     fn open(path: &Path) -> Result<Journal, String> {
-        let io = |err: std::io::Error| format!("journal {}: {err}", path.display());
+        let io = |err: std::io::Error| {
+            format!(
+                "cannot use the journal {}; choose a journal file you can write: {err}",
+                path.display()
+            )
+        };
         let mut known = BTreeMap::new();
         match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -1759,8 +1780,7 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
     }
 }
 
-/// Says in the report of `job` that its design was saved under a numbered name because the one
-/// planned held a file Dutchman did not make from this input.
+/// Reports a name change caused by another planned output or an existing file.
 fn note_numbered(job: &Job, report: &mut Value) {
     let Some(requested) = &job.requested else {
         return;
@@ -1772,7 +1792,11 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(crate::mark::numbered_note(requested, &job.output)),
+            json!(format!(
+                "{} was reserved or already existed; saved as {}",
+                requested.display(),
+                job.output.display()
+            )),
         );
     }
 }
@@ -1807,6 +1831,20 @@ fn convert_options_job_with_progress(
     })
 }
 
+/// Whether a native result is partial only because some geometry is missing, while it kept
+/// feature history. The same-name STEP export carries no history, so replacing the design with
+/// it would trade every rebuilt feature for the missing faces; the report names what is missing
+/// and the STEP file can still be converted on its own.
+fn kept_history_lost_only_geometry(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && report::missing_geometry_message(result).is_some()
+        && report::unplaced_message(result).is_none()
+        && result
+            .pointer("/history/rebuilt")
+            .and_then(Value::as_u64)
+            .is_some_and(|rebuilt| rebuilt > 0)
+}
+
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
@@ -1818,6 +1856,9 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
     let Some(input) = &job.fallback else {
         return result;
     };
+    if kept_history_lost_only_geometry(&result) {
+        return result;
+    }
     let mut fallback = job.clone();
     // A partial assembly can have a published design even though its report says
     // ok=false. The STEP attempt owns that output only while its mark is untouched.
@@ -1931,7 +1972,7 @@ fn convert_isolated_job_with_stop(
                     );
                 }
                 // Stop applies to the whole job, including its optional STEP recovery. Starting that
-                // recovery now would restart work the user has cancelled.
+                // recovery now would restart work the user has canceled.
                 if stop.is_some_and(worker::StopSignal::requested) {
                     return report;
                 }
@@ -2210,7 +2251,9 @@ mod tests {
             "{:?}",
             finished[0].1
         );
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        // The worker would sleep for 120 s: finishing well before that shows Stop ended it instead of
+        // waiting for the file. A tighter bound measures how busy the machine is, not the stop.
+        assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     }
 
     /// Runs one isolated conversion with a fake worker script and returns its report.
@@ -2339,6 +2382,21 @@ mod tests {
             message.contains("a design inside the archive could not be read: Part 7"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_part_file_that_was_not_supplied_is_named_in_the_result_line() {
+        let mut result = json!({"ok": true, "mode": "import",
+            "input": {"path": "frame.iam"}, "output": {"path": "frame.sc"},
+            "completeness": {"placed": 18, "placements": 20, "left_out": [
+                {"file": "pin.ipt", "reason": "pin.ipt: not found", "count": 2}]}});
+        assert_eq!(
+            line_of(&result),
+            "incomplete frame.iam -> frame.sc (geometry without history). \
+             The assembly is missing 1 part: pin.ipt."
+        );
+        result["completeness"]["left_out"] = json!([]);
+        assert!(line_of(&result).starts_with("converted "));
     }
 
     #[test]
@@ -3057,6 +3115,32 @@ mod tests {
             panic!("STEP must not run when native succeeds")
         });
         assert_eq!(result["ok"], true);
+    }
+
+    #[test]
+    fn a_native_result_with_history_that_lacks_only_geometry_is_not_replaced_by_step() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
+        std::fs::write(dir.path().join("cube.step"), b"export").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        let job = planned
+            .jobs
+            .iter()
+            .find(|job| job.fallback.is_some())
+            .unwrap();
+        let partial = |rebuilt: u64| {
+            json!({"ok": false, "history": {"rebuilt": rebuilt, "total": 4},
+                "missing_geometry": {"message": "1 face is missing.", "parts": []}})
+        };
+        let kept = with_fallback(job, partial(3), |_| {
+            panic!("STEP has no history and must not replace a native result that kept it")
+        });
+        assert_eq!(kept["history"]["rebuilt"], 3);
+        assert!(kept.get("native_failure").is_none());
+        // With no history to lose, the STEP export still completes the geometry.
+        let recovered = with_fallback(job, partial(0), |_| json!({"ok": true}));
+        assert_eq!(recovered["ok"], true);
+        assert!(recovered.get("native_failure").is_some());
     }
 
     #[test]

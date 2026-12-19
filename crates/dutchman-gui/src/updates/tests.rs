@@ -429,7 +429,7 @@ fn legacy_reminder_survives_restart_until_the_offered_version_is_known() {
 }
 
 #[test]
-fn update_messages_keep_their_english_in_every_locale() {
+fn update_messages_keep_their_english_for_a_pending_locale() {
     use crate::i18n::{self, Locale, Text};
     const PLAIN: &[(Text, &str)] = &[
         (
@@ -437,6 +437,18 @@ fn update_messages_keep_their_english_in_every_locale() {
             "The update check timed out. Try again later.",
         ),
         (Text::UpdatesCacheBusy, "Update cache is busy. Try again."),
+        (
+            Text::UpdatesCheckSuperseded,
+            "This update check was superseded.",
+        ),
+        (
+            Text::UpdatesNoCachedUpdate,
+            "The server has no cached update. Try again.",
+        ),
+        (
+            Text::UpdatesResponseTooLarge,
+            "Update response is too large. Try again later.",
+        ),
         (
             Text::UpdatesStateFileUnsupported,
             "This update state file is not supported yet.",
@@ -509,7 +521,7 @@ fn update_messages_keep_their_english_in_every_locale() {
             format!("Could not write the new CAD Lifeboat: {reason}"),
         ),
     ];
-    for locale in [Locale::En, Locale::De] {
+    for locale in [Locale::En, Locale::Pending] {
         for (text, english) in PLAIN {
             assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
         }
@@ -523,6 +535,15 @@ fn update_messages_keep_their_english_in_every_locale() {
     }
     for (text, english) in PLAIN {
         assert_eq!(super::say(*text, &[]), *english, "{text:?}");
+    }
+    for text in [
+        Text::UpdatesCheckSuperseded,
+        Text::UpdatesNoCachedUpdate,
+        Text::UpdatesResponseTooLarge,
+    ] {
+        let german = i18n::text(Locale::De, text);
+        assert!(!german.is_empty(), "{text:?}");
+        assert_ne!(german, i18n::text(Locale::En, text), "{text:?}");
     }
 }
 

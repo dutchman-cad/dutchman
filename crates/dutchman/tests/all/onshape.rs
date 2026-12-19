@@ -676,7 +676,7 @@ fn yearly_allowance_error_is_actionable_and_does_not_echo_body() {
         .contains("yearly"));
 }
 #[test]
-fn retry_after_seconds_and_http_date_are_honoured() {
+fn retry_after_seconds_and_http_date_are_honored() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
     let mut mock = assembly_mock();
@@ -708,6 +708,8 @@ fn throttle_retries_are_bounded_and_never_shorten_long_retry_after() {
     let error = run(&mut mock, &dir, AS, 50).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Throttle);
     assert_eq!(error.calls, 4);
+    assert!(error.message.contains("HTTP 429"));
+    assert!(error.message.contains("retry later using the cache"));
     assert_eq!(mock.sleeps.len(), 3);
     let mut mock = Mock::default();
     mock.replies.push_back(Response {
@@ -1620,18 +1622,18 @@ fn sketch_only_features() -> Value {
         ));
     }
     constraints.push(constraint(
-        "centre-middle",
+        "center-middle",
         "MIDPOINT",
         json!([
-            string("localMidpoint", "centre"),
+            string("localMidpoint", "center"),
             string("localEntity1", "bottom.start"),
             string("localEntity2", "top.start")
         ]),
     ));
     constraints.push(constraint(
-        "centre-origin",
+        "center-origin",
         "COINCIDENT",
-        json!([string("localFirst", "centre"), {"btType":"BTMParameterQueryList-148","parameterId":"externalSecond",
+        json!([string("localFirst", "center"), {"btType":"BTMParameterQueryList-148","parameterId":"externalSecond",
             "queries":[{"btType":"BTMIndividualQuery-138","queryString":"","deterministicIds":["IB"]}]}]),
     ));
     constraints.push(constraint(
@@ -1647,7 +1649,7 @@ fn sketch_only_features() -> Value {
             line("right", [0.01, -0.005], [0.0, 1.0], 0.01),
             line("top", [0.01, 0.005], [-1.0, 0.0], 0.02),
             line("left", [-0.01, 0.005], [0.0, -1.0], 0.01),
-            {"btType":"BTMSketchPoint-158","entityId":"centre","x":0.0,"y":0.0},
+            {"btType":"BTMSketchPoint-158","entityId":"center","x":0.0,"y":0.0},
             {"btType":"BTMSketchCurve-4","entityId":"hole","centerId":"hole.center",
                 "geometry":{"btType":"BTCurveGeometryCircle-115","xCenter":0.02,"yCenter":0.0,"radius":0.003,"xDir":1.0,"yDir":0.0,"clockwise":false}},
             {"btType":"BTMSketchCurveSegment-155","entityId":"bend","startPointId":"bend.start","endPointId":"bend.end","centerId":"bend.center",
@@ -1975,8 +1977,83 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
     }
 }
 
+// All six fields returned by snapshot.fs, including feature-to-entity provenance.
+// snapshot_with encodes every map key and value and every array as FS values, so
+// privacy must inspect the decoded result rather than just the REST envelope.
+fn full_snapshot_fields() -> Value {
+    let fields = json!({
+        "schemaVersion":1,
+        "entityIds":["body"],
+        "entities":[{"ids":["body"],"entityType":"BODY","name":"Synthetic body",
+            "box":{"minCorner":[0,0,0],"maxCorner":[1,1,1]}}],
+        "featureCreations":{"sketch":[],"extrude":["body"],"fillet":[]},
+        "variables":{"length":1},
+        "sketchPlanes":{"sketch":null,"extrude":null,"fillet":null}
+    });
+    // Couple the fixture to the emitted script's table names: renaming a table
+    // must update this regression too, rather than silently testing another shape.
+    let script = include_str!("../../src/onshape/snapshot.fs");
+    for key in fields.as_object().unwrap().keys() {
+        assert!(script.contains(&format!("\"{key}\" :")), "{key}");
+    }
+    fields
+}
+
+#[test]
+fn full_featurescript_snapshot_fetches_without_account_field_false_positive() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let reply = snapshot_with(full_snapshot_fields());
+    let raw = reply.body.clone();
+    mock.replies[2] = reply;
+    run(&mut mock, &dir, PS, 50).unwrap();
+    let mut zip = open_bundle(&dir);
+    let mut bytes = Vec::new();
+    zip.by_name(&format!("partstudios/{PS}/featurescript.json"))
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, raw);
+}
+
+#[test]
+fn full_featurescript_snapshot_refuses_account_fields_at_any_depth() {
+    let _integration_test = crate::parallel_test();
+    for pointer in [
+        "",
+        "/entities/0",
+        "/entities/0/box",
+        "/featureCreations",
+        "/variables",
+        "/sketchPlanes",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let mut fields = full_snapshot_fields();
+        fields.pointer_mut(pointer).unwrap()["owner"] =
+            json!({"email":"private-person@example.test"});
+        mock.replies[2] = snapshot_with(fields);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Privacy, "{pointer}");
+        assert_eq!(error.calls, 3);
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+    // The old provenance spelling remains forbidden as an account field.
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let mut fields = full_snapshot_fields();
+    fields["createdBy"] = json!({"email":"private-person@example.test"});
+    mock.replies[2] = snapshot_with(fields);
+    assert_eq!(
+        run(&mut mock, &dir, PS, 50).err().unwrap().kind,
+        ErrorKind::Privacy
+    );
+}
+
 #[test]
 fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
+    let _integration_test = crate::parallel_test();
     for reply in [
         response(400, json!({})),
         response(
@@ -3630,6 +3707,7 @@ fn assert_spaced(timed: &Timed, interval: Duration) {
 
 #[test]
 fn a_min_interval_spaces_the_calls_of_a_fetch() {
+    let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
     let interval = Duration::from_secs(600);
     let mut timed = Timed::new(partstudio_mock(MID, "1"));
@@ -3645,6 +3723,7 @@ fn a_min_interval_spaces_the_calls_of_a_fetch() {
 
 #[test]
 fn a_min_interval_also_spaces_one_fetch_from_the_next() {
+    let _integration_test = crate::parallel_test();
     let interval = Duration::from_secs(5);
     let last = LastCall::default();
     let mut mock = partstudio_mock(MID, "1");
@@ -3661,6 +3740,7 @@ fn a_min_interval_also_spaces_one_fetch_from_the_next() {
 
 #[test]
 fn sequential_fetches_honor_both_intervals() {
+    let _integration_test = crate::parallel_test();
     for intervals in [[5, 0], [0, 5]] {
         let last = LastCall::default();
         let mut mock = partstudio_mock(MID, "1");
@@ -3693,6 +3773,7 @@ fn sequential_fetches_honor_both_intervals() {
 
 #[test]
 fn no_min_interval_adds_no_wait() {
+    let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
     let mut timed = Timed::new(partstudio_mock(MID, "1"));
     {
@@ -3706,6 +3787,7 @@ fn no_min_interval_adds_no_wait() {
 
 #[test]
 fn retry_after_is_still_honored_under_a_min_interval() {
+    let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
     let mut mock = Mock::default();
     let mut throttled = response(429, json!({}));
@@ -3722,12 +3804,139 @@ fn retry_after_is_still_honored_under_a_min_interval() {
 }
 
 #[test]
-fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
-    for good in [0.0, 0.5, 600.0] {
+fn min_interval_must_be_from_zero_to_one_year_of_seconds() {
+    let _integration_test = crate::parallel_test();
+    for good in [0.0, 0.5, 601.0, 31_536_000.0] {
         assert!(parse_min_interval(good).is_ok(), "{good}");
     }
-    for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for bad in [
+        -1.0,
+        31_536_000.1,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
         let error = parse_min_interval(bad).unwrap_err();
-        assert!(error.message.contains("0 to 600"), "{bad}");
+        assert!(error.message.contains("0 to 31536000"), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_errors_name_file_line_key_and_expected_type() {
+    let _integration_test = crate::parallel_test();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("onshape.json");
+    for (text, key, expected) in [
+        (
+            "{\n  \"access_key\": 42,\n  \"secret_key\": \"hidden-secret\"\n}",
+            "access_key",
+            "a string",
+        ),
+        ("{\n  \"secret_key\": false\n}", "secret_key", "a string"),
+        ("{\n  \"host\": []\n}", "host", "a string"),
+        (
+            "{\n  \"access_key\": \"hidden-secret\",,\n}",
+            "access_key",
+            "JSON syntax",
+        ),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let message = Credentials::from_file(&path).err().unwrap().to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("line 2"), "{message}");
+        assert!(message.contains(key), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("hidden-secret"), "{message}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_unknown_key_warns_without_rejecting_credentials() {
+    let _integration_test = crate::parallel_test();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("onshape.json");
+    std::fs::write(
+        &path,
+        json!({
+            "access_key": ACCESS, "secret_key": SECRET, "future_option": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(Credentials::from_file(&path).is_ok());
+}
+
+#[test]
+fn fetch_http_failures_explain_the_outcome_and_next_step() {
+    let _integration_test = crate::parallel_test();
+    // A reply that holds a key is refused earlier, with its own message.
+    const REPLY: &str = "reply text that is not repeated";
+    for (status, hint) in [
+        (401, "API keys"),
+        (403, "has no access to this document"),
+        (404, "couldn't find this document"),
+        (409, "immutable version link"),
+        (500, "retry later"),
+        (503, "retry later"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = Mock::default();
+        // Fail the required document request, after the successful feature probe.
+        mock.replies
+            .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
+        mock.replies
+            .push_back(response(status, json!({"message": REPLY})));
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert!(error.message.contains(&format!("HTTP {status}")), "{error}");
+        assert!(error.message.contains(hint), "{error}");
+        assert!(!error.to_string().contains(REPLY));
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+}
+
+#[test]
+fn a_missing_document_names_every_cause_and_a_refused_one_says_no_access() {
+    let _integration_test = crate::parallel_test();
+    // Onshape answers 404 alike for a wrong link, a deleted document and one not shared with
+    // the account, so the message must not pick one of them.
+    for (status, expected) in [
+        (404, "Onshape couldn't find this document (document call, HTTP 404). The link may be wrong, the document or this tab may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."),
+        (403, "HTTP 403: The Onshape account you're signed in as has no access to this document; ask its owner to share it with that account, or connect an account that can open it."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = Mock::default();
+        mock.replies
+            .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
+        // Onshape answers these with a JSON body.
+        let mut refused = response(status, json!({"message": "not repeated"}));
+        refused
+            .headers
+            .insert("content-type".into(), "application/json;charset=UTF-8".into());
+        mock.replies.push_back(refused);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.message, expected);
+    }
+}
+
+#[test]
+fn malformed_links_explain_the_address_to_copy() {
+    let _integration_test = crate::parallel_test();
+    for link in ["not a URL", "https://cad.onshape.com/documents/synthetic"] {
+        let error = DocumentUrl::parse(link, None).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Url);
+        assert!(error.message.contains("/e/"), "{error}");
+        if link.starts_with("https:") {
+            assert!(error.message.contains("Assembly"));
+        }
+    }
+    for kind in ["v", "w"] {
+        let link = format!("https://cad.onshape.com/documents/{DID}/{kind}/{VID}/e/{PS}");
+        assert_eq!(DocumentUrl::parse(&link, None).unwrap().kind, kind);
     }
 }
