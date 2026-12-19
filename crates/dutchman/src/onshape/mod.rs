@@ -2582,6 +2582,78 @@ mod external_configuration_tests {
     }
 
     #[test]
+    fn microversion_pinned_external_with_configuration_is_fetched() {
+        struct Mock {
+            paths: Vec<String>,
+        }
+        impl HttpClient for Mock {
+            fn send(&mut self, request: &Request) -> Result<Response> {
+                self.paths.push(request.path.clone());
+                let body = if request.path.ends_with("/features") {
+                    assert!(request.query.starts_with("configuration="));
+                    b"{\"features\":[]}".to_vec()
+                } else if request.path.ends_with("/bodydetails") {
+                    b"{\"bodies\":[]}".to_vec()
+                } else if request.method == "POST" {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    assert_eq!(body["configuration"], "configured");
+                    assert!(request.path.contains("/m/"));
+                    b"{\"requestState\":\"DONE\",\"resultExternalDataIds\":[\"synthetic\"]}"
+                        .to_vec()
+                } else {
+                    b"ISO-10303-21;".to_vec()
+                };
+                Ok(Response {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body,
+                })
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let credentials =
+            Credentials::new("testACCESS123456".into(), "testSECRET567890".into()).unwrap();
+        let mut client = Mock { paths: Vec::new() };
+        let source = DocumentUrl {
+            host: DEFAULT_HOST.into(),
+            document: "1".repeat(24),
+            kind: "v".into(),
+            version: "2".repeat(24),
+            element: "3".repeat(24),
+        };
+        let mut session = Session {
+            assembly_step: false,
+            origin: source.api_base(),
+            client: &mut client,
+            credentials: Auth::ApiKeys(&credentials),
+            calls: 0,
+            max_calls: 1000,
+            auto: false,
+            progress: None,
+            needed: None,
+        };
+        let mut fetcher = Fetcher::new(&mut session, directory.path(), &source, "synthetic", "v");
+        let entry: ExternalReference = (
+            "4".repeat(24),
+            "7".repeat(24),
+            Some("8".repeat(24)),
+            None,
+            "configured".into(),
+        );
+        let entries = BTreeSet::from([entry.clone()]);
+        let fetched = fetch_external(&mut fetcher, &source, &entries).unwrap();
+        assert_eq!(fetched, entries);
+        assert_eq!(fetcher.files.len(), 3);
+        drop(fetcher);
+        assert_eq!(client.paths.len(), 4);
+        assert!(client.paths[0].contains(&format!(
+            "/partstudios/d/{}/m/{}/e/",
+            "4".repeat(24),
+            "8".repeat(24)
+        )));
+    }
+
+    #[test]
     fn configuration_is_part_of_the_external_key() {
         let entry: ExternalReference =
             ("a".into(), "b".into(), None, Some("c".into()), "one".into());
@@ -2610,21 +2682,24 @@ fn fetch_external<C: HttpClient>(
         if fetched.len() >= MAX_EXTERNAL {
             break;
         }
-        let (document, element, _, version, configuration) = entry;
-        let Some(version) = version else {
-            continue;
+        let (document, element, microversion, version, configuration) = entry;
+        // A version pin is preferred; a microversion-only pin (standard content) uses `/m/`.
+        let (kind, pin) = match (version, microversion) {
+            (Some(version), _) => ("v", version),
+            (None, Some(microversion)) => ("m", microversion),
+            (None, None) => continue,
         };
         fetcher.session.allow(EXTERNAL_CALLS);
         if fetcher.session.calls.saturating_add(EXTERNAL_CALLS) >= fetcher.session.max_calls {
             break;
         }
-        let base = format!("{API}/partstudios/d/{document}/v/{version}/e/{element}");
+        let base = format!("{API}/partstudios/d/{document}/{kind}/{pin}/e/{element}");
         let query = format!("configuration={}", query_component(configuration));
         let external_source = DocumentUrl {
             document: document.clone(),
             element: element.clone(),
-            kind: "v".into(),
-            version: version.clone(),
+            kind: kind.into(),
+            version: pin.clone(),
             host: source.host.clone(),
         };
         let members = match read_external(fetcher, &base, &query, n).and_then(|members| {
