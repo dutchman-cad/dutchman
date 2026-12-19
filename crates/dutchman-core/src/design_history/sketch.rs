@@ -466,6 +466,24 @@ fn scalar(value: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("the curve's {key} is malformed"))
 }
 
+/// A source loop that names one carrier twice, as stated with its directions. `None` for a loop
+/// that follows each carrier once.
+fn retraced_loop(boundary: &Value) -> Option<Value> {
+    let edges = boundary.as_array().filter(|edges| edges.len() <= 4096)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut retraced = false;
+    for edge in edges {
+        retraced |= !seen.insert(text(edge, "entity")?);
+    }
+    retraced.then(|| {
+        json!(edges
+            .iter()
+            .map(|edge| json!({"entity": edge.get("entity"),
+                "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
+            .collect::<Vec<_>>())
+    })
+}
+
 /// Whether one projected curve closes on itself.
 fn closed_carrier(geometry: &Value) -> bool {
     match kind(geometry) {
@@ -690,7 +708,12 @@ impl Sketches<'_> {
         if let Some(source) = self.sketches.get(sketch) {
             for entry in rows(source, "loops").take(4096) {
                 let boundary = (kind(entry) == Some("boundary"))
-                    .then(|| self.whole_boundary(sketch, payload(entry), false))
+                    .then(|| {
+                        // A loop that follows a carrier twice retraces it; chaining the
+                        // carriers once would drop the retrace the loop is split by.
+                        retraced_loop(payload(entry))
+                            .or_else(|| self.whole_boundary(sketch, payload(entry), false))
+                    })
                     .flatten()
                     .unwrap_or_else(|| json!([]));
                 boundaries.push(boundary);
