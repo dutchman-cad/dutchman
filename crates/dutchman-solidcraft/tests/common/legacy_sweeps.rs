@@ -11,7 +11,7 @@ fn pick(value: &Value) -> Option<Value> {
     // A face section keeps its picks, for the projector to prove at the loft's input.
     if value["kind"] == "historical_faces" {
         return super::body::selection(
-            &json!({"kind":"faces","value":value["value"]["faces"]}),
+            &json!({"kind":"historical","value":{"faces":value["value"]["faces"]}}),
             "face",
         );
     }

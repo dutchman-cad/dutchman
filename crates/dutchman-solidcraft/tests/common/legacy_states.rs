@@ -34,8 +34,68 @@ fn xyz(a: [f64; 3]) -> Value {
 }
 
 /// Recover the line or circular carrier from the three synthetic samples.
+/// Whether a stated carrier still passes through the row's own `interior` and runs along its
+/// `tangent`. A test that edits those samples of a regenerated row states a new edge; the carrier
+/// written beside them is then the old one and must not win. The ends are not checked: a row may
+/// state a carrier and two vertices that disagree on purpose.
+fn carrier_holds(curve: &Value, s: &Value) -> bool {
+    let vector = |v: &Value| {
+        let p = ["x", "y", "z"].map(|k| v.get(k).and_then(Value::as_f64));
+        Some([p[0]?, p[1]?, p[2]?])
+    };
+    let Some(interior) = s.get("interior").and_then(vector) else {
+        return true;
+    };
+    let tangent = s.get("tangent").and_then(vector);
+    match curve.get("kind").and_then(Value::as_str) {
+        Some("line") => {
+            let (Some(origin), Some(direction)) = (
+                curve.get("origin").and_then(vector),
+                curve.get("direction").and_then(vector),
+            ) else {
+                return true;
+            };
+            let length = dot(direction, direction).sqrt();
+            if length < 1e-12 {
+                return true;
+            }
+            let d = sub(interior, origin);
+            let along = dot(d, direction) / length;
+            let straight = tangent.is_none_or(|t| {
+                let c = cross(t, direction);
+                dot(c, c).sqrt() < 1e-6 * length * dot(t, t).sqrt().max(1e-12)
+            });
+            straight && dot(d, d) - along * along < 1e-9
+        }
+        Some("circle") => {
+            let (Some(center), Some(axis), Some(radius)) = (
+                curve.get("center").and_then(vector),
+                curve.get("axis").and_then(vector),
+                curve.get("radius").and_then(Value::as_f64),
+            ) else {
+                return true;
+            };
+            let length = dot(axis, axis).sqrt();
+            if length < 1e-12 {
+                return true;
+            }
+            let d = sub(interior, center);
+            (dot(d, axis) / length).abs() < 1e-6
+                && (dot(d, d).sqrt() - radius).abs() < 1e-6
+                && tangent.is_none_or(|t| {
+                    let tl = dot(t, t).sqrt();
+                    let radial = dot(d, d).sqrt();
+                    tl < 1e-12
+                        || ((dot(t, axis) / (tl * length)).abs() < 1e-6
+                            && (radial < 1e-12 || (dot(t, d) / (tl * radial)).abs() < 1e-6))
+                })
+        }
+        _ => true,
+    }
+}
+
 fn carrier(s: &Value) -> (Value, [f64; 2]) {
-    if let Some(curve) = s.pointer("/carrier/curve") {
+    if let Some(curve) = s.pointer("/carrier/curve").filter(|c| carrier_holds(c, s)) {
         if let Some(range) = s.pointer("/carrier/range").and_then(Value::as_array) {
             if let (Some(a), Some(b)) = (
                 range.first().and_then(Value::as_f64),

@@ -727,6 +727,19 @@ impl Plan {
         })
     }
 
+    /// The feature the consumer's single stored input state follows, when it states one.
+    fn input_after(&self, id: &str) -> Option<&str> {
+        let mut states = self
+            .input_topologies
+            .iter()
+            .filter(|s| text(s, "input_of") == Some(id) && s.get("selection_at").is_none());
+        let first = states.next()?;
+        if states.next().is_some() {
+            return None;
+        }
+        json::state_input_after(first)
+    }
+
     /// Whether the feature's operation can pick faces or edges of its input state.
     fn reads_input_topology(&self, id: &str) -> bool {
         self.features

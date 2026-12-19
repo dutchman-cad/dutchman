@@ -466,6 +466,24 @@ fn scalar(value: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("the curve's {key} is malformed"))
 }
 
+/// A source loop that names one carrier twice, as stated with its directions. `None` for a loop
+/// that follows each carrier once.
+fn retraced_loop(boundary: &Value) -> Option<Value> {
+    let edges = boundary.as_array().filter(|edges| edges.len() <= 4096)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut retraced = false;
+    for edge in edges {
+        retraced |= !seen.insert(text(edge, "entity")?);
+    }
+    retraced.then(|| {
+        json!(edges
+            .iter()
+            .map(|edge| json!({"entity": edge.get("entity"),
+                "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
+            .collect::<Vec<_>>())
+    })
+}
+
 /// Whether one projected curve closes on itself.
 fn closed_carrier(geometry: &Value) -> bool {
     match kind(geometry) {
@@ -690,7 +708,12 @@ impl Sketches<'_> {
         if let Some(source) = self.sketches.get(sketch) {
             for entry in rows(source, "loops").take(4096) {
                 let boundary = (kind(entry) == Some("boundary"))
-                    .then(|| self.whole_boundary(sketch, payload(entry), false))
+                    .then(|| {
+                        // A loop that follows a carrier twice retraces it; chaining the
+                        // carriers once would drop the retrace the loop is split by.
+                        retraced_loop(payload(entry))
+                            .or_else(|| self.whole_boundary(sketch, payload(entry), false))
+                    })
                     .flatten()
                     .unwrap_or_else(|| json!([]));
                 boundaries.push(boundary);
@@ -1089,6 +1112,26 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     "parameter":parameter()?})
                 }
             }
+            // A doubled distance is Inventor's dimension to an axis line: its parameter is twice
+            // the distance between a point and the axis, or between two parallel lines. The
+            // writer keeps it only when the solved sketch shows exactly half the value.
+            "distance"
+                if v.get("along").and_then(kind).is_none_or(|along| along == "aligned") =>
+            {
+                let operand = |key: &str| {
+                    let operand = v.get(key)?;
+                    (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                };
+                match (operand("a"), operand("b"), parameter()) {
+                    (Some(a), Some(b), Some(parameter)) => {
+                        json!({"kind":"native", "native_kind":"axis_distance_dimension",
+                            "entities":[a, b], "operands":[], "native_properties":{},
+                            "parameter":parameter})
+                    }
+                    _ => json!({"kind":"native", "native_kind":"design relation",
+                        "entities":[], "operands":[], "native_properties":{}}),
+                }
+            }
             "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
             "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
             "angle" => {
@@ -1264,6 +1307,43 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn doubled_distances_become_axis_distance_dimensions() {
+        let project = |along: Option<&str>, b: Value| {
+            let mut relation = json!({"kind":"distance", "value":{"doubled":true,
+                "a":{"kind":"entity","value":"p"}, "b":b,
+                "value":{"kind":"parameter","value":"d"}}});
+            if let Some(along) = along {
+                relation["value"]["along"] = json!({"kind":along});
+            }
+            constraints(
+                &json!({"parameters":[{"id":"d","value":{"kind":"number","value":4.0}}],
+                    "sketch_constraints":[{"id":"c","sketch":"s","relation":relation}]}),
+                &[json!({"id":"s"})],
+            )
+        };
+        let axis = json!({"kind":"entity","value":"axis"});
+        for along in [None, Some("aligned")] {
+            assert_eq!(
+                project(along, axis.clone()),
+                vec![json!({"id":"c", "sketch":"s", "definition":{
+                    "kind":"native", "native_kind":"axis_distance_dimension",
+                    "entities":["p", "axis"], "operands":[], "native_properties":{},
+                    "parameter":"d"}})]
+            );
+        }
+        // A doubled distance along an axis, or to a curve's end, is not an axis dimension.
+        let horizontal = project(Some("horizontal"), axis);
+        assert_eq!(horizontal[0]["definition"]["kind"], "native");
+        assert_ne!(
+            horizontal[0]["definition"]["native_kind"],
+            "axis_distance_dimension"
+        );
+        let to_an_end = project(None, json!({"kind":"end","value":"axis"}));
+        assert_eq!(to_an_end.len(), 1);
+        assert_eq!(to_an_end[0]["definition"]["native_kind"], "design relation");
     }
 
     #[test]

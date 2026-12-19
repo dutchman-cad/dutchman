@@ -1005,7 +1005,8 @@ fn a_loft_between_sketch_profiles_becomes_a_solidcraft_loft() {
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["sketch"], id_of("Base sketch"));
     assert_eq!(sections[1]["sketch"], id_of("Top sketch"));
-    assert_eq!(sections[1]["profiles"]["type"], "curves");
+    // The sketch's one loop, taken whole, is every profile of the sketch.
+    assert_eq!(sections[1]["profiles"]["type"], "all");
     assert!(
         history_line(&report).contains("3 of 3 features rebuilt"),
         "{}",
@@ -1378,9 +1379,10 @@ fn loft_sections_in_one_sketch_keep_their_selected_regions() {
         .find(|f| f["type"] == "loft")
         .unwrap();
     assert_eq!(loft["sections"][0]["sketch"], loft["sections"][2]["sketch"]);
-    assert_eq!(loft["sections"][0]["profiles"]["type"], "curves");
+    // Both sections select one of the sketch's two loops, stated by its boundary.
+    assert_eq!(loft["sections"][0]["profiles"]["type"], "whole_boundaries");
     assert_eq!(loft["sections"][2]["profiles"]["type"], "whole_boundaries");
-    let first = &loft["sections"][0]["profiles"]["loops"][0];
+    let first = &loft["sections"][0]["profiles"]["profiles"][0]["outer"];
     let last = &loft["sections"][2]["profiles"]["profiles"][0]["outer"];
     assert_eq!(first.as_array().unwrap().len(), 4);
     assert_eq!(last.as_array().unwrap().len(), 4);
@@ -4778,7 +4780,11 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
         for key in ["start", "interior", "end"] {
             row[key]["z"] = json!(4.0);
         }
+        // The regenerated row's stored carrier is the old edge; the moved samples state the new.
+        row.as_object_mut().unwrap().remove("carrier");
     }
+    // The regenerated state states the cap's old plane too; the moved edges state the new one.
+    wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -4947,7 +4953,10 @@ fn side_wall_hole() -> Model {
             row[key] = json!({"x": if key == "tangent" { json!(0.0) } else { json!(10.0) },
                 "y": x, "z": y});
         }
+        row.as_object_mut().unwrap().remove("carrier");
     }
+    // The regenerated state states the cap's plane too; the moved edges state the wall's.
+    wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -11610,7 +11619,9 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
             .unwrap()
             .as_array_mut()
             .unwrap()
-            .first_mut()
+            .iter_mut()
+            // The arena lists edges in id order, so the attached edge is not always the first.
+            .find(|row| row["edge"] == "test:sheet:historical-edge#front")
             .unwrap()
             .as_object_mut()
             .unwrap();
@@ -11807,7 +11818,15 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
         let mut model = polygon_attached_plate(&L_BASE, 3, true);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let plate = plate_input_index(&wire);
-        wire["model"]["feature_input_topologies"][plate]["edge_geometry"][0][field] = point;
+        // The arena lists edges in id order: edit the attached front edge, not the first row.
+        let row = wire["model"]["feature_input_topologies"][plate]["edge_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["edge"] == "test:sheet:historical-edge#front")
+            .unwrap();
+        row.as_object_mut().unwrap().remove("carrier");
+        row[field] = point;
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
@@ -11903,7 +11922,12 @@ fn attached_plates_name_curved_base_profiles_and_thickness_edge_picks() {
     let mut model = polygon_attached_plate(&L_BASE, 3, true);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let plate = plate_input_index(&wire);
-    wire["model"]["feature_input_topologies"][plate]["edge_geometry"][0] = json!({
+    *wire["model"]["feature_input_topologies"][plate]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["edge"] == "test:sheet:historical-edge#front")
+        .unwrap() = json!({
         "edge": "test:sheet:historical-edge#front",
         "start": {"x":10.0,"y":10.0,"z":0.0},
         "end": {"x":10.0,"y":10.0,"z":1.0},
@@ -22289,7 +22313,10 @@ fn shell_box(outward: Option<bool>, mode: Option<&str>) -> Model {
             edge[key]["x"] = json!(edge[key]["x"].as_f64().unwrap() * 3.0);
             edge[key]["y"] = json!(edge[key]["y"].as_f64().unwrap() * 2.0);
         }
+        edge.as_object_mut().unwrap().remove("carrier");
     }
+    // The regenerated state states the unit cube's planes; the scaled edges state the box's.
+    wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     let shell = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
     shell["outward"] = json!(outward);
     shell["mode"] = json!(mode);
@@ -27454,7 +27481,10 @@ fn translated_and_rotated_cube_faces_replay_in_052() {
                 edge[key]["x"] = edge[key]["z"].clone();
                 edge[key]["z"] = x;
             }
+            edge.as_object_mut().unwrap().remove("carrier");
         }
+        // The regenerated state states the cap's plane too; the turned edges state the new one.
+        wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let writer = SolidCraftWriter::new()
             .target_version(Some("0.52.0".parse().unwrap()))
@@ -28010,6 +28040,9 @@ fn cube_draft(change: impl FnOnce(&mut Value), top_reversed: bool) -> Model {
     let face_geometry = json!([
         {"face": face("+x"), "reversed": false, "surface": plane([1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 1.0, 0.0])},
         top,
+        // A decode that does not state this face's surface: the input topology states no side
+        // for it, and the bridge would otherwise infer a plane from its sampled edges.
+        {"face": face("-y"), "reversed": false, "surface": {"kind": "unknown"}},
     ]);
     wire["model"]["feature_input_topologies"] = json!([{"id": state, "input_of": "f3d:model:feature#3",
         "edges": edges, "faces": faces, "edge_geometry": geometry, "face_geometry": face_geometry,
@@ -28311,7 +28344,10 @@ fn through_next_extrudes_replay_the_first_input_face() {
             let z = edge[field]["z"].as_f64().unwrap();
             edge[field]["z"] = json!(z * 1.5);
         }
+        edge.as_object_mut().unwrap().remove("carrier");
     }
+    // The regenerated state states the old planes too; the stretched edges state the new ones.
+    wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
     cut.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (document, report) = convert(
         &cut,

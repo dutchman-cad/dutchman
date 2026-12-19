@@ -32,6 +32,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        input_after: None,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
@@ -110,6 +111,7 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
         Ok(projected.selected(&selection, sketch))
     };
     let selections = Selections {
+        input_after: None,
         profile: &profile,
         faces: &|_| Err("no topology".into()),
         projected: &projected,

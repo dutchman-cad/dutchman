@@ -1015,15 +1015,15 @@ fn a_repeated_empty_timeline_is_declined() {
         .contains("repeated or cyclic"));
 }
 
-fn construction(resolved: Value) -> Value {
+pub(crate) fn construction(resolved: Value) -> Value {
     json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
 }
 
-fn xyz(v: [f64; 3]) -> Value {
+pub(crate) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
 
-fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
+pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
     let value = if element == "points" {
         json!([construction])
     } else {
@@ -3363,6 +3363,13 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
 
 #[test]
 fn no_effect_options_preserve_projected_geometry() {
+    // The projected history holds the sketch row first; the options belong to the swept row.
+    let swept = |ir: &CadIr| {
+        rows(ir)
+            .into_iter()
+            .find(|row| operation(row)["kind"] != "sketch")
+            .unwrap()
+    };
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
         (
@@ -3402,8 +3409,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            operation(&swept(&ir)),
+            operation(&swept(&baseline)),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3424,10 +3431,12 @@ fn no_effect_options_preserve_projected_geometry() {
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
             assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
-                lit(json!(true))
+                operation(&swept(&ir))["value"]["outside"],
+                lit(json!(true)),
+                "{:#}",
+                swept(&ir)
             );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_ne!(operation(&swept(&ir)), operation(&swept(&baseline)));
         } else {
             assert_eq!(result.unprojected, 1);
         }
@@ -3724,4 +3733,160 @@ fn an_incomplete_base_mesh_stops_by_name() {
         .pointer("/definition/value/kind")
         .and_then(Value::as_str)
         == Some("mesh_import")));
+}
+
+#[test]
+fn placed_occurrences_stand_as_component_markers() {
+    for (name, operation) in [
+        (
+            "one occurrence",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[],
+                "native_options":{},"source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"NewComponent"}}}}}),
+        ),
+        (
+            "several occurrences",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
+                "native_options":{},"source_settings":{}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}");
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
+    let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":{}}]});
+    for (name, operation) in [
+        (
+            "a moved occurrence with its stored pose",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,
+                "native_options":{
+                    "f3d:source_owner":{"kind":"integer","value":{"kind":"literal","value":2}},
+                    "f3d:target_owner":{"kind":"integer","value":{"kind":"literal","value":3}},
+                    "f3d:source_world_transform_cm":{"kind":"list","value":[]}},
+                "source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"CutPaste"}}}}}),
+        ),
+        (
+            "an insert with members that join no occurrence",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[
+                    {"kind":"integer","value":{"kind":"literal","value":4}}]}},
+                "source_settings":{}}}),
+        ),
+        (
+            "a single occurrence of an insert with an unjoined member",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}");
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
+fn row_operation_kind(row: &Value) -> String {
+    operation(row)["kind"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn placements_it_cannot_map_are_refused_by_name() {
+    for (operation, reason) in [
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"after":[]}}}),
+            "a placement of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[{"id":"j"}]}}),
+            "constraints of its own",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
+                "native_options":{"f3d:insert_members_unknown":[3]}}}),
+            "the source option f3d:insert_members_unknown",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent"}}),
+            "what its placement is relative to",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"own_occurrence",
+                "placement":{"inputs":[],"after":[{"kind":"fixed","value":{}}]}}}),
+            "not relative to the parent",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":{}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","scale":{"kind":"uniform"}}}),
+            "a scale of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","native_options":{"f3d:mode":{"kind":"text","value":{"kind":"literal","value":"copy"}}}}}),
+            "the source option f3d:mode",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":[]}}),
+            "the occurrences it places are not resolved",
+        ),
+        (
+            json!({"kind":"component_pattern","value":{}}),
+            "repeating components along a layout is not supported yet",
+        ),
+        (
+            json!({"kind":"mirror_components","value":{}}),
+            "mirroring components across a plane is not supported yet",
+        ),
+    ] {
+        let mut ir = design_only(vec![feature(1, "Placed", operation)], Vec::new(), None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{reason}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{reason}"
+        );
+    }
 }

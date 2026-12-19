@@ -1380,6 +1380,9 @@ pub(super) fn whole_cylinder(
     ))
 }
 
+/// The refusal for a selected face whose input topology states no boundary edges for it.
+pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
+
 /// Reads the boundary of every selected face from the feature's input topology.
 fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
     let state_id = value
@@ -1410,10 +1413,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         .get("edge_geometry")
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
-        .ok_or(
-            "its input topology carries no edge geometry for the selected face, so the face's \
-             boundary is not known",
-        )?;
+        .ok_or(NO_EDGE_GEOMETRY)?;
     let mut used: Vec<&str> = Vec::new();
     let mut faces = Vec::new();
     let mut total = 0usize;
@@ -1439,11 +1439,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
             edges.push(edge(row)?);
         }
         if edges.is_empty() {
-            return Err(
-                "its input topology carries no edge geometry for the selected face, so the \
-                 face's boundary is not known"
-                    .to_owned(),
-            );
+            return Err(NO_EDGE_GEOMETRY.to_owned());
         }
         total = total.saturating_add(edges.len());
         if total > EDGES {

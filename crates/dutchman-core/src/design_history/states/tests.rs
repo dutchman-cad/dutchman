@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 
 use super::{consumed_by, input_topology, made_by, topology};
 use crate::design_history::tests::{
-    blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
+    blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
+    sketch_id, square_sketch, xyz,
 };
 
 const SCOPE: &str = "test:design:product-definition#1";
@@ -690,4 +691,84 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             }
         );
     }
+}
+
+/// A cube feature, `between` members that leave the bodies as they are, then a cut. The state
+/// after the cube is stored; the cut is the last feature.
+fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
+    let consumer = between.len() as u32 + 2;
+    let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
+    features.extend(between);
+    features.push(feature(
+        consumer,
+        "Hole",
+        extrude(2, Some(blind(2.0)), cut()),
+    ));
+    let ir = design_only(
+        features,
+        vec![square_sketch(1, 1), square_sketch(2, consumer)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let input = input_topology(&ir, &feature_id(consumer)).unwrap();
+    input["input_after"].as_str().map(str::to_owned)
+}
+
+fn sketch_feature(n: u32) -> Value {
+    feature(
+        n,
+        "Section",
+        json!({"kind": "sketch", "value": sketch_id(2)}),
+    )
+}
+
+fn plane_feature(n: u32) -> Value {
+    let plane = construction(
+        json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]),
+        "x_axis": xyz([1.0, 0.0, 0.0])}),
+    );
+    datum(n, "Plane", "plane", plane)
+}
+
+#[test]
+fn input_after_names_the_feature_right_before_the_consumer() {
+    assert_eq!(input_after_of_cut_after(Vec::new()), Some(feature_id(1)));
+}
+
+#[test]
+fn input_after_skips_a_sketch_between_the_feature_and_the_consumer() {
+    assert_eq!(
+        input_after_of_cut_after(vec![sketch_feature(2)]),
+        Some(feature_id(1))
+    );
+}
+
+#[test]
+fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() {
+    assert_eq!(
+        input_after_of_cut_after(vec![plane_feature(2), sketch_feature(3)]),
+        Some(feature_id(1))
+    );
+}
+
+#[test]
+fn input_after_is_unset_when_only_sketches_come_before_the_consumer() {
+    // The state stored after the cube is not this feature's input: nothing precedes it.
+    let ir = design_only(
+        vec![
+            sketch_feature(1),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(2, 1)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert!(input.get("input_after").is_none(), "{input}");
 }

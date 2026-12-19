@@ -613,6 +613,26 @@ fn to_design(wire: &mut Value) {
             .iter()
             .map(|row| {
                 let mut feature = ctx.feature(row);
+                // A projected native row with a projection reason says the first read
+                // lacked context (for example a rail sketch added by the next edit), not
+                // that the source states a native feature. Keep the stated operation so
+                // the edited design is read again with its new context.
+                if row.pointer("/definition/value/kind") == Some(&json!("native"))
+                    && row
+                        .pointer("/definition/value/value/projection_reason")
+                        .is_some()
+                {
+                    if let Some(original) = original_design
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| rows.iter().find(|old| old["id"] == row["id"]))
+                        .filter(|old| {
+                            old.pointer("/definition/operation/kind") != Some(&json!("native"))
+                        })
+                    {
+                        feature["definition"] = original["definition"].clone();
+                    }
+                }
                 // Reuse decoded operands for unchanged definitions, including copied
                 // templates whose identity or timeline position the fixture changed.
                 // Rebuilding those through the partial adapter can lose editable inputs.
@@ -1249,6 +1269,12 @@ fn swept_profile(value: &Value) -> Option<Value> {
         } else {
             &value["value"]
         };
+        // A historical profile keeps its input anchor: the faces belong to the state before
+        // the feature, which the projector must prove from the stored evaluation.
+        // A hand-written `historical_faces` row is the same thing.
+        if value["kind"] != "faces" {
+            return body::selection(&json!({"kind":"historical","value":{"faces":ids}}), "face");
+        }
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
     }
     // The projection names exact regions, not the old profile index. Their
@@ -1714,7 +1740,11 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("direction".to_owned(), resolved(direction));
     }
     if let Some(face) = value.get("face").filter(|face| !face.is_null()) {
-        out.insert("start".to_owned(), body::selection(face, "face")?);
+        // A hole starts on a face of the state before it: a real decode states the pick at the
+        // feature's input, with the final face identities it resolved to.
+        let mut start = body::selection(face, "face")?;
+        start["at"] = json!({"kind":"input"});
+        out.insert("start".to_owned(), start);
     }
     let shape = &value["shape"];
     let construction = &shape["construction"];

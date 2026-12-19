@@ -253,7 +253,12 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    let faces = named(selection, "face")?;
+    let faces = named_with_resolved_native(
+        selection,
+        "face",
+        false,
+        super::json::state_input_after(state),
+    )?;
     let held = state
         .get("faces")
         .and_then(Value::as_array)
@@ -318,9 +323,6 @@ pub(super) fn input_bodies(
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if value.get("at") != Some(&json!({"kind":"input"})) {
-        return Err("its body selection is not at its input state".into());
-    }
     let mut states = plan
         .input_topologies
         .iter()
@@ -328,6 +330,12 @@ pub(super) fn input_bodies(
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
+    }
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, super::json::state_input_after(state)))
+    {
+        return Err("its body selection is not at its input state".into());
     }
     let held = state
         .get("bodies")
@@ -426,12 +434,13 @@ pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
-    named_with_resolved_native(value, expected, false)
+    named_with_resolved_native(value, expected, false, None)
 }
 fn named_with_resolved_native(
     value: Option<&Value>,
     expected: &str,
     allow_native: bool,
+    input_after: Option<&str>,
 ) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
@@ -441,7 +450,9 @@ fn named_with_resolved_native(
     }) {
         return Err("body selection options are not supported yet".into());
     }
-    if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+    if !value
+        .get("at")
+        .is_some_and(|at| super::json::at_input(at, input_after))
         || value.get("native").is_some()
     {
         return Err("its body selection is not at its input state".into());
@@ -840,7 +851,7 @@ fn combine_selection(
             Vec::new(),
         ));
     }
-    let bodies = named_with_resolved_native(Some(value), "body", true)
+    let bodies = named_with_resolved_native(Some(value), "body", true, None)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();

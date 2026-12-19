@@ -626,7 +626,7 @@ fn placement(
                     return Ok((position, direction, None));
                 }
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
-                    let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                    let mut face = start_face(feature, definition.get("face"), ctx)?;
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
                         || !face.contains(position)
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
@@ -681,7 +681,7 @@ fn placement(
                     let (position, direction) = round.entry(origin, axis)?;
                     return Ok((position, direction, None));
                 }
-                let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                let mut face = start_face(feature, definition.get("face"), ctx)?;
                 let origin = v3(placement.get("origin")).ok_or("its axis origin is not given")?;
                 let axis = v3(placement.get("axis"))
                     .and_then(unit)
@@ -1144,6 +1144,10 @@ impl PlanarFace {
         if let Some(entry) = &self.entry {
             return entry.contains(point);
         }
+        if self.corners.is_empty() {
+            // A stated plane whose boundary the input does not carry: any point on it.
+            return true;
+        }
         let flat = |p: V3| [dot(p, self.u), dot(p, self.v)];
         let polygon: Vec<[f64; 2]> = self.corners.iter().map(|p| flat(*p)).collect();
         inside(&polygon, flat(point))
@@ -1172,6 +1176,39 @@ fn entry_face(
         });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// The face a hole starts on: its entry face, or, when its input topology states the face's
+/// plane but carries no boundary for it (a split face), that oriented plane. The hole's own
+/// placement must still lie on the plane and drill into the material, and replay verifies the
+/// result.
+fn start_face(
+    feature: &Value,
+    selection: Option<&Value>,
+    ctx: &Context,
+) -> Result<PlanarFace, String> {
+    match entry_face(feature, selection, ctx) {
+        Err(reason) if reason.contains(super::face_profile::NO_EDGE_GEOMETRY) => {
+            let (point, normal) =
+                super::faces::start_plane(ctx, feature, selection).map_err(|_| reason.clone())?;
+            let normal = unit(normal).ok_or(reason)?;
+            let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                .into_iter()
+                .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
+                .ok_or("its face has no plane")?;
+            let u = unit(cross(helper, normal)).ok_or("its face has no plane")?;
+            let v = cross(normal, u);
+            Ok(PlanarFace {
+                point,
+                normal,
+                u,
+                v,
+                corners: Vec::new(),
+                entry: None,
+            })
+        }
+        other => other,
+    }
 }
 
 /// An entry face whose existence replay proves.
