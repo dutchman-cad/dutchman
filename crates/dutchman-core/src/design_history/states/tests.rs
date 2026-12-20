@@ -811,3 +811,25 @@ fn missing_feature_members_preserve_the_previous_real_input() {
         assert_eq!(plan.order.members, vec![feature_id(1), feature_id(2)]);
     }
 }
+
+#[test]
+fn input_topology_resolves_a_long_chain_of_stored_evaluations() {
+    let ir = history(|earlier, _| {
+        let mut evaluations = vec![state(1, 1, earlier)];
+        for n in 2..=40 {
+            let mut evaluation = state(n, 1, &json!({}));
+            evaluation["content"] = json!({
+                "base": {"kind":"evaluation", "value":format!("test:design:evaluation#{}", n - 1)},
+                "delta": {"records":{}, "removed":[], "names":[], "owners":{},
+                    "members":{}, "instance_bodies":[], "poses":[]}
+            });
+            // Only the last checkpoint is the consumer's exact input position.
+            evaluations.last_mut().unwrap()["of"] = json!({"kind":"tool","value":feature_id(1)});
+            evaluations.push(evaluation);
+        }
+        evaluations
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(input["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(input["edges"].as_array().unwrap().len(), 12);
+}
