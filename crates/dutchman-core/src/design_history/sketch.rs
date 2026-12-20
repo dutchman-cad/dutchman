@@ -658,6 +658,73 @@ impl Sketches<'_> {
         Ok(result)
     }
 
+    // A retraced straight cut inside a convex outline changes the arrangement,
+    // but not the selected material. Match that outline to the original loop so
+    // the history writer still splits it at the retained interior cuts.
+    fn retraced_outline(&self, sketch: &str, ring: &Value) -> Option<Value> {
+        let edges = ring.as_array().filter(|edges| edges.len() <= 128)?;
+        let mut counts = BTreeMap::new();
+        for edge in edges {
+            *counts.entry(text(edge, "entity")?).or_insert(0usize) += 1;
+        }
+        if !counts.values().any(|count| *count == 2) || counts.values().any(|count| *count > 2) {
+            return None;
+        }
+        let outline = json!(edges
+            .iter()
+            .filter(|edge| text(edge, "entity").and_then(|id| counts.get(id)) == Some(&1))
+            .collect::<Vec<_>>());
+        let outline = self.whole_boundary(sketch, &outline, false)?;
+        let point = |v: &Value| Some((v.get("u")?.as_f64()?, v.get("v")?.as_f64()?));
+        let line = |id: &str| {
+            let row = entity_row(self.entity(id)?, sketch).ok()??;
+            let g = row.get("geometry")?;
+            (kind(g) == Some("line")).then_some((point(g.get("start")?)?, point(g.get("end")?)?))
+        };
+        let segments = outline
+            .as_array()?
+            .iter()
+            .map(|edge| {
+                let (a, b) = line(text(edge, "entity")?)?;
+                Some(
+                    if edge.get("reversed").and_then(Value::as_bool) == Some(true) {
+                        (b, a)
+                    } else {
+                        (a, b)
+                    },
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if segments.len() < 3 {
+            return None;
+        }
+        let cross = |a: (f64, f64), b: (f64, f64), p: (f64, f64)| {
+            (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+        };
+        let area: f64 = segments.iter().map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
+        if !area.is_finite() || area == 0.0 {
+            return None;
+        }
+        let inside = |p| {
+            segments.iter().all(|(a, b)| {
+                let side = cross(*a, *b, p);
+                side.is_finite() && side * area.signum() >= 0.0
+            })
+        };
+        if !segments.iter().all(|(a, _)| inside(*a)) {
+            return None;
+        }
+        for (id, count) in counts {
+            if count == 2 {
+                let (a, b) = line(id)?;
+                if !inside(a) || !inside(b) {
+                    return None;
+                }
+            }
+        }
+        Some(outline)
+    }
+
     // Design boundaries name carriers; traversal is recovered from connected
     // geometry rather than an unsupported direction field on the design record.
     fn whole_boundary(&self, sketch: &str, ring: &Value, hole: bool) -> Option<Value> {
@@ -961,6 +1028,7 @@ impl Sketches<'_> {
                         let value = self.whole_boundary(sketch, ring, hole)?;
                         boundaries.iter().position(|candidate| {
                             *candidate == value || self.whole_boundary(sketch, candidate, hole)
+                                .or_else(|| (!hole).then(|| self.retraced_outline(sketch, candidate)).flatten())
                                 .is_some_and(|candidate| candidate == value)
                         })
                     };
@@ -1897,6 +1965,38 @@ mod curve_kind_audit_tests {
                 "carrier":{"kind":family},"range":[0.,1.]}}});
             let reason = curve(&source).unwrap_err();
             assert!(reason.contains(family), "{reason}");
+        }
+    }
+
+    #[test]
+    fn only_internal_straight_retraces_match_a_convex_outline() {
+        for (end, accepted) in [([2., 2.], true), ([3., 2.], false)] {
+            let segments = [
+                ([0., 0.], [2., 0.]),
+                ([2., 0.], [2., 2.]),
+                ([2., 2.], [0., 2.]),
+                ([0., 2.], [0., 0.]),
+                ([0., 0.], end),
+            ];
+            let entities: Vec<_> = segments
+                .iter()
+                .enumerate()
+                .map(|(i, (a, b))| {
+                    json!({
+                        "id":format!("e{i}"),"sketch":"s","construction":false,
+                        "definition":{"kind":"free","value":{"kind":"line","value":{
+                            "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}
+                    })
+                })
+                .collect();
+            let design = json!({"sketch_entities":entities});
+            let sketches = Sketches::new(&design);
+            let boundary = json!([{"entity":"e0"},{"entity":"e1"},{"entity":"e2"},
+            {"entity":"e3"},{"entity":"e4"},{"entity":"e4"}]);
+            assert_eq!(
+                sketches.retraced_outline("s", &boundary).is_some(),
+                accepted
+            );
         }
     }
 }

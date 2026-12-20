@@ -167,12 +167,15 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
                         );
                     }
                 }
+                let legacy_features: BTreeMap<_, _> = legacy["model"]["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+                    .collect();
                 for feature in &mut ir.design.features {
-                    if let Some(slots) = legacy["model"]["features"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|row| row["id"].as_str() == Some(feature.id.as_str()))
+                    if let Some(slots) = legacy_features
+                        .get(feature.id.as_str())
                         .and_then(|row| row.pointer("/source_properties/affected_bodies"))
                         .and_then(Value::as_str)
                     {
@@ -656,6 +659,26 @@ fn to_design(wire: &mut Value) {
             .unwrap_or_default();
         let mut ctx = Ctx::new(&rows, &sketches);
         ctx.retain_stated_owners(&original_design, &rows);
+        // Preserve the first matching template without rescanning every old feature
+        // for every new state position in large synthetic histories.
+        let originals_by_id: BTreeMap<_, _> = original_design["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+            .collect();
+        let mut previous_by_definition = BTreeMap::new();
+        for old in original_view
+            .as_ref()
+            .and_then(|view| view.pointer("/model/features"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            previous_by_definition
+                .entry(old["definition"].to_string())
+                .or_insert(old);
+        }
         let mut design_features: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -669,10 +692,9 @@ fn to_design(wire: &mut Value) {
                         .pointer("/definition/value/value/projection_reason")
                         .is_some()
                 {
-                    if let Some(original) = original_design
-                        .get("features")
-                        .and_then(Value::as_array)
-                        .and_then(|rows| rows.iter().find(|old| old["id"] == row["id"]))
+                    if let Some(original) = row["id"]
+                        .as_str()
+                        .and_then(|id| originals_by_id.get(id).copied())
                         .filter(|old| {
                             old.pointer("/definition/operation/kind") != Some(&json!("native"))
                         })
@@ -683,26 +705,16 @@ fn to_design(wire: &mut Value) {
                 // Reuse decoded operands for unchanged definitions, including copied
                 // templates whose identity or timeline position the fixture changed.
                 // Rebuilding those through the partial adapter can lose editable inputs.
-                let previous = original_view
-                    .as_ref()
-                    .and_then(|view| view.pointer("/model/features"))
-                    .and_then(Value::as_array)
-                    .and_then(|rows| {
-                        rows.iter()
-                            .find(|old| old["definition"] == row["definition"])
-                    });
+                let previous = previous_by_definition
+                    .get(&row["definition"].to_string())
+                    .copied();
                 if keep_sketches
                     && keep_entities
                     && previous.is_some_and(|old| old["definition"] == row["definition"])
                 {
-                    if let Some(original) = original_design
-                        .get("features")
-                        .and_then(Value::as_array)
-                        .and_then(|rows| {
-                            rows.iter().find(|old| {
-                                previous.is_some_and(|previous| old["id"] == previous["id"])
-                            })
-                        })
+                    if let Some(original) = previous
+                        .and_then(|old| old["id"].as_str())
+                        .and_then(|id| originals_by_id.get(id).copied())
                     {
                         feature["definition"] = original["definition"].clone();
                     }
@@ -1803,6 +1815,11 @@ fn hole(value: &Value) -> Option<Value> {
         "bottom",
         "taper_angle",
         "feature_input",
+        // Projection proof requests are derived from the target/start operands,
+        // rather than additional hole parameters. Rebuild them on projection.
+        "infer_target_face",
+        "infer_target_body",
+        "prove_design_entry",
     ];
     if value
         .as_object()?

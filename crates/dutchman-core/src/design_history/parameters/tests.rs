@@ -533,3 +533,23 @@ fn retaining_parameters_without_sketches_requires_an_explicit_capability() {
         );
     }
 }
+
+#[test]
+fn integer_occurrences_bind_as_numbers_but_boolean_flags_do_not() {
+    let mut row = parameter("p", 0, None);
+    row["kind"] = json!({"kind":"integer"});
+    row.as_object_mut().unwrap().remove("unit");
+    row["value"] = json!({"kind":"integer","value":6});
+    let dimension = json!({"kind":"parameter","value":"p"});
+    for (kind, expected) in [("parameter", 6.0), ("negated", -6.0)] {
+        let mut pick = dimension.clone();
+        pick["kind"] = json!(kind);
+        let binding = bound(&json!({"parameters":[row.clone()]}), &pick)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.value, expected);
+    }
+    row["kind"] = json!({"kind":"boolean"});
+    row["value"] = json!({"kind":"boolean","value":true});
+    assert!(bound(&json!({"parameters":[row]}), &dimension).is_err());
+}

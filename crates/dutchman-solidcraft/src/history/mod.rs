@@ -1426,6 +1426,11 @@ impl<'a> Context<'a> {
         }
         let producer = feature.get("id")?.as_str()?;
         let made = self.states()?.made_by(producer);
+        // Naming a consumed result requires the producer's sole stored body.
+        // Matching one identity must not discard competing captured results.
+        if made.len() != 1 {
+            return None;
+        }
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
@@ -2081,6 +2086,7 @@ fn map_into(
         return Err("planning time budget reached".to_owned());
     }
     if crate::design_only_history(model) {
+        let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)

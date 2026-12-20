@@ -259,6 +259,31 @@ fn whole_loop_uses(
         if super::operation_kind(feature) == Some("sketch") {
             continue;
         }
+        // A declined extrude may have lost its opaque profile's sketch binding.
+        // Its absence from the dependency list cannot prove these curves unused.
+        if super::operation_kind(feature) == Some("native")
+            && definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.rsplit(':').next() == Some("extrude"))
+        {
+            return None;
+        }
+        let profile = definition.get("profile");
+        let profile = profile.map(|profile| {
+            if profile.get("kind").and_then(Value::as_str) == Some("planar") {
+                profile.get("value").unwrap_or(profile)
+            } else {
+                profile
+            }
+        });
+        if profile
+            .and_then(|profile| profile.get("kind"))
+            .and_then(Value::as_str)
+            .is_some_and(|kind| matches!(kind, "native" | "unresolved"))
+        {
+            return None;
+        }
         let found = region_uses(
             definition,
             id,

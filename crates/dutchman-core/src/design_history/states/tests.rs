@@ -800,3 +800,19 @@ fn input_after_is_unset_when_only_sketches_come_before_the_consumer() {
     let input = input_topology(&ir, &feature_id(2)).unwrap();
     assert!(input.get("input_after").is_none(), "{input}");
 }
+
+#[test]
+fn datums_do_not_claim_bodies_or_resolve_output_snapshots() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire["design"]["features"][0]["definition"]["operation"] =
+        plane_feature(1)["definition"]["operation"].clone();
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let index = super::StateIndex::new(&ir);
+    let id = feature_id(1);
+    assert!(index.made_by(&id).is_empty());
+    assert!(index.final_outputs(&id).is_empty());
+    assert!(index.named_outputs(&id).is_empty());
+    assert!(index.unique_join(&id).is_none());
+    assert!(index.resolved.borrow().is_empty());
+}
