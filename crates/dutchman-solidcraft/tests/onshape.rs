@@ -1551,6 +1551,8 @@ fn derived_boolean_requires_captured_results() {
         .namespace_mut(cadmpeg_ir::codec_id!("onshape"))
         .arenas_mut()
         .retain(|name, _| name.as_str() != "feature_result_topologies");
+    // The design layer carries captured feature results as evaluations.
+    source.ir.design.evaluations.clear();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .target_version(Some(SolidCraftVersion::V0_44_0))
@@ -1563,10 +1565,12 @@ fn derived_boolean_requires_captured_results() {
         .iter()
         .any(|feature| feature["type"] == "combine"));
     assert!(
-        report
-            .losses()
-            .iter()
-            .any(|loss| loss.detail.contains("captured earlier feature result")),
+        report.losses().iter().any(
+            |loss| loss.detail.contains("captured earlier feature result")
+                || loss
+                    .detail
+                    .contains("no resolved body in an earlier evaluation")
+        ),
         "{report:?}"
     );
 }
