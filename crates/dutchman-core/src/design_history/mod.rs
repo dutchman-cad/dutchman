@@ -502,6 +502,30 @@ impl Rows {
         built: BuiltOperation,
         report: &mut Report,
     ) {
+        // These SolidWorks rows describe folders or display-only beads, never body state.
+        // Keep their stated kind so the mapper can distinguish them from solid operations.
+        if kind(operation) == Some("native")
+            && matches!(
+                text(payload(operation), "kind"),
+                Some(
+                    "sldprt:Weld Folder"
+                        | "sldprt:Weld Sub Folder"
+                        | "sldprt:Detail Folder"
+                        | "sldprt:Weld Bead"
+                )
+            )
+        {
+            let mut row = self.row(&header);
+            set_operation(
+                &mut row,
+                native_operation(text(payload(operation), "kind").unwrap_or("native")),
+            );
+            if admits(&row) {
+                self.rolled_back += usize::from(header.rolled_back);
+                self.features.push(row);
+                return;
+            }
+        }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
             Ok((definition, dependencies)) => {
@@ -677,4 +701,12 @@ pub mod design_port {
     pub use super::sweep::{read as read_sweeps, Sweep};
     pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
     pub use crate::joints::read as read_joints;
+}
+
+/// Resolve a blend seed against its own input evaluation, with bounded state composition.
+pub fn resolve_blend_input(
+    design: &serde_json::Value,
+    feature: &str,
+) -> Result<serde_json::Value, String> {
+    crate::input_edges::stored_state::blend_input(design, feature)
 }
