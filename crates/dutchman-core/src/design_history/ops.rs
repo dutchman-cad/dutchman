@@ -1456,7 +1456,7 @@ fn blend(
                 refuse_blend_stated(kind, section, &["size", "weight", "profile"], &[])?;
                 if section
                     .get("profile")
-                    .is_some_and(|v| super::json::kind(v) != Some("circular"))
+                    .is_some_and(|v| !v.is_null() && super::json::kind(v) != Some("circular"))
                 {
                     return Err("its blend profile is not supported yet".into());
                 }
@@ -2711,6 +2711,33 @@ mod blend_tests {
             .unwrap();
             assert_eq!(mapped, row);
         }
+        // Optional section fields can be explicit nulls on the design wire.
+        // Absence of a profile must retain the ordinary circular fillet.
+        let mut nullable = operation.clone();
+        nullable["sets"][0]["section"]["profile"] = Value::Null;
+        let (mapped, _) = blend(
+            "fillet",
+            &nullable,
+            "blend",
+            std::slice::from_ref(&state),
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(mapped, row);
+        nullable["sets"][0]["section"]["profile"] = json!({"kind":"conic"});
+        assert_eq!(
+            blend(
+                "fillet",
+                &nullable,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap_err(),
+            "its blend profile is not supported yet"
+        );
         // Legacy groups have a separate stated-field gate from typed sets.
         let mut legacy = json!({"groups":[{
             "edges":operation["sets"][0]["edges"],
