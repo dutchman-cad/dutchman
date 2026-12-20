@@ -1922,6 +1922,34 @@ fn assembly_operations_do_not_become_part_history_blockers() {
 }
 
 #[test]
+fn unresolved_assembly_families_do_not_stop_part_history() {
+    for family in ["joint", "rigid_group"] {
+        let ir = design_only(
+            vec![
+                feature(1, "Body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(
+                    2,
+                    "Renamed assembly row",
+                    json!({"kind":"unresolved", "value":{"family":family}}),
+                ),
+                feature(3, "Later body", extrude(1, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = Report::default();
+        let (projected, summary) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(summary.unprojected, 0, "{family}");
+        let rows = projected["features"].as_array().unwrap();
+        let assembly = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+        assert_eq!(operation(assembly)["kind"], "assembly_joint");
+        assert_eq!(operation(assembly)["value"]["joint"], feature_id(2));
+        let later = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+        assert_eq!(operation(later)["kind"], "extrude");
+    }
+}
+
+#[test]
 fn fusion_component_markers_and_positions_preserve_body_history() {
     let mut ir = design_only(
         vec![

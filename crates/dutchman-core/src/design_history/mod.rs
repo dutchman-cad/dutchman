@@ -910,7 +910,13 @@ impl Plan {
         };
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
-        if matches!(kind(operation), Some("joint" | "rigid_group")) {
+        if matches!(kind(operation), Some("joint" | "rigid_group"))
+            || (kind(operation) == Some("unresolved")
+                && matches!(
+                    text(payload(operation), "family"),
+                    Some("joint" | "rigid_group")
+                ))
+        {
             let mut row = out.row(&header);
             set_operation(
                 &mut row,
