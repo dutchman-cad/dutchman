@@ -354,53 +354,86 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .iter()
         .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
         .collect();
-    // The faces and edges a pick can only name in the state just before its feature.
-    plan.input_topologies = plan
+    // Count consumers before resolving or cloning any stored input topology.
+    plan.input_topology_limit_exceeded = plan
         .order
         .members
         .iter()
         .filter(|id| plan.reads_input_topology(id))
-        .filter_map(|id| {
-            if plan
+        .take(10_001)
+        .count()
+        > 10_000;
+    if !plan.input_topology_limit_exceeded {
+        // The faces and edges a pick can only name in the state just before its feature.
+        plan.input_topologies = plan
+            .order
+            .members
+            .iter()
+            .filter(|id| plan.reads_input_topology(id))
+            .filter_map(|id| {
+                if plan
+                    .features
+                    .get(id)
+                    .and_then(|f| f.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    == Some("pattern")
+                {
+                    outputs_index.input_bodies(id)
+                } else {
+                    outputs_index.input_topology(id)
+                }
+            })
+            .collect();
+        // Blends may pin their picks to a specific historical input position. Keep those
+        // separate from the implicit input so a missing pin cannot use a nearby state.
+        for id in &plan.order.members {
+            let Some(operation) = plan
                 .features
                 .get(id)
-                .and_then(|f| f.pointer("/definition/operation/kind"))
-                .and_then(Value::as_str)
-                == Some("pattern")
-            {
-                outputs_index.input_bodies(id)
-            } else {
-                outputs_index.input_topology(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+            else {
+                continue;
+            };
+            if !matches!(kind(operation), Some("fillet" | "chamfer")) {
+                continue;
             }
-        })
-        .collect();
-    // Blends may pin their picks to a specific historical input position. Keep those
-    // separate from the implicit input so a missing pin cannot use a nearby state.
-    for id in &plan.order.members {
-        let Some(operation) = plan
-            .features
-            .get(id)
-            .and_then(|f| f.pointer("/definition/operation"))
-        else {
-            continue;
-        };
-        if !matches!(kind(operation), Some("fillet" | "chamfer")) {
-            continue;
+            for key in ["sets", "groups"] {
+                for group in payload(operation)
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(256)
+                {
+                    let Some(at) = group
+                        .pointer("/edges/at")
+                        .filter(|at| kind(at) == Some("pinned"))
+                    else {
+                        continue;
+                    };
+                    if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                        if !plan.input_topologies.contains(&topology) {
+                            plan.input_topologies.push(topology);
+                        }
+                    }
+                }
+            }
         }
-        for key in ["sets", "groups"] {
-            for group in payload(operation)
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .take(256)
-            {
-                let Some(at) = group
-                    .pointer("/edges/at")
-                    .filter(|at| kind(at) == Some("pinned"))
-                else {
-                    continue;
-                };
+        // Extent and face selections may also pin their picks to a historical input position.
+        for id in &plan.order.members {
+            let Some(operation) = plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+            else {
+                continue;
+            };
+            if matches!(kind(operation), Some("fillet" | "chamfer")) {
+                continue;
+            }
+            let mut pins = Vec::new();
+            pinned_selections(payload(operation), 0, &mut pins);
+            for at in pins {
                 if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
                     if !plan.input_topologies.contains(&topology) {
                         plan.input_topologies.push(topology);
@@ -408,26 +441,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 }
             }
         }
-    }
-    // Extent and face selections may also pin their picks to a historical input position.
-    for id in &plan.order.members {
-        let Some(operation) = plan
-            .features
-            .get(id)
-            .and_then(|f| f.pointer("/definition/operation"))
-        else {
-            continue;
-        };
-        if matches!(kind(operation), Some("fillet" | "chamfer")) {
-            continue;
-        }
-        let mut pins = Vec::new();
-        pinned_selections(payload(operation), 0, &mut pins);
-        for at in pins {
-            if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
-                if !plan.input_topologies.contains(&topology) {
-                    plan.input_topologies.push(topology);
-                }
+        for (index, state) in plan.input_topologies.iter().enumerate() {
+            if let Some(feature) = text(state, "input_of") {
+                plan.input_topologies_by_feature
+                    .entry(feature.to_owned())
+                    .or_default()
+                    .push(index);
             }
         }
     }
@@ -692,6 +711,8 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    input_topology_limit_exceeded: bool,
+    input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
@@ -782,6 +803,8 @@ impl<'a> Plan<'a> {
             design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            input_topology_limit_exceeded: false,
+            input_topologies_by_feature: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
