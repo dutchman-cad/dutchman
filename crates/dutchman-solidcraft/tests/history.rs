@@ -23371,6 +23371,97 @@ fn an_inferred_partial_profile_checks_resolved_delta_state() {
 }
 
 #[test]
+fn an_inferred_partial_profile_checks_current_base_chain() {
+    for (missing_base, split_face, duplicate, different, mapped) in [
+        (false, false, false, false, true),
+        (true, false, false, false, false),
+        (false, true, false, false, false),
+        (false, false, true, false, false),
+        (false, false, false, true, false),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:cube:feature#later", "ordinal":2, "name":"Later",
+                "suppressed":false, "definition":{"kind":"operation","value":{
+                    "kind":"native","value":{"kind":"Reference blocker","parameters":{}}}},
+                "dependencies":[], "source_properties":{}, "source_content":[], "outputs":[]
+            }));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        if split_face {
+            split_checkpoint_face(&mut records);
+        }
+        let base_delta = cadmpeg_ir::design::evaluation::StateDelta {
+            records,
+            ..Default::default()
+        };
+        let mut base = json!({
+            "id":"synthetic:cube:evaluation#base",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][0]["id"]}}},
+            "status":"current", "content":{"base":{"kind":"empty"},"delta":base_delta}
+        });
+        let position = base["of"]["value"].clone();
+        base["content"]["base"] = json!({"kind":"current","value":position});
+        // Only the scope current state supplies topology; both deltas are empty.
+        // A split face must still fail the complete-body measurement check.
+        wire["geometry"] = serde_json::to_value(&base_delta.records).unwrap();
+        base["content"]["delta"] = json!(cadmpeg_ir::design::evaluation::StateDelta::default());
+        wire["design"]["scopes"][0]["current"] = if missing_base {
+            json!([])
+        } else {
+            json!([{"at":position,"bodies":[wire["geometry"]["bodies"][0]["id"]],
+                "poses":[],"status":"current"}])
+        };
+        let output = json!({
+            "id":"synthetic:cube:evaluation#output",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][1]["id"]}}},
+            "status":"current", "native_ref":"synthetic:cube:asm-delta-state#output",
+            "content":{"base":{"kind":"evaluation","value":"synthetic:cube:evaluation#base"},
+                "delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
+        });
+        let mut evaluations = vec![output.clone()];
+        evaluations.push(base);
+        if duplicate {
+            let mut other = output;
+            other["id"] = json!("synthetic:cube:evaluation#duplicate");
+            evaluations.push(other);
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if missing_base || duplicate {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(
+                    "its inferred profile region could not be confirmed by the source body check"
+                ),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state() {
     for (center, mapped) in [
         (Some("cube:5,5,5"), true),
