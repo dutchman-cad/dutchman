@@ -399,3 +399,58 @@ fn moved_native_body_projects_the_resolved_body_and_motion() {
         "copies":0,"translation":{"x":0.0,"y":7.0,"z":0.0}}})
     );
 }
+
+#[test]
+fn motion_cache_matches_steps_without_moving_twice() {
+    let mut transform = json!({"steps":[{"kind":"translate","value":{
+        "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]});
+    let uncached = motion(&transform).unwrap();
+    transform["resolved"] = json!([[1, 0, 0, 0], [0, 1, 0, 7], [0, 0, 1, 0]]);
+    assert_eq!(motion(&transform).unwrap(), uncached);
+    assert_eq!(uncached, ([0.0, 7.0, 0.0], None));
+    transform["resolved"][1][3] = json!(14);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn motion_cache_composes_translation_steps() {
+    let transform = json!({"steps":[
+        {"kind":"point_to_point","value":{"from":{"resolved":[1,2,3]},"to":{"resolved":[4,6,8]}}},
+        {"kind":"translate","value":{"direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}}
+    ],"resolved":[[1,0,0,5],[0,1,0,4],[0,0,1,5]]});
+    assert_eq!(motion(&transform).unwrap(), ([5.0, 4.0, 5.0], None));
+}
+
+#[test]
+fn motion_cache_includes_rotation_pivot_and_following_translation() {
+    let mut transform = json!({"steps":[
+        {"kind":"rotate","value":{"axis":{"resolved":{"origin":[2,0,0],"direction":[0,0,2]}},"angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}}},
+        {"kind":"translate","value":{"direction":{"resolved":[0,0,1]},"distance":{"kind":"literal","value":3}}}
+    ],"resolved":[[0,-1,0,2],[1,0,0,-2],[0,0,1,3]]});
+    assert_eq!(motion(&transform).unwrap().0, [0.0, 0.0, 3.0]);
+    transform["resolved"][0][1] = json!(1);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn motion_cache_refuses_malformed_matrices() {
+    for cache in [
+        json!(null),
+        json!([]),
+        json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+        json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, "unknown"]]),
+    ] {
+        let transform = json!({"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":0}}}],"resolved":cache});
+        assert_eq!(
+            motion(&transform).unwrap_err(),
+            "its stored transform does not match its steps"
+        );
+    }
+}

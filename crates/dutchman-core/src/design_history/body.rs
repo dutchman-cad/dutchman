@@ -660,9 +660,6 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
 fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
-    if value.get("resolved").is_some() {
-        return Err("composed body transform caches are not supported yet".into());
-    }
     let steps = value
         .get("steps")
         .and_then(Value::as_array)
@@ -761,7 +758,62 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     if translation.iter().any(|n| !n.is_finite()) {
         return Err("its body transform exceeds finite coordinates".into());
     }
+    if let Some(cache) = value.get("resolved") {
+        validate_motion_cache(cache, translation, rotation.as_ref())?;
+    }
     Ok((translation, rotation))
+}
+
+// The cache describes this feature's delta, not a second transform to apply.
+// Compare the affine map, including the translation induced by a rotation pivot.
+fn validate_motion_cache(
+    cache: &Value,
+    translation: [f64; 3],
+    rotation: Option<&Value>,
+) -> Result<(), String> {
+    let mismatch = "its stored transform does not match its steps";
+    let mut matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut offset = translation;
+    if let Some(rotation) = rotation {
+        let axis = point(rotation.get("direction").unwrap_or(&Value::Null))?;
+        let [x, y, z] = axis;
+        let norm = x.hypot(y).hypot(z);
+        if norm == 0.0 || !norm.is_finite() {
+            return Err("its rotation axis has no finite direction".into());
+        }
+        let [x, y, z] = axis.map(|v| v / norm);
+        let angle = number(rotation.get("angle").ok_or(mismatch)?)?;
+        let (s, c) = angle.sin_cos();
+        let k = 1.0 - c;
+        matrix = [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ];
+        let pivot = point(rotation.get("origin").unwrap_or(&Value::Null))?;
+        for ((offset, row), p) in offset.iter_mut().zip(matrix).zip(pivot) {
+            *offset += p - row.iter().zip(pivot).map(|(a, b)| a * b).sum::<f64>();
+        }
+    }
+    let rows = cache
+        .as_array()
+        .filter(|rows| rows.len() == 3)
+        .ok_or(mismatch)?;
+    for ((row, basis), t) in rows.iter().zip(matrix).zip(offset) {
+        let entries = row
+            .as_array()
+            .filter(|row| row.len() == 4)
+            .ok_or(mismatch)?;
+        for (stored, computed) in entries.iter().zip(basis.into_iter().chain([t])) {
+            let stored = stored.as_f64().ok_or(mismatch)?;
+            // Absolute tolerance in CADIR units; never let a large translation
+            // hide a materially different delta behind a relative tolerance.
+            if !stored.is_finite() || !computed.is_finite() || (stored - computed).abs() > 1e-9 {
+                return Err(mismatch.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
