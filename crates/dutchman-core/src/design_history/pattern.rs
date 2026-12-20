@@ -72,7 +72,7 @@ fn seeds(
                 // Model-history patterns carry seeds and layout, but no rebuild method.
                 // Dropping Adjust would silently turn a recomputed pattern into copies.
                 Some(Some("adjust")) => {
-                    return Err("its instances are rebuilt against the model (an adjusting pattern), which is not projected yet".to_owned())
+                    return Err("an adjusting pattern (instances rebuilt against the model) is not supported yet".to_owned())
                 }
                 Some(_) => return Err("its instance method is not projected yet".to_owned()),
             }
@@ -1044,6 +1044,7 @@ mod tests {
         );
     }
 
+    // Doing it properly: https://github.com/dutchman-cad/dutchman/issues/1902
     #[test]
     fn drops_adjusting_method_is_not_erased_by_a_resolved_layout() {
         let layout = json!({"kind":"linear","value":{

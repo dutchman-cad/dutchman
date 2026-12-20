@@ -3207,6 +3207,7 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan).is_err());
     }
 
+    // Doing it properly: https://github.com/dutchman-cad/dutchman/issues/1903
     #[test]
     fn drops_boolean_subset_is_not_erased_for_any_boolean_operation() {
         let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
