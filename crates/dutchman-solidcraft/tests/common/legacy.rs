@@ -1321,7 +1321,9 @@ fn extent_plane(value: &Value) -> Value {
         json!({"origin":plane["origin"],"normal":unit_vector(&plane["normal"]),"x_axis":unit_vector(&plane["u_axis"])}),
     );
     if value["source"] == "face_surface" {
-        if let Some(selection) = body::selection(&value["face"], "face") {
+        if let Some(mut selection) = body::selection(&value["face"], "face") {
+            // This shorthand explicitly supplies the historical face surface.
+            selection["at"] = json!({"kind":"input"});
             construction["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},
                 "reference":{"kind":"picks","value":selection}}]);
         }

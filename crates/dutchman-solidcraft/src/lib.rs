@@ -1497,6 +1497,12 @@ impl SolidCraftWriter {
             if let Some(why) = work.refusal() {
                 return Some(Some((source, format!("{CHECKPOINT_UNVERIFIED}; {why}"))));
             }
+            if let verify::Outcome::Differs(why) = &outcome {
+                return Some(Some((
+                    source,
+                    format!("body differs from the source after this feature: {why}"),
+                )));
+            }
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
