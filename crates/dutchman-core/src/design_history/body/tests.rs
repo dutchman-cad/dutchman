@@ -87,6 +87,39 @@ fn resolved_face_profiles_require_input_membership() {
 }
 
 #[test]
+fn native_face_picks_resolve_only_in_the_consumers_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["test:brep:face#1"]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}}}]}});
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap_err(),
+        "a native face reference is not supported yet"
+    );
+    selection["picks"]["value"][0]["resolved"] =
+        json!([{"kind":"face","value":"test:brep:face#1"}]);
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap(),
+        json!({"kind":"historical","value":{"state":"input",
+            "faces":["test:brep:face#1"],"native":"design input faces"}})
+    );
+    selection["picks"]["value"][0]["resolved"] =
+        json!([{"kind":"body","value":"test:brep:face#1"}]);
+    assert!(historical(Some(&selection), "consumer", &plan).is_err());
+    selection["picks"]["value"][0]["resolved"] =
+        json!([{"kind":"face","value":"test:brep:face#final-only"}]);
+    plan.result_topologies = vec![json!({"id":"final","faces":["test:brep:face#final-only"]})];
+    assert!(historical(Some(&selection), "consumer", &plan)
+        .unwrap_err()
+        .contains("input topology"));
+    selection["at"] = json!({"kind":"output"});
+    assert!(historical(Some(&selection), "consumer", &plan).is_err());
+}
+
+#[test]
 fn unresolved_native_body_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
     assert!(moved_bodies(Some(&selection))

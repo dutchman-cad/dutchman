@@ -255,7 +255,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -485,6 +485,17 @@ fn named_with_resolved_native(
             return Err(format!(
                 "a native {expected} reference is not supported yet"
             ));
+        }
+        if allow_native && expected == "face" && kind(target) == Some("native") {
+            match pick.get("resolved").and_then(Value::as_array) {
+                Some(rows) if rows.is_empty() => {
+                    return Err("a native face reference is not supported yet: it resolves to no input face".into());
+                }
+                Some(rows) if rows.len() > 1 => {
+                    return Err("a native face reference is not supported yet: its resolved faces are ambiguous".into());
+                }
+                _ => {}
+            }
         }
         let id = if let Some(resolved) = pick.get("resolved") {
             let [resolved] = resolved

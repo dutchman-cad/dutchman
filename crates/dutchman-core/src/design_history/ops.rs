@@ -3221,6 +3221,28 @@ mod face_extent_tests {
         let (row, dependencies) = run(&face_profile, &plan).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
         assert!(dependencies.is_empty());
+        // Native names are provenance. The one resolved input face must produce
+        // exactly the same sketch-free profile and geometry operand.
+        let expected = row.clone();
+        face_profile["profile"]["picks"]["value"][0]["target"] =
+            json!({"kind":"native","value":{}});
+        let (native_row, dependencies) = run(&face_profile, &plan).unwrap();
+        assert_eq!(native_row, expected);
+        assert!(dependencies.is_empty());
+        let resolved = face_profile["profile"]["picks"]["value"][0]["resolved"].clone();
+        face_profile["profile"]["picks"]["value"][0]["resolved"] = json!([
+            {"kind":"face","value":"test:brep:face#1"},
+            {"kind":"face","value":"test:brep:face#2"}]);
+        assert!(run(&face_profile, &plan).unwrap_err().contains("ambiguous"));
+        face_profile["profile"]["picks"]["value"][0]["resolved"] = json!([]);
+        assert!(run(&face_profile, &plan)
+            .unwrap_err()
+            .contains("no input face"));
+        face_profile["profile"]["picks"]["value"][0]["resolved"] = resolved;
+        plan.input_topologies[0]["faces"] = json!([]);
+        assert!(run(&face_profile, &plan)
+            .unwrap_err()
+            .contains("input topology"));
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));
