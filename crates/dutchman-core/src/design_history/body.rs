@@ -291,10 +291,9 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         {
             return Err("a native body reference is not supported yet".into());
         }
-        if pick.get("context").is_some()
-            || pick.get("domain").is_some()
-            || pick.get("native").is_some()
-        {
+        // Native integers are provenance, not occurrence context. The typed
+        // resolution below establishes which input bodies the move acts on.
+        if pick.get("context").is_some() || pick.get("domain").is_some() {
             return Err("moved body instances are not supported yet".into());
         }
         let resolved = pick
@@ -661,15 +660,15 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
 fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
-    if value.get("resolved").is_some() {
-        return Err("composed body transform caches are not supported yet".into());
-    }
     let steps = value
         .get("steps")
         .and_then(Value::as_array)
         .ok_or("its transform steps are absent")?;
     if steps.is_empty() {
         return Err("its body transform is not resolved".into());
+    }
+    if steps.iter().any(|step| kind(step) == Some("fixed")) {
+        return fixed_motion(value, steps);
     }
     let mut translation = [0.0; 3];
     let mut rotation = None;
@@ -762,7 +761,180 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     if translation.iter().any(|n| !n.is_finite()) {
         return Err("its body transform exceeds finite coordinates".into());
     }
+    if let Some(cache) = value.get("resolved") {
+        validate_motion_cache(cache, translation, rotation.as_ref())?;
+    }
     Ok((translation, rotation))
+}
+
+// Compose in step order: each next map acts on the preceding result.
+fn fixed_motion(value: &Value, steps: &[Value]) -> Result<([f64; 3], Option<Value>), String> {
+    let mut matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut offset = [0.0; 3];
+    for step in steps {
+        let (next, delta) = if kind(step) == Some("fixed") {
+            rigid_matrix(payload(step))?
+        } else {
+            let (t, r) = motion(&json!({"steps":[step]}))?;
+            motion_affine(t, r.as_ref())?
+        };
+        let columns = transpose(matrix);
+        matrix = next.map(|row| columns.map(|column| dot3(row, column)));
+        offset = next.map(|row| dot3(row, offset));
+        for (t, d) in offset.iter_mut().zip(delta) {
+            *t += d;
+        }
+    }
+    if offset.iter().any(|n| !n.is_finite()) {
+        return Err("its body transform exceeds finite coordinates".into());
+    }
+    if let Some(cache) = value.get("resolved") {
+        compare_affine(
+            cache,
+            matrix,
+            offset,
+            "its stored transform does not match its steps",
+        )?;
+    }
+    let rotation = matrix_rotation(matrix);
+    Ok((offset, rotation))
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn transpose([[a, b, c], [d, e, f], [g, h, i]]: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [[a, d, g], [b, e, h], [c, f, i]]
+}
+
+fn rigid_matrix(value: &Value) -> Result<([[f64; 3]; 3], [f64; 3]), String> {
+    let reason = "its transform is not a rigid move";
+    let rows = value
+        .as_array()
+        .filter(|rows| rows.len() == 3)
+        .ok_or(reason)?;
+    let mut matrix = [[0.0; 3]; 3];
+    let mut offset = [0.0; 3];
+    for ((row, basis), t) in rows.iter().zip(matrix.iter_mut()).zip(offset.iter_mut()) {
+        let entries = row.as_array().ok_or(reason)?;
+        let [a, b, c, d] = entries.as_slice() else {
+            return Err(reason.into());
+        };
+        let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite()).ok_or(reason);
+        *basis = [finite(a)?, finite(b)?, finite(c)?];
+        *t = d.as_f64().filter(|v| v.is_finite()).ok_or(reason)?;
+    }
+    for (row, expected) in
+        matrix
+            .into_iter()
+            .zip([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    {
+        for (other, expected) in matrix.into_iter().zip(expected) {
+            if (dot3(row, other) - expected).abs() > 1e-9 {
+                return Err(reason.into());
+            }
+        }
+    }
+    let [[a, b, c], [d, e, f], [g, h, i]] = matrix;
+    if (a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) - 1.0).abs() > 1e-9 {
+        return Err(reason.into());
+    }
+    Ok((matrix, offset))
+}
+
+// Largest quaternion component avoids division by a small sine near pi.
+fn matrix_rotation([[a, b, c], [d, e, f], [g, h, i]]: [[f64; 3]; 3]) -> Option<Value> {
+    let (w, x, y, z) = if a + e + i > 0.0 {
+        let s = (1.0 + a + e + i).sqrt() * 2.0;
+        (s / 4.0, (h - f) / s, (c - g) / s, (d - b) / s)
+    } else if a > e && a > i {
+        let s = (1.0 + a - e - i).sqrt() * 2.0;
+        ((h - f) / s, s / 4.0, (b + d) / s, (c + g) / s)
+    } else if e > i {
+        let s = (1.0 + e - a - i).sqrt() * 2.0;
+        ((c - g) / s, (b + d) / s, s / 4.0, (f + h) / s)
+    } else {
+        let s = (1.0 + i - a - e).sqrt() * 2.0;
+        ((d - b) / s, (c + g) / s, (f + h) / s, s / 4.0)
+    };
+    let norm = x.hypot(y).hypot(z);
+    if norm == 0.0 {
+        return None;
+    }
+    Some(
+        json!({"origin":xyz([0.0;3]), "direction":xyz([x/norm,y/norm,z/norm]), "angle":2.0*norm.atan2(w)}),
+    )
+}
+
+// The cache describes this feature's delta, not a second transform to apply.
+// Compare the affine map, including the translation induced by a rotation pivot.
+fn validate_motion_cache(
+    cache: &Value,
+    translation: [f64; 3],
+    rotation: Option<&Value>,
+) -> Result<(), String> {
+    let mismatch = "its stored transform does not match its steps";
+    let (matrix, offset) = motion_affine(translation, rotation)?;
+    compare_affine(cache, matrix, offset, mismatch)
+}
+
+fn motion_affine(
+    translation: [f64; 3],
+    rotation: Option<&Value>,
+) -> Result<([[f64; 3]; 3], [f64; 3]), String> {
+    let mismatch = "its stored transform does not match its steps";
+    let mut matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut offset = translation;
+    if let Some(rotation) = rotation {
+        let axis = point(rotation.get("direction").unwrap_or(&Value::Null))?;
+        let [x, y, z] = axis;
+        let norm = x.hypot(y).hypot(z);
+        if norm == 0.0 || !norm.is_finite() {
+            return Err("its rotation axis has no finite direction".into());
+        }
+        let [x, y, z] = axis.map(|v| v / norm);
+        let angle = number(rotation.get("angle").ok_or(mismatch)?)?;
+        let (s, c) = angle.sin_cos();
+        let k = 1.0 - c;
+        matrix = [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ];
+        let pivot = point(rotation.get("origin").unwrap_or(&Value::Null))?;
+        for ((offset, row), p) in offset.iter_mut().zip(matrix).zip(pivot) {
+            *offset += p - row.iter().zip(pivot).map(|(a, b)| a * b).sum::<f64>();
+        }
+    }
+    Ok((matrix, offset))
+}
+
+fn compare_affine(
+    cache: &Value,
+    matrix: [[f64; 3]; 3],
+    offset: [f64; 3],
+    mismatch: &str,
+) -> Result<(), String> {
+    let rows = cache
+        .as_array()
+        .filter(|rows| rows.len() == 3)
+        .ok_or(mismatch)?;
+    for ((row, basis), t) in rows.iter().zip(matrix).zip(offset) {
+        let entries = row
+            .as_array()
+            .filter(|row| row.len() == 4)
+            .ok_or(mismatch)?;
+        for (stored, computed) in entries.iter().zip(basis.into_iter().chain([t])) {
+            let stored = stored.as_f64().ok_or(mismatch)?;
+            // Absolute tolerance in CADIR units; never let a large translation
+            // hide a materially different delta behind a relative tolerance.
+            if !stored.is_finite() || !computed.is_finite() || (stored - computed).abs() > 1e-9 {
+                return Err(mismatch.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -335,11 +335,185 @@ fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
 #[test]
 fn moved_native_body_uses_explicit_resolution() {
     let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-        "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"resolved-body"}]}]}});
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+        "resolved":[{"kind":"body","value":"resolved-body"}]}]}});
     assert_eq!(
         moved_bodies(Some(&selection)).unwrap(),
         vec!["resolved-body"]
     );
     selection["picks"]["value"][0]["resolved"] = json!([{"kind":"face","value":"face"}]);
     assert!(moved_bodies(Some(&selection)).is_err());
+}
+
+#[test]
+fn moved_native_body_without_resolution_keeps_its_refusal() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}}}]}});
+    assert_eq!(
+        moved_bodies(Some(&selection)).unwrap_err(),
+        "a native body reference is not supported yet"
+    );
+}
+
+#[test]
+fn moved_native_body_still_refuses_occurrences() {
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+        "resolved":[{"kind":"occurrence","value":"test:occurrence#1"}]}]}});
+    assert!(moved_bodies(Some(&selection)).is_err());
+    selection["picks"]["value"][0]["resolved"] = json!([{"kind":"body","value":"test:body#1"}]);
+    for field in ["context", "domain"] {
+        let mut contextual = selection.clone();
+        contextual["picks"]["value"][0][field] = json!({"occurrence":"test:occurrence#1"});
+        assert_eq!(
+            moved_bodies(Some(&contextual)).unwrap_err(),
+            "moved body instances are not supported yet"
+        );
+    }
+}
+
+#[test]
+fn moved_native_body_projects_the_resolved_body_and_motion() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&design).unwrap();
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+            "resolved":[{"kind":"body","value":"test:body#1"}]}]}},
+        "mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]},
+        "native_options":{},"source_settings":{}}});
+    let (row, _) = project(&operation, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"move_body","value":{
+        "bodies":{"kind":"bodies","value":["test:body#1"]},
+        "copies":0,"translation":{"x":0.0,"y":7.0,"z":0.0}}})
+    );
+    let mut fixed = operation;
+    fixed["value"]["transformation"] = json!({"steps":[{"kind":"fixed",
+        "value":[[1,0,0,0],[0,1,0,7],[0,0,1,0]]}],
+        "resolved":[[1,0,0,0],[0,1,0,7],[0,0,1,0]]});
+    let (fixed_row, _) = project(&fixed, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(fixed_row, row);
+}
+
+#[test]
+fn motion_cache_matches_steps_without_moving_twice() {
+    let mut transform = json!({"steps":[{"kind":"translate","value":{
+        "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]});
+    let uncached = motion(&transform).unwrap();
+    transform["resolved"] = json!([[1, 0, 0, 0], [0, 1, 0, 7], [0, 0, 1, 0]]);
+    assert_eq!(motion(&transform).unwrap(), uncached);
+    assert_eq!(uncached, ([0.0, 7.0, 0.0], None));
+    transform["resolved"][1][3] = json!(14);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn motion_cache_composes_translation_steps() {
+    let transform = json!({"steps":[
+        {"kind":"point_to_point","value":{"from":{"resolved":[1,2,3]},"to":{"resolved":[4,6,8]}}},
+        {"kind":"translate","value":{"direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}}
+    ],"resolved":[[1,0,0,5],[0,1,0,4],[0,0,1,5]]});
+    assert_eq!(motion(&transform).unwrap(), ([5.0, 4.0, 5.0], None));
+}
+
+#[test]
+fn motion_cache_includes_rotation_pivot_and_following_translation() {
+    let mut transform = json!({"steps":[
+        {"kind":"rotate","value":{"axis":{"resolved":{"origin":[2,0,0],"direction":[0,0,2]}},"angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}}},
+        {"kind":"translate","value":{"direction":{"resolved":[0,0,1]},"distance":{"kind":"literal","value":3}}}
+    ],"resolved":[[0,-1,0,2],[1,0,0,-2],[0,0,1,3]]});
+    assert_eq!(motion(&transform).unwrap().0, [0.0, 0.0, 3.0]);
+    transform["resolved"][0][1] = json!(1);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn motion_cache_refuses_malformed_matrices() {
+    for cache in [
+        json!(null),
+        json!([]),
+        json!([[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+        json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, "unknown"]]),
+    ] {
+        let transform = json!({"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":0}}}],"resolved":cache});
+        assert_eq!(
+            motion(&transform).unwrap_err(),
+            "its stored transform does not match its steps"
+        );
+    }
+}
+
+#[test]
+fn fixed_motion_moves_once_and_composes_in_order() {
+    let fixed = json!({"kind":"fixed","value":[[0,-1,0,3],[1,0,0,4],[0,0,1,5]]});
+    let mut transform = json!({"steps":[fixed],"resolved":[[0,-1,0,3],[1,0,0,4],[0,0,1,5]]});
+    let (t, r) = motion(&transform).unwrap();
+    assert_eq!(t, [3.0, 4.0, 5.0]);
+    validate_motion_cache(&transform["resolved"], t, r.as_ref()).unwrap();
+    transform["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"translate","value":{
+        "direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}}));
+    transform["resolved"][0][3] = json!(5);
+    let (t, r) = motion(&transform).unwrap();
+    assert_eq!(t, [5.0, 4.0, 5.0]);
+    validate_motion_cache(&transform["resolved"], t, r.as_ref()).unwrap();
+    transform["resolved"][0][3] = json!(7);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn fixed_motion_refuses_nonrigid_matrices() {
+    for matrix in [
+        json!([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[1, 0.1, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[1, 0, 0, 0], [0, 1, 0, 0]]),
+        json!([[1, 0, 0, null], [0, 1, 0, 0], [0, 0, 1, 0]]),
+    ] {
+        assert_eq!(
+            motion(&json!({"steps":[{"kind":"fixed","value":matrix}]})).unwrap_err(),
+            "its transform is not a rigid move"
+        );
+    }
+}
+
+#[test]
+fn fixed_motion_preserves_half_turns_and_rotates_prior_translation() {
+    for matrix in [
+        json!([[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0]]),
+        json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, -1, 0]]),
+        json!([[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0]]),
+    ] {
+        let (t, r) = motion(&json!({"steps":[{"kind":"fixed","value":matrix}]})).unwrap();
+        validate_motion_cache(&matrix, t, r.as_ref()).unwrap();
+    }
+    let matrix = json!([[0, -1, 0, 0], [1, 0, 0, 2], [0, 0, 1, 0]]);
+    let (t,r) = motion(&json!({"steps":[
+        {"kind":"translate","value":{"direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}},
+        {"kind":"fixed","value":[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]}
+    ]})).unwrap();
+    validate_motion_cache(&matrix, t, r.as_ref()).unwrap();
 }
