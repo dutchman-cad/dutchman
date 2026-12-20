@@ -13266,6 +13266,31 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
     assert!(curved_end_import(&report).is_none());
 }
 
+/// A SolidCraft host that never answers, like a machine without SolidCraft.
+#[derive(Debug)]
+struct NoEngine;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
+    fn evaluate(
+        &self,
+        _design: &[u8],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Value, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+
+    fn run(
+        &self,
+        _design: &[u8],
+        _commands: &[Value],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+}
+
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     // Ten thousand state positions once made the fixture builder quadratic, and this test
@@ -13328,7 +13353,8 @@ fn curved_end_state_and_membership_limits() {
             .unwrap()
             .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(&model, &trim_extent_writer());
+        let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
+        let (_, report) = convert(&model, &writer);
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
@@ -31521,4 +31547,33 @@ fn solidcraft_replays_variable_fillets_from_their_stated_start() {
         let x = body["center_of_mass"][0].as_f64().unwrap();
         assert_eq!(x > 20.0, reversed, "{name}: {body}");
     }
+}
+
+#[test]
+fn outside_cut_construction_with_verification_off_never_calls_a_supplied_host() {
+    #[derive(Debug, Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+    impl dutchman_solidcraft::SolidCraftEvaluator for Counting {
+        fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("unexpected construction evaluation".into())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("unexpected construction replay".into())
+        }
+    }
+    let host = std::sync::Arc::new(Counting::default());
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .evaluator(host.clone());
+    let (_, report) = convert(&solidworks_outside_datum_model(true), &writer);
+    assert!(report.outcome().is_some());
+    assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 }

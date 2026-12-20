@@ -197,10 +197,13 @@ impl SolidCraftWriter {
         &self,
         verification: &Verification,
     ) -> Result<std::sync::Arc<dyn SolidCraftEvaluator>, NoCli> {
-        if !matches!(verification, Verification::Off) {
-            if let Some(evaluator) = &self.evaluator {
-                return Ok(self.guard_evaluator(evaluator.clone()));
-            }
+        // Off applies to construction proofs as well as saved-design checks, including
+        // hosts supplied by the caller. Refuse before discovery or version probing.
+        if matches!(verification, Verification::Off) {
+            return Err(NoCli::NotFound("verification turned off".to_owned()));
+        }
+        if let Some(evaluator) = &self.evaluator {
+            return Ok(self.guard_evaluator(evaluator.clone()));
         }
         #[cfg(not(target_family = "wasm"))]
         {
