@@ -1,8 +1,7 @@
 //! Construction helper regressions: synthetic design records and CC0 recipes.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
