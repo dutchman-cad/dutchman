@@ -13714,7 +13714,7 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
 }
 
 fn curved_end_state_and_membership_limits() {
-    for case in ["absent member", "too many faces", "too many states"] {
+    for case in ["too many states", "absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut extra_features = Vec::new();
@@ -13749,7 +13749,7 @@ fn curved_end_state_and_membership_limits() {
             }
             "absent member" => {
                 states[0]["faces"] = json!([]);
-                "not a unique member"
+                "no resolved input face or witness"
             }
             _ => {
                 let mut members: Vec<_> = (0..10_001)

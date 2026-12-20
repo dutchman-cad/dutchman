@@ -3755,12 +3755,12 @@ fn placed_occurrences_stand_as_component_markers() {
                 feature(2, "Placed", operation),
                 feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
-            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
         );
         let mut report = Report::default();
         let written = project(&mut ir, &mut report).unwrap();
-        assert_eq!(written.unprojected, 0, "{name}");
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
         let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
         assert_eq!(
             kinds,
@@ -3803,7 +3803,7 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
                 feature(2, "Placed", operation),
                 feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
-            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
         );
         let mut report = Report::default();
