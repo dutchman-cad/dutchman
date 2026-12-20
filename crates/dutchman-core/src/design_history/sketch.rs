@@ -325,6 +325,18 @@ impl<'a> Sketches<'a> {
             self.entities.get(sketch).map_or(&[][..], Vec::as_slice),
             &mut rows,
         );
+        // Design points can name curve loci. Keep their identities in endpoint_refs,
+        // but do not draw those loci a second time as standalone sketch points.
+        let design_entities = json!({"sketch_entities": self.entities.get(sketch)});
+        let roles = loci::Roles::new(&design_entities);
+        rows.retain(|row| {
+            row.pointer("/geometry/kind").and_then(Value::as_str) != Some("point")
+                || text(row, "id").is_none_or(|id| {
+                    roles
+                        .locus(sketch, id)
+                        .is_none_or(|locus| kind(&locus) == Some("entity"))
+                })
+        });
         let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
@@ -1767,6 +1779,31 @@ mod legacy_loop_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod endpoint_annotation_tests {
     use super::*;
+    #[test]
+    fn endpoint_loci_keep_references_without_extra_drawn_points() {
+        let (sketch, mut entities) = super::super::tests::square_sketch(1, 1);
+        let sketch_id = super::super::tests::sketch_id(1);
+        let curve = entities[0]["id"].clone();
+        for (id, role) in [("a", Some("start")), ("b", Some("end")), ("p", None)] {
+            entities.push(json!({"id":id,"sketch":sketch_id,"construction":false,
+                "definition":{"kind":"free","value":{"kind":"point","value":{"u":0.,"v":0.}}},
+                "roles":role.map(|role| vec![json!({"of":curve,"role":{"kind":role}})]).unwrap_or_default()}));
+        }
+        let design = json!({"sketches":[sketch],"sketch_entities":entities});
+        let (_, rows, _) = Sketches::new(&design).build(&sketch_id).unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["geometry"]["kind"] == "point")
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.iter().find(|row| row["id"] == curve).unwrap()["endpoint_refs"],
+            json!(["a", "b"])
+        );
+        assert!(rows.iter().any(|row| row["id"] == "p"));
+    }
+
     #[test]
     fn points_do_not_change_boundaries_regardless_of_position_or_roles() {
         let (sketch, entities) = super::super::tests::square_sketch(1, 1);
