@@ -1283,3 +1283,7 @@ Repeated picks that resolve to the same body form one body operand. Different
 resolved bodies remain separate operands; picks with several possible identities
 remain unsupported. An exact stored input position takes precedence when several
 container boundaries share a timeline traversal position.
+
+Revolutions with named Boolean targets can be replayed when their resolved selection
+covers every body in the feature's input state. Selections covering only some input
+bodies retain the original geometry until scoped Boolean replay is supported.

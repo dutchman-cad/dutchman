@@ -627,17 +627,10 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
-/// An unread join is unambiguous only before any possible body-producing feature.
-/// Unknown earlier operations count as possible bodies; never infer emptiness from
-/// a failed projection or from missing topology caches.
-pub(super) fn extrude_op(
-    output: &Value,
-    feature: &str,
-    plan: &Plan,
-) -> Result<&'static str, String> {
-    let Some(boolean) = output.get("boolean") else {
-        return required_op(output);
-    };
+/// Omit named targets only when they prove the complete input-body set.
+/// Revolves share this proof with extrusions, without their unread-join inference.
+fn scoped_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
     if kind(boolean) == Some("apply")
         && boolean
             .pointer("/targets/picks/kind")
@@ -654,6 +647,27 @@ pub(super) fn extrude_op(
             fields.remove("targets");
         }
         return required_op(&unscoped);
+    }
+    required_op(output)
+}
+
+/// An unread join is unambiguous only before any possible body-producing feature.
+/// Unknown earlier operations count as possible bodies; never infer emptiness from
+/// a failed projection or from missing topology caches.
+pub(super) fn extrude_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let Some(boolean) = output.get("boolean") else {
+        return required_op(output);
+    };
+    if boolean
+        .pointer("/targets/picks/kind")
+        .and_then(Value::as_str)
+        == Some("named")
+    {
+        return scoped_op(output, feature, plan);
     }
     if kind(boolean) == Some("apply") {
         if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
@@ -1363,7 +1377,7 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    row.insert("op".to_owned(), json!(scoped_op(output, feature, plan)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -3210,6 +3224,49 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    #[test]
+    fn revolve_named_targets_require_the_complete_unique_input_set() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let targets = json!({"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body-a"}}]}});
+        for op in ["join", "cut", "intersect"] {
+            let operation = json!({"output":{"body":{"kind":"solid"},"boolean":{
+                "kind":"apply","op":{"kind":op},"targets":targets}}});
+            for (bodies, accepted) in [
+                (json!(["body-a"]), true),
+                (json!(["body-a", "body-b"]), false),
+                (json!(["body-b"]), false),
+                (json!(["body-a", "body-a"]), false),
+            ] {
+                plan.input_topologies = vec![
+                    json!({"input_of":"consumer","bodies":bodies}),
+                    json!({"input_of":"consumer","selection_at":{},"bodies":["pinned-body"]}),
+                ];
+                let result = revolve(
+                    &operation,
+                    "consumer",
+                    &plan,
+                    &Sketches::new(&Value::Null),
+                    &Binder::new(&Value::Null),
+                );
+                assert_eq!(result.is_ok(), accepted);
+                if accepted {
+                    assert_eq!(result.unwrap().0["value"]["op"], op);
+                }
+            }
+            plan.input_topologies.clear();
+            assert!(revolve(
+                &operation,
+                "consumer",
+                &plan,
+                &Sketches::new(&Value::Null),
+                &Binder::new(&Value::Null)
+            )
+            .is_err());
+        }
+    }
 
     #[test]
     fn all_targets_apply_to_one_or_two_input_bodies() {
