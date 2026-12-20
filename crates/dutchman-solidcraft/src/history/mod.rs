@@ -2081,6 +2081,7 @@ fn map_into(
         return Err("planning time budget reached".to_owned());
     }
     if crate::design_only_history(model) {
+        let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)

@@ -292,6 +292,8 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .iter_mut()
                 .find(|e| e["scope"] == scope["definition"] && e["of"] == position)
             {
+                // Explicit checkpoint edits apply to the retained capture too.
+                capture_checkpoint(feature, &mut captured["content"]["delta"]["records"]);
                 captured["content"]["delta"]["names"] = json!(binding_names);
             } else {
                 evaluation["content"]["delta"]["names"] = json!(binding_names);
@@ -330,6 +332,15 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             })
             .collect();
         let tool_of = json!({"kind":"tool","value":result["output_of"]});
+        // A projected identity cache cannot replace an independently captured B-rep.
+        if evaluations.iter().any(|e| {
+            e["of"] == tool_of
+                && e.pointer("/content/delta/records/faces")
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| !faces.is_empty())
+        }) {
+            continue;
+        }
         let declared: BTreeSet<_> = records["bodies"]
             .as_array()
             .unwrap()
