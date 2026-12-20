@@ -20124,36 +20124,33 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let (document, report) = convert(&model, &writer);
     assert_eq!(
         report.outcome().unwrap().mode,
-        Mode::Import,
+        Mode::PartialHistory,
         "{}; losses: {:?}",
         history_line(&report),
         report.losses()
     );
-    // CADIR 0.7 states two modeling roots. Their relative feature order is not
-    // established, so retaining one root as an editable prefix is not supported.
-    assert_eq!(types(&document), [("import".to_owned(), false)]);
+    assert_partial(&document, &report, 2);
+    let features = document["features"].as_array().unwrap();
     assert_eq!(
-        document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|f| f["type"] == "extrude")
-            .count(),
-        0
+        features.iter().filter(|f| f["type"] == "extrude").count(),
+        1
     );
-    assert!(report.losses().iter().any(|loss|
-        loss.code.as_deref() == Some("design-history/not-projected") &&
-        loss.detail.contains("the extra root fcstd:design:container#SecondBody carries body-producing or unsupported features; multiple modeling timelines are not supported yet")));
+    assert!(history_line(&report).contains("DatumReference"));
     if let Some(cli) = solidcraft() {
+        assert!(history_line(&report).contains("retained features replay in SolidCraft"));
         let (bytes, _) = written_with(&model, &writer);
         let mut measured = volumes(&cli, &bytes);
         measured.sort_by(f64::total_cmp);
         // The visible original is two solids, 3000 + 6000 mm³, as the recipe's CC0 manifest
-        // records; both must survive the whole-design import.
+        // records; the prefix's body is removed again before the import adds them.
         assert_eq!(measured.len(), 2);
         for (actual, expected) in measured.iter().zip([3000.0, 6000.0]) {
             assert!((actual - expected).abs() < 1e-6, "{measured:?}");
         }
+        // Rolled back to before the Remove, the prefix is one 6000 mm³ body.
+        let replay = replayed_prefix_bodies(&cli, &bytes);
+        assert_eq!(replay.len(), 1, "{replay:?}");
+        assert_eq!(replay[0]["volume_mm3"], 6000.0);
         let dir = tempfile::tempdir().unwrap();
         let design = dir.path().join("F16b.solidcraft");
         let script = dir.path().join("visibility.json");
@@ -20195,6 +20192,7 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
             .iter()
             .all(|b| b["name"].as_str().unwrap().starts_with("F16b")));
         assert!(bodies.iter().all(|b| b["visible"] == true));
+        assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);
     }
 }
