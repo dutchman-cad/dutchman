@@ -83,24 +83,9 @@ fn ellipses(model: &crate::Model) -> Vec<Option<[f64; 2]>> {
         .collect()
 }
 
-/// The design layer states a region bounded by an ellipse as an unresolved extrude: Dutchman
-/// keeps the sketch with its ellipses and ends the history at that extrude, naming the cause.
-fn assert_ellipse_region_stops_the_history(wire: &Value, report: &Report) {
-    assert_eq!(kinds(wire), ["sketch", "native"], "{:?}", report.losses());
-    assert_eq!(
-        wire["features"][1]["definition"]["value"]["value"]["kind"],
-        "unresolved extrude"
-    );
-    assert!(
-        report.losses().iter().any(|loss| {
-            loss.code.as_deref() == Some("onshape/history.design-operation-unresolved")
-                && loss
-                    .detail
-                    .contains("curve that is not a line, arc, or circle")
-        }),
-        "{:?}",
-        report.losses()
-    );
+/// Ellipse regions must remain editable extrudes on the public codec-first route.
+fn assert_ellipse_region_extrudes(wire: &Value, report: &Report) {
+    assert_eq!(kinds(wire), ["sketch", "extrude"], "{:?}", report.losses());
 }
 
 // A deliberately simple literal encoder, independent of the fixture generator's
@@ -1327,7 +1312,7 @@ fn ellipse_regions_keep_exact_angular_boundaries_and_holes() {
     });
     let (model, report) = read_model(&bytes);
     let wire = wire_of(&model);
-    assert_ellipse_region_stops_the_history(&wire, &report);
+    assert_ellipse_region_extrudes(&wire, &report);
     // Both ellipses stay in the sketch.
     assert_eq!(ellipses(&model).len(), 2);
 }
@@ -1356,7 +1341,7 @@ fn elliptical_arc_regions_keep_the_source_interval_and_closing_chord() {
         replace_query(query, &value);
     });
     let (model, report) = read_model(&bytes);
-    assert_ellipse_region_stops_the_history(&wire_of(&model), &report);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
     // The sketch keeps the source interval of the arc.
     assert_eq!(ellipses(&model), [Some([0.0, span])]);
 }
@@ -1415,7 +1400,7 @@ fn repeated_ellipse_region(response: &mut Value) {
 fn repeated_ellipse_carrier_uses_the_solved_chords_and_intersection_order() {
     let bytes = changed(repeated_ellipse_region);
     let (model, report) = read_model(&bytes);
-    assert_ellipse_region_stops_the_history(&wire_of(&model), &report);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
     // The sketch keeps the one ellipse carrier and both solved chords.
     assert_eq!(ellipses(&model).len(), 1);
     for chord in ["upper", "lower"] {
@@ -1546,7 +1531,7 @@ fn outside_region_witnesses_recover_the_outline_and_unlisted_holes() {
         replace_query(query, &value);
     });
     let (model, report) = read_model(&bytes);
-    assert_ellipse_region_stops_the_history(&wire_of(&model), &report);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
     // The frame, the circular hole and the oval all stay in the sketch.
     assert_eq!(ellipses(&model).len(), 1);
     for name in ["frame0", "frame3", "hole", "separate", "oval"] {
