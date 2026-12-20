@@ -626,9 +626,8 @@ fn replace_faces_uses_the_previous_recorded_state_and_refuses_two_candidates() {
         let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
         let inputs = rows["feature_input_topologies"].as_array().unwrap();
         assert_eq!(inputs.len(), usize::from(!ambiguous), "{rows}");
-        let mut plan =
-            crate::design_history::Plan::new(&crate::ir_wire::to_value(&ir).unwrap()["design"])
-                .unwrap();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
         plan.input_topologies = inputs.clone();
         let result = crate::design_history::body::historical(Some(&faces), &feature_id(2), &plan);
         if ambiguous {
