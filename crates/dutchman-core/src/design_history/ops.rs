@@ -571,7 +571,8 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut inputs = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| text(state, "input_of") == Some(feature))
+        .filter(|state| state.get("selection_at").is_none());
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -599,7 +600,8 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+        .filter(|state| state.get("selection_at").is_none());
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;
@@ -662,7 +664,8 @@ pub(super) fn extrude_op(
                 let mut inputs = plan
                     .input_topologies
                     .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
+                    .filter(|state| text(state, "input_of") == Some(feature))
+                    .filter(|state| state.get("selection_at").is_none());
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")

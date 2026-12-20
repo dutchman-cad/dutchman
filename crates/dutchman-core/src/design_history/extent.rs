@@ -863,7 +863,8 @@ mod input_proof_tests {
         let state = json!({"id":"stored","input_of":"consumer","selection_at":pin,
             "faces":["face"]});
         assert_eq!(
-            input_faces(&selection, "consumer", &[state.clone()]).unwrap()["value"]["state"],
+            input_faces(&selection, "consumer", std::slice::from_ref(&state)).unwrap()["value"]
+                ["state"],
             "stored"
         );
         assert_eq!(

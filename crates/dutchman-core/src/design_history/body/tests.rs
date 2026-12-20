@@ -308,3 +308,38 @@ fn repeated_resolved_body_picks_form_one_operand() {
     absent["picks"]["value"][1]["resolved"] = json!([{"kind":"body","value":"absent"}]);
     assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
+
+#[test]
+fn ordinary_input_ignores_pinned_extent_topology() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap();
+    let input = json!({"id":"input","input_of":"consumer","bodies":["body"],"faces":["face"]});
+    let mut pin = input.clone();
+    pin["id"] = json!("pin");
+    pin["selection_at"] = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"previous"}}});
+    plan.input_topologies = vec![input.clone(), pin];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"body","value":"body"},"resolved":[{"kind":"body","value":"body"}]}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        vec!["body"]
+    );
+    super::super::ops::all_input_bodies(&selection, "consumer", &plan).unwrap();
+    plan.input_topologies.push(input);
+    assert!(input_bodies(&selection, "consumer", &plan)
+        .unwrap_err()
+        .contains("ambiguous"));
+}
+
+#[test]
+fn moved_native_body_uses_explicit_resolution() {
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"resolved-body"}]}]}});
+    assert_eq!(
+        moved_bodies(Some(&selection)).unwrap(),
+        vec!["resolved-body"]
+    );
+    selection["picks"]["value"][0]["resolved"] = json!([{"kind":"face","value":"face"}]);
+    assert!(moved_bodies(Some(&selection)).is_err());
+}
