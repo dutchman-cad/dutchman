@@ -3987,3 +3987,56 @@ fn placements_it_cannot_map_are_refused_by_name() {
         );
     }
 }
+
+#[test]
+fn projection_plan_and_unpatched_sketches_borrow_the_design() {
+    let design = json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}],
+        "features":[],
+        "evaluations":[{"content":{"records":{"bodies":[{"id":"synthetic-body"}]}}}]
+    });
+    let before = design.clone();
+    let plan = super::Plan::new(&design).unwrap();
+    assert!(std::ptr::eq(plan.design, &design));
+    let sketch_design = super::sketch_design(&design, &plan);
+    assert!(matches!(sketch_design, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(sketch_design.as_ref(), &before);
+    assert_eq!(design, before);
+}
+
+#[test]
+fn history_free_detection_ignores_evaluation_payloads() {
+    let mut design = json!({
+        "containers":[{"kind":"unordered","value":{"id":"root","kind":"group","members":[]}}],
+        "features":[{"definition":{"operation":{"kind":"stored"}}}]
+    });
+    assert!(super::without_history_in(&design));
+    design["evaluations"] = json!([{"content":{"records":{"bodies":[{"id":"synthetic-body"}]}}}]);
+    assert!(super::without_history_in(&design));
+    design["features"][0]["definition"]["operation"]["kind"] = json!("extrude");
+    assert!(!super::without_history_in(&design));
+}
+
+#[test]
+fn linked_plane_patch_preserves_the_source_and_other_design_rows() {
+    let plane = json!({"origin":xyz([0.0,0.0,20.0]),
+        "normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
+    let source = datum(1, "Source plane", "plane", construction(plane.clone()));
+    let mut linked = datum(2, "Linked plane", "plane", construction(plane));
+    linked["definition"]["operation"]["value"]["link"] = json!({"source":{
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"datum","value":{"feature":feature_id(1)}}}]}}});
+    let ir = design_only(vec![source, linked], vec![], None);
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let before = design.clone();
+    let plan = super::Plan::new(&design).unwrap();
+    let projected = super::datum::project_in(&design["features"][1], &plan).unwrap();
+    let frame = &projected["value"]["frame"];
+    let mut expected = before.clone();
+    expected["features"][1]["definition"]["operation"]["value"]["element"]["value"]["resolved"] = json!({"origin":frame.get("origin"),"normal":frame.get("normal"),"x_axis":frame.get("u_axis")});
+    let patched = super::sketch_design(&design, &plan);
+    assert!(matches!(patched, std::borrow::Cow::Owned(_)));
+    assert_eq!(patched.as_ref(), &expected);
+    assert_eq!(design, before);
+}
