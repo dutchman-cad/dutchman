@@ -161,6 +161,15 @@ pub(super) fn retain(
         .cloned()
         .ok_or("the history's scope is not stated")?;
     scope.roots = vec![root];
+    // Evaluations have their own identities, so selecting model rows cannot retain them.
+    // Keep the whole scope's arena: an earlier state can depend on a later evaluation,
+    // ultimately based on the current state carried by this unchanged scope.
+    slice.evaluations = design
+        .evaluations
+        .iter()
+        .filter(|evaluation| evaluation.scope == scope.definition)
+        .cloned()
+        .collect();
     if scope.active_configuration.as_ref().is_some_and(|active| {
         !slice
             .configurations
