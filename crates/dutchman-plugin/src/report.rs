@@ -1,3 +1,4 @@
+use super::report_catalog;
 use dutchman_core::{counted_text, Check, FeatureStatus, Loss, Mode, PlainView, Report, Severity};
 use serde_json::{json, Value};
 
@@ -213,16 +214,16 @@ fn truncation(host: &mut Value, total: usize, details_omitted: bool) {
 
 #[cfg(test)]
 pub(crate) fn encode(report: &Report, onshape: bool) -> Result<String, dutchman_core::Error> {
-    encode_locale(report, onshape, crate::report_catalog::Locale::English)
+    encode_locale(report, onshape, report_catalog::Locale::English)
 }
 
 pub(crate) fn encode_locale(
     report: &Report,
     onshape: bool,
-    locale: crate::report_catalog::Locale,
+    locale: report_catalog::Locale,
 ) -> Result<String, dutchman_core::Error> {
     let encode = |value: &Value| {
-        serde_json::to_string(&crate::report_catalog::translate(value, locale))
+        serde_json::to_string(&report_catalog::translate(value, locale))
             .map_err(|e| dutchman_core::Error::Encode(e.to_string()))
     };
     let mut host = host(report, onshape);
@@ -355,7 +356,7 @@ mod tests {
 
     #[test]
     fn default_catalog_preserves_report_bytes_and_german_counts() {
-        use crate::report_catalog::{host_locale, Locale};
+        use super::report_catalog::{host_locale, Locale};
         for count in [1, 3] {
             let mut report = Report::default();
             let noun = if count == 1 {
