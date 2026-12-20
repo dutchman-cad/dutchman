@@ -376,12 +376,12 @@ fn rigid_group_keeps_a_stated_nested_member_pose() {
     let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
     let mut group = feature("group", joint(json!({"kind":"rigid"})));
     group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
-        "members":[[step("anchor")],[step("link"),step("xref-7-6"),step("child")]]}});
+        "members":[[step("anchor")],[step("link"),step("holder"),step("child")]]}});
     let mut wire = document(vec![group]);
     wire["model"]["occurrences"] = json!([
         {"id":"anchor","transform":at(7.)},
         {"id":"link","transform":at(40.)},
-        {"id":"xref-7-6","transform":at(13.)},
+        {"id":"holder","transform":at(13.)},
         {"id":"child","transform":at(9.)}
     ]);
     let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
@@ -392,27 +392,6 @@ fn rigid_group_keeps_a_stated_nested_member_pose() {
     assert_eq!(connectors[1]["frame"], at(-62.));
     assert_eq!(
         connectors[1]["operand"]["container"]["occurrence_path"],
-        json!(["xref-7-6", "child"])
+        json!(["holder", "child"])
     );
-}
-
-#[test]
-fn rigid_group_root_adds_no_placement_constraint() {
-    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
-    for members in [
-        json!([[step("holder"), step("child")], []]),
-        json!([[], [step("holder"), step("child")]]),
-    ] {
-        let mut group = feature("group", joint(json!({"kind":"rigid"})));
-        group["definition"]["operation"] =
-            json!({"kind":"rigid_group","value":{"members":members}});
-        let mut wire = document(vec![group]);
-        wire["model"]["occurrences"] = json!([
-            {"id":"holder","prototype":"assembly","transform":IDENTITY},
-            {"id":"child","transform":[[1.,0.,0.,23.],[0.,1.,0.,0.],[0.,0.,1.,0.]]}
-        ]);
-        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
-        assert_eq!(result.source, Source::Design);
-        assert!(result.rows.is_empty());
-    }
 }

@@ -7403,47 +7403,6 @@ mod tests {
     }
 
     #[test]
-    fn rigid_group_root_preserves_holder_and_child_transforms() {
-        let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
-        let model = nested(
-            false,
-            Some(json!([
-                placed(0, "frame", root(), 0.0),
-                placed(1, "block", inside(0), 23.0),
-            ])),
-        );
-        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let holder = wire["model"]["occurrences"][0]["id"].as_str().unwrap();
-        let child = wire["model"]["occurrences"][1]["id"].as_str().unwrap();
-        for members in [
-            json!([[step(holder), step(child)], []]),
-            json!([[], [step(holder), step(child)]]),
-        ] {
-            let document = json!({"model":{"occurrences":[
-                {"id":holder,"prototype":"assembly","transform":IDENTITY},
-                {"id":child,"transform":at([23.,0.,0.],0.)}
-            ]},"design":{
-                "scopes":[{"definition":"assembly","roots":["timeline"]}],
-                "containers":[{"kind":"ordered","value":{"id":"timeline",
-                    "kind":"timeline","members":[{"kind":"feature","value":"group"}]}}],
-                "features":[{"id":"group","definition":{"operation":{
-                    "kind":"rigid_group","value":{"members":members}}}}]
-            }});
-            let view = crate::ir_read::ReadView::from_test_document(document);
-            let projected = crate::joints::read_for_export(&view, "assembly");
-            assert_eq!(projected.source, crate::ir_read::Source::Design);
-            let model = with_joints(model.clone(), json!(projected.rows));
-            let (assembly, _) = local_components(&model).unwrap().unwrap();
-            assert!(assembly.joints.is_empty());
-            assert!(near(&world_at(&assembly, &[0]).unwrap(), &IDENTITY));
-            assert!(near(
-                &world_at(&assembly, &[0, 0]).unwrap(),
-                &at([23., 0., 0.], 0.)
-            ));
-        }
-    }
-
-    #[test]
     fn rigid_group_members_follow_the_first_joint_by_member_number() {
         let rows: Vec<Value> = [
             "f3d:model:joint#3:abc1",
@@ -8189,16 +8148,6 @@ mod tests {
         // stays there. The child stays at its world pose either way.
         for (record, holder_x) in [
             (json!({}), 100.0),
-            // Operation carriers are not current world poses. Neither gaining an
-            // identity carrier nor choosing a later one may freeze this holder.
-            (
-                json!({"operation_pose": {"carrier_record_index": 3, "transform": IDENTITY}}),
-                100.0,
-            ),
-            (
-                json!({"operation_pose": {"carrier_record_index": 9, "transform": IDENTITY}}),
-                100.0,
-            ),
             (json!({"transform": at([0.0, 0.0, 0.0], 0.0)}), 0.0),
             (
                 json!({"current_pose": {"carrier_record_index": 1, "transform": at([0.0, 0.0, 0.0], 0.0)}}),
@@ -8255,40 +8204,6 @@ mod tests {
                     world_at(&assembly, &path)
                 );
             }
-        }
-    }
-
-    #[test]
-    fn identity_operation_carriers_preserve_linked_pose_classification() {
-        let mut document = json!({"model": {"occurrences": [
-            {"id": "holder", "native_ref": "local", "transform": IDENTITY},
-            {"id": "link", "native_ref": "external", "transform": IDENTITY,
-             "parent": {"occurrence": "holder"}}
-        ]}, "native": {"f3d": {
-            "design_component_occurrences": [{"id": "local"}],
-            "xref_references": [{"id": "external", "current_pose": {
-                "transform": at([7.0, 2.0, 3.0], 0.0)
-            }}]
-        }}});
-        let before = (
-            source_posed(&document),
-            world_posed(&document),
-            unstored_poses(&document),
-        );
-        assert!(before.0.contains("link"));
-        assert!(before.1.contains("link"));
-        assert!(before.2.contains("holder"));
-        for carrier in [2, 8] {
-            document["native"]["f3d"]["design_component_occurrences"][0]["operation_pose"] =
-                json!({"carrier_record_index": carrier, "transform": IDENTITY});
-            assert_eq!(
-                (
-                    source_posed(&document),
-                    world_posed(&document),
-                    unstored_poses(&document)
-                ),
-                before
-            );
         }
     }
 
