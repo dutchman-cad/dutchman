@@ -109,20 +109,68 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 }
                 let only = match modelling.as_slice() {
                     [only] => *only,
-                    [] => *timelines.first().ok_or_else(|| format!(
-                        "the scope has {} root containers and only one timeline is projected",
-                        roots.len()
-                    ))?,
-                    [_, extra, ..] => return Err(format!(
-                        "the extra root {extra} carries body-producing or unsupported features; multiple modeling timelines are not supported yet"
-                    )),
+                    [] => *timelines.first().ok_or_else(|| {
+                        format!(
+                            "the scope has {} root containers and only one timeline is projected",
+                            roots.len()
+                        )
+                    })?,
+                    [only, ..] => *only,
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
                 }
+                let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
                 for id in timelines.into_iter().filter(|id| *id != only) {
+                    let start = flat.members.len();
                     if timeline(&containers, id, 0, &mut flat)?.is_some() {
                         return Err(format!("the side root {id} is rolled back"));
+                    }
+                    let members = flat.members.get(start..).unwrap_or_default().to_vec();
+                    if modelling.contains(&id) {
+                        for member in &members {
+                            flat.refusals.insert(member.clone(), format!(
+                                "the independent root {id} is kept as imported geometry; multiple modeling timelines are not supported yet"
+                            ));
+                        }
+                        root_members.push(members);
+                    }
+                }
+                // Root listing order is not a modeling order. No recipe may read a
+                // feature, owned sketch, or named body produced by another root.
+                for (index, members) in root_members.iter().enumerate() {
+                    let mut identities: BTreeSet<String> = members.iter().cloned().collect();
+                    for sketch in rows(design, "sketches") {
+                        if text(sketch, "owner").is_some_and(|id| identities.contains(id)) {
+                            if let Some(id) = text(sketch, "id") {
+                                identities.insert(id.to_owned());
+                            }
+                        }
+                    }
+                    collect_named_identities(
+                        design.get("names").unwrap_or(&Value::Null),
+                        members,
+                        &mut identities,
+                    );
+                    for other in root_members
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| *n != index)
+                        .map(|(_, m)| m)
+                    {
+                        for id in other {
+                            if features.get(id.as_str()).is_some_and(|feature| {
+                                ["definition", "inputs", "placement", "driven_by"]
+                                    .iter()
+                                    .any(|key| {
+                                        feature
+                                            .get(key)
+                                            .is_some_and(|value| references(value, &identities))
+                                    })
+                            }) {
+                                return Err(format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
+                            }
+                        }
                     }
                 }
                 for id in groups {
@@ -146,6 +194,55 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     order.members = flat.members;
     order.refusals = flat.refusals;
     Ok(order)
+}
+
+// Names are structured IR data, never native bytes. An entry naming a producer
+// associates its entity identities with that producer for dependency checks.
+fn collect_named_identities(value: &Value, members: &[String], out: &mut BTreeSet<String>) {
+    match value {
+        Value::Array(values) => {
+            let producers = members.iter().cloned().collect();
+            for entry in values {
+                if references(entry, &producers) {
+                    collect_strings(entry, out);
+                }
+            }
+        }
+        Value::Object(values) => {
+            for entry in values.values() {
+                collect_named_identities(entry, members, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_strings(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(id) if id.contains('#') => {
+            out.insert(id.clone());
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_strings(value, out);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                collect_strings(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn references(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(id) => ids.contains(id),
+        Value::Array(values) => values.iter().any(|value| references(value, ids)),
+        Value::Object(values) => values.values().any(|value| references(value, ids)),
+        _ => false,
+    }
 }
 
 /// Prove that a second ordered root cannot change the folded model. Unknown operations
