@@ -364,14 +364,17 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
 
 Both `convert` and `convert_all` accept `threads`, a whole number at least zero.
 `0` (default) selects at most two workers for assembly parts; `1`
-uses the serial path. Part count and available memory cap the actual worker count.
+uses the serial path. Positive requests are clamped to available CPU cores (one if
+core availability cannot be determined). Part count and available memory further cap
+the actual worker count. Non-integers, strings, negative values, and integers beyond
+the platform’s unsigned pointer-sized integer range are refused.
 Component slices prepare independently and identical empty holders share a model.
 SolidCraft parts also prepare independently, including checks in separate temporary folders,
 and enter the design in their original order. Designs and ordered reports are identical
@@ -409,11 +412,13 @@ Geometry-only conversion also checks the converted shape by default, using a sep
 calibrated check allowance; `verify: false` keeps either kind of checking off.
 A report whose history check ran also carries `verification_tolerances`: the numbers that
 check used, the same as the CLI's `--json` ([json.md](json.md)).
-If it cannot fit, the successful report includes `history_check_skipped` with
-`needed_bytes`, `available_bytes`, and `reason`:
-`History check skipped: needs about N GB, M GB free`. The original shape stays usable
-and retained editable history stays unverified. This applies to `convert` and each
-`convert_all` result, as in the CLI, desktop, and web. `verify: false` always keeps checking
+If it cannot fit, the built file is still written and checking ends with incomplete
+verification and `History check skipped: needs about N GB, M GB free`. A transport timeout
+also ends only checking, with its step and time-limit reason. Written feature IDs and
+geometry stay unchanged; features after the checking cut are `not_checked`, not refused.
+This applies to `convert` and each `convert_all` result, as in the CLI, desktop, and web.
+See the `saved_design_replay` entry in `verification_checks` for completed checkpoint
+batches and remaining features. `verify: false` always keeps checking
 off; `no_memory_check: true` forces requested checks. Automatic part work uses at most two
 workers and budgets each detailed part's temporary peak and the retained preparation queue.
 
@@ -686,7 +691,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.60). The rolling 14-day window
-is currently 0.46–0.65; older targets down to 0.18.2 get simplified features.
+is currently 0.54–0.66; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -842,7 +847,7 @@ Inspect a file:
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
     {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/source.dialect-unverified","subject":"sldprt/source.dialect-unverified","message":"the document carries no swSolidWorks swVersion declaration, …"},
-    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state(s) are inferred from geometry partitions without native configuration definitions."}]}}}
+    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state is inferred from geometry partitions without native configuration definitions."}]}}}
 ```
 
 List what a file holds (shortened):
@@ -881,9 +886,9 @@ Convert one file:
   "verification":{"status":"not_applicable","reason":"the design carries no feature history"},
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
-    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment(s) without record semantics."},
-    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute record(s) were not written to STEP"},
-    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native record(s) were not represented in STEP"},
+    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment without record semantics."},
+    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute records were not written to STEP"},
+    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native records were not represented in STEP"},
     {"level":"Info","code":null,"subject":"history","message":"flattened: the design carries no feature history"}]}}}
 ```
 
@@ -1028,7 +1033,7 @@ sketches. Use `sketches: false` as well, or `preset: "fast"`, for geometry alone
 SolidCraft assemblies with multiple top-level designs group each design's features in a
 uniquely named timeline folder, keeping feature order and leaving joints outside folders.
 Each folder added is listed in an Info loss with subject `timeline folders` and message
-`"Name": N feature(s) grouped`. Parts and assemblies with one top-level design get no folders.
+`"Name": N features grouped`. Parts and assemblies with one top-level design get no folders.
 
 ### FreeCAD output (experimental)
 
@@ -1107,7 +1112,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.65 patches are current; 0.66 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.66 patches are current; 0.67 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1594,6 +1599,11 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
