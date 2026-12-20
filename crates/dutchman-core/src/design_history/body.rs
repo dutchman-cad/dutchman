@@ -174,7 +174,26 @@ pub(super) fn project(
                     .get("transformation")
                     .ok_or("its body transform is absent")?,
             )?;
-            let mut row = json!({"bodies":{"kind":"bodies","value":bodies},"copies":copies as u64,"translation":xyz(translation)});
+            let mut selection = json!({"kind":"bodies","value":bodies});
+            // A sole captured input can carry a local identity distinct from its
+            // producer's result. Keep that state binding for the body mapper.
+            if let Some(state) = plan.input_topologies.iter().find(|state| {
+                text(state, "input_of") == Some(feature)
+                    && state
+                        .get("bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|held| {
+                            held.len() == 1
+                                && bodies.len() == 1
+                                && held.first().and_then(Value::as_str)
+                                    == bodies.first().map(String::as_str)
+                        })
+            }) {
+                selection =
+                    json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
+            }
+            let mut row =
+                json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
             if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
                 fields.insert("rotation".into(), rotation);
             }

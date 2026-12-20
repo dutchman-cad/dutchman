@@ -1328,9 +1328,18 @@ impl SolidCraftWriter {
                         }
                         if let Some(stop) = stop {
                             checkpoint_verified = true;
-                            let Some((source, reason)) = stop else {
+                            let Some((source, mut reason)) = stop else {
                                 continue;
                             };
+                            // Failure to localize a checkpoint must not hide a
+                            // measured difference already found in the full replay.
+                            if let Some(why) = differs
+                                .as_ref()
+                                .filter(|_| reason.starts_with(CHECKPOINT_UNVERIFIED))
+                            {
+                                reason.push_str("; full replay differs: ");
+                                reason.push_str(why);
+                            }
                             // A checkpoint that couldn't be checked differs from nothing.
                             let code = if reason.starts_with(CHECKPOINT_UNVERIFIED) {
                                 "history/checkpoint-unverified"
@@ -1496,6 +1505,12 @@ impl SolidCraftWriter {
             };
             if let Some(why) = work.refusal() {
                 return Some(Some((source, format!("{CHECKPOINT_UNVERIFIED}; {why}"))));
+            }
+            if let verify::Outcome::Differs(why) = &outcome {
+                return Some(Some((
+                    source,
+                    format!("body differs from the source after this feature: {why}"),
+                )));
             }
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));

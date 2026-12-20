@@ -3,6 +3,9 @@ use serde_json::{json, Value};
 
 fn endpoint(curve: &Value, role: &str) -> Option<Value> {
     let value = &curve["value"];
+    if role == "center" {
+        return value.get("center").cloned();
+    }
     match curve["kind"].as_str()? {
         "line" => value.get(role).cloned(),
         "arc" => {
@@ -44,7 +47,7 @@ fn locus(locus: &Value, wire: &mut Value) -> Option<Value> {
     if role == "entity" {
         return Some(locus.clone());
     }
-    if !matches!(role, "start" | "end") {
+    if !matches!(role, "start" | "end" | "center") {
         return None;
     }
     let id = &locus["value"];
@@ -56,7 +59,12 @@ fn locus(locus: &Value, wire: &mut Value) -> Option<Value> {
         _ => return None,
     };
     // State both endpoints, so their references cannot shift when one is absent.
-    for end in ["start", "end"] {
+    let ends: &[&str] = if role == "center" {
+        &["center"]
+    } else {
+        &["start", "end"]
+    };
+    for &end in ends {
         if entities.iter().any(|e| {
             e["roles"].as_array().is_some_and(|roles| {
                 roles

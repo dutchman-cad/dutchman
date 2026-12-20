@@ -109,6 +109,10 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .and_then(Value::as_str)
                 .is_some_and(|feature| changed_outputs.contains(feature)))
     });
+    let features_by_id: std::collections::BTreeMap<_, _> = features
+        .iter()
+        .filter_map(|feature| feature["id"].as_str().map(|id| (id, feature)))
+        .collect();
     let geometry = wire["geometry"].clone();
     for (index, container) in containers.iter().enumerate() {
         let Some(scope) = scopes.iter().find(|s| {
@@ -125,7 +129,10 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             .flatten()
             .enumerate()
         {
-            let Some(feature) = features.iter().find(|f| f["id"] == member["value"]) else {
+            let Some(feature) = member["value"]
+                .as_str()
+                .and_then(|id| features_by_id.get(id))
+            else {
                 continue;
             };
             let mut outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
@@ -285,6 +292,8 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .iter_mut()
                 .find(|e| e["scope"] == scope["definition"] && e["of"] == position)
             {
+                // Explicit checkpoint edits apply to the retained capture too.
+                capture_checkpoint(feature, &mut captured["content"]["delta"]["records"]);
                 captured["content"]["delta"]["names"] = json!(binding_names);
             } else {
                 evaluation["content"]["delta"]["names"] = json!(binding_names);
@@ -323,6 +332,15 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             })
             .collect();
         let tool_of = json!({"kind":"tool","value":result["output_of"]});
+        // A projected identity cache cannot replace an independently captured B-rep.
+        if evaluations.iter().any(|e| {
+            e["of"] == tool_of
+                && e.pointer("/content/delta/records/faces")
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| !faces.is_empty())
+        }) {
+            continue;
+        }
         let declared: BTreeSet<_> = records["bodies"]
             .as_array()
             .unwrap()

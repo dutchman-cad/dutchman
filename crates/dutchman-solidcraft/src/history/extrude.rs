@@ -399,12 +399,9 @@ pub(crate) fn map(
                 |reason| {
                     let (point, normal) =
                         super::faces::start_plane(ctx, feature, start.get("face"))
-                            .map_err(|_| reason)?;
+                            .map_err(|_| reason.clone())?;
                     if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
-                        return Err(
-                            "a start face plane not parallel to the sketch is not supported yet"
-                                .to_owned(),
-                        );
+                        return Err(reason);
                     }
                     Ok((point, false))
                 },

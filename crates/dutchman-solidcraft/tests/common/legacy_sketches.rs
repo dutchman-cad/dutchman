@@ -98,11 +98,16 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
     else {
         return;
     };
+    let source_features: std::collections::BTreeMap<_, _> = source["model"]["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+        .collect();
     for feature in features {
-        let Some(row) = source
-            .pointer("/model/features")
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
+        let Some(row) = feature["id"]
+            .as_str()
+            .and_then(|id| source_features.get(id))
         else {
             continue;
         };
@@ -467,6 +472,27 @@ fn constraints(row: &Value) -> Vec<Value> {
         .collect()
 }
 
+// The projected view calls the sketch origin a locus; neutral relations name its frame.
+fn neutral_loci(mut value: Value) -> Value {
+    if value == json!({"kind":"origin"}) {
+        return json!({"kind":"frame","value":"origin"});
+    }
+    match &mut value {
+        Value::Array(rows) => {
+            for row in rows {
+                *row = neutral_loci(row.take());
+            }
+        }
+        Value::Object(fields) => {
+            for row in fields.values_mut() {
+                *row = neutral_loci(row.take());
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
 fn constraint(row: &Value) -> Value {
     let d = &row["definition"];
     let kind = d["kind"].as_str().unwrap_or("unknown");
@@ -566,6 +592,7 @@ fn constraint(row: &Value) -> Value {
             "operands": d["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values": []}),
         ),
     };
+    let value = neutral_loci(value);
     let mut translated = json!({"id": row["id"], "sketch": row["sketch"], "relation": {"kind": kind, "value": value},
         "native_options": {}, "source_settings": {}});
     if let Some(active) = row.get("active") {
@@ -584,12 +611,32 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         .cloned()
         .unwrap_or_default();
     for feature in features {
-        let history = source
+        let histories: Vec<_> = source
             .pointer("/model/history_bodies")
             .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
+            .into_iter()
+            .flatten()
+            .filter(|row| row["produced_by"] == feature["id"])
+            .collect();
+        if histories.len() > 1 {
+            // Ambiguous retained tools cannot supply one privileged checkpoint.
+            // consumed_captures installs each independent capture below.
+            evaluations.retain(|evaluation| {
+                evaluation["of"] != json!({"kind":"tool","value":feature["id"]})
+                    && evaluation["of"]
+                        != json!({"kind":"state","value":{
+                        "kind":"after","value":{"kind":"feature","value":feature["id"]}}})
+            });
+            continue;
+        }
+        let history = histories.first().copied();
         let outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
-        if outputs.is_empty() && history.is_none() {
+        if outputs.is_empty()
+            && history.is_none()
+            && !source["model"]["feature_result_topologies"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["output_of"] == feature["id"]))
+        {
             // An explicit fixture edit clearing a producer must clear its old
             // checkpoints too. Otherwise the next projection resurrects its body.
             if feature["outputs"].as_array().is_some_and(Vec::is_empty) {

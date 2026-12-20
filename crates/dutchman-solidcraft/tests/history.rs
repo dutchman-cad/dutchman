@@ -4920,7 +4920,7 @@ fn hole_reason(report: &Report) -> Option<&str> {
         .unwrap()
         .features
         .iter()
-        .find(|row| row.kind == "hole")
+        .find(|row| row.name.as_deref() == Some("Hole"))
         .and_then(|row| row.reason.as_deref())
 }
 
@@ -4950,7 +4950,7 @@ fn curved_hole_entries_keep_older_targets_open_with_a_named_blocker() {
                 .verification(Verification::Off)
                 .target_version(Some(target.parse().unwrap())),
         );
-        let reason = hole_reason(&report).unwrap();
+        let reason = hole_reason(&report).unwrap_or_else(|| panic!("{report:?}"));
         assert!(
             reason.contains("need SolidCraft 0.40.0 or newer")
                 && reason.contains(&format!("target SolidCraft {target}")),
@@ -4968,7 +4968,7 @@ fn curved_hole_entries_require_replay_even_when_the_plane_is_known() {
             .replay(Verification::Off)
             .target_version(Some("0.40.0".parse().unwrap())),
     );
-    let reason = hole_reason(&report).unwrap();
+    let reason = hole_reason(&report).unwrap_or_else(|| panic!("{report:?}"));
     assert!(
         reason.contains("SolidCraft's replay") && reason.contains("verification turned off"),
         "{reason}"
@@ -7029,8 +7029,7 @@ fn nested_native_profile(radii: &[f64]) -> Model {
 
 /// Concentric circles under the given profile reference.
 fn nested_circles(radii: &[f64], profile: Value) -> Model {
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
     let entities: Vec<Value> = radii
@@ -7050,8 +7049,7 @@ fn nested_circles(radii: &[f64], profile: Value) -> Model {
         .collect();
     m["sketch_entities"] = json!(entities);
     m["sketches"][0]["profiles"] = json!(profiles);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -13392,9 +13390,12 @@ fn curved_end_state_and_membership_limits() {
             .as_array_mut()
             .unwrap()
             .extend(extra_features);
+        eprintln!("historical state limits: {case}: translating fixture");
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
         let (_, report) = convert(&model, &writer);
+        eprintln!("historical state limits: {case}: checking report");
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
@@ -25327,7 +25328,13 @@ fn scoped_extrudes_are_confirmed_against_source_bodies() {
 /// Remove the synthetic tool from final geometry, optionally keeping its historical
 /// topology under the producer's identity. No native files are used.
 fn consumed_boolean_tool(history_producer: Option<&str>) -> Model {
-    let (mut model, mut wire) = combined_spheres_fixture("cut", false);
+    let (mut model, wire) = consumed_boolean_tool_wire(history_producer);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn consumed_boolean_tool_wire(history_producer: Option<&str>) -> (Model, Value) {
+    let (model, mut wire) = combined_spheres_fixture("cut", false);
     let mut topology = serde_json::Map::new();
     for (arena, rows) in wire["geometry"].as_object_mut().unwrap() {
         if let Some(rows) = rows.as_array_mut() {
@@ -25366,8 +25373,7 @@ fn consumed_boolean_tool(history_producer: Option<&str>) -> Model {
             "topology": topology,
         }]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    (model, wire)
 }
 
 #[test]
@@ -25416,8 +25422,7 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
             "wrong producer" => Some("f3d:model:feature#1"),
             _ => Some("f3d:model:feature#3"),
         };
-        let mut model = consumed_boolean_tool(producer);
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let (mut model, mut wire) = consumed_boolean_tool_wire(producer);
         if proof == "ambiguous bodies" {
             let mut other = wire["model"]["history_bodies"][0].clone();
             other["id"] = json!("synthetic:history-body:tool#1");
@@ -25434,10 +25439,8 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
                 .unwrap()
                 .push(other);
         } else if proof == "multiple outputs" {
-            wire["model"]["features"][1]["outputs"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("synthetic:other:body#0"));
+            wire["model"]["features"][1]["outputs"] =
+                json!(["synthetic:tool:body#0", "synthetic:other:body#0"]);
         }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         for target in ["0.18.2", "0.43.0", "0.44.0"] {
@@ -25450,16 +25453,16 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
             let features = document["features"].as_array().unwrap();
             assert!(
                 features[1].get("body_names").is_none(),
-                "{target}: {report:?}"
+                "{proof}/{target}: {report:?}"
             );
             assert!(
                 features.iter().all(|f| f["type"] != "combine"),
-                "{target}: {report:?}"
+                "{proof}/{target}: {report:?}"
             );
             assert!(
                 history_line(&report)
                     .contains("it selects a body that an earlier feature has not named"),
-                "{target}: {report:?}"
+                "{proof}/{target}: {report:?}"
             );
         }
     }
@@ -31426,6 +31429,14 @@ fn several_start_faces_require_the_same_stated_oriented_plane() {
             let mut model = split_start_plane(hole, 1);
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             let feature = if hole { 3 } else { 2 };
+            let consumer = wire["model"]["features"][feature]["id"].clone();
+            let input = wire["model"]["feature_input_topologies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|state| state["input_of"] == consumer)
+                .unwrap()["id"]
+                .clone();
             let definition =
                 &mut wire["model"]["features"][feature]["definition"]["value"]["value"];
             let selection = if hole {
@@ -31434,9 +31445,18 @@ fn several_start_faces_require_the_same_stated_oriented_plane() {
                 &mut definition["start"]["face"]
             };
             *selection = json!({"kind":"historical", "value": {
-                "state":"test:split:input#0",
+                "state":input,
                 "faces":["test:split:face#left", "test:split:face#right"]}});
-            let geometry = &mut wire["model"]["feature_input_topologies"][0]["face_geometry"];
+            let geometry = &mut wire["model"]["feature_input_topologies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|state| state["input_of"] == consumer)
+                .unwrap()["face_geometry"];
+            geometry
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["face"] != "test:split:face#right");
             let mut right = geometry[0].clone();
             right["face"] = json!("test:split:face#right");
             match refusal {

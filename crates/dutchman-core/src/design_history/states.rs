@@ -108,6 +108,7 @@ fn walk(
 /// Timeline positions shared by all output lookups in one projection.
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
+    bodyless: BTreeSet<&'a str>,
     named: BTreeMap<&'a str, Vec<String>>,
     positions: BTreeMap<Position, usize>,
     new_body_births: BTreeMap<String, (String, usize)>,
@@ -214,6 +215,7 @@ impl<'a> OutputIndex<'a> {
             }
         }
         Self {
+            bodyless,
             places,
             named,
             positions,
@@ -227,6 +229,9 @@ impl<'a> OutputIndex<'a> {
     }
 
     pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+        if self.bodyless.contains(feature) {
+            return Vec::new();
+        }
         self.named.get(feature).cloned().unwrap_or_default()
     }
 }
@@ -411,9 +416,7 @@ impl<'a> StateIndex<'a> {
             };
             for body in &state.records.bodies {
                 let id = body.id.as_str();
-                if faces(&state.records, id).is_empty()
-                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
-                {
+                if faces(&state.records, id).is_empty() {
                     found.insert(id.to_owned());
                 }
             }
@@ -422,6 +425,9 @@ impl<'a> StateIndex<'a> {
     }
 
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
+        if self.outputs.bodyless.contains(feature) {
+            return Vec::new();
+        }
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately
         // captured tool result. Neither form of evidence replaces the other.
@@ -503,9 +509,15 @@ impl<'a> StateIndex<'a> {
         Some(self.resolve(evaluation)?.records.as_ref().clone())
     }
     pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
+        if self.outputs.bodyless.contains(feature) {
+            return Vec::new();
+        }
         final_outputs_at(self, self.outputs.places.get(feature))
     }
     pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+        if self.outputs.bodyless.contains(feature) {
+            return Vec::new();
+        }
         let local = self
             .outputs
             .places
@@ -540,6 +552,9 @@ impl<'a> StateIndex<'a> {
     /// A unique join witnessed by adjacent stored states: one body gains faces
     /// while retaining an earlier face, and every other body's face inventory stays put.
     pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+        if self.outputs.bodyless.contains(feature) {
+            return None;
+        }
         let place = self.outputs.places.get(feature)?;
         let (_, before, input) = bodies(self, place.scope, &place.before)?;
         let (_, after, output) = bodies(self, place.scope, &place.after)?;
