@@ -4618,11 +4618,8 @@ fn map_feature(
         }
         return Ok(Mapped::Nothing);
     }
-    // A coordinate frame (a joint origin) builds no geometry; the joints that use it carry
-    // their own frames.
-    if operation_kind(feature) == Some("datum_frame") {
-        return Ok(Mapped::Nothing);
-    }
+    // Coordinate frames build no geometry, but history consumers still need the
+    // same resolved-placement proof as users of other construction helpers.
     if is_assembly_feature(feature) {
         return Ok(Mapped::Nothing);
     }

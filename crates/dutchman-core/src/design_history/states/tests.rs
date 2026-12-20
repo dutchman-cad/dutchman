@@ -418,6 +418,34 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
 }
 
 #[test]
+fn pinned_capture_cannot_supply_a_body_before_its_new_body_extrude() {
+    let ir = history(|_, _| Vec::new());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let body = geometry["bodies"][0]["id"].clone();
+    wire["design"]["names"] = json!([[{"kind":"body","value":body},
+        {"name":{"kind":"generated","value":{"kind":"body","feature":feature_id(1),
+        "role":{"kind":"body"},"index":0}}}]]);
+    let mut captured = state(77, 1, &geometry);
+    captured["of"]["value"] = json!({"kind":"start","value":root});
+    wire["design"]["evaluations"] = json!([captured]);
+    let early = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let at = json!({"kind":"pinned","value":{"kind":"start","value":root}});
+    assert!(super::StateIndex::new(&early)
+        .pinned_input_topology(&feature_id(2), &at)
+        .is_none());
+
+    // The identical geometry is admissible once its producer has executed.
+    let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
+    wire["design"]["evaluations"][0]["of"]["value"] = at["value"].clone();
+    let after = crate::ir_wire::from_value(wire).unwrap();
+    assert!(super::StateIndex::new(&after)
+        .pinned_input_topology(&feature_id(2), &at)
+        .is_some());
+}
+
+#[test]
 fn pinned_blend_input_honors_the_exact_position_without_fallback() {
     let mut wire = cross_stream_blend();
     let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});

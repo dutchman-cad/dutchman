@@ -26,6 +26,18 @@ fn document(rows: Vec<Value>) -> ReadView {
         "parameters":rows}}))
 }
 #[test]
+fn null_owner_keeps_scope_parameters() {
+    let mut row = parameter("p", 0, None);
+    row["definition"] = json!({"kind":"driven"});
+    row["owner"] = Value::Null;
+    let result = read(&document(vec![row]), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].owner, None);
+    assert!(result.rows[0].entry.value.is_some());
+}
+
+#[test]
 fn driven_and_unset_keep_caches_without_inventing_expressions() {
     for definition in ["driven", "unset"] {
         let mut row = parameter("p", 0, None);

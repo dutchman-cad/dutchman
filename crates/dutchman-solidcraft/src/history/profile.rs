@@ -1646,6 +1646,16 @@ fn region_points_at(
     let frame = sketch_to_mapped(ctx.row("sketches", sketch)?, mapped)?;
     let mut points = Vec::with_capacity(rings.len());
     for (ring, holes) in rings.iter().zip(&holes) {
+        // Design regions can state a touching hole separately from the outer ring.
+        // That has the same pinched topology as a single perimeter traversing the
+        // junction twice, and needs the same writer version gate.
+        if !gate
+            && holes
+                .iter()
+                .any(|hole| super::crossing::rings_cross(ring, hole))
+        {
+            return None;
+        }
         // Regions can overlap: one stored with no hole can cover a smaller one selected beside
         // it. Its point stays out of the smaller one, which has its own.
         let area = super::crossing::ring_area(ring);
