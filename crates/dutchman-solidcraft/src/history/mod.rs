@@ -1798,7 +1798,10 @@ fn map_into(
                 Some("sldprt:Weld Folder" | "sldprt:Weld Sub Folder" | "sldprt:Detail Folder") => {
                     history.mapped += 1;
                     history.not_needed += 1;
-                    out.push(outcome(FeatureStatus::NotNeeded, Some("a folder".to_owned())));
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("a folder".to_owned()),
+                    ));
                     continue;
                 }
                 Some("sldprt:Weld Bead") => {
