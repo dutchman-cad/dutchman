@@ -286,7 +286,9 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
-        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            && pick.get("resolved").is_none()
+        {
             return Err("a native body reference is not supported yet".into());
         }
         if pick.get("context").is_some()
