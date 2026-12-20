@@ -185,8 +185,7 @@ impl SolidCraftWriter {
     }
 
     /// Supply the host evaluator for all proofs and final checks. The existing
-    /// verification and replay switches still apply to final checks; construction
-    /// proofs always use this host.
+    /// verification and replay switches still apply.
     /// Set target_version explicitly to the host's SolidCraft release.
     pub fn evaluator(mut self, evaluator: std::sync::Arc<dyn SolidCraftEvaluator>) -> Self {
         self.evaluator = Some(evaluator);
@@ -198,8 +197,7 @@ impl SolidCraftWriter {
         &self,
         verification: &Verification,
     ) -> Result<std::sync::Arc<dyn SolidCraftEvaluator>, NoCli> {
-        // Construction proofs use the supplied host even when final verification is off.
-        if self.construction || !matches!(verification, Verification::Off) {
+        if !matches!(verification, Verification::Off) {
             if let Some(evaluator) = &self.evaluator {
                 return Ok(self.guard_evaluator(evaluator.clone()));
             }
@@ -3135,19 +3133,6 @@ pub fn restate_step(model: &Model, report: &mut Report) -> Result<String, Error>
 #[cfg(test)]
 mod extension_tests {
     use super::*;
-
-    #[test]
-    fn construction_keeps_the_supplied_host_when_verification_is_off() {
-        // Selection alone must not discover or invoke an installed CLI.
-        let mut writer = SolidCraftWriter::new()
-            .verification(Verification::Off)
-            .evaluator(std::sync::Arc::new(CliEvaluator::new(
-                std::path::PathBuf::from("unused-test-host"),
-            )));
-        assert!(writer.selected_evaluator(&Verification::Off).is_err());
-        writer.construction = true;
-        assert!(writer.selected_evaluator(&Verification::Off).is_ok());
-    }
 
     #[test]
     fn target_release_selects_the_default_but_accepts_all_design_suffixes() {
