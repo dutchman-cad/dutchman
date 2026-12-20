@@ -281,6 +281,16 @@ pub(super) fn historical_surface<'a>(
     feature: &Value,
     value: Option<&Value>,
 ) -> Option<&'a str> {
+    historical_carrier(ctx, feature, value)?
+        .pointer("/surface/kind")?
+        .as_str()
+}
+
+fn historical_carrier<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<&'a Value> {
     let value = value?;
     let [id] = value.get("faces")?.as_array()?.as_slice() else {
         return None;
@@ -317,7 +327,72 @@ pub(super) fn historical_surface<'a>(
     if rows.next().is_some() {
         return None;
     }
-    row.pointer("/surface/kind")?.as_str()
+    Some(row)
+}
+
+/// A start needs only its explicitly stated input plane, even when its trim is split.
+pub(super) fn start_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<(V3, V3), String> {
+    let selection = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .ok_or("its start face plane is not given; not supported yet")?;
+    let ids = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .ok_or("its start face selection has no faces")?;
+    if ids.is_empty() || ids.len() > 256 {
+        return Err("its start face selection is empty or exceeds the face limit".into());
+    }
+    if ids.len() > 1 {
+        let mut common = None;
+        for id in ids {
+            let mut single = selection.clone();
+            let faces = single
+                .get_mut("value")
+                .and_then(|v| v.get_mut("faces"))
+                .ok_or("its start face selection has no faces")?;
+            *faces = json!([id]);
+            let (origin, normal) = start_plane(ctx, feature, Some(&single))?;
+            if let Some((first_origin, first_normal)) = common {
+                let [x, y, z]: V3 = origin;
+                let [a, b, c]: V3 = first_origin;
+                if dot(normal, first_normal) < 1.0 - 1e-12
+                    || dot([x - a, y - b, z - c], first_normal).abs() > 1e-9
+                {
+                    return Err(
+                        "its start faces do not state the same plane with the same orientation"
+                            .into(),
+                    );
+                }
+            } else {
+                common = Some((origin, normal));
+            }
+        }
+        return common.ok_or_else(|| "its start face selection has no planes".into());
+    }
+    let row = historical_carrier(ctx, feature, selection.get("value"))
+        .ok_or("its start face has no unique stored surface in its own input state")?;
+    let surface = row
+        .get("surface")
+        .ok_or("its start face plane is not given")?;
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return Err("a nonplanar start face is not supported yet".to_owned());
+    }
+    let origin = v3(surface.get("origin")).ok_or("its start face plane origin is not given")?;
+    let normal = v3(surface.get("normal"))
+        .and_then(super::sketch::unit)
+        .ok_or("its start face plane normal is not given")?;
+    Ok((
+        origin,
+        if row.get("reversed").and_then(Value::as_bool) == Some(true) {
+            normal.map(|c| -c)
+        } else {
+            normal
+        },
+    ))
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in

@@ -141,7 +141,7 @@ fn folders_hold_each_top_designs_features_including_nested_parts() {
     assert!(notes
         .iter()
         .all(|note| note.severity == dutchman_core::Severity::Info));
-    assert_eq!(notes[0].detail, "\"pair\": 1 feature(s) grouped");
+    assert_eq!(notes[0].detail, "\"pair\": 1 feature grouped");
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 5);
     }
@@ -288,7 +288,8 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
-        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0",
+        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+        "0.66.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -1350,7 +1351,7 @@ fn fixed_joints_become_rigid_joints_that_hold_the_parts_as_placed() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joint(s)")));
+        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joints")));
 }
 
 #[test]
@@ -1576,7 +1577,7 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         serde_json::json!([-10.0, 0.0, 0.0])
     );
     assert!(report.losses().iter().any(|loss| loss.detail
-        == "2 joint(s) written as built (1 revolute, 1 rigid), holding their parts as placed"));
+        == "2 joints written as built (1 revolute, 1 rigid), holding their parts as placed"));
     let kinds: Vec<(&str, u64)> = report
         .joints()
         .iter()
@@ -2210,6 +2211,32 @@ fn mixed_histories() -> Model {
     model
 }
 
+/// Every entry of a written design, in order, except the library picture SolidCraft rendered.
+fn without_picture(design: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    (0..archive.len())
+        .filter_map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (!name.starts_with("cache/thumbnail.")).then_some((name, bytes))
+        })
+        .collect()
+}
+
+/// A report's whole content, except the line about the library picture.
+fn report_without_picture(report: &Report) -> String {
+    let mut text = format!("{report:?}");
+    for loss in report.losses() {
+        if loss.subject == "Parts library picture" {
+            let line = format!("{loss:?}");
+            text = text.replace(&format!(", {line}"), "").replace(&line, "");
+        }
+    }
+    text
+}
+
 #[test]
 fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
@@ -2230,9 +2257,14 @@ fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
         .threads(4)
         .write(&model, &mut parallel, &mut parallel_report)
         .unwrap();
-    assert_eq!(serial, parallel);
+    // SolidCraft renders each design's library picture and can refuse one while the machine is
+    // short of memory, so the picture and its report line may differ; nothing else may.
+    assert_eq!(without_picture(&serial), without_picture(&parallel));
     parallel_report.set_threads(1, 1);
-    assert_eq!(format!("{serial_report:?}"), format!("{parallel_report:?}"));
+    assert_eq!(
+        report_without_picture(&serial_report),
+        report_without_picture(&parallel_report)
+    );
 }
 
 /// CADIR face bindings use a BREP namespace independent of the component/body ids.
@@ -2665,7 +2697,7 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
         &placed_points(&original, &source),
         &placed_points(&mirrored, &occurrence_rows(&occurrences[1])),
     );
-    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrence(s) placed by a reflection were written with a mirrored copy of their component"));
+    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrences placed by a reflection were written with a mirrored copy of their component"));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         let bodies = evaluate(&cli, &bytes);
         assert_eq!(bodies.len(), 3);
@@ -3175,7 +3207,7 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
     assert!(report.losses().iter().any(|loss| {
         loss.detail
-            .starts_with("3 repeated component(s) written once")
+            .starts_with("3 repeated components written once")
     }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);

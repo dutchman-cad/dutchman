@@ -137,7 +137,7 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
 }
 
 #[test]
-fn used_point_reports_the_missing_dependent_placement() {
+fn used_point_is_carried_by_the_primitive_it_places() {
     if !Format::FreeCadDocument.can_convert() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
@@ -150,12 +150,12 @@ fn used_point_reports_the_missing_dependent_placement() {
         .iter()
         .find(|f| f.kind == "datum_point")
         .unwrap();
-    assert_eq!(helper.status, FeatureStatus::Blocked);
-    assert!(helper
-        .reason
-        .as_deref()
-        .unwrap()
-        .contains("dependent feature does not carry its resolved placement"));
+    // The design layer states the attached primitive's resolved frame, so the point is not
+    // needed to place it.
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("its resolved placement is carried by the features that use it")));
 }
 
 #[test]

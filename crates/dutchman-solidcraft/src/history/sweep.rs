@@ -171,6 +171,22 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         operation(shape.get("op"))?
     };
+    if let Some(selection) = definition.get("targets") {
+        if surface {
+            return Err("its surface sweep targets are not supported yet".into());
+        }
+        if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+            return Err("its sweep targets need SolidCraft 0.60 or newer; choose a newer target to keep this feature editable".into());
+        }
+        extra.insert(
+            "targets".into(),
+            json!(
+                super::modify::body_names(feature, selection, ctx).map_err(|reason| {
+                    format!("its sweep target bodies could not be mapped: {reason}")
+                })?
+            ),
+        );
+    }
     let body_names = body_names(feature, ctx, operation);
 
     ctx.topological_replay_required |= topological;
@@ -206,6 +222,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 extra: None,
                 trimmed: false,
                 path: true,
+                chain: false,
             });
         } else {
             fields.insert("path_sketch".to_owned(), json!(path_sketch));

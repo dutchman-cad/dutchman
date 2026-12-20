@@ -163,7 +163,12 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             json!({"sets":[{"faces":faces(value.get("faces")?)?,"angle":{"kind":angle_kind,"value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
         }
         "shell" => {
-            json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
+            let thickness = if value["mode"] == "both_sides" {
+                json!({"kind":"symmetric","value":lit(value.get("thickness")?.clone())})
+            } else {
+                json!({"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}})
+            };
+            json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":thickness})
         }
         "move_face" if value.pointer("/motion/kind")?.as_str()? == "offset" => {
             json!({"sets":[{"faces":faces(value.get("faces")?)?,"distance":lit(value.pointer("/motion/distance")?.clone())}],"result":{"kind":"move"}})

@@ -22,7 +22,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted).
+State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -107,6 +107,13 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+### Public parts checked
+
+Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts, and the two
+NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
+with the same body count as its own STEP copy where the corpus has one, and the same volume and
+bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+
 ## What still stops history
 
 History replays in order and keeps every editable feature before the first one that doesn't
@@ -117,7 +124,7 @@ SolidWorks set:
 
 | Feature | What the report says | Issue |
 |---|---|---|
-| Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
+| Extrudes | Typed thin walls with a whole-sketch projection carry their decoded inside/outside thickness to SolidCraft 0.44 or newer. Directional left/right walls remain unsupported. Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
 | Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
@@ -136,6 +143,12 @@ seed list is empty; the message explicitly says that cadmpeg supplied no seed fe
 bodies. It does not establish that the source design repeats nothing. The decoder
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
+
+Linear pattern directions without a cached result can use a fully stated axis,
+line segment, planar face normal, two ordered point witnesses, or a picked direction
+witness. Extra construction constraints, post-steps, and incomplete references keep
+a refusal beginning “it states no resolved direction:” followed by the unresolved
+construction reason. Cached directions stay unchanged.
 
 Each needs the decoder to supply the missing reference, profile, or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
@@ -223,12 +236,13 @@ source geometry, which is not supported yet`. A numeric feature-local path alone
 does not prove which rebuilt edge to select. The editable prefix and original final
 geometry are retained; a generated reference with missing or blank fields is still refused.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 In the public CC0 2023/2024 P04d and P04e parts, the variable fillet has one
 opaque generated-edge identity. P04d supplies radius stations `(0, 3 mm)` and
@@ -290,6 +304,11 @@ is not proof that a surface was tessellated: planar faces can already be present
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
 
+Bounded generated-face picks for constant fillets and equal-distance chamfers can
+resolve against the rebuilt body before the blend even when the design input
+state has no legacy edge samples. See [SolidWorks blend picks](solidworks.md) for
+version requirements and refusal reasons.
+
 ## History roots
 
 Dutchman projects the main model timeline when a SolidWorks part also has separate
@@ -303,12 +322,95 @@ An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
 
-When the source leaves a 3D sketch entity's construction state unstated, Dutchman
-reads it as profile geometry and reports the same construction-state note as for
-a flat sketch. Stated construction curves remain visible helpers.
+Outside cuts use a padded enclosing rectangle with the profile loops as holes.
+Known selected region loops can also define the island. Complete recorded input
+bounds take precedence over a generous envelope of stored geometry, mapped sketches
+and stated sweep lengths. That fallback adds ten envelope diagonals of clearance
+and stays editable after its result matches a recorded checkpoint or final solid.
+Without a recorded result, an inconclusive final comparison can instead be proved by
+replaying the input: every measured body's box must lie strictly inside the rectangle
+in the sketch frame, with at least the profile positional tolerance of clearance.
+This proof requires all input bodies to be targets and a clean replay through the cut.
+A differing recorded result still refuses the cut.
+Unresolved profiles, missing bounds, and results not proved receive separate reasons;
+Dutchman keeps the original geometry. The result-proof message keeps its opening text,
+then names the failed check: verification unavailable, no recorded result body at that
+step, an unmeasured replayed body, or the specific replay or final-solid comparison
+failure (such as body count, position, bounds, volume, or area). These reasons explain which proof failed. The cut stays directional, preserving material
+behind its starting plane. Directed hole placements can start from an
+earlier resolved datum plane; an entry face selection takes precedence. Datum
+starts with unresolved planes or sketch-only placements are not supported yet.
+
+Construction-plane definitions with an explicit local origin and both in-plane
+axis directions can also retain editable history without a cached plane frame.
+Literal translations and rotations use the axes left by earlier steps. Geometric
+plane constraints alone still stop with the unresolved-origin reason when they
+do not specify the sketch frame.
+
+When the source leaves a picked 3D sketch entity's construction state unstated,
+Dutchman reads it as profile geometry and reports the same construction-state note as for
+a flat sketch. Entities nothing picks remain construction helpers, with their
+existing per-entity notes. Stated construction curves remain visible helpers.
 For sketches with unstated construction
 state, multiple selected path curves must be distinct lines with exact matching
 endpoints in selection order and no branches. Other multi-curve paths retain the
 original geometry with a reason until their traversal can be proven. Explicit
 3D extrusion boundaries still require a source-stated plane, closed traversal,
 and the existing source-body checks.
+
+### Features that make no solid geometry
+
+A native feature can be left out of editable history when complete stored states
+immediately before and after it are exactly equal and no other feature depends on
+it. Dutchman reports that it was left out because it makes no solid geometry and
+continues mapping later features. Display names never establish this proof.
+Missing, stale, ambiguous, or different states keep the existing history stop.
+A native kind whose meaning is unknown still stops when equality cannot be proven.
+Replay verification remains required.
+
+Curve operations that are not supported yet name their typed definition (for example,
+spline, helix, or projection) in the stop reason. A native curve definition also names
+its source label. A native label alone does not establish whether a composite curve or
+split line only carries geometry or changes body topology, so it cannot authorize
+skipping the operation. Original geometry and existing replay checks are preserved.
+
+When a selected analytic boundary cannot be proved closed, its reason reports
+counts of unmatched ends (including whether another end is within ten times the
+sketch tolerance), junctions, missing fragment ends, duplicate selections, and
+separate closed loops. These counts contain no entity names or coordinates.
+Duplicate selections that already convert continue to be collapsed. The tolerance
+is unchanged; nearby ends are never snapped together. Ambiguous junctions remain
+unsupported because the typed boundary use does not state a traversal direction
+or guarantee that its stored order selects a continuation.
+
+Start-face and construction stops distinguish unread picks, native names, other
+states or contexts, restricted picks, missing geometric witnesses, unresolved
+built references, and unsupported construction steps. These reasons describe
+what the typed design actually states; Dutchman does not infer a missing frame
+from a source method or a face's parameter origin.
+
+Several historical start faces can supply one start plane when every selected
+face has a unique stored planar carrier in that feature's own input state and
+all carriers state the same plane and orientation. Split trims do not require
+a reconstructed boundary for this plane-only use. Missing carriers, curved
+surfaces, different heights, and opposite orientations remain refused. The
+existing replay, verification, and SolidCraft target-version checks still apply.
+
+Outside cuts that need an enclosure proof report separately when there is no measured
+input body, when body names do not match the targets, or when the region is too small
+for a measured input body. A region that is too small is rebuilt from the measured
+input boxes with the existing margin and size limits, then checked again. This can
+retain consecutive outside cuts; all other result and replay checks still apply.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.
