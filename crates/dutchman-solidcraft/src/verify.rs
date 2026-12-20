@@ -690,14 +690,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 67];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 68];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 55, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 56, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -741,6 +741,9 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
+    /// and newer; older targets retain the original geometry.
+    TwoDistanceFillet,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
     /// open circular arcs and straight edges beside a curved one, with or without the curve in
     /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
@@ -806,6 +809,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -923,6 +927,9 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
+
+    /// Release targeted for fillets with a setback on each face.
+    pub const V0_68_0: Self = Self([0, 68, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
@@ -5578,7 +5585,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 55, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 56, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -6575,6 +6582,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_068_keeps_067_writer_capabilities() {
+        // SolidCraft 0.68 still opens our format 23 design.
+        let target: SolidCraftVersion = "0.68.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.67.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -6648,6 +6681,9 @@ mod version_tests {
             ("0.67.0", "current"),
             ("0.67.1", "current"),
             ("0.67.9", "current"),
+            ("0.68.0", "current"),
+            ("0.68.1", "current"),
+            ("0.68.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {

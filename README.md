@@ -65,15 +65,13 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks, and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.6.1
+## What's new in v0.6.2
 
-- **Install the export add-ins from Dutchman:** **Settings › Export from inside Fusion and Inventor** says whether each program and its add-in were found, and **Install Fusion add-in** or **Install Inventor add-in** downloads the newest release, checks it, and installs it.
-- **SolidCraft 0.66 is supported:** The SolidCraft version window shows which copy of SolidCraft is in use and where it was found, and checking with an older or newer CLI shows the supported range and what to do.
-- **More Solid Edge files convert:** Many more parts and assemblies convert, including files Dutchman refused before, and construction surfaces stay hidden.
-- **More history stays editable:** Fusion thin-wall extrusions, Base Mesh Features, and designs that hold only sketches and reference images keep their history.
-- **An activity log:** **Settings › Show activity** lists the programs Dutchman started, the files it wrote, and its network requests, and the saved full log includes them.
+- **SolidCraft 0.67 is supported:** The default target stays SolidCraft 0.60.
+- **SolidCraft from Flatpak is found on Linux:** Dutchman finds the newest SolidCraft Flatpak CLI, names the Flatpak app in `dutchman doctor` and the desktop app, and explains how to grant access when its sandbox can't reach a file.
+- **More of the desktop app is in German:** This includes result notes, report actions, help cards, input source headings, completion counts, and the footer.
 
-[v0.6.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.1) · [Changelog](CHANGELOG.md)
+[v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
@@ -299,4 +297,4 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.67. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.68. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
