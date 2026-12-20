@@ -2688,6 +2688,28 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#0");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // A producer's tool capture proves the imported base, while a state checkpoint
+    // independently proves the retained prefix before the measured failing edit.
+    let mut typed = serde_json::to_value(&model.ir).unwrap();
+    let mut checkpoint = typed["design"]["evaluations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["of"] == json!({"kind":"tool","value":"f3d:model:feature#0"}))
+        .unwrap()
+        .clone();
+    checkpoint["id"] = json!("test:base:evaluation#checkpoint");
+    checkpoint["of"] = json!({"kind":"state","value":{"kind":"after",
+        "value":{"kind":"feature","value":"f3d:model:feature#0"}}});
+    typed["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(checkpoint);
+    typed["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|e| e["id"].as_str().unwrap().to_owned());
+    model.ir = serde_json::from_value(typed).unwrap();
     let writer = SolidCraftWriter::new()
         .evaluator(std::sync::Arc::new(MeasuredReplayDifference("position")));
     let (document, report) = convert(&model, &writer);
@@ -16692,7 +16714,12 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
     // same samples, but do not give this selection an exact stored carrier.
     let edge = json!("synthetic:historical:edge#0");
     let model = &mut wire["model"];
-    let state = &mut model["feature_input_topologies"][0];
+    let state = model["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|state| state["input_of"] == "synthetic:closed:feature#0")
+        .unwrap();
     state["edges"] = json!([edge]);
     state["edge_geometry"][0]["edge"] = edge.clone();
     state["edge_geometry"][0]
@@ -16705,8 +16732,21 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
         .last_mut()
         .unwrap()["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
         json!([edge]);
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut typed = serde_json::to_value(ir).unwrap();
+    // Missing source carriers cannot be recovered from synthetic samples in 0.7.
+    for evaluation in typed["design"]["evaluations"].as_array_mut().unwrap() {
+        if let Some(edges) = evaluation
+            .pointer_mut("/content/delta/records/edges")
+            .and_then(Value::as_array_mut)
+        {
+            for row in edges.iter_mut().filter(|row| row["id"] == edge) {
+                row["carrier"] = json!({});
+            }
+        }
+    }
     let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: serde_json::from_value(typed).unwrap(),
         ..base
     };
     let writer = SolidCraftWriter::new()
@@ -16714,7 +16754,7 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
         .target_version(Some("0.45.0".parse().unwrap()));
     let (_, report) = convert(&model, &writer);
     assert!(
-        history_line(&report).contains("no resolved historical curve carrier"),
+        history_line(&report).contains("its input edge geometry is missing"),
         "{report:?}"
     );
     assert!(
@@ -17313,6 +17353,8 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
     lower["start"]["z"] = json!(-10.0);
     lower["end"]["z"] = json!(0.0);
     lower["interior"]["z"] = json!(-5.0);
+    // The moved segment needs its own parameter interval, even on the same line.
+    lower.as_object_mut().unwrap().remove("carrier");
     state["edge_geometry"].as_array_mut().unwrap().push(lower);
     // A later blend proves that replay refreshes after the split. Its untouched edge
     // on the upper prism still has the original input geometry.
@@ -25423,26 +25465,19 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
             _ => Some("f3d:model:feature#3"),
         };
         let (mut model, mut wire) = consumed_boolean_tool_wire(producer);
-        if proof == "ambiguous bodies" {
-            let mut other = wire["model"]["history_bodies"][0].clone();
-            other["id"] = json!("synthetic:history-body:tool#1");
-            // Design snapshots key bodies by identity, so a second candidate
-            // needs its own B-rep rather than a duplicate wrapper.
-            other["topology"] = serde_json::from_str::<Value>(
-                &serde_json::to_string(&other["topology"])
-                    .unwrap()
-                    .replace("synthetic:tool:", "synthetic:alternative:"),
-            )
-            .unwrap();
-            wire["model"]["history_bodies"]
-                .as_array_mut()
-                .unwrap()
-                .push(other);
-        } else if proof == "multiple outputs" {
+        if proof == "multiple outputs" {
             wire["model"]["features"][1]["outputs"] =
                 json!(["synthetic:tool:body#0", "synthetic:other:body#0"]);
         }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        if matches!(proof, "ambiguous bodies" | "multiple outputs") {
+            // Both independent candidates must exist in the typed capture inventory.
+            model = with_alternative_capture(
+                &model,
+                "f3d:model:feature#3",
+                &wire["model"]["history_bodies"][0]["topology"],
+            );
+        }
         for target in ["0.18.2", "0.43.0", "0.44.0"] {
             let (document, report) = convert(
                 &model,
@@ -31447,6 +31482,31 @@ fn several_start_faces_require_the_same_stated_oriented_plane() {
             *selection = json!({"kind":"historical", "value": {
                 "state":input,
                 "faces":["test:split:face#left", "test:split:face#right"]}});
+            if hole && refusal != "missing" {
+                // A hole needs the selected faces' boundaries as well as their planes.
+                let state = wire["model"]["feature_input_topologies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|state| state["input_of"] == consumer)
+                    .unwrap();
+                let mut edges = Vec::new();
+                for (side, x0, x1) in [("left", 0.0, 5.0), ("right", 5.0, 10.0)] {
+                    let ring = [[x0, 0.0], [x1, 0.0], [x1, 10.0], [x0, 10.0]];
+                    for i in 0..4 {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % 4];
+                        let point = |x, y| json!({"x":x,"y":y,"z":10.0});
+                        edges.push(json!({"edge":format!("test:split:edge#{side}-{i}"),
+                            "faces":[format!("test:split:face#{side}")],
+                            "start":point(a[0],a[1]),"end":point(b[0],b[1]),
+                            "interior":point((a[0]+b[0])/2.0,(a[1]+b[1])/2.0),
+                            "tangent":{"x":b[0]-a[0],"y":b[1]-a[1],"z":0.0},"supports":[]}));
+                    }
+                }
+                state["edges"] = json!(edges.iter().map(|e| e["edge"].clone()).collect::<Vec<_>>());
+                state["edge_geometry"] = json!(edges);
+            }
             let geometry = &mut wire["model"]["feature_input_topologies"]
                 .as_array_mut()
                 .unwrap()

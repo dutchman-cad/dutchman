@@ -1426,6 +1426,11 @@ impl<'a> Context<'a> {
         }
         let producer = feature.get("id")?.as_str()?;
         let made = self.states()?.made_by(producer);
+        // Naming a consumed result requires the producer's sole stored body.
+        // Matching one identity must not discard competing captured results.
+        if made.len() != 1 {
+            return None;
+        }
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
