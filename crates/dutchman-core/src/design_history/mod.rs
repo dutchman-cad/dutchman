@@ -384,6 +384,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 }
             })
             .collect();
+        plan.input_failures =
+            plan.order
+                .members
+                .iter()
+                .filter(|id| plan.reads_input_topology(id))
+                .filter(|id| {
+                    !plan.input_topologies.iter().any(|state| {
+                        state.get("input_of").and_then(Value::as_str) == Some(id.as_str())
+                    })
+                })
+                .map(|id| (id.clone(), outputs_index.input_failure(id)))
+                .collect();
         // Blends may pin their picks to a specific historical input position. Keep those
         // separate from the implicit input so a missing pin cannot use a nearby state.
         for id in &plan.order.members {
@@ -707,6 +719,7 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    input_failures: BTreeMap<String, String>,
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     proven_joins: BTreeMap<String, String>,
@@ -797,6 +810,7 @@ impl<'a> Plan<'a> {
             design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            input_failures: BTreeMap::new(),
             input_topology_limit_exceeded: false,
             input_topologies_by_feature: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
@@ -1132,7 +1146,16 @@ impl<'a> Plan<'a> {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            None => ops::project(&normalized, id, self, sketches, binder).map_err(|reason| {
+                if reason == "its input topology is missing" {
+                    self.input_failures
+                        .get(id)
+                        .map(|detail| format!("{reason}: {detail}"))
+                        .unwrap_or(reason)
+                } else {
+                    reason
+                }
+            }),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.

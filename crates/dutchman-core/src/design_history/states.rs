@@ -116,7 +116,7 @@ fn walk(
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
     named: BTreeMap<&'a str, Vec<String>>,
-    positions: BTreeMap<Position, usize>,
+    positions: BTreeMap<(String, Position), usize>,
 }
 
 impl<'a> OutputIndex<'a> {
@@ -148,9 +148,9 @@ impl<'a> OutputIndex<'a> {
             .collect();
         let mut places = BTreeMap::new();
         let mut positions = BTreeMap::new();
-        let mut order = Vec::new();
         for scope in &ir.design.scopes {
-            let first = order.len();
+            let mut order = Vec::new();
+            let mut scope_positions = BTreeMap::new();
             let mut seen = BTreeSet::new();
             for root in &scope.roots {
                 walk(
@@ -159,10 +159,15 @@ impl<'a> OutputIndex<'a> {
                     root,
                     &mut seen,
                     &mut order,
-                    &mut positions,
+                    &mut scope_positions,
                 );
             }
-            for (id, before, after, input_after) in order.iter().skip(first) {
+            positions.extend(
+                scope_positions.into_iter().map(|(position, rank)| {
+                    ((scope.definition.as_str().to_owned(), position), rank)
+                }),
+            );
+            for (id, before, after, input_after) in &order {
                 // The scan returned the first occurrence, including across scopes.
                 places.entry(id.as_str().to_owned()).or_insert(Place {
                     scope,
@@ -288,8 +293,8 @@ pub struct StateIndex<'a> {
     /// One resolver session for the whole document: evaluation and scope indexes, checked
     /// chains and ancestor states are built once and shared by every resolution.
     resolver: RefCell<EvaluationResolver<'a>>,
-    input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
-    pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+    input_evaluations: BTreeMap<(String, usize), Option<&'a Evaluation>>,
+    pinned_evaluations: BTreeMap<(String, Position), Option<&'a Evaluation>>,
 }
 
 struct StoredState {
@@ -319,16 +324,19 @@ impl<'a> StateIndex<'a> {
             {
                 continue;
             }
-            let Some(rank) = outputs.positions.get(position) else {
+            let Some(rank) = outputs
+                .positions
+                .get(&(evaluation.scope.as_str().to_owned(), position.clone()))
+            else {
                 continue;
             };
             pinned_evaluations
-                .entry(position.clone())
+                .entry((evaluation.scope.as_str().to_owned(), position.clone()))
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
-            // Two evaluations at the same global boundary do not establish a unique input.
+            // Two evaluations at the same boundary within one scope do not establish a unique input.
             input_evaluations
-                .entry(*rank)
+                .entry((evaluation.scope.as_str().to_owned(), *rank))
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
         }
@@ -670,6 +678,65 @@ impl<'a> StateIndex<'a> {
         evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
     }
 
+    fn input_evaluation(
+        &self,
+        feature: &str,
+        pinned: Option<&Position>,
+    ) -> Result<&'a Evaluation, String> {
+        let missing = || "no evaluation found for its input".to_owned();
+        let place = self.outputs.places.get(feature).ok_or_else(missing)?;
+        let scope = place.scope.definition.as_str().to_owned();
+        let rank = self
+            .outputs
+            .positions
+            .get(&(scope.clone(), place.before.clone()))
+            .ok_or_else(missing)?;
+        let evaluation = if let Some(position) = pinned {
+            let pinned_rank = self
+                .outputs
+                .positions
+                .get(&(scope.clone(), position.clone()))
+                .ok_or_else(missing)?;
+            if pinned_rank > rank {
+                return Err("its pinned input follows the feature".into());
+            }
+            self.pinned_evaluations.get(&(scope, position.clone()))
+        } else if let Some(exact) = self
+            .pinned_evaluations
+            .get(&(scope.clone(), place.before.clone()))
+        {
+            Some(exact)
+        } else {
+            self.input_evaluations
+                .range((scope.clone(), 0)..=(scope, *rank))
+                .next_back()
+                .map(|(_, evaluation)| evaluation)
+        };
+        evaluation
+            .ok_or_else(missing)?
+            .ok_or_else(|| "ambiguous evaluations for its input".to_owned())
+    }
+
+    /// Explain a missing input without hiding evaluation selection or resolver errors.
+    pub(super) fn input_failure(&self, feature: &str) -> String {
+        match self.input_evaluation(feature, None) {
+            Err(reason) => reason,
+            Ok(evaluation) => match self
+                .resolver
+                .borrow_mut()
+                .resolve(&evaluation.id, &ResourceLimits::desktop())
+            {
+                Err(reason) => format!(
+                    "input evaluation {} could not resolve: {reason}",
+                    evaluation.id.as_str()
+                ),
+                Ok(_) => {
+                    "its input topology exceeds the sampling bounds or cannot be sampled".into()
+                }
+            },
+        }
+    }
+
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
@@ -881,25 +948,7 @@ fn input_topology_in(
     pinned: Option<&Position>,
 ) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
-    let rank = index.outputs.positions.get(&place.before)?;
-    let evaluation = if let Some(position) = pinned {
-        if index.outputs.positions.get(position)? > rank {
-            return None;
-        }
-        (*index.pinned_evaluations.get(position)?)?
-    } else if let Some(evaluation) = index.pinned_evaluations.get(&place.before) {
-        // Adjacent container boundaries can share a traversal rank. The exact
-        // position before this consumer is stronger evidence than that rank.
-        (*evaluation)?
-    } else {
-        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
-        (*evaluation)?
-    };
-    if evaluation.scope != place.scope.definition
-        || evaluation.configuration != place.scope.active_configuration
-    {
-        return None;
-    }
+    let evaluation = index.input_evaluation(feature, pinned).ok()?;
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
