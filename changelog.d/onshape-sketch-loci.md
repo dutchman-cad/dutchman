@@ -1,3 +1,3 @@
 ### History
 
-- Keep curve endpoint identities without drawing duplicate standalone sketch points when projecting design sketches.
+- Retain explicit sketch endpoint points alongside their curves when reading Onshape sketches.

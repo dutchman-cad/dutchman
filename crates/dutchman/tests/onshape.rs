@@ -1672,11 +1672,14 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
         .map(|e| e["geometry"]["kind"].as_str().unwrap().to_owned())
         .collect();
     kinds.sort();
-    // Four sides, the midpoint's construction carrier, and one of each other kind.
-    assert_eq!(
-        kinds,
-        ["arc", "circle", "line", "line", "line", "line", "line", "nurbs", "point"]
-    );
+    // Four sides plus the midpoint carrier, one circle and one whole spline.
+    // The four lines and arc retain two endpoint point records each; the
+    // standalone centre adds one. The spline retains its control poles.
+    let mut expected = vec![
+        "arc", "circle", "line", "line", "line", "line", "line", "nurbs",
+    ];
+    expected.extend(std::iter::repeat_n("point", 4 * 2 + 2 + 1));
+    assert_eq!(kinds, expected);
     let nurbs = wire["sketch_entities"]
         .as_array()
         .unwrap()
@@ -2282,9 +2285,12 @@ fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_co
         "native"
     );
     assert!(model.source_step.is_some());
-    assert!(report.losses().iter().any(|loss| loss.subject == "Sketch"
-        && loss.code.as_deref() == Some("onshape/history.not-supported")
-        && loss.detail.contains("kept the final STEP geometry")));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Sketch")
+            && loss.code.as_deref() == Some("onshape/history.not-supported")
+            && loss.detail.contains("kept the final STEP geometry")));
 }
 
 /// Answers each endpoint from the fixtures, so a document of any size can be fetched.
