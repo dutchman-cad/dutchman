@@ -875,3 +875,8 @@ Fetch troubleshooting:
 Design-layer fillets with an unstated section profile use the ordinary circular
 profile, including when the optional profile is serialized as null. Explicit
 unsupported profiles still retain the original geometry with a named reason.
+
+Typed thin extrusion writer fixtures retain the complete design timeline and sketch
+producer. When ordinary solid-profile projection refuses a thin feature, the writer
+checks its typed wall operands and reports unsupported profile or curve picks by name.
+Other projection refusals still preserve the final geometry.
