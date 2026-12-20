@@ -1,5 +1,7 @@
 mod assembly;
 mod cc0_partial_measure;
+#[path = "../common/mod.rs"]
+mod common;
 mod compare_kernel;
 mod drawing;
 mod drawing_rotation;

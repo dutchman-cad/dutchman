@@ -9,8 +9,7 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -24134,10 +24133,10 @@ fn solidworks_weld_rows_do_not_stop_design_history() {
                     json!({"kind": "new_body"}),
                 ),
             ));
-            let mut model = design_cube(features, &[(1, 3)], None);
+            let model = design_cube(features, &[(1, 3)], None);
             let mut report = Report::default();
             let projection =
-                dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
+                dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
             assert_eq!(projection.1.features, if blocker.is_some() { 5 } else { 4 });
             // Verification::Off still detects the installed CLI's target version.
             // Keep this row-classification regression independent of that installation.
