@@ -110,7 +110,7 @@ pub(super) fn built_in_frame(feature: &Value) -> bool {
 }
 
 fn cap_frame(_query: &Value, _model: &History) -> Mapping<Value> {
-    Err("the cap face has no stored sketch attachment origin, normal and x axis".into())
+    Err("the cap face has no stored sketch attachment origin, normal, or x axis".into())
 }
 
 // Onshape's sketchMatrix is a row-major homogeneous sketch-to-world transform.
@@ -163,7 +163,11 @@ fn information_plane(sketch: &Value) -> Mapping<Value> {
     )
 }
 
-fn attachment_frame(feature: &Value, support: &Value, stored: Option<&Value>) -> Mapping<Value> {
+pub(super) fn attachment_frame(
+    feature: &Value,
+    support: &Value,
+    stored: Option<&Value>,
+) -> Mapping<Value> {
     let stored_plane = stored.map(information_plane).transpose()?;
     // Legacy bundles may already carry an explicit plane in their feature response.
     let plane = stored_plane.as_ref().or_else(|| feature.get("plane"))

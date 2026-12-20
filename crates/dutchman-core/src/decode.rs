@@ -5,10 +5,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use cadmpeg_core::decode::{
-    DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy, ResourceLimits, View,
+    Companions, DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy,
+    ResourceLimits, View,
 };
 use cadmpeg_core::CodecError;
-use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions};
+use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions, DecodeResult};
 use cadmpeg_ir::report::Severity as CadmpegSeverity;
 use cadmpeg_ir::validate::validate_neutral_for_decode;
 use cadmpeg_registry::{
@@ -16,6 +17,99 @@ use cadmpeg_registry::{
 };
 
 use crate::{Error, Format, Model, Report, Severity, Stage, FILE_DID_NOT_CONVERT, MAX_INPUT_BYTES};
+
+/// cadmpeg states no construction role in CADIR: a Solid Edge construction body arrives as a
+/// `body.construction` note, "the body of node N is a construction body". The body's id key holds
+/// the node in its low 32 bits. A note that names exactly one body hides it (kept, not dropped).
+/// A note that names none or several keeps every body as it is, and one counted warning says a
+/// construction surface may show as a body.
+/// Returns the messages of the notes it acted on.
+fn hide_solid_edge_construction(
+    format: Format,
+    ir: &mut cadmpeg_ir::CadIr,
+    notes: &[cadmpeg_ir::report::loss::LossNote],
+    report: &mut Report,
+) -> Vec<String> {
+    if !matches!(
+        format,
+        Format::SolidEdgePart | Format::SolidEdgeSheetMetal | Format::SolidEdgeAssembly
+    ) {
+        return Vec::new();
+    }
+    let mut acted = Vec::new();
+    let mut hidden = 0usize;
+    let mut unmatched = 0usize;
+    for note in notes {
+        if note.code.to_string().rsplit('/').next() != Some("body.construction") {
+            continue;
+        }
+        let Some(node) = construction_node(&note.message) else {
+            unmatched = unmatched.saturating_add(1);
+            continue;
+        };
+        let named: Vec<usize> = ir
+            .geometry
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| solid_edge_body_node(body.id.as_str()) == Some(node))
+            .map(|(at, _)| at)
+            .collect();
+        let [at] = named.as_slice() else {
+            unmatched = unmatched.saturating_add(1);
+            continue;
+        };
+        if let Some(body) = ir.geometry.bodies.get_mut(*at) {
+            if body.visible != Some(false) {
+                body.visible = Some(false);
+                hidden = hidden.saturating_add(1);
+            }
+            if !acted.contains(&note.message) {
+                acted.push(note.message.clone());
+            }
+        }
+    }
+    if hidden > 0 {
+        let (noun, verb) = if hidden == 1 {
+            ("body", "it")
+        } else {
+            ("bodies", "them")
+        };
+        report.push(
+            Severity::Info,
+            "bodies",
+            format!("{hidden} construction {noun} placed hidden: Solid Edge marks {verb} as construction geometry, not part of the design; show {verb} in SolidCraft to use {verb}"),
+        );
+    }
+    if unmatched > 0 {
+        let noun = if unmatched == 1 {
+            "surface"
+        } else {
+            "surfaces"
+        };
+        report.push(
+            Severity::Degraded,
+            "bodies",
+            format!("{unmatched} construction {noun} could not be told apart from design geometry; it may show as a body"),
+        );
+    }
+    acted
+}
+
+/// N in "the body of node N is a construction body".
+fn construction_node(message: &str) -> Option<u32> {
+    let rest = message.strip_prefix("the body of node ")?;
+    let (number, tail) = rest.split_once(' ')?;
+    tail.starts_with("is a construction body")
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+/// The node a Solid Edge B-rep body id was made from: the low 32 bits of its key.
+fn solid_edge_body_node(id: &str) -> Option<u32> {
+    let key: u64 = id.strip_prefix("solidedge:brep:body#")?.parse().ok()?;
+    u32::try_from(key & u64::from(u32::MAX)).ok()
+}
 
 /// Uses cadmpeg's bounded detector to distinguish Creo and NX part files.
 pub(crate) fn detect_part(path: &Path) -> Option<Format> {
@@ -144,9 +238,9 @@ fn finish_recovered(
             Ok(model)
         }
         Err(Error::EmptyExport(message)) => Err(Error::EmptyExport(format!(
-            "{message} The file also ends early: its zip end record is missing, so only the {} part(s) before that point could be read.",
-            recovered.kept
-        ))),
+            "{message} The file also ends early: its zip end record is missing, so only the {} {word_part} before that point could be read.",
+            recovered.kept,
+                word_part = if recovered.kept == 1 { "part" } else { "parts" }))),
         Err(error @ Error::Decode(_)) => Err(Error::EmptyExport(format!(
             "{error}. {}",
             incomplete_sentence(&note)
@@ -359,7 +453,7 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     let detail = if format == Format::SolidEdgeAssembly {
         "the bodies the assembly file holds are written as geometry; Solid Edge feature history and component placements are not read yet, so neither is written"
     } else {
-        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches or parameters are written"
+        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written"
     };
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
@@ -367,6 +461,15 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    if format == Format::AlibreAssembly && ir.design.features.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            "feature history",
+            "alibre/history.not-supported",
+            "the assembly's components are written with their placements, grounding, joints, and configurations, and their bodies as geometry; writing the Alibre feature models of its parts as editable history, sketches, and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre files for history edits",
+        );
+        return;
+    }
     if format != Format::AlibrePart || !ir.design.features.is_empty() {
         return;
     }
@@ -374,7 +477,7 @@ fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Repo
         Severity::Degraded,
         "feature history",
         "alibre/history.not-supported",
-        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches, or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
     );
 }
 
@@ -385,6 +488,11 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     if format == Format::AlibrePart {
         message.push_str(
             "; no usable ACIS body was found. Export a STEP file from Alibre Design and convert that instead",
+        );
+    }
+    if format == Format::AlibreAssembly {
+        message.push_str(
+            "; neither the assembly nor its component files held a usable ACIS body. Keep the part files (.AD_PRT) in the assembly's folder, or export a STEP file from Alibre Design and convert that instead",
         );
     }
     if format == Format::CreoPart {
@@ -445,7 +553,7 @@ fn with_fallback(
         Ok(()) => return Ok(()),
         Err(Error::Checks { message, facts }) if facts.retry => message,
         Err(Error::Checks { message, facts }) => return Err(Error::Checks {
-            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches or parameters"),
+            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches, or parameters"),
             facts,
         }),
         Err(error) => return Err(error),
@@ -453,12 +561,12 @@ fn with_fallback(
     match validate_decoded(ir, DecodeDepth::Geometry, policy, input_bytes, report) {
         Ok(()) => {
             report.push_coded_at(Stage::Project, Severity::Degraded, "history", crate::report::HISTORY_LEFT_OUT, format!(
-                "the feature history, sketches and parameters are left out and the geometry is written alone: {why}"
+                "the feature history, sketches, and parameters are left out and the geometry is written alone: {why}"
             ));
             Ok(())
         }
         Err(Error::Checks { message, facts }) => Err(Error::Checks {
-            message: format!("{why}; checked as geometry alone, without its history, sketches and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
+            message: format!("{why}; checked as geometry alone, without its history, sketches, and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
             facts,
         }),
         Err(error) => Err(error),
@@ -467,6 +575,123 @@ fn with_fallback(
 
 /// How a failure of cadmpeg's checks begins.
 const CHECKS: &str = "cadmpeg's model of it fails its checks ";
+
+/// Onshape history goes through cadmpeg's Onshape codec and the design layer like every other
+/// format. Only where that codec refuses an intact bundle (an unsupported dialect, or a capability
+/// it does not implement yet) does the in-tree REST reader take over, and the report names the
+/// codec's reason. A malformed bundle or a resource limit is not a refusal: it fails as it did.
+#[cfg(feature = "onshape")]
+#[allow(clippy::too_many_arguments)]
+fn decode_onshape(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let mut refusal = None;
+    let routed = decode_native(
+        format,
+        codec_id,
+        path,
+        bytes,
+        depth,
+        policy,
+        planning,
+        false,
+        report,
+        progress,
+        &mut refusal,
+    );
+    let Err(error) = routed else {
+        return routed;
+    };
+    let Some(reason) = refusal else {
+        return Err(error);
+    };
+    report.push_coded_at(
+        Stage::Decode,
+        Severity::Info,
+        "history",
+        crate::report::ONSHAPE_IN_TREE_READER,
+        format!(
+            "cadmpeg's Onshape decoder refused this bundle ({reason}); the Part Studio history is read by Dutchman's own Onshape reader instead"
+        ),
+    );
+    onshape_in_tree(path, bytes, &policy, planning, report, progress)
+}
+
+/// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For
+/// tests that pin the reader the fallback uses.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        onshape_in_tree(path, bytes, &policy(), None, report, None)
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape reader failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+/// Dutchman's own reader of Onshape REST bundles: the fallback where cadmpeg's codec refuses.
+#[cfg(feature = "onshape")]
+fn onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    policy: &DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let failure = |error| {
+        if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
+            Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
+        } else {
+            onshape_failure(error)
+        }
+    };
+    let arena = DecodeArena::new();
+    let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, policy).map_err(failure)?;
+    let result = crate::onshape::read(&ctx, path, bytes, report, progress);
+    ctx.finish_session().map_err(failure)?;
+    let mut model = result?;
+    if let Some(planning) = planning {
+        planning.check_features(model.ir.design.features.len())?;
+    }
+    with_fallback(&mut model.ir, report, policy, bytes.len() as u64)?;
+    if let Some(planning) = planning {
+        planning.check_time()?;
+    }
+    Ok(model)
+}
+
+/// Decodes `bytes` in a session that can open the files beside the input, as cadmpeg's own
+/// command line does: the codec asks `companions` for the files the input names.
+fn decode_with_companions(
+    codec: &dyn Codec,
+    bytes: &[u8],
+    options: &DecodeOptions,
+    companions: &dyn Companions,
+) -> Result<DecodeResult, DecodeFailure> {
+    let arena = DecodeArena::new();
+    let (ctx, root) =
+        DecodeContext::from_root_bytes_at(bytes, &arena, &options.policy, options.demand)?;
+    let ctx = ctx.with_companions(companions);
+    let result = codec.decode_with_context(&ctx, root, &options.strictness, ContentDigest::Record);
+    ctx.finish_session()?;
+    result
+}
 
 #[allow(clippy::too_many_arguments)]
 fn decode_unguarded(
@@ -481,34 +706,37 @@ fn decode_unguarded(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    #[cfg(feature = "onshape")]
+    if !drawings && format == Format::OnshapeBundle {
+        return decode_onshape(
+            format, codec_id, path, bytes, depth, policy, planning, report, progress,
+        );
+    }
+    decode_native(
+        format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
+        &mut None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_native(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    drawings: bool,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+    _refusal: &mut Option<String>,
+) -> Result<Model, Error> {
     if let Some(planning) = planning {
         planning.check_time()?;
     }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
-    }
-    #[cfg(feature = "onshape")]
-    if !drawings && format == Format::OnshapeBundle {
-        let failure = |error| {
-            if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
-                Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
-            } else {
-                onshape_failure(error)
-            }
-        };
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(failure)?;
-        let result = crate::onshape::read(&ctx, path, bytes, report, progress);
-        ctx.finish_session().map_err(failure)?;
-        let mut model = result?;
-        if let Some(planning) = planning {
-            planning.check_features(model.ir.design.features.len())?;
-        }
-        with_fallback(&mut model.ir, report, &policy, bytes.len() as u64)?;
-        if let Some(planning) = planning {
-            planning.check_time()?;
-        }
-        return Ok(model);
     }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
@@ -532,7 +760,14 @@ fn decode_unguarded(
         policy,
         strictness: cadmpeg_ir::report::strictness::Strictness::default(),
     };
-    let decode = || codec.decode(&mut Cursor::new(bytes), &options);
+    // An Alibre assembly names its component files; the codec opens them through the companion
+    // source, which the plain `decode` call does not have.
+    let companions =
+        (format == Format::AlibreAssembly).then(|| crate::alibre_companions::Beside::new(path));
+    let decode = || match &companions {
+        Some(companions) => decode_with_companions(codec, bytes, &options, companions),
+        None => codec.decode(&mut Cursor::new(bytes), &options),
+    };
     let members = progress.and_then(|p| p.members.clone()).map(|sink| {
         std::rc::Rc::new(Members {
             phase: std::cell::RefCell::new(Some(Phase::new(
@@ -565,6 +800,18 @@ fn decode_unguarded(
     // Also closes preparation on a refusal before the first member callback.
     drop(members);
     drop(reading);
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle {
+        if let Err(DecodeFailure::Codec(
+            CodecError::UnsupportedDialect {
+                message: reason, ..
+            }
+            | CodecError::NotImplemented(reason),
+        )) = &decoded
+        {
+            *_refusal = Some(reason.clone());
+        }
+    }
     let decoded = decoded.map_err(|err| {
         if depth == DecodeDepth::Design
             && matches!(&err, DecodeFailure::Codec(CodecError::ResourceLimit(_)))
@@ -620,7 +867,11 @@ fn decode_unguarded(
         }
         return Err(Error::Decode(no_geometry_message(format)));
     }
-    report.extend_from_cadmpeg(&decode_report.losses);
+    let retained = hide_solid_edge_construction(format, &mut ir, &decode_report.losses, report);
+    report.extend_from_cadmpeg(decode_report.losses.iter().filter(|note| {
+        note.code.to_string().rsplit('/').next() != Some("body.construction")
+            || !retained.contains(&note.message)
+    }));
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
@@ -662,6 +913,15 @@ fn decode_unguarded(
     // The history the mappers read comes from the design layer; say what it holds.
     crate::design_history::project(&ir, report);
 
+    let source_step = (format == Format::Step)
+        .then(|| String::from_utf8(bytes.to_vec()).ok())
+        .flatten();
+    #[cfg(feature = "onshape")]
+    let source_step = source_step.or_else(|| {
+        (format == Format::OnshapeBundle)
+            .then(|| retained_onshape_step(&ir))
+            .flatten()
+    });
     let model = Model {
         ir,
         fidelity: Some(fidelity),
@@ -670,9 +930,7 @@ fn decode_unguarded(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
-        source_step: (format == Format::Step)
-            .then(|| String::from_utf8(bytes.to_vec()).ok())
-            .flatten(),
+        source_step,
         configuration_geometry,
         merge_bodies: false,
         openscad: None,
@@ -682,6 +940,50 @@ fn decode_unguarded(
     }
     checked?;
     Ok(model)
+}
+
+/// The root Part Studio's exact export, already retained by the codec as a typed
+/// source asset. No bundle members or native records are read here. References
+/// live below `references/`; an ambiguous root export is never guessed.
+#[cfg(feature = "onshape")]
+fn retained_onshape_step(ir: &cadmpeg_ir::CadIr) -> Option<String> {
+    use base64::Engine;
+    const MAX_BYTES: usize = 512 << 20;
+    if ir.model.assets.len() > 10_000 {
+        return None;
+    }
+    let mut retained = None;
+    for asset in &ir.model.assets {
+        let row = serde_json::to_value(asset).ok()?;
+        let Some(name) = row.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !name.starts_with("partstudios/") || !name.ends_with("/export.step") {
+            continue;
+        }
+        if retained.is_some()
+            || row
+                .pointer("/content/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("embedded")
+        {
+            return None;
+        }
+        let data = row
+            .pointer("/content/data")
+            .and_then(serde_json::Value::as_str)?;
+        if data.len() > MAX_BYTES.div_ceil(3).checked_mul(4)? {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?;
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        retained = Some(String::from_utf8(bytes).ok()?);
+    }
+    retained
 }
 
 /// The refusal of a writer that cannot keep mesh bodies, for a design whose only bodies are
@@ -726,7 +1028,7 @@ fn mesh_only_error(
 }
 
 /// What to tell the user when a STEP file's writer exported a design with nothing in it.
-pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
+pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces, or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
 
 /// True when `bytes` is a STEP exchange text with a product and no geometric entity at all: no
 /// solid, shell, face, surface, curve, edge, vertex or tessellation. Presentation styles
@@ -1659,12 +1961,85 @@ pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
     );
 }
 
+/// Leave out geometrically inconsistent stored states only when every error names one.
+/// Final-model and unattributed failures must still stop conversion.
+fn omit_inconsistent_history_states(
+    ir: &mut cadmpeg_ir::CadIr,
+    findings: &mut Vec<cadmpeg_ir::report::check::Finding>,
+    report: &mut Report,
+) {
+    use cadmpeg_ir::report::check::Check;
+    use std::collections::BTreeSet;
+
+    let mut states = BTreeSet::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.severity >= CadmpegSeverity::Error)
+    {
+        let state = finding.related.first().and_then(|id| {
+            ir.design
+                .evaluations
+                .iter()
+                .find(|state| state.id.as_str() == id)
+        });
+        let Some(state) = state.filter(|state| {
+            finding.check == Check::GeometricConsistency
+                && matches!(state.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+        }) else {
+            return;
+        };
+        states.insert(state.id.as_str().to_owned());
+    }
+    for state in &states {
+        report.push_at(Stage::Project, Severity::Degraded, state.clone(), format!(
+            "{} history steps' stored states left out: this step's stored states were left out because their edges don't meet their vertices within cadmpeg's tolerance; history checks that need them are skipped", states.len()
+        ));
+    }
+    for state in &mut ir.design.evaluations {
+        if states.contains(state.id.as_str()) {
+            state.content = None;
+        }
+    }
+    findings.retain(|finding| {
+        !(finding.severity >= CadmpegSeverity::Error
+            && finding.check == Check::GeometricConsistency
+            && finding
+                .related
+                .first()
+                .is_some_and(|id| states.contains(id)))
+    });
+}
+
 pub(crate) fn validate_decoded(
     ir: &mut cadmpeg_ir::CadIr,
     depth: DecodeDepth,
     policy: &DecodePolicy,
     input_bytes: u64,
     report: &mut Report,
+) -> Result<(), Error> {
+    validate_decoded_inner(ir, depth, policy, input_bytes, report, true, true)
+}
+
+/// The same checks without leaving out bodies that fail them: the model as it is passes or
+/// fails (the repro kit narrows a failure down instead).
+pub(crate) fn validate_decoded_whole(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+) -> Result<(), Error> {
+    validate_decoded_inner(ir, depth, policy, input_bytes, report, false, true)
+}
+
+fn validate_decoded_inner(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+    recover: bool,
+    localize: bool,
 ) -> Result<(), Error> {
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
@@ -1675,9 +2050,94 @@ pub(crate) fn validate_decoded(
     let decode_error = |err: &dyn std::fmt::Display| Error::Decode(err.to_string());
     let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes)
         .map_err(|err| decode_error(&err))?;
-    let validation = validate_neutral_for_decode(&ctx, ir).map_err(|err| decode_error(&err))?;
+    let mut validation = validate_neutral_for_decode(&ctx, ir).map_err(|err| decode_error(&err))?;
     ctx.finish_session().map_err(|err| decode_error(&err))?;
+    omit_inconsistent_history_states(ir, &mut validation.findings, report);
+    if recover
+        && !validation.is_ok()
+        && (depth == DecodeDepth::Geometry || !check_facts(ir, &validation.findings).retry)
+    {
+        if let Some((candidate, losses)) =
+            recover_checked_bodies(ir, &validation.findings, policy, input_bytes)
+        {
+            *ir = candidate;
+            for (body, checks) in losses {
+                report.saw(&body);
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Dropped,
+                    format!("body {body}"),
+                    "body.check-failed",
+                    format!("left out: {checks} failed; not supported yet"),
+                );
+            }
+            return validate_decoded_inner(
+                ir,
+                depth,
+                policy,
+                input_bytes,
+                report,
+                recover,
+                localize,
+            );
+        }
+    }
     if !validation.is_ok() {
+        if localize && depth == DecodeDepth::Design {
+            let attributed = attribute_validation(ir, &validation.findings);
+            validation_diagnostics(&attributed, report, "initial");
+            match refuse_validation_features(ir, &attributed) {
+                Ok(mut candidate) => {
+                    // Never admit a document merely because an error mentioned a feature.
+                    // Removing its recipe must leave a fully checked neutral document.
+                    let mut candidate_report = Report::default();
+                    if validate_decoded_inner(
+                        &mut candidate,
+                        depth,
+                        policy,
+                        input_bytes,
+                        &mut candidate_report,
+                        recover,
+                        false,
+                    )
+                    .is_ok()
+                    {
+                        *ir = candidate;
+                        report.append(candidate_report);
+                        report.push_coded_at(
+                            Stage::Project,
+                            Severity::Info,
+                            "validation",
+                            "history/validation-recovery",
+                            "feature recipes refused; remaining document passes",
+                        );
+                        return Ok(());
+                    }
+                    report.append(candidate_report);
+                    report.push_coded_at(
+                        Stage::Project,
+                        Severity::Info,
+                        "validation",
+                        "history/validation-recovery",
+                        "candidate still fails neutral validation",
+                    );
+                }
+                Err(reason) => report.push_coded_at(
+                    Stage::Project,
+                    Severity::Info,
+                    "validation",
+                    "history/validation-recovery",
+                    reason,
+                ),
+            }
+        }
+        if !localize && depth == DecodeDepth::Design {
+            validation_diagnostics(
+                &attribute_validation(ir, &validation.findings),
+                report,
+                "candidate",
+            );
+        }
         let first = validation
             .findings
             .iter()
@@ -1699,6 +2159,479 @@ pub(crate) fn validate_decoded(
     }
 
     Ok(())
+}
+
+/// Index selection identities and their consumers, not just `id` fields nested in recipes.
+struct ValidationOwners {
+    declared: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    missing_picks: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    missing_anchors: std::collections::BTreeSet<usize>,
+    ordinals: std::collections::BTreeMap<usize, usize>,
+}
+
+impl ValidationOwners {
+    fn new(ir: &cadmpeg_ir::CadIr) -> Option<Self> {
+        use serde_json::Value;
+        let features = serde_json::to_value(&ir.design.features).ok()?;
+        let rows = features.as_array()?;
+        let states = crate::design_history::states::StateIndex::new(ir);
+        let ordinals = crate::design_history::validation_ordinals(ir);
+        let mut out = Self {
+            declared: Default::default(),
+            missing_picks: Default::default(),
+            missing_anchors: Default::default(),
+            ordinals: Default::default(),
+        };
+        fn topological(value: &Value) -> bool {
+            match value {
+                Value::Object(fields) => {
+                    fields
+                        .get("target")
+                        .and_then(|target| target.get("kind"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            matches!(kind, "body" | "face" | "edge" | "vertex" | "entity")
+                        })
+                        || fields
+                            .get("resolved")
+                            .and_then(Value::as_array)
+                            .is_some_and(|refs| {
+                                refs.iter().any(|r| {
+                                    r.get("kind").and_then(Value::as_str).is_some_and(|kind| {
+                                        matches!(kind, "body" | "face" | "edge" | "vertex")
+                                    })
+                                })
+                            })
+                        || fields.values().any(topological)
+                }
+                Value::Array(values) => values.iter().any(topological),
+                _ => false,
+            }
+        }
+        fn strings(value: &Value, owner: usize, out: &mut ValidationOwners) {
+            match value {
+                Value::String(id) => {
+                    out.missing_picks
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(owner);
+                }
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        if key != "kind" {
+                            strings(value, owner, out);
+                        }
+                    }
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        strings(value, owner, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            value: &Value,
+            owner: usize,
+            feature: &str,
+            states: &crate::design_history::states::StateIndex<'_>,
+            out: &mut ValidationOwners,
+        ) {
+            match value {
+                Value::Object(fields) => {
+                    if let Some(id) = fields.get("id").and_then(Value::as_str) {
+                        out.declared.entry(id.to_owned()).or_default().insert(owner);
+                    }
+                    if let (Some(at), Some(picks)) = (fields.get("at"), fields.get("picks")) {
+                        if topological(picks) && !states.selection_has_anchor(feature, at) {
+                            out.missing_anchors.insert(owner);
+                            strings(picks, owner, out);
+                        }
+                    }
+                    for value in fields.values() {
+                        walk(value, owner, feature, states, out);
+                    }
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        walk(value, owner, feature, states, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (owner, row) in rows.iter().enumerate() {
+            let id = row.get("id")?.as_str()?;
+            if let Some(ordinal) = ordinals.get(id) {
+                out.ordinals.insert(owner, *ordinal);
+            }
+            walk(row, owner, id, &states, &mut out);
+        }
+        Some(out)
+    }
+
+    fn explicit_owners(
+        &self,
+        finding: &cadmpeg_ir::report::check::Finding,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut owners = std::collections::BTreeSet::new();
+        // A validator may append an operand path to a feature or pick identity.
+        if let Some(entity) = &finding.entity {
+            for (id, declared) in &self.declared {
+                if entity == id
+                    || entity.strip_prefix(id.as_str()).is_some_and(|suffix| {
+                        suffix.starts_with('/')
+                            || suffix.starts_with('.')
+                            || suffix.starts_with('[')
+                    })
+                {
+                    owners.extend(declared);
+                }
+            }
+        }
+        if finding
+            .message
+            .contains("document stores no state at its anchor")
+        {
+            for id in finding
+                .entity
+                .iter()
+                .chain(&finding.related)
+                .map(String::as_str)
+                .chain(finding.message.split_whitespace().map(|s| {
+                    s.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | '(' | ')'))
+                }))
+            {
+                if let Some(consumers) = self.missing_picks.get(id) {
+                    owners.extend(consumers);
+                }
+                if let Some(declared) = self.declared.get(id) {
+                    owners.extend(declared);
+                }
+            }
+        }
+        owners
+    }
+
+    fn owners(
+        &self,
+        finding: &cadmpeg_ir::report::check::Finding,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut owners = self.explicit_owners(finding);
+        // Some anchor findings name only the selected geometry kind. Locate the actual
+        // selections with absent states; never assign an unrelated document error this way.
+        if owners.is_empty()
+            && finding
+                .message
+                .contains("document stores no state at its anchor")
+        {
+            owners.extend(&self.missing_anchors);
+        }
+        owners
+    }
+}
+
+/// One attribution result feeds both the anonymous report and the recovery transaction.
+struct AttributedValidation<'a> {
+    finding: &'a cadmpeg_ir::report::check::Finding,
+    owners: std::collections::BTreeSet<usize>,
+    explicit: bool,
+    ordinals: Vec<usize>,
+}
+
+fn attribute_validation<'a>(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &'a [cadmpeg_ir::report::check::Finding],
+) -> Vec<AttributedValidation<'a>> {
+    let index = ValidationOwners::new(ir);
+    findings
+        .iter()
+        .map(|finding| {
+            let owners = index
+                .as_ref()
+                .map(|index| index.owners(finding))
+                .unwrap_or_default();
+            let ordinals = index
+                .as_ref()
+                .map(|index| {
+                    owners
+                        .iter()
+                        .filter_map(|owner| index.ordinals.get(owner).copied())
+                        .collect()
+                })
+                .unwrap_or_default();
+            AttributedValidation {
+                finding,
+                owners,
+                ordinals,
+                explicit: index
+                    .as_ref()
+                    .is_some_and(|index| !index.explicit_owners(finding).is_empty()),
+            }
+        })
+        .collect()
+}
+
+/// Replace only identified recipes. The caller revalidates the entire candidate.
+/// Keep ownership and representation failures distinct; neither may silently drop history.
+fn refuse_validation_features(
+    ir: &cadmpeg_ir::CadIr,
+    attributed: &[AttributedValidation<'_>],
+) -> Result<cadmpeg_ir::CadIr, &'static str> {
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|_| "cannot serialize feature recipes for validation recovery")?;
+    let rows = features
+        .as_array_mut()
+        .ok_or("feature recipes are unavailable for validation recovery")?;
+    let mut reasons: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for issue in attributed
+        .iter()
+        .filter(|issue| issue.finding.severity >= CadmpegSeverity::Error)
+    {
+        if issue.owners.is_empty() {
+            return Err("feature ownership unavailable for one or more issues");
+        }
+        for owner in &issue.owners {
+            let messages = reasons.entry(*owner).or_default();
+            if !messages.contains(&issue.finding.message) {
+                messages.push(issue.finding.message.clone());
+            }
+        }
+    }
+    if reasons.is_empty() {
+        return Err("no feature validation errors to refuse");
+    }
+    for (owner, messages) in reasons {
+        let definition = rows
+            .get_mut(owner)
+            .and_then(|row| row.get_mut("definition"))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("the owning feature has no recipe definition to refuse")?;
+        // Native kinds are namespaced identifiers, not a place to store diagnostic text.
+        definition.insert(
+            "operation".into(),
+            json!({"kind":"native","value":{
+            "kind":"dutchman:validation-refused", "native_options":{},
+            "source_settings":{"dutchman:validation_reason":{
+                "kind":"text","value":{"kind":"literal","value":messages.join("; ")}}}}}),
+        );
+    }
+    let mut candidate = ir.clone();
+    candidate.design.features = serde_json::from_value(features)
+        .map_err(|_| "cannot encode refused feature recipes for validation recovery")?;
+    Ok(candidate)
+}
+
+fn validation_diagnostics(
+    attributed: &[AttributedValidation<'_>],
+    report: &mut Report,
+    phase: &str,
+) {
+    for issue in attributed {
+        let finding = issue.finding;
+        report.push_coded_at(Stage::Project, Severity::Info, "validation", "history/validation-issue",
+            serde_json::json!({
+                "phase":phase, "kind":finding.check.to_string(), "code":format!("{:?}", finding.rule),
+                "names_entity":finding.entity.is_some(), "related_count":finding.related.len(),
+                "names_feature_or_pick":issue.explicit, "owner_ordinals":issue.ordinals,
+            }).to_string());
+    }
+}
+
+/// Bounded ownership map shared by failed-check and STEP void recovery.
+pub fn body_owners(
+    ir: &cadmpeg_ir::CadIr,
+) -> Option<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+    fn strings(value: &Value, out: &mut BTreeSet<String>, budget: &mut usize) -> Option<()> {
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            *budget = budget.checked_sub(1)?;
+            match value {
+                Value::String(text) => {
+                    out.insert(text.clone());
+                }
+                Value::Array(values) => pending.extend(values),
+                Value::Object(values) => pending.extend(
+                    values
+                        .iter()
+                        .filter(|(key, _)| key.as_str() != "id")
+                        .map(|(_, value)| value),
+                ),
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    if ir.geometry.bodies.len() > 256 {
+        return None;
+    }
+    let geometry = serde_json::to_value(&ir.geometry).ok()?;
+    let mut edges = BTreeMap::new();
+    let mut scan_budget = 1_000_000usize;
+    for rows in geometry.as_object()?.values() {
+        for row in rows.as_array()? {
+            let id = row.get("id")?.as_str()?;
+            let mut refs = BTreeSet::new();
+            strings(row, &mut refs, &mut scan_budget)?;
+            // Duplicate identities cannot be attributed safely.
+            if edges.insert(id.to_owned(), refs).is_some() {
+                return None;
+            }
+        }
+    }
+    // Topology refers upwards (face to shell, shell to region, region to body), so a record
+    // belongs to the bodies its references reach. Carriers (surfaces, curves, edges, vertices,
+    // points) reach no body; they belong to the bodies of the records that use them.
+    let mut owners: BTreeMap<String, BTreeSet<String>> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| (body.id.to_string(), BTreeSet::from([body.id.to_string()])))
+        .collect();
+    let mut budget = 20_000_000usize;
+    let mut spread = |owners: &mut BTreeMap<String, BTreeSet<String>>,
+                      reached: Option<&BTreeSet<String>>|
+     -> Option<bool> {
+        let mut changed = false;
+        for (id, refs) in &edges {
+            for target in refs.iter().filter(|target| edges.contains_key(*target)) {
+                budget = budget.checked_sub(1)?;
+                let (from, to) = match reached {
+                    // Downwards: only into records that reach no body themselves.
+                    Some(reached) if reached.contains(target) => continue,
+                    Some(_) => (id, target),
+                    None => (target, id),
+                };
+                let Some(bodies) = owners.get(from).cloned() else {
+                    continue;
+                };
+                let entry = owners.entry(to.clone()).or_default();
+                let before = entry.len();
+                entry.extend(bodies);
+                changed |= entry.len() != before;
+            }
+        }
+        Some(changed)
+    };
+    let mut rounds = 0usize;
+    while spread(&mut owners, None)? {
+        rounds += 1;
+        if rounds > 64 {
+            return None;
+        }
+    }
+    let reached: BTreeSet<String> = owners.keys().cloned().collect();
+    while spread(&mut owners, Some(&reached))? {
+        rounds += 1;
+        if rounds > 128 {
+            return None;
+        }
+    }
+    Some(owners)
+}
+
+/// Remove exclusively omitted geometry and memberships before consumers inspect the model.
+pub fn omit_bodies(
+    ir: &mut cadmpeg_ir::CadIr,
+    owners: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    failed: &std::collections::BTreeSet<String>,
+) {
+    let keep = |id: &str| {
+        owners
+            .get(id)
+            .is_none_or(|bodies| bodies.iter().any(|body| !failed.contains(body)))
+    };
+    crate::ir_retain::retain_geometry(&mut ir.geometry, &keep);
+    for definition in &mut ir.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !failed.contains(body.as_str()));
+    }
+    // Configuration membership lives in the design layer's stored states, not in body lists
+    // on the model, so there is no configuration list to prune here.
+    ir.model
+        .appearance_bindings
+        .retain(|binding| match &binding.target.entity {
+            cadmpeg_ir::appearance::AppearanceTarget::Body(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Face(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Edge(id) => keep(id.as_str()),
+            _ => true,
+        });
+}
+
+/// Try only attributed failures, then check the entire retained document again.
+/// Bounds keep recovery work finite even for a document with many shared carriers.
+fn recover_checked_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    policy: &DecodePolicy,
+    input_bytes: u64,
+) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if ir.geometry.bodies.len() < 2 {
+        return None;
+    }
+    let owners = body_owners(ir)?;
+    let mut failed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.severity >= CadmpegSeverity::Error)
+    {
+        let bodies = owners.get(finding.entity.as_ref()?)?;
+        for body in bodies {
+            failed
+                .entry(body.clone())
+                .or_default()
+                .insert(finding.check.to_string());
+        }
+    }
+    if failed.is_empty() || failed.len() == ir.geometry.bodies.len() {
+        return None;
+    }
+    let mut candidate = ir.clone();
+    omit_bodies(&mut candidate, &owners, &failed.keys().cloned().collect());
+    let arena = DecodeArena::new();
+    let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
+    let validation = validate_neutral_for_decode(&ctx, &candidate).ok()?;
+    ctx.finish_session().ok()?;
+    if !validation.is_ok() {
+        return None;
+    }
+    let losses = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter_map(|body| {
+            let checks = failed.get(body.id.as_str())?;
+            let name = body.name.clone().unwrap_or_else(|| body.id.to_string());
+            let part = ir
+                .model
+                .product_definitions
+                .iter()
+                .find(|definition| definition.bodies.contains(&body.id))
+                // Name the part only by the name people see; an internal id helps no one.
+                .and_then(|definition| {
+                    definition
+                        .label
+                        .as_deref()
+                        .or(definition.source_name.as_deref())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                });
+            Some((
+                part.map_or(name.clone(), |part| format!("{name} in part {part}")),
+                checks.iter().cloned().collect::<Vec<_>>().join(", "),
+            ))
+        })
+        .collect();
+    Some((candidate, losses))
 }
 
 /// Classify structured findings while the private model is still available.
@@ -1846,6 +2779,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if format == Format::AlibreAssembly {
+        return Error::Decode(format!(
+            "{cause}. The assembly could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -1946,6 +2884,55 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[cfg(feature = "onshape")]
+    fn source_asset(name: &str, bytes: &[u8]) -> serde_json::Value {
+        use base64::Engine;
+        serde_json::json!({
+            "id":format!("onshape:document:asset#{name}"),
+            "name":name,"media_type":"application/step",
+            "content":{"kind":"embedded","data":
+                base64::engine::general_purpose::STANDARD.encode(bytes)}
+        })
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn onshape_source_step_keeps_exact_root_bytes_and_ignores_references() {
+        let step = b"ISO-10303-21;\r\n/* synthetic source */\r\nEND-ISO-10303-21;\r\n";
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.model.assets = serde_json::from_value(serde_json::json!([
+            source_asset(
+                "references/tool/partstudios/tool/export.step",
+                b"referenced export"
+            ),
+            source_asset("partstudios/studio/export.step", step)
+        ]))
+        .unwrap();
+        assert_eq!(
+            super::retained_onshape_step(&ir).as_deref(),
+            Some(std::str::from_utf8(step).unwrap())
+        );
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn onshape_source_step_does_not_guess_a_root_export() {
+        for assets in [
+            serde_json::json!([source_asset(
+                "references/tool/partstudios/tool/export.step",
+                b"referenced export"
+            )]),
+            serde_json::json!([
+                source_asset("partstudios/a/export.step", b"first export"),
+                source_asset("partstudios/b/export.step", b"second export")
+            ]),
+        ] {
+            let mut ir = cadmpeg_ir::CadIr::empty();
+            ir.model.assets = serde_json::from_value(assets).unwrap();
+            assert!(super::retained_onshape_step(&ir).is_none());
+        }
+    }
+
     #[test]
     fn alibre_geometry_names_history_loss() {
         let ir = cadmpeg_ir::CadIr::empty();
@@ -1961,6 +2948,15 @@ mod tests {
         assert!(loss.detail.contains("feature history could not be read"));
         let refusal = super::no_geometry_message(crate::Format::AlibrePart);
         assert!(refusal.contains("ACIS body"));
+
+        let mut assembly = crate::Report::default();
+        super::alibre_history_note(crate::Format::AlibreAssembly, &ir, &mut assembly);
+        let loss = assembly.losses().first().unwrap();
+        assert_eq!(loss.code.as_deref(), Some("alibre/history.not-supported"));
+        assert!(loss.detail.contains("joints, and configurations"));
+        assert!(
+            super::no_geometry_message(crate::Format::AlibreAssembly).contains("component files")
+        );
         assert!(refusal.contains("Export a STEP file from Alibre Design"));
     }
 
@@ -2063,6 +3059,120 @@ mod tests {
             gap.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
+    }
+
+    #[test]
+    fn solid_edge_construction_is_retained_hidden_once() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let mut model = cube();
+        let id = |key: u64| -> cadmpeg_ir::ids::BodyId {
+            serde_json::from_value(serde_json::json!(format!("solidedge:brep:body#{key}"))).unwrap()
+        };
+        let mut solid = model.ir.geometry.bodies[0].clone();
+        solid.id = id((1 << 32) | 7);
+        let mut sheet = solid.clone();
+        sheet.id = id((1 << 32) | 9);
+        sheet.name = Some("Construction surface".into());
+        sheet.kind = cadmpeg_ir::topology::BodyKind::Sheet;
+        model.ir.geometry.bodies = vec![solid, sheet];
+        let note = |node: u32| {
+            LossNote::new(
+                NamespacedLossKind::new(
+                    cadmpeg_ir::report::loss::LossNamespace::new("solidedge").unwrap(),
+                    "body.construction",
+                    LossTaxonomy::MetadataNotTransferred,
+                ),
+                format!("the body of node {node} is a construction body, not design geometry"),
+            )
+        };
+        let unchanged = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut report = Report::default();
+        // No note, or another format: nothing changes and nothing is said.
+        for (format, notes) in [
+            (Format::SolidEdgePart, vec![]),
+            (Format::InventorPart, vec![note(9)]),
+        ] {
+            assert!(
+                hide_solid_edge_construction(format, &mut model.ir, &notes, &mut report).is_empty()
+            );
+            assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), unchanged);
+        }
+        assert!(report.losses().is_empty());
+        // A node no body has: every body stays as it is, with one counted warning.
+        assert!(hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(8)],
+            &mut report
+        )
+        .is_empty());
+        assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), unchanged);
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].severity, Severity::Degraded);
+        assert!(report.losses()[0]
+            .detail
+            .contains("1 construction surface could not be told apart from design geometry"));
+        let mut report = Report::default();
+        // Node 9 names the sheet once, however often the note repeats.
+        let acted = hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(9), note(9)],
+            &mut report,
+        );
+        assert_eq!(acted.len(), 1);
+        assert_eq!(model.ir.geometry.bodies.len(), 2);
+        assert_eq!(model.ir.geometry.bodies[1].visible, Some(false));
+        assert_ne!(model.ir.geometry.bodies[0].visible, Some(false));
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].severity, Severity::Info);
+        assert!(report.losses()[0]
+            .detail
+            .contains("1 construction body placed hidden"));
+        // Two bodies from different streams share node 9: ambiguous, so nothing is hidden and
+        // the warning says so.
+        let mut twin = model.ir.geometry.bodies[1].clone();
+        twin.id = id((2 << 32) | 9);
+        twin.visible = None;
+        model.ir.geometry.bodies[1].visible = None;
+        model.ir.geometry.bodies.push(twin);
+        let mut report = Report::default();
+        assert!(hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(9)],
+            &mut report
+        )
+        .is_empty());
+        assert!(model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .all(|body| body.visible.is_none()));
+        assert_eq!(report.losses().len(), 1);
+        assert_eq!(report.losses()[0].severity, Severity::Degraded);
+    }
+
+    #[test]
+    fn construction_nodes_are_read_only_from_the_construction_message() {
+        assert_eq!(
+            construction_node("the body of node 12 is a construction body, not design geometry"),
+            Some(12)
+        );
+        assert_eq!(
+            construction_node("the body of node x is a construction body"),
+            None
+        );
+        assert_eq!(
+            construction_node("body role 4 is read as design geometry"),
+            None
+        );
+        assert_eq!(
+            solid_edge_body_node("solidedge:brep:body#4294967305"),
+            Some(9)
+        );
+        assert_eq!(solid_edge_body_node("inventor:brep:body#9"), None);
     }
 
     fn cube() -> Model {
@@ -2190,6 +3300,422 @@ mod tests {
         assert!(
             undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
         );
+    }
+
+    #[test]
+    fn missing_pick_anchor_refuses_its_feature_without_erasing_the_prefix() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        use serde_json::json;
+        let features = (1..=4)
+            .map(|n| {
+                let mut operation = extrude(1, Some(blind(2.0)), new_body());
+                if n == 3 {
+                    let source = cadmpeg_ir::examples::unit_cube().unwrap();
+                    // A pick targets a structured name; the face it stands on is
+                    // its resolved identity.
+                    operation["value"]["profile"]["picks"]["value"][0] = json!({
+                        "target":{"kind":"entity","value":{"kind":"generated","value":{
+                            "kind":"face","feature":feature_id(2)}}},
+                        "resolved":[{"kind":"face","value":source.geometry.faces[0].id}]});
+                    operation["value"]["profile"]["at"] = json!({"kind":"pinned","value":{
+                    "kind":"after","value":{"kind":"feature","value":feature_id(2)}}});
+                }
+                feature(n, &format!("Step {n}"), operation)
+            })
+            .collect();
+        let mut ir = design_only(features, vec![square_sketch(1, 1)], None);
+        // Exercise the attribution forms the old primary-entity-only lookup missed.
+        for entity in [
+            None,
+            Some(ir.geometry.faces[0].id.to_string()),
+            Some(format!("{}/definition/operation/profile", feature_id(3))),
+        ] {
+            use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+            let finding = Finding {
+                check: Check::ParameterDomain,
+                rule: RuleName::from_static("selection.anchor"),
+                severity: CadmpegSeverity::Error,
+                entity,
+                related: Vec::new(),
+                message: "a pick states a face, but the document stores no state at its anchor"
+                    .into(),
+            };
+            let index = ValidationOwners::new(&ir).unwrap();
+            assert_eq!(index.owners(&finding), [2].into_iter().collect());
+            let attributed = attribute_validation(&ir, std::slice::from_ref(&finding));
+            let candidate = refuse_validation_features(&ir, &attributed).unwrap();
+            let (rows, _) =
+                crate::design_history::project(&candidate, &mut Report::default()).unwrap();
+            let rows = rows["features"].as_array().unwrap();
+            for n in 1..=2 {
+                assert_eq!(
+                    rows.iter().find(|row| row["id"] == feature_id(n)).unwrap()["definition"]
+                        ["value"]["kind"],
+                    "extrude"
+                );
+            }
+            let mut diagnostics = Report::default();
+            validation_diagnostics(&attributed, &mut diagnostics, "initial");
+            let issue: serde_json::Value =
+                serde_json::from_str(&diagnostics.losses()[0].detail).unwrap();
+            assert_eq!(issue["owner_ordinals"], json!([2]));
+            assert!(!diagnostics.losses()[0].detail.contains("test:design:"));
+        }
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert_eq!(ir.design.features.len(), 4);
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let features = rows["features"].as_array().unwrap();
+        for n in 1..=2 {
+            let row = features
+                .iter()
+                .find(|row| row["id"] == feature_id(n))
+                .unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], "extrude");
+        }
+        let refused = &features
+            .iter()
+            .find(|row| row["id"] == feature_id(3))
+            .unwrap()["definition"]["value"];
+        assert_eq!(refused["kind"], "native");
+        let reason = refused["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("anchor"), "{reason}");
+        assert!(reason.contains("state"), "{reason}");
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn several_resolved_pick_issues_share_reporting_and_recovery_ownership() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        use serde_json::json;
+        let source = cadmpeg_ir::examples::unit_cube().unwrap();
+        let picks: Vec<_> = source
+            .geometry
+            .faces
+            .iter()
+            .take(3)
+            .enumerate()
+            .map(|(index, face)| {
+                // A pick targets a structured name (distinct per pick); the face is
+                // its resolved identity.
+                json!({
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"face","feature":feature_id(4),"index":index}}},
+            "resolved":[{"kind":"face","value":face.id}]})
+            })
+            .collect();
+        let features = (1..=6)
+            .map(|n| {
+                let mut operation = extrude(1, Some(blind(2.0)), new_body());
+                if n == 5 {
+                    operation["value"]["profile"] = json!({
+                    "at":{"kind":"pinned","value":{"kind":"after","value":{
+                        "kind":"feature","value":feature_id(4)}}},
+                    "picks":{"kind":"named","value":picks}});
+                }
+                feature(n, &format!("Step {n}"), operation)
+            })
+            .collect();
+        let mut ir = design_only(features, vec![square_sketch(1, 1)], None);
+        let arena = DecodeArena::new();
+        let decode_policy = policy();
+        let ctx = DecodeContext::for_loaded_input(&arena, &decode_policy, 0).unwrap();
+        let validation = validate_neutral_for_decode(&ctx, &ir).unwrap();
+        ctx.finish_session().unwrap();
+        let attributed = attribute_validation(&ir, &validation.findings);
+        let resolved: Vec<_> = attributed
+            .iter()
+            .filter(|issue| {
+                format!("{:?}", issue.finding.rule).contains("design.resolved-without-stored-state")
+            })
+            .collect();
+        assert!(resolved.len() >= 3, "{:?}", validation.findings);
+        for issue in &resolved {
+            assert_eq!(issue.owners, [4].into_iter().collect());
+            assert_eq!(issue.ordinals, [4]);
+        }
+        let mut report = Report::default();
+        validation_diagnostics(&attributed, &mut report, "initial");
+        for (issue, loss) in attributed.iter().zip(report.losses()) {
+            let diagnostic: serde_json::Value = serde_json::from_str(&loss.detail).unwrap();
+            assert_eq!(diagnostic["owner_ordinals"], json!(issue.ordinals));
+        }
+        let candidate = refuse_validation_features(&ir, &attributed).unwrap();
+        let (rows, _) = crate::design_history::project(&candidate, &mut Report::default()).unwrap();
+        let rows = rows["features"].as_array().unwrap();
+        for n in 1..=4 {
+            assert_eq!(
+                rows.iter().find(|row| row["id"] == feature_id(n)).unwrap()["definition"]["value"]
+                    ["kind"],
+                "extrude"
+            );
+        }
+        let refused =
+            &rows.iter().find(|row| row["id"] == feature_id(5)).unwrap()["definition"]["value"];
+        assert_eq!(refused["kind"], "native");
+        let reason = refused["value"]["projection_reason"].as_str().unwrap();
+        for issue in resolved {
+            assert!(reason.contains(issue.finding.message.as_str()));
+        }
+        with_fallback(&mut ir, &mut Report::default(), &decode_policy, 0).unwrap();
+        assert_eq!(ir.design.features.len(), 6);
+        assert_eq!(
+            serde_json::to_value(&ir.design.features).unwrap(),
+            serde_json::to_value(&candidate.design.features).unwrap()
+        );
+    }
+
+    #[test]
+    fn document_wide_history_error_still_uses_geometry_only_retry() {
+        use crate::design_history::tests::{design_only, feature, native, square_sketch};
+        let mut ir = design_only(
+            // A native kind is spelled `codec:name` on the wire.
+            vec![feature(1, "Step", native("test:unknown"))],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        // Duplicate arena identities are a document-wide error, not a recipe failure.
+        ir.design.sketches.push(ir.design.sketches[0].clone());
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert!(ir.design.features.is_empty());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    // Two independent copies of generic synthetic geometry, with disjoint identities.
+    fn two_checked_bodies() -> cadmpeg_ir::CadIr {
+        let mut ir = cube().ir;
+        geometry_only(&mut ir);
+        let mut wire = serde_json::to_value(&ir.geometry).unwrap();
+        let original = wire.clone();
+        let ids: Vec<String> = original
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        fn rename(value: &mut serde_json::Value, ids: &[String]) {
+            match value {
+                serde_json::Value::String(s) if ids.contains(s) => s.push_str("-second"),
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        rename(value, ids);
+                    }
+                }
+                serde_json::Value::Object(values) => {
+                    for value in values.values_mut() {
+                        rename(value, ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut second = original;
+        rename(&mut second, &ids);
+        for (arena, rows) in second.as_object().unwrap() {
+            wire[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+        // cadmpeg requires every arena in id order.
+        for rows in wire.as_object_mut().unwrap().values_mut() {
+            rows.as_array_mut()
+                .unwrap()
+                .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+        ir.geometry = serde_json::from_value(wire).unwrap();
+        // The copy belongs to whichever definition holds the original, so the document stays whole.
+        let mut definitions = serde_json::to_value(&ir.model.product_definitions).unwrap();
+        for definition in definitions.as_array_mut().unwrap() {
+            if let Some(bodies) = definition["bodies"].as_array_mut() {
+                let copies: Vec<_> = bodies
+                    .iter()
+                    .filter_map(|body| body.as_str())
+                    .filter(|body| ids.iter().any(|id| id == body))
+                    .map(|body| serde_json::json!(format!("{body}-second")))
+                    .collect();
+                bodies.extend(copies);
+            }
+        }
+        ir.model.product_definitions = serde_json::from_value(definitions).unwrap();
+        ir
+    }
+
+    // Point one face of body `at` at a surface that does not exist; the check names the face.
+    fn break_body(ir: &mut cadmpeg_ir::CadIr, at: usize) {
+        let owners = body_owners(ir).unwrap();
+        let body = ir.geometry.bodies[at].id.to_string();
+        let face = ir
+            .geometry
+            .faces
+            .iter_mut()
+            .find(|face| owners[face.id.as_str()].contains(&body))
+            .unwrap();
+        let mut wire = serde_json::to_value(&*face).unwrap();
+        let surface = wire["surface"].as_str().unwrap().to_owned();
+        wire["surface"] = serde_json::json!(format!("{surface}-missing"));
+        *face = serde_json::from_value(wire).unwrap();
+        // Drop the surface too when nothing else uses it, so the only failures are the face's.
+        if !ir
+            .geometry
+            .faces
+            .iter()
+            .any(|face| face.surface.as_str() == surface)
+        {
+            ir.geometry
+                .surfaces
+                .retain(|row| row.id.as_str() != surface);
+        }
+    }
+
+    #[test]
+    fn passing_checks_leave_the_document_unchanged() {
+        let mut ir = two_checked_bodies();
+        let geometry = serde_json::to_vec(&ir.geometry).unwrap();
+        let definitions = serde_json::to_vec(&ir.model.product_definitions).unwrap();
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
+        assert_eq!(serde_json::to_vec(&ir.geometry).unwrap(), geometry);
+        assert_eq!(
+            serde_json::to_vec(&ir.model.product_definitions).unwrap(),
+            definitions
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("body.check-failed")));
+    }
+
+    #[test]
+    fn one_failed_body_keeps_the_other_and_reports_one_loss() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 1);
+        let kept = serde_json::to_value(&ir.geometry.bodies[0]).unwrap();
+        let omitted = ir.geometry.bodies[1]
+            .name
+            .clone()
+            .unwrap_or_else(|| ir.geometry.bodies[1].id.to_string());
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(serde_json::to_value(&ir.geometry.bodies[0]).unwrap(), kept);
+        let losses: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("body.check-failed"))
+            .collect();
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].detail.contains("failed; not supported yet"));
+        assert_eq!(losses[0].subject, format!("body {omitted}"));
+        assert_eq!(losses[0].severity, Severity::Dropped);
+        assert_eq!(losses[0].stage, Stage::Project);
+        for check in [
+            crate::report::Check::Verified,
+            crate::report::Check::NotApplicable("no history".into()),
+        ] {
+            report.set_outcome(crate::report::Outcome {
+                mode: crate::report::Mode::Import,
+                check,
+                features: Vec::new(),
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(crate::report::Check::Partial(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn failed_body_keeps_other_product_membership_and_placements() {
+        let mut ir = two_checked_bodies();
+        let first = ir.geometry.bodies[0].id.clone();
+        let second = ir.geometry.bodies[1].id.clone();
+        // These definitions replace the cube's own, so the document has one root.
+        ir.model.product_definitions.clear();
+        for (id, name, body) in [
+            ("test:product:definition#good", "Base", first.clone()),
+            ("test:product:definition#partial", "Bracket", second.clone()),
+        ] {
+            ir.model.product_definitions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "source_name": name, "kind": "part", "bodies": [body],
+                    "bom_properties": {}, "storage": {"kind": "embedded"},
+                    "occurrences": [], "instance_bodies": []
+                }))
+                .unwrap(),
+            );
+        }
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id":"test:product:definition#root", "storage":{"kind":"file", "document":{}},
+                "occurrences":["test:model:occurrence#good", "test:model:occurrence#partial"]
+            }));
+        wire["model"]["occurrences"] = serde_json::json!([
+            {"id":"test:model:occurrence#good", "prototype":"test:product:definition#good", "transform":[[1.,0.,0.,12.],[0.,1.,0.,3.],[0.,0.,1.,5.]]},
+            {"id":"test:model:occurrence#partial", "prototype":"test:product:definition#partial", "transform":[[1.,0.,0.,27.],[0.,1.,0.,7.],[0.,0.,1.,2.]]}
+        ]);
+        ir = crate::test_products::read(&wire);
+        assert_eq!(ir.model.occurrences.len(), 2);
+        let occurrences = serde_json::to_vec(&ir.model.occurrences).unwrap();
+        break_body(&mut ir, 1);
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert_eq!(ir.model.product_definitions[0].bodies, vec![first]);
+        assert!(ir.model.product_definitions[1].bodies.is_empty());
+        assert_eq!(
+            serde_json::to_vec(&ir.model.occurrences).unwrap(),
+            occurrences
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("body.check-failed")
+                && loss.subject.ends_with(" in part Bracket")
+                && !loss.subject.contains("test:product:definition")));
+    }
+
+    #[test]
+    fn all_failed_bodies_still_refuse() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 0);
+        break_body(&mut ir, 1);
+        let mut report = Report::default();
+        assert!(matches!(
+            validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report),
+            Err(Error::Checks { .. })
+        ));
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn unattributed_check_does_not_remove_bodies() {
+        use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+        let ir = two_checked_bodies();
+        let finding = Finding {
+            check: Check::ParameterDomain,
+            rule: RuleName::from_static("eval.parameter-domain"),
+            severity: CadmpegSeverity::Error,
+            entity: None,
+            related: Vec::new(),
+            message: "a document-wide failure".into(),
+        };
+        assert!(recover_checked_bodies(&ir, &[finding], &policy(), 0).is_none());
     }
 
     #[test]
@@ -2552,6 +4078,33 @@ mod tests {
     }
 
     #[test]
+    fn archive_links_use_resolved_occurrence_placements() {
+        let mut report = Report::default();
+        let model = crate::read_bytes(
+            Format::FusionMultiDocument,
+            Path::new("synthetic.f3z"),
+            &referencing_archive(false),
+            &mut report,
+        )
+        .unwrap();
+        // Exercise the resolved archive tree independently of native decoder findings.
+        // Explicit placement refusals are covered by unproven_positions_are_not_counted_as_placed.
+        let mut report = Report::default();
+        let components = crate::assembly::local(
+            &model,
+            &Default::default(),
+            1,
+            crate::PartPositions::FirstPlaced,
+            &mut report,
+        );
+        let crate::assembly::Components::Assembly(assembly) = components else {
+            panic!("expected the synthetic archive's assembly");
+        };
+        assert!(assembly.completeness().is_complete());
+        assert!(assembly.completeness().placed >= 3);
+    }
+
+    #[test]
     fn parallel_archive_phases_stay_paired_with_one_composition() {
         use crate::{MemberEvent, MemberObserver};
         use std::sync::{Arc, Mutex};
@@ -2824,6 +4377,81 @@ mod configuration_tests {
     use cadmpeg_ir::design::refs::{Evaluated, Position};
     use cadmpeg_ir::design::scope::DesignScope;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn decode_gate_accepts_only_history_geometry_failures() {
+        use cadmpeg_ir::report::check::{Check, Finding};
+        for (history, final_model) in [(true, false), (false, true), (true, true)] {
+            let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+            ir.design.evaluations = vec![stored(&ir, 0, "alternate")];
+            let issue = |related| Finding {
+                check: Check::GeometricConsistency,
+                rule: cadmpeg_ir::rule_name!("test.geometry"),
+                severity: CadmpegSeverity::Error,
+                message: "synthetic geometric mismatch".into(),
+                entity: None,
+                related,
+            };
+            let mut findings = Vec::new();
+            if history {
+                findings.push(issue(vec![ir.design.evaluations[0].id.to_string()]));
+            }
+            if final_model {
+                findings.push(issue(Vec::new()));
+            }
+            let geometry = ir.geometry.clone();
+            let mut report = Report::default();
+            omit_inconsistent_history_states(&mut ir, &mut findings, &mut report);
+            assert_eq!(findings.is_empty(), !final_model);
+            assert_eq!(ir.geometry, geometry);
+            assert_eq!(ir.design.evaluations[0].content.is_none(), !final_model);
+        }
+    }
+
+    #[test]
+    fn history_state_exception_is_scoped_and_counts_steps() {
+        use cadmpeg_ir::report::check::{Check, Finding};
+        for count in [1, 2] {
+            for final_error in [false, true] {
+                let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+                ir.design.evaluations = (0..count)
+                    .map(|ordinal| stored(&ir, ordinal as u32, "alternate"))
+                    .collect();
+                let geometry = ir.geometry.clone();
+                let mut findings: Vec<_> = ir
+                    .design
+                    .evaluations
+                    .iter()
+                    .map(|state| Finding {
+                        check: Check::GeometricConsistency,
+                        rule: cadmpeg_ir::rule_name!("test.geometry"),
+                        severity: CadmpegSeverity::Error,
+                        message: "synthetic geometric mismatch".into(),
+                        entity: None,
+                        related: vec![state.id.as_str().to_owned()],
+                    })
+                    .collect();
+                if final_error {
+                    let mut finding = findings[0].clone();
+                    finding.related.clear();
+                    findings.push(finding);
+                }
+                let mut report = Report::default();
+                omit_inconsistent_history_states(&mut ir, &mut findings, &mut report);
+                assert_eq!(ir.geometry, geometry);
+                assert_eq!(
+                    ir.design
+                        .evaluations
+                        .iter()
+                        .filter(|state| state.content.is_none())
+                        .count(),
+                    if final_error { 0 } else { count }
+                );
+                assert_eq!(report.losses().len(), if final_error { 0 } else { count });
+                assert_eq!(findings.is_empty(), !final_error);
+            }
+        }
+    }
 
     fn configuration_id(ordinal: u32) -> ConfigurationId {
         ConfigurationId::try_from(format!("test:design:configuration#{ordinal}")).unwrap()

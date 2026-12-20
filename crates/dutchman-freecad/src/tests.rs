@@ -177,7 +177,7 @@ fn partial_history_keeps_pad_and_sketch_beside_the_final_step() {
         .reason
         .as_ref()
         .unwrap()
-        .contains("not mapped"));
+        .contains("the source states only its own kind"));
     assert!(report
         .losses()
         .iter()
@@ -221,6 +221,66 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .unwrap()
         .extend([tapered, sketch]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    // State the taper in the typed operation; the former view adapter does not
+    // carry the nested extent-side draft field into design history.
+    design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:test:feature#3")
+        .unwrap()["definition"]["operation"]["value"]["draft"] = json!({
+            "end":{"kind":"literal","value":0.1},"neutral":"origin","holes":{"kind":"with_region"}});
+
+    // The reference sketch owns its own design record; it is not another
+    // carrier for the profile the first pad already consumed.
+    let original = design["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#1")
+        .unwrap()["definition"]["operation"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later = "synthetic:test:sketch#later";
+    let mut sketch = design["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == original)
+        .unwrap()
+        .clone();
+    sketch["id"] = json!(later);
+    sketch["owner"] = json!("synthetic:test:feature#4");
+    sketch["name"] = json!("Later sketch");
+    let entities: Vec<_> = design["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sketch"] == original)
+        .map(|row| {
+            let mut entity = row.clone();
+            entity["id"] = json!(format!("{}/later", row["id"].as_str().unwrap()));
+            entity["sketch"] = json!(later);
+            entity
+        })
+        .collect();
+    design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:test:feature#4")
+        .unwrap()["definition"]["operation"]["value"] = json!(later);
+    design["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(sketch);
+    design["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(entities);
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
@@ -252,20 +312,81 @@ fn import_only_does_not_keep_a_partial_prefix() {
 #[test]
 fn shared_mapping_failure_keeps_later_sketches_but_no_later_solids() {
     let mut model = model("partial");
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut sketch = wire["model"]["features"][0].clone();
-    sketch["id"] = json!("synthetic:test:feature#4");
-    sketch["ordinal"] = json!(3);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // A later sketch is a separate design record with its own owner and
+    // entities. Reusing the first sketch's id makes two features claim it.
+    let mut sketch_feature = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#1")
+        .unwrap()
+        .clone();
+    let sketch_id = sketch_feature["definition"]["operation"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later_sketch = "synthetic:test:sketch#later";
+    sketch_feature["id"] = json!("synthetic:test:feature#4");
+    sketch_feature["name"] = json!("Later sketch");
+    sketch_feature["definition"]["operation"]["value"] = json!(later_sketch);
+    let mut sketch = wire["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == sketch_id)
+        .unwrap()
+        .clone();
+    sketch["id"] = json!(later_sketch);
+    sketch["owner"] = json!("synthetic:test:feature#4");
     sketch["name"] = json!("Later sketch");
-    let mut pad = wire["model"]["features"][1].clone();
+    let entities: Vec<_> = wire["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sketch"] == sketch_id)
+        .map(|row| {
+            let mut entity = row.clone();
+            entity["id"] = json!(format!("{}/later", row["id"].as_str().unwrap()));
+            entity["sketch"] = json!(later_sketch);
+            entity
+        })
+        .collect();
+    let mut pad = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#2")
+        .unwrap()
+        .clone();
     pad["id"] = json!("synthetic:test:feature#5");
-    pad["ordinal"] = json!(4);
     pad["name"] = json!("Later pad");
-    wire["model"]["features"]
+    wire["design"]["features"]
         .as_array_mut()
         .unwrap()
-        .extend([sketch, pad]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        .extend([sketch_feature, pad]);
+    wire["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(sketch);
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(entities);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"kind":"feature","value":"synthetic:test:feature#4"}),
+            json!({"kind":"feature","value":"synthetic:test:feature#5"}),
+        ]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
@@ -596,6 +717,31 @@ fn raw_joint_model(definition: Value) -> Model {
     let family = definition["kind"].as_str().unwrap_or_default().to_owned();
     let mut model = joint_model();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // This fixture is an assembly scope, not the part history used to build its
+    // displayed children. A scope read is transactional: an extrude in this
+    // timeline would prevent its joints from being read at all.
+    for arena in [
+        "features",
+        "sketches",
+        "sketch_entities",
+        "sketch_constraints",
+        "parameters",
+    ] {
+        wire["model"].as_object_mut().unwrap().remove(arena);
+    }
+    let mut design = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap()["design"].clone();
+    let additions = json!({
+        "scopes": [{"definition": "synthetic:test:product#root", "roots": ["synthetic:test:timeline#joints"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
+        "containers": [{"kind": "ordered", "value": {"id": "synthetic:test:timeline#joints",
+            "kind": "timeline", "members": [], "folders": [], "rollback": {"kind": "end"}}}],
+        "features": []
+    });
+    design
+        .as_object_mut()
+        .unwrap()
+        .extend(additions.as_object().unwrap().clone());
+    wire["design"] = design;
     let identity = dutchman_core::placement::IDENTITY;
     wire["model"]["product_definitions"] = json!([
         {"id": "synthetic:test:product#part", "kind": "part", "bom_properties": {}, "bodies": [], "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]},
@@ -951,7 +1097,7 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     let mut model = raw_joint_model(json!({"kind": "ball"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][0]["operand"]
-        ["container"]["occurrence_path"] = json!(["NestedPart"]);
+        ["container"]["occurrence_path"] = json!(["synthetic:test:occurrence#nested-part"]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     assert!(assembly_data(&script)["joints"]

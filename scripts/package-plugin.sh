@@ -3,7 +3,8 @@
 #   scripts/package-plugin.sh <dutchman_plugin.wasm> <output folder> [<version>]
 # writes <output folder>/dutchman.wasm, plugin.json, icons/ and dutchman-plugin.zip. With a version
 # (a release's X.Y.Z) the manifest says that version and the zip is dutchman-plugin-<version>.zip,
-# with a .sha256 beside it. Without one, the manifest says the workspace's version from Cargo.toml,
+# with a .sha256 beside it and a dutchman-<version>.zip alias for SolidCraft updates.
+# Without one, the manifest says the workspace's version from Cargo.toml,
 # so a development build never reports an old release.
 #
 # SolidCraft links only craft:plugin interfaces. `zip` turns on getrandom's JavaScript
@@ -84,5 +85,32 @@ cp "$root/crates/dutchman-plugin/icons/dutchman.svg" "$out/icons/dutchman.svg"
 (cd "$out" && zip -q -X "$zip_name" plugin.json dutchman.wasm icons/dutchman.svg)
 if [ -n "$version" ]; then
     (cd "$out" && sha256sum "$zip_name" > "$zip_name.sha256")
+    update_name=dutchman-$version.zip
+    cp "$out/$zip_name" "$out/$update_name"
+    (cd "$out" && sha256sum "$update_name" > "$update_name.sha256")
 fi
 wc -c "$out/dutchman.wasm"
+
+# Old hosts reject the entire manifest when an extension contains a hyphen.
+# Ship the same component with the pre-0.55 registration in a separate ZIP.
+legacy="$out/legacy"
+mkdir -p "$legacy/icons"
+cp "$out/dutchman.wasm" "$legacy/dutchman.wasm"
+cp "$out/icons/dutchman.svg" "$legacy/icons/dutchman.svg"
+python3 - "$out/plugin.json" "$legacy/plugin.json" <<'PYTHON'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+manifest["min_host_version"] = "0.52.0"
+# SolidCraft updates from the latest release's dutchman[-X.Y.Z].zip, which needs 0.55,
+# whatever the running host is. Without a repository, 0.52-0.54 are never offered it.
+del manifest["updates"]
+for entry in manifest["runtime"]["entries"]:
+    entry["extensions"] = [e for e in entry["extensions"] if e != "onshape-bundle"]
+with open(sys.argv[2], "w") as stream:
+    json.dump(manifest, stream, indent=2)
+    stream.write("\n")
+PYTHON
+legacy_name=${zip_name%.zip}-solidcraft-0.52-0.54.zip
+rm -f "$out/$legacy_name"
+(cd "$legacy" && zip -q -X "../$legacy_name" plugin.json dutchman.wasm icons/dutchman.svg)
+(cd "$out" && sha256sum "$legacy_name" > "$legacy_name.sha256")

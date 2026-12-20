@@ -128,7 +128,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                      read_report to diagnose an existing desktop or watch result without decoding; \
                      its full report contains private local paths and must stay local. Use \
                      inspect to see what a file would carry across, contents to list its \
-                     bodies, features and parameters with what maps, convert for one file, \
+                     bodies, features, and parameters with what maps, convert for one file, \
                      convert_all for many. Paths are on the machine running this server; give \
                      absolute paths. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
                     dutchman_core::Format::supported_names()
@@ -180,9 +180,15 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                     let safe = ["input is required", "input must be a path", "out is required", "out must be a path",
                         "part is required", "part must be a whole number of at least 1",
                         "feature must be a whole number of at least 0", "feature number is beyond this part's history",
-                        "time_limit must be a duration",
+                        crate::diagnose::TIME_LIMIT_HELP,
                         "the time limit is too large; use a smaller number of seconds", "memory_limit_mb must be a whole number of at least 1",
-                        "memory_limit_mb is too large", "neighbors must be true or false", "neighbours must be true or false"];
+                        "memory_limit_mb is too large",
+                        "memory_mb must be a whole number of at least 1",
+                        "memory_mb must be at least 256",
+                        "Choose memory_mb or memory_limit_mb, not both",
+                        "memory_mb is too large; choose a smaller limit",
+                        "memory_limit_mb is too large; choose a smaller limit",
+                        "neighbors must be true or false", "neighbours must be true or false"];
                     let message = if safe.contains(&message.as_str()) { &message } else {
                         "The diagnostic step could not finish. Check the arguments and local diagnose folder, then retry; no file was sent."
                     };
@@ -216,11 +222,11 @@ fn result(report: &Value) -> Value {
 /// The options every converting tool takes, as JSON Schema properties.
 fn option_properties() -> Map<String, Value> {
     let properties = json!({
-        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available memory."},
+        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory."},
         "diagnostics_default": {"type": "boolean", "default": false, "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics."},
         "diagnostics": {"type": "string", "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents."},
         "to": {"type": "string", "enum": ["solidcraft", "freecad"], "default": "solidcraft", "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro."},
-        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Fast keeps shape only; Standard keeps history, sketches and joints but budgets history before decoding; Full never drops history for memory."},
+        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory."},
         "history": {"type": "boolean", "default": true, "description": "Keep feature history when the preset allows it; false narrows the preset like import_only."},
         "sketches": {"type": "boolean", "default": true, "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
         "joints": {"type": "boolean", "default": true, "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
@@ -366,11 +372,11 @@ fn onshape_fetch_options(
 fn tools() -> Value {
     let input = json!({
         "type": "string",
-        "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+        "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
     });
     let mut convert = option_properties();
     convert.insert("input".to_owned(), input.clone());
-    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices and fits from a quick pre-read, without decoding or writing. Output is optional."}));
+    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional."}));
     convert.insert(
         "output".to_owned(),
         json!({"type": "string", "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path."}),
@@ -408,7 +414,7 @@ fn tools() -> Value {
     all.insert("report_counts".into(), json!({"type":"boolean", "description":"Use counts and fixed categories only at report_anon. Review before sharing; no salt or key."}));
     all.insert(
         "report_anon".to_owned(),
-        json!({"type": "string", "description": "Absolute path to also write an anonymous report to: counts, causes and timings with no file names, paths or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
+        json!({"type": "string", "description": "Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
     );
     all.insert(
         "report_salt".to_owned(),
@@ -422,7 +428,7 @@ fn tools() -> Value {
         "input": input, "out": {"type": "string", "description": "Local checkpoint folder; keep private."},
         "step_path": {"type": "string", "description": "Matching STEP export; otherwise an adjacent same-name STEP is found."},
         "part": {"type": "integer", "minimum": 1, "description": "Anonymous report target."},
-        "time_limit": {"type": ["integer", "string"], "description": "Positive whole seconds or a duration such as 30s or 5m."},
+        "time_limit": {"type": ["number", "string"], "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed."},
         "memory_mb": {"type": "integer", "minimum": 256, "description": "Converter memory budget in MiB."},
         "jobs": {"type": "integer", "minimum": 1, "description": "Doctor only: maximum concurrent designs."},
         "narrow": {"type": "boolean", "description": "Diagnose only: narrow a conversion failure."}
@@ -441,7 +447,7 @@ fn tools() -> Value {
     let mut listed = json!([
         {
             "name": "read_report",
-            "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
+            "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements, and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
             "inputSchema": {"type": "object", "properties": {
                 "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist."}
             }, "required": ["input"], "additionalProperties": false},
@@ -504,11 +510,11 @@ fn tools() -> Value {
         {
             "name": "convert_all",
             "title": "Convert many CAD files",
-            "description": "Convert CAD files, folders and project ZIPs into SolidCraft designs under one folder. Plans top-level assemblies and unused parts, ignores lock files, and keeps adjacent STEP exports as native-file fallbacks. Returns the dutchman.convert-all/1 report.",
+            "description": "Convert CAD files, folders, and project ZIPs into SolidCraft designs under one folder. Plans top-level assemblies and unused parts, ignores lock files, and keeps adjacent STEP exports as native-file fallbacks. Returns the dutchman.convert-all/1 report.",
             "inputSchema": {"type": "object", "properties": all, "required": ["inputs", "out_dir"], "additionalProperties": false},
         },
         {
-            "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
+            "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles, and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
             "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "report_id": {"type": "string"}, "source_format": {"type": "string"}, "signature": {"type": "string"}}, "required": ["folder"], "additionalProperties": false}
         },
         {
@@ -517,7 +523,7 @@ fn tools() -> Value {
         },
         {
             "name": "repro", "title": "Make a minimum reproduction kit",
-            "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
+            "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary, and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
             "inputSchema": {"type": "object", "properties": {
                 "input": input, "out": {"type": "string", "description": "Absolute path of a fresh local output folder."},
                 "include_local_key": {"type": "boolean", "default": false, "description": "Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant."}
@@ -553,11 +559,10 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         settings.time_limit = if let Some(text) = value.as_str() {
             crate::diagnose::parse_duration(text)?
         } else {
-            let seconds = value
-                .as_u64()
-                .filter(|n| *n > 0)
-                .ok_or("time_limit must be a duration")?;
-            crate::diagnose::parse_duration(&seconds.to_string())?
+            if !value.is_number() {
+                return Err(crate::diagnose::TIME_LIMIT_HELP.to_owned());
+            }
+            crate::diagnose::parse_duration(&value.to_string())?
         };
     }
     if arguments.get("memory_mb").is_some_and(|v| !v.is_null())
@@ -576,11 +581,10 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         if key == "memory_mb" && mb.get() < 256 {
             return Err("memory_mb must be at least 256".into());
         }
-        settings.memory_limit = Some(
-            (mb.get() as u64)
-                .checked_mul(1 << 20)
-                .ok_or("memory_limit_mb is too large")?,
-        );
+        let bytes = (mb.get() as u64)
+            .checked_mul(1 << 20)
+            .ok_or_else(|| format!("{key} is too large; choose a smaller limit"))?;
+        settings.memory_limit = Some(bytes);
     }
     if arguments.get("step_path").is_some_and(|v| !v.is_null()) {
         settings.step_path = Some(path(arguments, "step_path")?);
@@ -711,7 +715,7 @@ fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, Str
     match arguments.get("board_bodies") {
         None | Some(Value::Null) => Ok(Default::default()),
         Some(Value::String(value)) => value.parse(),
-        Some(_) => Err("board_bodies must be standard, file or none".to_owned()),
+        Some(_) => Err("board_bodies must be standard, file, or none".to_owned()),
     }
 }
 
@@ -845,9 +849,9 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
                 "fast" => crate::choices::Preset::Fast,
                 "standard" => crate::choices::Preset::Standard,
                 "full" => crate::choices::Preset::Full,
-                _ => return Err("preset must be fast, standard or full".to_owned()),
+                _ => return Err("preset must be fast, standard, or full".to_owned()),
             },
-            Some(_) => return Err("preset must be fast, standard or full".to_owned()),
+            Some(_) => return Err("preset must be fast, standard, or full".to_owned()),
         },
         import_only: import_only || !history,
         no_sketches: !flag(arguments, "sketches", true)?,
@@ -1110,6 +1114,57 @@ mod tests {
     }
 
     #[test]
+    fn memory_limits_reject_bad_numbers() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            for value in [
+                json!(0),
+                json!(-1),
+                json!(1.5),
+                json!(u64::MAX),
+                json!(1e100),
+            ] {
+                let arguments = Arguments::from_iter([(key.to_owned(), value)]);
+                let error = diagnostic_settings(&arguments).err().unwrap();
+                assert!(error.contains(key), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn memory_limits_preserve_large_ceilings_and_reject_alias_conflicts() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            // Well above installed RAM: a limit is a ceiling, not an allocation.
+            let arguments = Arguments::from_iter([(key.to_owned(), json!(1_u64 << 40))]);
+            let settings = diagnostic_settings(&arguments).unwrap();
+            assert_eq!(settings.memory_limit, Some(1_u64 << 60));
+        }
+        for arguments in [
+            json!({"memory_mb": 512, "memory_limit_mb": 1024}),
+            json!({"memory_mb": 512, "memory_limit_mb": 512}),
+            json!({"memory_mb": 512, "memory_limit_mb": -1}),
+            json!({"memory_mb": 0, "memory_limit_mb": 1024}),
+        ] {
+            let error = diagnostic_settings(arguments.as_object().unwrap())
+                .err()
+                .unwrap();
+            assert_eq!(error, "Choose memory_mb or memory_limit_mb, not both");
+        }
+        for (arguments, bytes) in [
+            (
+                json!({"memory_mb": null, "memory_limit_mb": 1024}),
+                1024 << 20,
+            ),
+            (
+                json!({"memory_mb": 512, "memory_limit_mb": null}),
+                512 << 20,
+            ),
+        ] {
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.memory_limit, Some(bytes));
+        }
+    }
+
+    #[test]
     fn diagnostic_limits_preserve_both_argument_styles() {
         for arguments in [
             json!({"time_limit": "30s", "memory_limit_mb": 512}),
@@ -1119,13 +1174,34 @@ mod tests {
             assert_eq!(settings.time_limit, std::time::Duration::from_secs(30));
             assert_eq!(settings.memory_limit, Some(512 << 20));
         }
-        for arguments in [
-            json!({"time_limit": u64::MAX}),
-            json!({"memory_mb": 512, "memory_limit_mb": 512}),
-            json!({"memory_mb": 255}),
-        ] {
+        for arguments in [json!({"time_limit": u64::MAX}), json!({"memory_mb": 255})] {
             assert!(diagnostic_settings(arguments.as_object().unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn diagnostic_time_limits_share_duration_validation() {
+        for value in [json!("1.5m"), json!(" 1.5 M "), json!(90), json!(90.0)] {
+            let arguments = json!({"time_limit": value});
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.time_limit, std::time::Duration::from_secs(90));
+        }
+        for value in [
+            json!(0),
+            json!(-1),
+            json!("0"),
+            json!("-1m"),
+            json!("1e300h"),
+            json!("garbage"),
+            json!(true),
+        ] {
+            let arguments = json!({"time_limit": value});
+            let error = diagnostic_settings(arguments.as_object().unwrap()).unwrap_err();
+            assert!(error.contains("1.5m"), "{error}");
+        }
+        let arguments = json!({"time_limit": 0.5});
+        let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+        assert_eq!(settings.time_limit, std::time::Duration::from_millis(500));
     }
 
     #[test]
@@ -1191,7 +1267,7 @@ mod tests {
 
     #[test]
     fn part_threads_are_validated_and_forwarded() {
-        for requested in [0, 1, 4] {
+        for requested in [0, 1, 4, usize::MAX] {
             let arguments = json!({"threads": requested});
             let parsed = options(arguments.as_object().unwrap()).unwrap();
             assert_eq!(parsed.threads, requested);
@@ -1200,7 +1276,13 @@ mod tests {
                 pair[0] == "--threads" && pair[1] == requested.to_string().as_str()
             }));
         }
-        for bad in [json!(-1), json!(1.5), json!("4"), json!(true)] {
+        for bad in [
+            json!(-1),
+            json!(1.5),
+            json!("4"),
+            json!("many"),
+            json!(true),
+        ] {
             let arguments = json!({"threads": bad});
             assert!(options(arguments.as_object().unwrap())
                 .unwrap_err()
@@ -1540,8 +1622,8 @@ fn diagnostic_schema(name: &str) -> &'static str {
 
 fn diagnostic_tools() -> Vec<Value> {
     [
-        ("extract_repro", "Cut, prove and shrink a private bundle locally without narrowing. Nothing is sent.", vec!["input", "out"]),
-        ("verify_repro", "Replay a saved bundle locally. Returns sizes, manifest and reproduction status only.", vec!["folder"]),
+        ("extract_repro", "Cut, prove, and shrink a private bundle locally without narrowing. Nothing is sent.", vec!["input", "out"]),
+        ("verify_repro", "Replay a saved bundle locally. Returns sizes, manifest, and reproduction status only.", vec!["folder"]),
         ("diagnose", "Rank numbered parts locally under time and memory limits.", vec!["input", "out"]),
         ("diagnose_narrow", "Resume automatic narrowing, returning the anonymous signature and rebuild recipe.", vec!["input", "out"]),
         ("convert_part", "Try one numbered part, optionally with neighbors; discard the converted geometry.", vec!["input", "part"]),
@@ -1560,7 +1642,7 @@ fn diagnostic_tools() -> Vec<Value> {
             properties.insert("neighbours".into(), json!({"type": "boolean", "default": false, "description": "Accepted spelling of neighbors."}));
         }
         if !matches!(name, "make_report" | "verify_repro") {
-            properties.insert("time_limit".into(), json!({"type": ["string", "integer"], "description": "Time per trial, such as 30s or 5m, or positive whole seconds."}));
+            properties.insert("time_limit".into(), json!({"type": ["string", "number"], "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed."}));
             properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1}));
         }
         if matches!(name,"diagnose" | "diagnose_narrow") {
@@ -1569,7 +1651,7 @@ fn diagnostic_tools() -> Vec<Value> {
             properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
         }
         if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
-        json!({"name": name, "description": format!("{description} Results carry no names, paths or geometry."),
+        json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
     }).collect()
 }
@@ -1765,3 +1847,8 @@ mod pace_options_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[path = "mcp_docs_tests.rs"]
+mod docs_tests;

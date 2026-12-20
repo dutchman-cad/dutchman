@@ -240,7 +240,7 @@ impl Flatten<'_> {
                     Severity::Degraded,
                     "openscad/parameter-expression",
                     format!(
-                        "`{}` in a rotate, scale, mirror or matrix transform depends on {names}: SolidCraft's moves take parameters only for a translation, so it is written as its value and editing {names} will not turn or stretch the solid",
+                        "`{}` in a rotate, scale, mirror, or matrix transform depends on {names}: SolidCraft's moves take parameters only for a translation, so it is written as its value and editing {names} will not turn or stretch the solid",
                         src.expr.trim()
                     ),
                 );
@@ -257,8 +257,9 @@ impl Flatten<'_> {
                 Severity::Degraded,
                 "openscad/parameter-expression",
                 format!(
-                    "a loop whose count is `{expression}` runs {count} time(s) and is written as {count} shape(s): SolidCraft cannot repeat this one by a parameter's count, so editing the parameters will not change it"
-                ),
+                    "a loop whose count is `{expression}` runs {count} {word_time} and is written as {count} {word_shape}: SolidCraft cannot repeat this one by a parameter's count, so editing the parameters will not change it",
+                word_time = if count == 1 { "time" } else { "times" },
+                word_shape = if count == 1 { "shape" } else { "shapes" }),
             );
         }
     }

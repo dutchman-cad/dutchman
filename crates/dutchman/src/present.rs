@@ -96,6 +96,7 @@ pub struct FileView {
     /// sentence, for the "Details" toggle. A note with no plain sentence that changes nothing
     /// the person sees is in neither list.
     pub details: Vec<LossLine>,
+    pub developer_details: Vec<LossLine>,
     /// Whether the report has any note, so the full log is worth saving.
     pub has_log: bool,
     pub can_report: bool,
@@ -112,7 +113,7 @@ pub enum ReportCase {
 
 pub const REPORT_CONVERTED: &str = "Something wrong? Report this file";
 pub const SEND_CONVERTED_INTRO: &str =
-    "If the converted result has lost features, wrong placement or missing colors, help us fix it:";
+    "If the converted result has lost features, wrong placement, or missing colors, help us fix it:";
 
 /// The third card's note for a Fusion tool library.
 pub const SEND_TOOLS_STEP_NOTE: &str =
@@ -164,7 +165,7 @@ pub const SEND_DM_TITLE: &str = "DM Dutchy";
 pub const SEND_DM_BUTTON: &str = "Copy and open DM";
 pub const SEND_STEP_TITLE: &str = "Please add a STEP export";
 pub const SEND_STEP_TEXT: &str = "Strongly recommended: a STEP export of the exact same design \
-     (same version, part positions and state) lets us check every part. It really helps us fix it.";
+     (same version, part positions, and state) lets us check every part. It really helps us fix it.";
 /// The third card for a drawing, which has no STEP export: the same drawing as a PDF or DXF.
 pub const SEND_DRAWING_TITLE: &str = "Please add a PDF or DXF export";
 pub const SEND_DRAWING_TEXT: &str = "If you have one, a PDF or DXF export of the same drawing \
@@ -336,7 +337,7 @@ impl FileView {
         };
         let input = path("/input/path").unwrap_or_default();
         let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
-            || (json::unplaced_message(report).is_some() && report.get("error").is_none())
+            || (json::incomplete_message(report).is_some() && report.get("error").is_none())
         {
             Progress::Converted
         } else {
@@ -370,7 +371,10 @@ impl FileView {
         let raw: Vec<&Value> = every_note
             .iter()
             .copied()
-            .filter(|loss| json::is_shown(loss))
+            .filter(|loss| {
+                json::is_shown(loss)
+                    && (!json::developer_detail(loss) || json::plain_view(loss).rewritten)
+            })
             .collect();
         let flattened = report
             .and_then(|r| r.pointer("/verification/status"))
@@ -514,7 +518,12 @@ impl FileView {
             components,
             details: raw
                 .iter()
-                .filter(|loss| json::plain_view(loss).rewritten)
+                .filter(|loss| json::plain_view(loss).rewritten && !json::developer_detail(loss))
+                .map(|loss| raw_loss_line(loss))
+                .collect(),
+            developer_details: every_note
+                .iter()
+                .filter(|loss| json::developer_detail(loss))
                 .map(|loss| raw_loss_line(loss))
                 .collect(),
             has_log: !every_note.is_empty(),
@@ -648,7 +657,7 @@ impl RunView {
 /// Whether an assembly converted with placements left out or placed empty, or with linked
 /// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::unplaced_message(report).is_some() || json::missing_links_message(report).is_some() {
+    if json::incomplete_message(report).is_some() || json::missing_links_message(report).is_some() {
         return true;
     }
     report
@@ -692,19 +701,18 @@ pub fn missing_summary(missing: &[String]) -> String {
     let text = match missing.len() {
         0 => "Its part files were not found.".to_owned(),
         n => {
-            let mut text = format!(
+            let mut shown = missing.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+            let names = if n > SHOWN {
+                shown.push(format!("{} more", n - SHOWN));
+                dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+            } else {
+                shown.join(", ")
+            };
+            let text = format!(
                 "{n} part file{} not found: {}",
                 if n == 1 { " was" } else { "s were" },
-                missing
-                    .iter()
-                    .take(SHOWN)
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                names
             );
-            if n > SHOWN {
-                text.push_str(&format!(" and {} more", n - SHOWN));
-            }
             text
         }
     };
@@ -755,6 +763,19 @@ pub fn outcome(report: &Value) -> String {
     }
     let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if text == "Geometry without history." {
+        if let Some(reason) = report
+            .get("losses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
+            .filter_map(|loss| loss.get("message").and_then(Value::as_str))
+            .find_map(|message| message.strip_prefix("flattened: "))
+        {
+            text = format!("Geometry without history: {reason}.");
+        }
+    }
     if let Some(note) = note.filter(|note| !text.contains(note)) {
         text.push(' ');
         text.push_str(note);
@@ -764,7 +785,7 @@ pub fn outcome(report: &Value) -> String {
             text.push_str(&format!(" {message}"));
         }
     }
-    if let Some(message) = json::unplaced_message(report) {
+    if let Some(message) = json::incomplete_message(report) {
         text.push_str(&format!(" {message}"));
     }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
@@ -927,23 +948,24 @@ fn identity_note(report: &Value) -> Option<String> {
         .filter(|part| part.get("reason").and_then(Value::as_str) == Some("identity"))
         .filter_map(|part| part.get("part").and_then(Value::as_str))
         .collect();
-    let names = parts
+    let mut shown = parts
         .iter()
         .take(SHOWN)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let names = if parts.len() > SHOWN {
+        shown.push(format!("{} more", parts.len() - SHOWN));
+        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+    } else {
+        shown.join(", ")
+    };
     match parts.len() {
         0 => None,
         1 => Some(format!(
             "1 part may not be where the source has it, because its placement could not be read: {names}."
         )),
-        n if n <= SHOWN => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
-        )),
         n => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names} and {} more.",
-            n - SHOWN
+            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
         )),
     }
 }
@@ -1269,7 +1291,7 @@ mod tests {
             part("E", "only_stored_pose")
         ])));
         assert!(many.contains("4 parts may not be"), "{many}");
-        assert!(many.contains(": A, B, C and 1 more."), "{many}");
+        assert!(many.contains(": A, B, C, and 1 more."), "{many}");
         let stored = outcome(&report(serde_json::json!([part("E", "only_stored_pose")])));
         assert!(!stored.contains("may not be"), "{stored}");
     }
@@ -1557,7 +1579,7 @@ mod tests {
         );
         assert_eq!(
             missing_summary(&(0..7).map(|n| n.to_string()).collect::<Vec<_>>()),
-            "7 part files were not found: 0, 1, 2, 3, 4 and 2 more"
+            "7 part files were not found: 0, 1, 2, 3, 4, and 2 more"
         );
         assert!(!incomplete(&json!({"completeness": {"left_out": []}})));
     }
@@ -1707,10 +1729,10 @@ mod plain_note_tests {
              "message": "The kernel carrier's delta_state chain does not frame or close."},
             {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
              "subject": "inventor/rse.segment-pair-untyped",
-             "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+             "message": "Retained 1 structurally paired RSe segment without record semantics."},
             {"level": "Info", "code": "step/native.source-record-omitted",
              "subject": "step/native.source-record-omitted",
-             "message": "67 source-native record(s) were not represented in STEP"},
+             "message": "67 source-native records were not represented in STEP"},
         ]})
     }
 
@@ -1725,10 +1747,10 @@ mod plain_note_tests {
             .text
             .starts_with("This part's feature history couldn't be read"));
         assert!(!lines[0].text.contains("delta_state"));
-        // Details hold the raw words of the listed note only; the notes that change nothing
-        // are in the full log alone.
-        assert_eq!(view.details.len(), 1);
-        assert!(view.details[0].text.contains("delta_state"));
+        // Raw decoder wording belongs under Developer details, including hidden notes.
+        assert!(view.details.is_empty());
+        assert_eq!(view.developer_details.len(), 3);
+        assert!(view.developer_details[0].text.contains("delta_state"));
         assert!(view.has_log);
     }
 
@@ -1769,7 +1791,7 @@ mod plain_note_tests {
 }
 
 /// Guidance for choosing the KiCad model library.
-pub const BOARD_MODELS_HELP: &str = "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR or KICAD8_3DMODEL_DIR).";
+pub const BOARD_MODELS_HELP: &str = "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR).";
 
 /// Shared board card wording for desktop and command-line consumers.
 pub fn board_model_text(report: &Value) -> Option<String> {

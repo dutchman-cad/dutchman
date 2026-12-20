@@ -50,7 +50,7 @@
   {% endif %}
   {% if !card.blocked.is_empty() %}
   <details>
-    <summary>{{ card.blocked.len() }} feature(s) did not map</summary>
+    <summary>{{ card.blocked.len() }} {% if card.blocked.len() == 1 %}feature{% else %}features{% endif %} did not map</summary>
     <ul>{% for (name, reason) in card.blocked %}<li>{{ name }}: {{ reason }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
@@ -58,6 +58,11 @@
   <details>
     <summary>Losses: {{ card.loss_counts }}</summary>
     <ul>{% for (level, subject, message) in card.losses %}<li><span class="{{ level }}">{{ level }}</span> {{ subject }}: {{ message }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if !card.developer_details.is_empty() %}
+  <details><summary>Developer details ({{ card.developer_details.len() }})</summary>
+    <ul>{% for (level, subject, message) in card.developer_details %}<li>{{ level }} {{ subject }}: {{ message }}</li>{% endfor %}</ul>
   </details>
   {% endif %}
   {% if let Some((name, link)) = card.download %}<a class="download" href="../{{ link }}">Download {{ name }}</a>{% endif %}

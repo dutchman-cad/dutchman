@@ -22,7 +22,7 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
         return;
     }
     report.push_coded(Severity::Dropped, "CAM", "f3d/cam-not-converted",
-        format!("CAM setups, toolpaths and the design's tool library were not converted. Setups: {setups}; operations: {operations}; tools: {tools}."));
+        format!("CAM setups, toolpaths, and the design's tool library were not converted. Setups: {setups}; operations: {operations}; tools: {tools}."));
 }
 
 #[cfg(test)]
@@ -62,7 +62,7 @@ mod tests {
                 Some("f3d/cam-not-converted")
             );
             assert!(report.losses()[0].detail.starts_with(
-                "CAM setups, toolpaths and the design's tool library were not converted."
+                "CAM setups, toolpaths, and the design's tool library were not converted."
             ));
         }
         ir.native.namespace_mut(cadmpeg_ir::codec_id!("f3d"));

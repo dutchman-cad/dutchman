@@ -12,6 +12,20 @@ pub(super) fn project(
     topologies: &[Value],
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let faces = match family {
+        "shell" => op.get("removed"),
+        "draft" => op.pointer("/sets/0/faces"),
+        _ => None,
+    };
+    if faces
+        .is_some_and(|faces| faces.pointer("/at/kind").and_then(Value::as_str) == Some("current"))
+    {
+        return Err(match family {
+            "shell" => "shell requires faces from its own input topology",
+            _ => "a draft requires faces from its own input topology",
+        }
+        .into());
+    }
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
@@ -60,16 +74,21 @@ pub(super) fn project(
             let thickness = op
                 .get("thickness")
                 .ok_or("its shell thickness is not resolved")?;
-            if kind(thickness) != Some("one_side") {
-                return Err("this shell offset mode is not supported yet".into());
-            }
-            let thickness = payload(thickness);
-            let outward = match thickness.get("side").and_then(kind) {
-                Some("inside") => false,
-                Some("outside") => true,
-                _ => return Err("its shell direction is not resolved".into()),
+            let mut row = match kind(thickness) {
+                Some("symmetric") => json!({"removed_faces": select(op.get("removed"))?,
+                    "thickness": binder.number(payload(thickness))?,
+                    "mode": "both_sides"}),
+                Some("one_side") => {
+                    let thickness = payload(thickness);
+                    let outward = match thickness.get("side").and_then(kind) {
+                        Some("inside") => false,
+                        Some("outside") => true,
+                        _ => return Err("its shell direction is not resolved".into()),
+                    };
+                    json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward})
+                }
+                _ => return Err("this shell offset mode is not supported yet".into()),
             };
-            let mut row = json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward});
             if let Some(join) = op.get("join") {
                 if kind(join) != Some("sharp") {
                     return Err("this shell corner continuation is not supported yet".into());

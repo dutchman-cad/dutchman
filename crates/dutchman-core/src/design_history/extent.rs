@@ -11,6 +11,7 @@ enum End {
     AtOrigin,
     Amount(f64),
     ThroughAll,
+    Next,
 }
 
 fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
@@ -18,6 +19,7 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
         Some("at_origin") => Ok(End::AtOrigin),
         Some("amount") => Ok(End::Amount(binder.number(payload(limit))?)),
         Some("through_all") => Ok(End::ThroughAll),
+        Some("next") => Ok(End::Next),
         Some(other) => Err(format!("a {other} limit is not projected yet")),
         None => Err("a limit is malformed".to_owned()),
     }
@@ -30,9 +32,9 @@ fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
         return Err("a symmetric amount is not positive".to_owned());
     }
     match span.get("measure").and_then(Value::as_str) {
-        Some("total") => Ok(amount),
-        Some("per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
-        Some("per_side") => Err("the symmetric total is too large to project".to_owned()),
+        Some("whole" | "total") => Ok(amount),
+        Some("half" | "per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
+        Some("half" | "per_side") => Err("the symmetric total is too large to project".to_owned()),
         _ => Err("the source does not state what a symmetric amount measures".to_owned()),
     }
 }
@@ -68,6 +70,8 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         (End::AtOrigin, End::Amount(length)) if length < 0.0 => one(blind(-length), true),
         (End::Amount(length), End::AtOrigin) if length > 0.0 => one(blind(length), true),
         (End::Amount(length), End::AtOrigin) if length < 0.0 => one(blind(-length), false),
+        (End::AtOrigin, End::Next) => one(json!({"termination":{"kind":"through_next"}}), false),
+        (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
         // The first side runs along the direction and the second against it.
@@ -131,7 +135,7 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return super::body::historical(selection, feature, plan);
+        return input_faces(value, feature, &plan.input_topologies);
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -186,6 +190,89 @@ pub(super) fn faces(
         }
     }
     Ok(json!({"kind":"faces","value":ids}))
+}
+
+// Like blend edges, extent faces must belong to the consumer's stored input state.
+// Native labels are provenance, never topology identities.
+pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    if value.get("at") != Some(&json!({"kind":"input"}))
+        || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")
+    {
+        return Err("its extent faces are not named input picks".into());
+    }
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
+        .ok_or("its extent face picks are missing or exceed the limit")?;
+    let mut inputs = states
+        .iter()
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+    let state = inputs.next().ok_or("its input topology is missing")?;
+    if inputs.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let members = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input faces are missing")?;
+    let mut ids = Vec::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        let target = pick.get("target").ok_or("its extent pick has no target")?;
+        if kind(target) != Some("native") && !super::body::topology_target(target, "face") {
+            return Err("its extent pick is not a face".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_array()
+                    .filter(|v| v.len() == 1)
+                    .and_then(|v| v.first())
+                    .filter(|v| kind(v) == Some("face"))
+                    .and_then(|v| payload(v).as_str())
+                    .ok_or("its extent pick must resolve to one face")
+            })
+            .transpose()?;
+        let id = if let Some(id) =
+            resolved.filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
+        {
+            id
+        } else {
+            let witness = pick.get("witness").filter(|v| !v.is_null())
+                .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            super::ops::refuse_stated(witness, &["surface"], &[])?;
+            let surface = witness
+                .get("surface")
+                .filter(|v| v.is_object())
+                .ok_or("its extent face witness has no surface")?;
+            let geometry = state
+                .get("face_geometry")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() <= 10_000)
+                .ok_or("its input face geometry is missing")?;
+            let mut matches = geometry
+                .iter()
+                .filter(|row| row.get("surface") == Some(surface))
+                .filter_map(|row| row.get("face").and_then(Value::as_str))
+                .filter(|id| members.iter().any(|v| v.as_str() == Some(id)));
+            let id = matches.next().ok_or("its extent face witness does not match the input geometry; this is not supported yet")?;
+            if matches.next().is_some() {
+                return Err("its extent face witness matches more than one input face".into());
+            }
+            id
+        };
+        if ids.contains(&id) {
+            return Err("its extent repeats a face identity".into());
+        }
+        ids.push(id);
+    }
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
+    )
 }
 
 /// Recognize only a plane coincident with one face at the feature's input state.
@@ -300,6 +387,7 @@ pub(super) fn extrude_selected(
             return match end(limit, binder)? {
                 End::Amount(n) if n > 0.0 => Ok(blind(n)),
                 End::ThroughAll => Ok(through_all()),
+                End::Next => Ok(json!({"termination":{"kind":"through_next"}})),
                 _ => Err("this object span end is not supported yet".into()),
             };
         }
@@ -333,10 +421,10 @@ pub(super) fn extrude_selected(
 /// proves which side that is, so a negative angle is not projected.
 pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let angle = |amount: f64| -> Result<Value, String> {
-        if amount > 0.0 {
+        if amount.is_finite() && amount != 0.0 {
             Ok(json!({"kind": "angle", "angle": amount}))
         } else {
-            Err("an angle that is not positive is not projected".to_owned())
+            Err("a zero or non-finite angle is not projected".to_owned())
         }
     };
     if kind(span) == Some("symmetric") {
@@ -347,7 +435,14 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     }
     let termination = |limit: &Value| -> Result<Value, String> {
         match kind(limit) {
-            Some("amount") => angle(binder.number(payload(limit))?),
+            Some("amount") => {
+                let value = payload(limit);
+                let amount = binder.number(value)?;
+                if amount < 0.0 && kind(value) != Some("literal") {
+                    return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
+                }
+                angle(amount)
+            }
             Some("through_all") => Ok(json!({"kind":"through_all"})),
             Some("unread") => Ok(json!({"kind":"unresolved"})),
             Some("next") => Ok(json!({"kind":"to_first"})),
@@ -357,7 +452,10 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
                     name @ ("through_next" | "to_first" | "to_last" | "to_vertex"
                     | "offset_from_face" | "to_shape"),
                 ) => Ok(json!({"kind":name})),
-                _ => Err("this native revolve limit is not supported yet".into()),
+                _ => Err(super::json::kind_reason(
+                    "this native revolve limit is not supported yet",
+                    payload(limit).as_str(),
+                )),
             },
             Some("to_geometry") => {
                 super::ops::refuse_stated(payload(limit), &["target", "offset"], &[])?;
@@ -406,6 +504,53 @@ mod tests {
                 (json!({"kind": "one_sided", "side": through_all()}), against)
             );
         }
+    }
+
+    #[test]
+    fn first_face_limits_keep_the_sweep_direction() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (start, end, reversed) in [
+            (json!({"kind":"at_origin"}), json!({"kind":"next"}), false),
+            (json!({"kind":"next"}), json!({"kind":"at_origin"}), true),
+        ] {
+            assert_eq!(
+                extrude(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap(),
+                (
+                    json!({"kind":"one_sided","side":{"termination":{"kind":"through_next"}}}),
+                    reversed
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn symmetric_measures_require_explicit_finite_positive_amounts() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (measure, amount) in [
+            ("whole", 8.0),
+            ("half", 4.0),
+            ("total", 8.0),
+            ("per_side", 4.0),
+        ] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":amount}});
+            assert_eq!(total(&span, &binder).unwrap(), 8.0);
+            for value in [0.0, -1.0] {
+                let mut bad = span.clone();
+                bad["amount"]["value"] = json!(value);
+                assert!(total(&bad, &binder).is_err());
+            }
+        }
+        for measure in [Value::Null, json!("unknown")] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":8.0}});
+            assert!(total(&span, &binder).is_err());
+        }
+        let span = json!({"kind":"symmetric","measure":"half",
+                          "amount":{"kind":"literal","value":f64::MAX}});
+        assert!(total(&span, &binder).unwrap_err().contains("too large"));
     }
 
     #[test]
@@ -599,6 +744,18 @@ mod face_operand_tests {
             .as_array_mut()
             .unwrap()
             .pop();
+        // Historical selections state one resolved identity per pick.
+        let second = selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut pick = selection["picks"]["value"][0].clone();
+        pick["resolved"] = json!([second]);
+        selection["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(pick);
         selection["at"] = json!({"kind":"input"});
         assert!(faces(Some(&selection), "consumer", &plan)
             .unwrap_err()
@@ -615,5 +772,69 @@ mod face_operand_tests {
         assert_eq!(plane(&construction).unwrap()["origin"]["z"], 12.0);
         construction["after"] = json!(["test:design:feature#1"]);
         assert!(plane(&construction).is_err());
+    }
+}
+
+#[cfg(test)]
+mod input_proof_tests {
+    use super::*;
+
+    #[test]
+    fn to_face_proves_input_ids_and_unique_witnesses() {
+        let surface =
+            json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
+        let states = vec![json!({"id":"input","input_of":"f","faces":["input-face"],
+            "face_geometry":[{"face":"input-face","surface":surface}]})];
+        let d = json!({});
+        let binder = Binder::new(&d);
+        let run = |pick: Value| {
+            let target = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_geometry","value":{"target":target}}});
+            extrude_selected(&span, &binder, |v| input_faces(v, "f", &states))
+        };
+        for pick in [
+            json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":"input-face"}]}),
+            json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":"final-only"}],"witness":{"surface":surface}}),
+            json!({"target":{"kind":"native"},"witness":{"surface":surface}}),
+        ] {
+            let (row, _) = run(pick).unwrap();
+            assert_eq!(
+                row["side"]["termination"]["target"]["value"]["faces"],
+                json!(["input-face"])
+            );
+        }
+        let mut mismatch = surface.clone();
+        mismatch["origin"]["z"] = json!(99);
+        assert!(
+            run(json!({"target":{"kind":"native"},"witness":{"surface":mismatch}}))
+                .unwrap_err()
+                .contains("does not match")
+        );
+        assert!(run(json!({"target":{"kind":"native"}}))
+            .unwrap_err()
+            .contains("no resolved input face or witness"));
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_kinds_still_stop() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_limit", "bad/label"] {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"native","value":label}});
+            let reason = revolve(&span, &binder).unwrap_err();
+            assert_eq!(
+                reason,
+                super::super::json::kind_reason(
+                    "this native revolve limit is not supported yet",
+                    Some(label)
+                )
+            );
+        }
     }
 }

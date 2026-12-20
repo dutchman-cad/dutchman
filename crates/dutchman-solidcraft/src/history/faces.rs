@@ -281,6 +281,16 @@ pub(super) fn historical_surface<'a>(
     feature: &Value,
     value: Option<&Value>,
 ) -> Option<&'a str> {
+    historical_carrier(ctx, feature, value)?
+        .pointer("/surface/kind")?
+        .as_str()
+}
+
+fn historical_carrier<'a>(
+    ctx: &'a Context,
+    feature: &Value,
+    value: Option<&Value>,
+) -> Option<&'a Value> {
     let value = value?;
     let [id] = value.get("faces")?.as_array()?.as_slice() else {
         return None;
@@ -317,7 +327,72 @@ pub(super) fn historical_surface<'a>(
     if rows.next().is_some() {
         return None;
     }
-    row.pointer("/surface/kind")?.as_str()
+    Some(row)
+}
+
+/// A start needs only its explicitly stated input plane, even when its trim is split.
+pub(super) fn start_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<(V3, V3), String> {
+    let selection = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .ok_or("its start face plane is not given; not supported yet")?;
+    let ids = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .ok_or("its start face selection has no faces")?;
+    if ids.is_empty() || ids.len() > 256 {
+        return Err("its start face selection is empty or exceeds the face limit".into());
+    }
+    if ids.len() > 1 {
+        let mut common = None;
+        for id in ids {
+            let mut single = selection.clone();
+            let faces = single
+                .get_mut("value")
+                .and_then(|v| v.get_mut("faces"))
+                .ok_or("its start face selection has no faces")?;
+            *faces = json!([id]);
+            let (origin, normal) = start_plane(ctx, feature, Some(&single))?;
+            if let Some((first_origin, first_normal)) = common {
+                let [x, y, z]: V3 = origin;
+                let [a, b, c]: V3 = first_origin;
+                if dot(normal, first_normal) < 1.0 - 1e-12
+                    || dot([x - a, y - b, z - c], first_normal).abs() > 1e-9
+                {
+                    return Err(
+                        "its start faces do not state the same plane with the same orientation"
+                            .into(),
+                    );
+                }
+            } else {
+                common = Some((origin, normal));
+            }
+        }
+        return common.ok_or_else(|| "its start face selection has no planes".into());
+    }
+    let row = historical_carrier(ctx, feature, selection.get("value"))
+        .ok_or("its start face has no unique stored surface in its own input state")?;
+    let surface = row
+        .get("surface")
+        .ok_or("its start face plane is not given")?;
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return Err("a nonplanar start face is not supported yet".to_owned());
+    }
+    let origin = v3(surface.get("origin")).ok_or("its start face plane origin is not given")?;
+    let normal = v3(surface.get("normal"))
+        .and_then(super::sketch::unit)
+        .ok_or("its start face plane normal is not given")?;
+    Ok((
+        origin,
+        if row.get("reversed").and_then(Value::as_bool) == Some(true) {
+            normal.map(|c| -c)
+        } else {
+            normal
+        },
+    ))
 }
 
 /// A body's trim chart is local, while feature picks and sketch normals are in
@@ -493,31 +568,113 @@ fn scoped_appearance_reason(binding: &Value) -> Option<&'static str> {
     }
 }
 
-/// The `pbr` of a look from an appearance's `metallic` and `roughness` properties, in the form
-/// SolidCraft's `appearance.assign` takes: all three numbers, roughness at least 0.045. Neither
-/// property is no `pbr`.
+/// Preserve only a complete, representable opaque PBR response. Source shader
+/// property names other than these neutral names have no established equivalence.
 fn pbr(properties: Option<&Value>) -> Option<Value> {
-    let get = |key: &str| {
+    let get = |key: &str, min: f64, max: f64| {
         properties?
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
+            .get(key)?
+            .as_f64()
+            .filter(|v| v.is_finite() && (min..=max).contains(v))
     };
-    let (metallic, roughness) = (get("metallic"), get("roughness"));
-    if metallic.is_none() && roughness.is_none() {
-        return None;
-    }
     Some(json!({
-        "metallic": metallic.unwrap_or(0.0).clamp(0.0, 1.0),
-        "roughness": roughness.unwrap_or(0.5).clamp(0.045, 1.0),
-        "dielectric_ior": 1.5,
+        "metallic": get("metallic", 0.0, 1.0)?,
+        "roughness": get("roughness", 0.045, 1.0)?,
+        "dielectric_ior": get("dielectric_ior", 1.0, 3.0)?,
     }))
+}
+
+fn asset_look(appearance: &Value) -> Option<Value> {
+    let mut look = super::extrude::look(appearance.get("base_color")?)?;
+    let name = appearance
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+        });
+    if let (Some(name), Some(fields)) = (name, look.as_object_mut()) {
+        fields.insert("name".to_owned(), json!(name));
+    }
+    // Parts-package properties are a Dutchman-defined pair, not native shader values.
+    // Keep that format's existing IOR and SolidCraft roughness floor, then use the
+    // same response mapping as decoded appearances. The package reader supplies
+    // defaults for an omitted member of the pair; an unpainted surface has no pair.
+    let package_properties = appearance
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| id.starts_with("dutchman:parts:appearance#"))
+        .and_then(|_| {
+            let properties = appearance.get("properties")?;
+            let metallic = properties.get("metallic")?.as_f64()?;
+            let roughness = properties.get("roughness")?.as_f64()?;
+            if !(0.0..=1.0).contains(&metallic) || !(0.0..=1.0).contains(&roughness) {
+                return None;
+            }
+            Some(json!({
+                "metallic": metallic,
+                "roughness": roughness.max(0.045),
+                "dielectric_ior": 1.5,
+            }))
+        });
+    let properties = package_properties
+        .as_ref()
+        .or_else(|| appearance.get("properties"));
+    let response = (look.get("opacity").and_then(Value::as_f64) == Some(1.0))
+        .then(|| pbr(properties))
+        .flatten();
+    if let (Some(response), Some(fields)) = (response, look.as_object_mut()) {
+        fields.insert("pbr".to_owned(), response);
+    }
+    Some(look)
+}
+
+/// Describe each source field we cannot carry, even when its base colour survives.
+fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
+    let mut fields = Vec::new();
+    if let Some(properties) = appearance.get("properties").and_then(Value::as_object) {
+        for key in properties.keys() {
+            if !(look.get("pbr").is_some()
+                && matches!(key.as_str(), "metallic" | "roughness" | "dielectric_ior"))
+            {
+                fields.push(format!("property {key}"));
+            }
+        }
+    }
+    for key in [
+        "asset_guid",
+        "library_id",
+        "visual_guid",
+        "physical_token",
+        "schema",
+        "category",
+        "native_ref",
+    ] {
+        if appearance.get(key).is_some_and(|v| !v.is_null()) {
+            fields.push(key.to_owned());
+        }
+    }
+    if appearance
+        .get("textures")
+        .and_then(Value::as_array)
+        .is_some_and(|v| !v.is_empty())
+    {
+        fields.push("textures".to_owned());
+    }
+    if appearance
+        .get("name")
+        .is_some_and(|name| name != &Value::Null && Some(name) != look.get("name"))
+    {
+        fields.push("name".to_owned());
+    }
+    fields
 }
 
 /// Body and face bindings override inline colours. Uniform, fully painted bodies need only
 /// one body look; mixed bodies retain point-selected face looks in definition coordinates.
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
+
+    prove_unnamed_bodies_unwritable(ctx);
 
     let mut bound: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for binding in ctx.arena("appearance_bindings") {
@@ -562,16 +719,7 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                 return None;
             }
             let appearance = ctx.row("appearances", first)?;
-            let mut look = super::extrude::look(appearance.get("base_color")?)?;
-            if let (Some(name), Some(fields)) = (appearance.get("name"), look.as_object_mut()) {
-                fields.insert("name".to_owned(), name.clone());
-            }
-            if let (Some(pbr), Some(fields)) =
-                (pbr(appearance.get("properties")), look.as_object_mut())
-            {
-                fields.insert("pbr".to_owned(), pbr);
-            }
-            Some(look)
+            asset_look(appearance)
         } else {
             row.get("color").and_then(super::extrude::look)
         }
@@ -735,6 +883,36 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
             );
         }
     }
+    let mut reported = BTreeSet::new();
+    for binding in ctx.arena("appearance_bindings") {
+        let target = binding
+            .pointer("/target/entity/value")
+            .and_then(Value::as_str);
+        if !target.is_some_and(|id| applied.contains(id))
+            || scoped_appearance_reason(binding).is_some()
+        {
+            continue;
+        }
+        let Some(id) = binding.get("appearance").and_then(Value::as_str) else {
+            continue;
+        };
+        if !reported.insert(id) {
+            continue;
+        }
+        let Some(appearance) = ctx.row("appearances", id) else {
+            continue;
+        };
+        let Some(look) = asset_look(appearance) else {
+            continue;
+        };
+        let fields = dropped_fields(appearance, &look);
+        if !fields.is_empty() {
+            report.push_appearance(AppearanceLoss::Other, format!(
+                "Appearance {id} keeps its resolved look; these source fields are not supported yet: {}",
+                fields.join(", ")
+            ));
+        }
+    }
     ctx.looks.extend(body_looks);
     out
 }
@@ -765,6 +943,49 @@ pub(super) fn placed(body: &Value, p: V3) -> Option<V3> {
         }
     }
     out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+// Import naming may only see surviving bodies (for example, a stored feature
+// imported before its unwritable sibling). Absence of a name is not itself a
+// proof of omission: use the same bounded restatement proof as import_names.
+fn prove_unnamed_bodies_unwritable(ctx: &mut Context) {
+    if ctx.arena("appearance_bindings").is_empty() {
+        return;
+    }
+    let Some(source) = ctx.source else { return };
+    let named: std::collections::BTreeSet<&str> =
+        ctx.named_bodies.iter().map(|(id, _)| id.as_str()).collect();
+    let candidates: Vec<String> = ctx
+        .arena("bodies")
+        .iter()
+        .filter(|body| {
+            matches!(
+                body.get("kind").and_then(Value::as_str),
+                Some("solid" | "sheet")
+            )
+        })
+        .filter_map(|body| body.get("id").and_then(Value::as_str))
+        .filter(|id| !ctx.unwritten_bodies.contains(*id) && !named.contains(*id))
+        .take(33)
+        .map(str::to_owned)
+        .collect();
+    if candidates.len() > 32 {
+        return;
+    }
+    for body in candidates {
+        let Ok(part) = dutchman_core::with_bodies(source, &[body.as_str()], source.name.clone())
+        else {
+            continue;
+        };
+        let omitted = match crate::step::restate(&part, &mut dutchman_core::Report::default()) {
+            Ok(step) => shape_count(&step) == 0,
+            Err(dutchman_core::Error::NoGeometry(_)) => true,
+            Err(_) => false,
+        };
+        if omitted {
+            ctx.unwritten_bodies.insert(body);
+        }
+    }
 }
 
 /// STEP emits one surface/solid shape per region, in arena order. Only name that
@@ -837,6 +1058,39 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             }
             let mut omitted = std::collections::BTreeSet::new();
             for body in bodies {
+                // Shell members hold free edges and vertices. Faces name their
+                // shell through Face.shell, so an empty members list alone does
+                // not mean that a solid shell is empty.
+                let empty_shells = ctx
+                    .arena("regions")
+                    .iter()
+                    .filter(|region| region.get("body").and_then(Value::as_str) == Some(body))
+                    .flat_map(|region| {
+                        region
+                            .get("shells")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .map(|shell| shell.as_str().and_then(|id| ctx.row("shells", id)))
+                    .collect::<Vec<_>>();
+                if !empty_shells.is_empty()
+                    && empty_shells.iter().all(|shell| {
+                        shell.is_some_and(|shell| {
+                            shell
+                                .get("members")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                                && !ctx.arena("faces").iter().any(|face| {
+                                    face.get("shell").and_then(Value::as_str)
+                                        == shell.get("id").and_then(Value::as_str)
+                                })
+                        })
+                    })
+                {
+                    omitted.insert(body.to_owned());
+                    continue;
+                }
                 let Ok(part) = dutchman_core::with_bodies(source, &[body], source.name.clone())
                 else {
                     return Vec::new();
@@ -896,7 +1150,7 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
     names
 }
 
-pub(super) fn shape_count(step: &str) -> usize {
+pub(crate) fn shape_count(step: &str) -> usize {
     step.lines()
         .filter_map(|line| line.split_once('='))
         .filter(|(id, definition)| {
@@ -1159,6 +1413,71 @@ mod tests {
         assert_eq!(
             historical_surface(&Context::testing(&model), &feature, Some(&selection)),
             None
+        );
+    }
+
+    #[test]
+    fn appearance_response_is_exact_and_opaque() {
+        let mut asset = json!({
+            "name": "Source finish",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"metallic": 0.7, "roughness": 0.25, "dielectric_ior": 1.7}
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(look["name"], "Source finish");
+        assert_eq!(look["pbr"], asset["properties"]);
+        assert!(dropped_fields(&asset, &look).is_empty());
+        asset["base_color"]["a"] = json!(0.4);
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(look["opacity"], 0.4);
+        assert!(look.get("pbr").is_none());
+        assert_eq!(dropped_fields(&asset, &look).len(), 3);
+    }
+
+    #[test]
+    fn package_response_keeps_its_defaults_without_defaulting_native_appearances() {
+        let mut asset = json!({
+            "id": "dutchman:parts:appearance#synthetic",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"metallic": 0.7, "roughness": 0.0}
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(
+            look["pbr"],
+            json!({
+                "metallic": 0.7, "roughness": 0.045, "dielectric_ior": 1.5
+            })
+        );
+        assert!(dropped_fields(&asset, &look).is_empty());
+        asset["id"] = json!("native:appearance#synthetic");
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+        asset["id"] = json!("dutchman:parts:appearance#plain");
+        asset["properties"] = json!({});
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+    }
+
+    #[test]
+    fn appearance_response_never_invents_or_clamps_properties() {
+        assert!(pbr(Some(&json!({"metallic": 0.5, "roughness": 0.2}))).is_none());
+        for response in [
+            json!({"metallic": 0.5, "roughness": 0.0, "dielectric_ior": 1.5}),
+            json!({"metallic": 2.0, "roughness": 0.5, "dielectric_ior": 1.5}),
+            json!({"metallic": 0.5, "roughness": 0.5, "dielectric_ior": 3.1}),
+        ] {
+            assert!(pbr(Some(&response)).is_none());
+        }
+        let asset = json!({
+            "base_color": {"r": 1, "g": 0, "b": 0, "a": 1},
+            "library_id": "source-library", "physical_token": "source-material",
+            "properties": {"generic_glossiness": 0.7}
+        });
+        assert_eq!(
+            dropped_fields(&asset, &asset_look(&asset).unwrap()),
+            vec![
+                "property generic_glossiness",
+                "library_id",
+                "physical_token"
+            ]
         );
     }
 

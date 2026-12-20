@@ -141,7 +141,7 @@ fn folders_hold_each_top_designs_features_including_nested_parts() {
     assert!(notes
         .iter()
         .all(|note| note.severity == dutchman_core::Severity::Info));
-    assert_eq!(notes[0].detail, "\"pair\": 1 feature(s) grouped");
+    assert_eq!(notes[0].detail, "\"pair\": 1 feature grouped");
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 5);
     }
@@ -288,7 +288,8 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
-        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0",
+        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+        "0.66.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -947,16 +948,94 @@ fn an_assemblys_own_sketches_are_kept_hidden_in_the_design() {
 fn with_owned_sketch() -> Model {
     let model = with_sketches();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["product_definitions"][0]["sketches"] = serde_json::json!(["f3d:model:sketch#1"]);
-    let mut third = wire["model"]["sketches"][0].clone();
+    // State ownership in the design timeline, rather than editing the removed
+    // product sketch list through the partial legacy-history adapter.
+    let first = wire["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] == "f3d:model:sketch#1")
+        .unwrap()
+        .clone();
+    let owner = first["owner"].clone();
+    let component = wire["model"]["product_definitions"][0]["id"].clone();
+    for container in wire["design"]["containers"].as_array_mut().unwrap() {
+        container["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|member| member["value"] != owner);
+    }
+    let timeline = "synthetic:owned-sketch:container#1";
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"ordered", "value":{"id":timeline,"kind":"timeline",
+            "members":[{"kind":"feature","value":owner}],"folders":[],"rollback":{"kind":"end"}}
+        }));
+    if let Some(scope) = wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|scope| scope["definition"] == component)
+    {
+        scope["roots"].as_array_mut().unwrap().push(json!(timeline));
+    } else {
+        wire["design"]["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "definition":component,"roots":[timeline],"active_arrangements":[],
+                "occurrences":{},"current":[],"unproduced":[]
+            }));
+    }
+    let mut third = first;
     third["id"] = "f3d:model:sketch#3".into();
     third["name"] = "Layout 3".into();
-    wire["model"]["sketches"]
+    third["owner"] = "synthetic:reference:feature#third".into();
+    wire["design"]["sketches"]
         .as_array_mut()
         .unwrap()
         .push(third);
+    let mut carrier = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == owner)
+        .unwrap()
+        .clone();
+    carrier["id"] = "synthetic:reference:feature#third".into();
+    carrier["name"] = "Layout 3".into();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(carrier);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|container| container["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":"synthetic:reference:feature#third"}));
+    for arena in ["features", "sketches"] {
+        wire["design"][arena]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["value"]["id"].as_str().unwrap().to_owned());
+    wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["definition"].as_str().unwrap().to_owned());
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1272,7 +1351,7 @@ fn fixed_joints_become_rigid_joints_that_hold_the_parts_as_placed() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joint(s)")));
+        .any(|loss| loss.subject == "joints" && loss.detail.starts_with("2 joints")));
 }
 
 #[test]
@@ -1498,7 +1577,7 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
         serde_json::json!([-10.0, 0.0, 0.0])
     );
     assert!(report.losses().iter().any(|loss| loss.detail
-        == "2 joint(s) written as built (1 revolute, 1 rigid), holding their parts as placed"));
+        == "2 joints written as built (1 revolute, 1 rigid), holding their parts as placed"));
     let kinds: Vec<(&str, u64)> = report
         .joints()
         .iter()
@@ -2132,6 +2211,32 @@ fn mixed_histories() -> Model {
     model
 }
 
+/// Every entry of a written design, in order, except the library picture SolidCraft rendered.
+fn without_picture(design: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    (0..archive.len())
+        .filter_map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (!name.starts_with("cache/thumbnail.")).then_some((name, bytes))
+        })
+        .collect()
+}
+
+/// A report's whole content, except the line about the library picture.
+fn report_without_picture(report: &Report) -> String {
+    let mut text = format!("{report:?}");
+    for loss in report.losses() {
+        if loss.subject == "Parts library picture" {
+            let line = format!("{loss:?}");
+            text = text.replace(&format!(", {line}"), "").replace(&line, "");
+        }
+    }
+    text
+}
+
 #[test]
 fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
@@ -2152,9 +2257,14 @@ fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
         .threads(4)
         .write(&model, &mut parallel, &mut parallel_report)
         .unwrap();
-    assert_eq!(serial, parallel);
+    // SolidCraft renders each design's library picture and can refuse one while the machine is
+    // short of memory, so the picture and its report line may differ; nothing else may.
+    assert_eq!(without_picture(&serial), without_picture(&parallel));
     parallel_report.set_threads(1, 1);
-    assert_eq!(format!("{serial_report:?}"), format!("{parallel_report:?}"));
+    assert_eq!(
+        report_without_picture(&serial_report),
+        report_without_picture(&parallel_report)
+    );
 }
 
 /// CADIR face bindings use a BREP namespace independent of the component/body ids.
@@ -2199,6 +2309,12 @@ fn bound_components(mode: &str, stored: bool) -> Model {
         }
     }
     wire["model"]["appearance_bindings"] = json!(bindings);
+    if stored {
+        // Design-layer stored features retain explicit body names. State the
+        // original product name on the body, rather than relying on the former
+        // reader to replace it with the history row's display name.
+        wire["geometry"]["bodies"][0]["name"] = json!("Stored solid");
+    }
     wire["model"]["features"] = if stored {
         json!([{"id": "synthetic:test:feature#stored", "ordinal": 0, "name": "Stored solid", "suppressed": false, "dependencies": [], "outputs": [body], "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "source_properties": {}, "source_content": []}])
     } else {
@@ -2581,7 +2697,7 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
         &placed_points(&original, &source),
         &placed_points(&mirrored, &occurrence_rows(&occurrences[1])),
     );
-    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrence(s) placed by a reflection were written with a mirrored copy of their component"));
+    assert!(report.losses().iter().any(|n| n.severity == dutchman_core::Severity::Info && n.detail == "2 occurrences placed by a reflection were written with a mirrored copy of their component"));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         let bodies = evaluate(&cli, &bytes);
         assert_eq!(bodies.len(), 3);
@@ -3091,7 +3207,7 @@ fn a_part_repeated_across_layouts_is_one_definition_placed_in_each() {
     assert_eq!(placed_in(&carriage), [(cube, json!("Block"))]);
     assert!(report.losses().iter().any(|loss| {
         loss.detail
-            .starts_with("3 repeated component(s) written once")
+            .starts_with("3 repeated components written once")
     }));
     if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
         assert_eq!(evaluate(&cli, &bytes).len(), 4);
@@ -3195,6 +3311,12 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .as_array_mut()
             .unwrap()
             .push(json!(body));
+        // Stored operations carry their body list in the design definition. Editing
+        // projected outputs alone leaves the original stored operands unchanged.
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(body));
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -3229,7 +3351,14 @@ fn saved_wire_edges_keep_the_solid_appearance_in_each_placement() {
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .collect();
         assert_eq!(imports.len(), 1);
-        assert!(imports[0].get("body_names").is_none());
+        // The design-layer path may state the import name explicitly. Either
+        // representation must name only the solid, never the saved edge.
+        if let Some(names) = imports[0].get("body_names") {
+            assert_eq!(
+                names,
+                &json!([if stored { "Stored solid" } else { "Block" }])
+            );
+        }
         let name = doc["appearances"]["bodies"]
             .as_object()
             .unwrap()
@@ -3262,10 +3391,12 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .iter()
             .find(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .unwrap();
-        // These are the names of the STEP products used before wire-edge
-        // correspondence was available, rather than the solid's CADIR "Body".
-        assert!(import.get("body_names").is_none());
+        // Preserve the original STEP product name whether correspondence is
+        // implicit or stated explicitly by the design-layer import.
         let expected = if stored { "Stored solid" } else { "Block" };
+        if let Some(names) = import.get("body_names") {
+            assert_eq!(names, &json!([expected]));
+        }
         assert!(doc["appearances"]["bodies"].get(expected).is_some());
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut step = String::new();
@@ -3274,7 +3405,7 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .unwrap()
             .read_to_string(&mut step)
             .unwrap();
-        assert!(step.contains(&format!("PRODUCT('{expected}','{expected}'")));
+        assert!(step.contains(&format!("PRODUCT('root','{expected}'")));
     }
 }
 
@@ -3323,6 +3454,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(body));
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -3351,8 +3486,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
         let notes: Vec<_> = report
             .losses()
             .iter()
-            .filter(|l| l.subject == "appearance" || l.subject.ends_with(": appearance"))
+            .filter(|l| l.code.as_deref() == Some("dutchman/appearance.unwritable-body"))
             .collect();
+        // cadmpeg also reports STEP appearance reductions. Count Dutchman's
+        // diagnosis of the unwritable sibling, not the encoder's internals.
         assert_eq!(notes.len(), 1, "{:?}", report.losses());
         assert_eq!(
             notes[0].code.as_deref(),
@@ -3371,7 +3508,9 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
             .unwrap()
             .iter()
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
-            .all(|feature| feature.get("body_names").is_none()));
+            .all(|feature| feature.get("body_names").is_none_or(|names| {
+                names == &json!([if stored { "Stored solid" } else { "Block" }])
+            })));
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
             assert_eq!(evaluate(&cli, &bytes).len(), 2);
         }

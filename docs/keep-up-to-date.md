@@ -3,7 +3,7 @@
 When the CAD file you converted changes, the converted `.sc` should follow it without you
 copying anything by hand. SolidCraft keeps placements and joints when a design it has placed
 with **Insert Design** is replaced by a new version of the same design, as long as the
-component, body and feature names and ids stay the same. Dutchman gives the same names and ids
+component, body, and feature names and ids stay the same. Dutchman gives the same names and ids
 every time it converts the same source, so a refresh keeps everything attached.
 
 There are three routes: the command line, the desktop app, and Dutchman Sync.
@@ -11,7 +11,7 @@ There are three routes: the command line, the desktop app, and Dutchman Sync.
 ## How it works
 
 Every conversion writes a [link record](command-line.md#link-records), `part.link.json`, beside
-the design `part.sc`. It names the source file, its SHA-256, size and modified time, the options
+the design `part.sc`. It names the source file, its SHA-256, size, and modified time, the options
 used, and the design's own digest. Keeping up to date reads that record, checks whether the
 source still has the recorded bytes, and converts again only when it does not.
 
@@ -69,7 +69,7 @@ For scripts, `--json` prints one `dutchman.sync-event/1` object per line, as
 {"schema":"dutchman.sync-event/1","event":"updated","path":"bracket.sc","elapsed_ms":8120,"message":"","report":{"ok":true}}
 ```
 
-`event` is `unchanged`, `updated`, `failed` or `source_missing`; `path` is the design relative to
+`event` is `unchanged`, `updated`, `failed`, or `source_missing`; `path` is the design relative to
 the folder given; `report` is the conversion's `dutchman.convert/1` report for `updated` and
 `failed`. With `--watch`, `unchanged` is written once for each design when the watch starts, then
 only changes.
@@ -134,7 +134,15 @@ Sync share:
               "enabled": true, "last_checked": "2026-11-22T10:00:00Z"}]}
 ```
 
-Without an installed helper the switch is hidden. The app rereads the shared state while
+After a single file converts to a design and Dutchman Sync is installed, the file's card also says
+"Will you keep editing this file? Dutchman Sync converts it again whenever it changes." with a
+**Keep it up to date** button. It opens Dutchman Sync with the file's folder as the source folder
+and the folder the design was written to as the output folder. The pair is already turned on, and
+the Sync window opens to show it. It is not shown after a failure, for several files, or when the two
+folders are inside each other. The **About Dutchman Sync** link beside the **Keep this folder up
+to date** switch opens this page.
+
+Without an installed helper the switch and the button are hidden. The app rereads the shared state while
 open, including on focus, and reflects helper Quit within a second. This refresh reads only
 the settings file; source scanning still happens on demand.
 The shared state also preserves `paused` and `start_at_login` (both default to false).
@@ -149,7 +157,9 @@ Linux (the Arch package and the `dutchman-sync` program in the archives; from th
 `Dutchman.AppImage --run dutchman-sync`, or use the **Dutchman Sync** action of its launcher).
 
 The first time you start it, one small window opens: **Choose a folder of CAD files to keep
-converted**. Choose the source folder (where your CAD files are) and the output folder (where
+converted**. Under the heading it says what Sync is for: it watches a folder, converts a CAD file
+again when it changes, and SolidCraft's Update Links picks up the new design with your placements
+and joints kept. Choose the source folder (where your CAD files are) and the output folder (where
 the SolidCraft designs go) and click **Start**. Sync converts the files that have no design yet,
 then keeps every design up to date. After that Sync lives in the system tray (the menu bar on
 macOS) and the picker closes. A notification says “Dutchman Sync is keeping <folder> up to date”. Open the status window from the tray or launcher.
@@ -180,10 +190,14 @@ app, controls currently use English; there is no separate Sync language setting.
   default. Turning it on adds a value to the per-user Run key (Windows), a LaunchAgent in
   `~/Library/LaunchAgents` (macOS), or a file in `~/.config/autostart` (Linux); turning it off
   removes it. A copy started at login opens no window.
+- **Start with folders.** `dutchman-sync --add SOURCE OUTPUT` adds that source folder and output
+  folder, turned on, and opens the window. The app's **Keep it up to date** button runs it. Both
+  must be separate folders that exist (the output folder is created); otherwise Sync says why
+  on its error output and opens its window to choose by hand.
 - **One copy.** Starting Dutchman Sync again, from the launcher or the command line, opens the
   running copy's window and exits; it never starts a second copy.
 
-The app, the tray and the launcher agree through one file, `dutchman/sync-state.json` in the
+The app, the tray, and the launcher agree through one file, `dutchman/sync-state.json` in the
 per-user config folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 `$XDG_CONFIG_HOME` or `~/.config` on Linux), schema `dutchman.sync-state/1`:
 
@@ -223,7 +237,7 @@ Moving such a pair of folders does not retarget an absolute source path.
 ## Sync status window
 
 Open Dutchman Sync again, or click its tray icon, to see the watched folders.
-Each folder offers Auto-update, Pause/Resume and Last checked. Turn Auto-update off
+Each folder offers Auto-update, Pause/Resume, and Last checked. Turn Auto-update off
 when you want to review source changes before clicking Update or Update all changed.
 On startup, Auto-update off leaves all sources alone. With Auto-update on, the startup
 pass converts only sources whose planned output does not exist; existing designs are

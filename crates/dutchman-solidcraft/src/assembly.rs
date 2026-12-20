@@ -23,7 +23,7 @@ use dutchman_core::{
 };
 use serde_json::{json, Value};
 
-use crate::container::Container;
+use crate::container::{split_import, Container};
 use crate::document::{column_major, component_name, feature_name, import_feature, Live, ORIGINAL};
 use crate::repeats::{self, PartPath};
 use crate::{history, step, verify, SolidCraftWriter, FORMAT, HISTORY};
@@ -167,8 +167,13 @@ pub(crate) fn write(
             Severity::Info,
             "assembly",
             format!(
-                "{} repeated component(s) written once: each places the definition it repeats",
-                repeats.len()
+                "{} repeated {word_component} written once: each places the definition it repeats",
+                repeats.len(),
+                word_component = if repeats.len() == 1 {
+                    "component"
+                } else {
+                    "components"
+                }
             ),
         );
     }
@@ -308,9 +313,9 @@ pub(crate) fn write(
     );
     if left_shown != 0 {
         let kind = if builder.partial_hidden.is_empty() {
-            "placement(s) the source hides"
+            "placements the source hides"
         } else {
-            "source-hidden or editable-history placement(s)"
+            "source-hidden or editable-history placements"
         };
         builder.report.push(
             Severity::Degraded,
@@ -333,14 +338,18 @@ pub(crate) fn write(
         builder.report.push(
             Severity::Info,
             "visibility",
-            format!("{source_count} component placement(s) the source hides are placed hidden"),
+            format!("{source_count} component {word_placement} the source hides {verb_placement} placed hidden",
+                word_placement = if source_count == 1 { "placement" } else { "placements" },
+                verb_placement = if source_count == 1 { "is" } else { "are" }),
         );
     }
     if partial_count != 0 {
         builder.report.push(
             Severity::Info,
             "visibility",
-            format!("{partial_count} editable-history component placement(s) are placed hidden"),
+            format!("{partial_count} editable-history component {word_placement} {verb_placement} placed hidden",
+                word_placement = if partial_count == 1 { "placement" } else { "placements" },
+                verb_placement = if partial_count == 1 { "is" } else { "are" }),
         );
     }
     let mut visibility = serde_json::Map::new();
@@ -782,7 +791,7 @@ fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) ->
     }
     let more = |count: usize| {
         if count > LISTED {
-            format!(" and {} more", count - LISTED)
+            format!(", and {} more", count - LISTED)
         } else {
             String::new()
         }
@@ -997,7 +1006,7 @@ fn prepare_part(
     let step = if part.ir.geometry.bodies.is_empty() {
         None
     } else {
-        Some(step::restate(part, &mut report)?)
+        Some(step::restate_for_imports(part, &mut report)?)
     };
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
@@ -1299,7 +1308,15 @@ impl Builder<'_> {
             self.report.push(
                 Severity::Info,
                 "timeline folders",
-                format!("\"{name}\": {} feature(s) grouped", features.len()),
+                format!(
+                    "\"{name}\": {} {word_feature} grouped",
+                    features.len(),
+                    word_feature = if features.len() == 1 {
+                        "feature"
+                    } else {
+                        "features"
+                    }
+                ),
             );
             groups.push(json!({"id": id, "name": name, "features": features, "parent": null}));
         }
@@ -1370,9 +1387,10 @@ impl Builder<'_> {
                 Severity::Info,
                 "joints",
                 format!(
-                    "{} joint(s) written as built ({}), holding their parts as placed",
+                    "{} {word_joint} written as built ({}), holding their parts as placed",
                     out.len(),
-                    kinds.join(", ")
+                    kinds.join(", "),
+                    word_joint = if out.len() == 1 { "joint" } else { "joints" }
                 ),
             );
         }
@@ -1511,12 +1529,13 @@ impl Builder<'_> {
             None => match &part.assembly {
                 Some(_) => None,
                 None if part.ir.geometry.bodies.is_empty() => None,
-                None => match step::restate(part, self.report) {
+                None => match step::restate_for_imports(part, self.report) {
                     Ok(step) => Some(step),
                     Err(err) => {
                         let file = part.source_file.as_deref().unwrap_or(&part.name);
                         self.report
                             .push(Severity::Dropped, file, format!("left out: {err}"));
+                        crate::missing::left_out(part, self.report);
                         unwritten_appearances(part, self.report);
                         return Ok(None);
                     }
@@ -1554,7 +1573,13 @@ impl Builder<'_> {
                 if replayed == Replay::IsOriginal {
                     return Ok(Some((component, name)));
                 }
-                let blob = self.container.add_step(step.as_bytes())?;
+                let payloads = self
+                    .container
+                    .add_imports(part, &step, step::MAX_STEP_BYTES)?;
+                let first = payloads
+                    .first()
+                    .map(|payload| payload.0.clone())
+                    .ok_or_else(|| Error::Encode("the STEP import has no payload".into()))?;
                 let id = self.id();
                 let (label, suppressed) = match &replayed {
                     Replay::BesideOriginal => (ORIGINAL.to_owned(), true),
@@ -1562,20 +1587,22 @@ impl Builder<'_> {
                     _ => (feature_name(part), false),
                 };
                 let mut imported =
-                    import_feature(part, id, &label, Some(component), suppressed, &blob);
+                    import_feature(part, id, &label, Some(component), suppressed, &first);
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
                     looks.rename_bodies(&name, &mut self.bodies);
-                    if let (Some(names), Some(fields)) = (
-                        looks
-                            .features
-                            .first()
-                            .and_then(|feature| feature.get("body_names")),
-                        imported.as_object_mut(),
-                    ) {
+                    if let (Some(names), Some(fields)) =
+                        (looks.import_body_names(), imported.as_object_mut())
+                    {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
+                    self.hidden_bodies.extend(
+                        looks
+                            .hidden_bodies
+                            .iter()
+                            .map(|body| (component, body.clone())),
+                    );
                     self.looks.append(&mut looks.looks);
                     self.face_looks.append(&mut looks.face_looks);
                 }
@@ -1584,7 +1611,12 @@ impl Builder<'_> {
                 } else {
                     Vec::new()
                 };
-                self.features.push(imported);
+                if payloads.len() > 1 {
+                    let split = split_import(&imported, &payloads, || Ok(self.id()))?;
+                    self.features.extend(split);
+                } else {
+                    self.features.push(imported);
+                }
                 if let Some((target, tools)) = pieces.split_first().filter(|(_, t)| !t.is_empty()) {
                     // The pieces share no face, so SolidCraft keeps them in the first one's body.
                     let id = self.id();
@@ -2201,7 +2233,7 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
     let native = json!({"kind": "native", "value": {"kind": "test:Sketch", "native_options": {}, "source_settings": {}}});
     let sketch = |id: &str, owner: &str| {
         json!({"id": id, "owner": owner, "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}},
-            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}})
+            "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}})
     };
     let design = &mut wire["design"];
     design["scopes"] = json!([
@@ -2600,7 +2632,7 @@ mod outcome_tests {
         let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
             panic!("not unverified")
         };
-        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }

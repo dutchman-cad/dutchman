@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn the_set_up_steps_read_as_before_in_a_language_with_every_string_pending() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in PLAIN {
                 assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
             }
@@ -775,7 +775,7 @@ mod tests {
             assert_eq!(
                 steps,
                 [
-                    "1. Open Fusion and press Shift+S (Utilities, Add-Ins, Scripts and Add-Ins).",
+                    "1. Open Fusion and press Shift+S (Utilities > Add-Ins > Scripts and Add-Ins).",
                     "2. Open the Add-Ins tab and find FusionBulkExport.",
                     "3. Tick Run on Startup.",
                     "4. Switch Run on.",

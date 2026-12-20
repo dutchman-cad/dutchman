@@ -27,7 +27,7 @@ The steps below track detection, geometry, and the remaining history and assembl
 
 | Step | What it brings | Issue |
 |---|---|---|
-| Detect `.par`, `.psm` and `.asm` | The files are recognized and handed to cadmpeg's codec, with a plain report when the codec can't read one. | [#841](https://github.com/dutchman-cad/dutchman/issues/841) |
+| Detect `.par`, `.psm`, and `.asm` | The files are recognized and handed to cadmpeg's codec, with a plain report when the codec can't read one. | [#841](https://github.com/dutchman-cad/dutchman/issues/841) |
 | Part bodies | Parts convert as geometry, with a report that the history isn't read yet. | [#842](https://github.com/dutchman-cad/dutchman/issues/842) |
 | Units and template settings | The part's units carried into SolidCraft. | [#843](https://github.com/dutchman-cad/dutchman/issues/843) |
 | Synchronous-mode parts | A plain report for parts with no ordered history to replay. | [#844](https://github.com/dutchman-cad/dutchman/issues/844) |
@@ -43,7 +43,9 @@ The steps below track detection, geometry, and the remaining history and assembl
 
 ## Testing
 
-There are no Solid Edge test files yet. Tests use synthetic files only; Solid Edge ones will come
+Native Solid Edge fixtures are not included. Design-history tests build synthetic CADIR
+documents in code; these prove shared mapping, not native decoding. Tests use synthetic files
+only; native Solid Edge fixtures will come
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
@@ -80,7 +82,7 @@ resolved bore and entry dimensions are kept; blind drill-point depths are measur
 to the cylindrical shoulder in SolidCraft. Existing SolidCraft version gates still
 apply, including those for entry-recess drill points and thread details.
 
-An unresolved entry form, counterbore dimensions or countersink dimensions leaves
+An unresolved entry form, counterbore dimensions, or countersink dimensions leaves
 the source geometry in place with a specific reason. A missing extent is refused
 rather than guessed to mean through all, and the bore diameter must be positive.
 Native hole tables are not interpreted by Dutchman. Design-only hole operations
@@ -97,7 +99,7 @@ final-body edges are never substituted for missing input geometry.
 
 Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
 geometry. Variable rounds require a proven chain direction and are refused without it.
-Missing input topology, parameter-bound dimensions and native selections retain explicit
+Missing input topology, parameter-bound dimensions, and native selections retain explicit
 refusal reasons. This projection does not add a native Solid Edge decoder.
 
 Solid Edge assemblies read referenced `.par`, `.psm`, and nested `.asm` files from disk.
@@ -106,3 +108,22 @@ letter case), then searches the project and additional search folders with the u
 limits. Directories saved on another machine are not used. Keep linked files beside the
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
+
+For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
+negative angles by reversing the proven sweep direction. Zero angles, turns beyond
+a full revolution, and signed two-sided ends without a proven angular start retain
+the stored geometry. Chamfer reference
+faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
+selector by identity or point: `flip` switches between the face facing most upward
+and the other face. A stated source reference face therefore retains a named
+refusal rather than being discarded.
+
+Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
+including maps on referenced sheet rules. Dutchman reports that the options were not
+read and requires the rebuilt geometry to match the original before showing it.
+Opaque source settings on these constructions and their referenced rules use the
+same check, with an Info note that counts unread keys without exposing values.
+Typed thickness, bend radius, neutral factor, relief, and side operands still must
+be supported and unambiguous. Constructions without this check retain their named refusals;
+cuts across bends and cuts normal to the flat remain unsupported.

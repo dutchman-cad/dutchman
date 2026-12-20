@@ -96,15 +96,28 @@ fn seeds(
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
             }
             let bodies = super::body::selection(Some(selection))?;
-            let historical = plan.input_topologies.iter().find(|state| {
-                state.get("input_of").and_then(Value::as_str) == Some(feature)
-                    && bodies.iter().all(|id| {
-                        state
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+            let input_pick = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().all(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str)
+                            == Some("feature_result")
                     })
-            });
+                });
+            let historical = plan
+                .input_topologies
+                .iter()
+                .filter(|_| input_pick)
+                .find(|state| {
+                    state.get("input_of").and_then(Value::as_str) == Some(feature)
+                        && bodies.iter().all(|id| {
+                            state
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                        })
+                });
             let value = if let Some(state) = historical {
                 json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
             } else {
@@ -117,7 +130,7 @@ fn seeds(
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
-fn generated_seeds(
+pub(super) fn generated_seeds(
     selection: &Value,
     feature: &str,
     plan: &Plan,
@@ -163,8 +176,12 @@ fn generated_seeds(
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
-        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
-            || pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
+        if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
+            || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
+                && pick
+                    .pointer("/target/value/value/feature")
+                    .and_then(Value::as_str)
+                    != Some(producer))
         {
             return Err("its generated body does not name its anchored producer".into());
         }
@@ -301,7 +318,7 @@ fn layout(
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
                 };
-                rows.push(json!({"pattern": pattern}));
+                rows.push(json!({"pattern": pattern, "layout_kind": kind(stage)}));
             }
             Ok(json!({"kind": "composite", "stages": rows}))
         }
@@ -446,7 +463,12 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
             }
             Placed::Offsets(offsets)
         }
-        Some("native") => return Err("its spacing is not established".to_owned()),
+        Some("native") => {
+            return Err(super::json::kind_reason(
+                "its spacing is not established",
+                body.as_str(),
+            ));
+        }
         _ => return Err("its spacing is malformed".to_owned()),
     };
     if symmetric && !matches!(placed, Placed::Regular { .. }) {
@@ -465,6 +487,97 @@ fn resolved(construction: Option<&Value>, key: &str, what: &str) -> Result<[f64;
     found
         .and_then(vector)
         .ok_or_else(|| format!("it states no resolved {what}"))
+}
+
+/// Resolve only a complete, unmodified direction constraint. Cached results above
+/// remain authoritative; no final-body geometry is used to guess historical picks.
+fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
+    if !construction.get("after")?.as_array()?.is_empty()
+        || construction.get("solution").is_some()
+        || construction.get("mode").is_some()
+    {
+        return None;
+    }
+    let inputs = construction.get("inputs")?.as_array()?;
+    let [input] = inputs.as_slice() else {
+        return None;
+    };
+    if input.pointer("/role/subject")?.as_str()? != "whole" || input.get("value").is_some() {
+        return None;
+    }
+    let relation = input.pointer("/role/relation/kind")?.as_str()?;
+    let reference = input.get("reference")?;
+    let direction = match kind(reference)? {
+        "built" => {
+            let built = payload(reference);
+            let resolved = built.get("resolved")?;
+            match (kind(built)?, relation) {
+                ("direction", "parallel" | "coincident") => vector(resolved),
+                ("axis", "parallel" | "coincident") => vector(resolved.get("direction")?),
+                ("plane", "perpendicular") => vector(resolved.get("normal")?),
+                ("curve", "parallel" | "coincident") if kind(resolved) == Some("segment") => {
+                    difference(resolved.get("start")?, resolved.get("end")?)
+                }
+                _ => None,
+            }
+        }
+        "picks" => {
+            let selection = payload(reference);
+            if selection.pointer("/at/kind")?.as_str()? != "input"
+                || selection.pointer("/picks/kind")?.as_str()? != "named"
+            {
+                return None;
+            }
+            let picks = selection.pointer("/picks/value")?.as_array()?;
+            if picks
+                .iter()
+                .any(|pick| pick.get("context").is_some() || pick.get("domain").is_some())
+            {
+                return None;
+            }
+            match picks.as_slice() {
+                [first, second] if relation == "coincident" => difference(
+                    first.pointer("/witness/point")?,
+                    second.pointer("/witness/point")?,
+                ),
+                [pick] => {
+                    let witness = pick.get("witness")?;
+                    match relation {
+                        "parallel" | "coincident" => witness.get("direction").and_then(vector),
+                        "perpendicular" => witness
+                            .get("surface")
+                            .filter(|surface| kind(surface) == Some("plane"))
+                            .and_then(|surface| surface.get("normal"))
+                            .and_then(vector),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }?;
+    let [x, y, z] = direction;
+    let length = x.hypot(y).hypot(z);
+    if !length.is_finite() || length <= 1e-12 {
+        return None;
+    }
+    let sign = if input
+        .get("reversed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        -1.0
+    } else {
+        1.0
+    };
+    Some([sign * x / length, sign * y / length, sign * z / length])
+}
+
+fn difference(start: &Value, end: &Value) -> Option<[f64; 3]> {
+    let [a, b, c] = vector(start)?;
+    let [x, y, z] = vector(end)?;
+    Some([x - a, y - b, z - c])
 }
 
 fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Value, String> {
@@ -545,7 +658,19 @@ enum Run {
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
     refuse_stated(run_value, &["direction", "run"], &[])?;
-    let direction = resolved(run_value.get("direction"), "", "direction")?;
+    let direction = resolved(run_value.get("direction"), "", "direction").or_else(|reason| {
+        run_value
+            .get("direction")
+            .and_then(stated_direction)
+            .ok_or_else(|| {
+                run_value.get("direction").map_or(reason, |c| {
+                    format!(
+                        "it states no resolved direction: {}",
+                        super::plane::unresolved_reason(c)
+                    )
+                })
+            })
+    })?;
     let placed = run(
         run_value.get("run").ok_or("it states no run")?,
         binder,
@@ -651,6 +776,12 @@ fn path(
     }
     let (sketch, _) = profile(layout.get("path"), feature, plan, sketches)
         .map_err(|reason| reason.replace("profile", "path"))?;
+    let selected = sketches.selected(layout.get("path").unwrap_or(&Value::Null), sketch);
+    let selected = if kind(&selected) == Some("sketch_entities") {
+        json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":selected.pointer("/value/entities")}})
+    } else {
+        selected
+    };
     let placed = run(layout.get("run").ok_or("it states no run")?, binder, "path")?;
     let (count, spacing) = match placed {
         Placed::Regular {
@@ -668,10 +799,8 @@ fn path(
             return Err("a path run of listed spacings is not projected yet".to_owned())
         }
     };
-    Ok(
-        json!({"kind": "curve_driven", "path": {"kind": "sketch", "value": sketch},
-        "spacing": spacing, "count": count}),
-    )
+    Ok(json!({"kind": "curve_driven", "path": selected,
+        "spacing": spacing, "count": count}))
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {
@@ -779,6 +908,129 @@ mod tests {
             "pattern" => Ok(last["definition"]["value"]["value"].clone()),
             _ => Err(detail.as_str().unwrap().to_owned()),
         }
+    }
+
+    fn constructed_run(reference: Value, relation: &str) -> Value {
+        json!({"direction": {"inputs": [{"role": {"subject": "whole",
+            "relation": {"kind": relation}}, "reference": reference}],
+            "after": [], "resolved_in": {}}, "run": run(pitch(3.0, 12.0))})
+    }
+
+    fn built(kind: &str, value: Value) -> Value {
+        let mut value = construction(value);
+        value["kind"] = json!(kind);
+        json!({"kind": "built", "value": value})
+    }
+
+    fn witnessed(witnesses: Vec<Value>) -> Value {
+        let picks: Vec<Value> = witnesses
+            .into_iter()
+            .map(|mut witness| {
+                witness["curves"] = json!([]);
+                json!({"target": {"kind": "native"}, "witness": witness})
+            })
+            .collect();
+        json!({"kind": "picks", "value": {"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}}})
+    }
+
+    fn check_direction(reference: Value, relation: &str) {
+        let first = constructed_run(reference, relation);
+        let result = project(json!({"kind": "linear", "value": {"first": first}})).unwrap();
+        assert_eq!(result["pattern"]["direction"], xyz([0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn direction_from_edge_witness() {
+        check_direction(
+            witnessed(vec![json!({"direction": xyz([0.0, 1.0, 0.0])})]),
+            "parallel",
+        );
+    }
+
+    #[test]
+    fn direction_from_axis() {
+        check_direction(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
+    }
+
+    #[test]
+    fn direction_from_face_normal() {
+        check_direction(
+            witnessed(vec![json!({"surface": {"kind": "plane",
+            "origin": xyz([0.0; 3]), "normal": xyz([0.0, 1.0, 0.0]),
+            "u_axis": xyz([1.0, 0.0, 0.0])}})]),
+            "perpendicular",
+        );
+    }
+
+    #[test]
+    fn direction_from_two_points() {
+        check_direction(
+            witnessed(vec![
+                json!({"point": xyz([2.0, 3.0, 4.0])}),
+                json!({"point": xyz([2.0, 8.0, 4.0])}),
+            ]),
+            "coincident",
+        );
+    }
+
+    #[test]
+    fn direction_from_stated_sketch_line_segment() {
+        check_direction(
+            built(
+                "curve",
+                json!({"kind": "segment",
+            "start": xyz([2.0, 3.0, 4.0]), "end": xyz([2.0, 8.0, 4.0])}),
+            ),
+            "parallel",
+        );
+    }
+
+    #[test]
+    fn stated_direction_preserves_reversal_and_cached_results() {
+        let mut first = constructed_run(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
+        first["direction"]["inputs"][0]["reversed"] = json!(true);
+        let result = project(json!({"kind": "linear", "value": {"first": first.clone()}})).unwrap();
+        assert_eq!(result["pattern"]["direction"], xyz([0.0, -1.0, 0.0]));
+        first["direction"]["resolved"] = xyz([1.0, 0.0, 0.0]);
+        let result = project(json!({"kind": "linear", "value": {"first": first}})).unwrap();
+        assert_eq!(result["pattern"]["direction"], xyz([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn incomplete_direction_keeps_named_refusal() {
+        use super::stated_direction;
+        let mut first = constructed_run(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
+        first["direction"]["after"] = json!([{"kind": "reverse"}]);
+        assert!(stated_direction(&first["direction"]).is_none());
+        first["direction"]["after"] = json!([]);
+        first["direction"]["inputs"][0]["reference"] = witnessed(vec![]);
+        let reason = project(json!({"kind": "linear", "value": {"first": first}})).unwrap_err();
+        assert!(
+            reason.contains("it states no resolved direction"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -1024,6 +1276,15 @@ mod generated_seed_tests {
             "bodies":[{"feature":"test:design:feature#maker","local_id":"test:geometry:body#cube"}]}}}])
         );
         assert_eq!(dependencies, vec!["test:design:feature#maker"]);
+        selection["picks"]["value"][0]["target"] = json!({"kind":"entity","value":{
+            "kind":"generated","value":{"kind":"body","feature":"test:design:feature#maker","index":0}
+        }});
+        assert_eq!(
+            generated_seeds(&selection, "pattern", &plan).unwrap().0,
+            rows[0]["value"]
+        );
+        selection["picks"]["value"][0]["target"] =
+            json!({"kind":"feature_result","value":"test:design:feature#maker"});
         plan.positions.insert("test:design:feature#maker".into(), 2);
         assert_eq!(
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),
@@ -1035,5 +1296,24 @@ mod generated_seed_tests {
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),
             "its generated body does not name its anchored producer"
         );
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_spacing_still_stops() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_spacing", "bad/label"] {
+            let value = json!({"spacing":{"kind":"native","value":label}});
+            let reason = run(&value, &binder, "linear").err().unwrap();
+            assert_eq!(
+                reason,
+                super::super::json::kind_reason("its spacing is not established", Some(label))
+            );
+        }
     }
 }

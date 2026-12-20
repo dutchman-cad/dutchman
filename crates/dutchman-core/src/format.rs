@@ -16,6 +16,8 @@ pub enum Format {
     NxPart,
     CreoView,
     AlibrePart,
+    /// An Alibre Design assembly (.AD_ASM); the codec composes it and its component files.
+    AlibreAssembly,
     Rhino,
     Acis,
     Step,
@@ -49,7 +51,7 @@ pub enum Format {
 
 impl Format {
     /// Every recognised format.
-    pub const ALL: [Format; 29] = [
+    pub const ALL: [Format; 30] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
         Self::InventorPart,
@@ -62,6 +64,7 @@ impl Format {
         Self::NxPart,
         Self::CreoView,
         Self::AlibrePart,
+        Self::AlibreAssembly,
         Self::Rhino,
         Self::Acis,
         Self::Step,
@@ -123,6 +126,12 @@ impl Format {
                 "alibre_part",
                 "AD_PRT",
                 "Alibre Design part (.AD_PRT, .AD_SMP)",
+                "Alibre Design",
+            ),
+            Self::AlibreAssembly => (
+                "alibre_assembly",
+                "AD_ASM",
+                "Alibre Design assembly (.AD_ASM)",
                 "Alibre Design",
             ),
             Self::Rhino => ("rhino", "3dm", "Rhino (.3dm)", "Rhino"),
@@ -218,10 +227,11 @@ impl Format {
             Self::NxPart | Self::UnclassifiedPart => &["prt"],
             Self::CreoView => &["pvz"],
             Self::AlibrePart => &["AD_PRT", "AD_SMP"],
+            Self::AlibreAssembly => &["AD_ASM"],
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
             Self::Step => &["step", "stp"],
-            Self::OnshapeBundle => &["onshape-bundle"],
+            Self::OnshapeBundle => &["onshape-bundle", "onshapebundle"],
             Self::Iges => &["igs", "iges"],
             Self::OpenScad => &["scad"],
             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
@@ -266,11 +276,11 @@ impl Format {
             Self::CreoPart => Some("creo"),
             Self::NxPart => Some("nx"),
             Self::CreoView => Some("pvz"),
-            Self::AlibrePart => Some("alibre"),
+            Self::AlibrePart | Self::AlibreAssembly => Some("alibre"),
             Self::Rhino => Some("rhino"),
             Self::Acis => Some("sat"),
             Self::Step => Some("step"),
-            Self::OnshapeBundle => Some("onshape-bundle"),
+            Self::OnshapeBundle => Some("onshape"),
             Self::Iges => Some("iges"),
         }
     }
@@ -414,10 +424,7 @@ impl Format {
             .filter(|f| f.can_convert())
             .map(Self::name)
             .collect();
-        let list = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            _ => names.concat(),
-        };
+        let list = crate::join_list(&names, crate::Conjunction::And);
         format!("{list} files")
     }
 
@@ -431,8 +438,7 @@ impl Format {
         if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
             return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
         }
-        // SolidCraft's plugin manifest cannot register a hyphen, so an Onshape bundle can also be
-        // named `.onshapebundle`; the bytes are the same.
+        // Older SolidCraft packages register the alias without a hyphen.
         if ext.eq_ignore_ascii_case("onshapebundle") {
             return Some(Self::OnshapeBundle);
         }

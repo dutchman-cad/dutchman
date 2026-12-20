@@ -18,6 +18,15 @@ pub(crate) struct Layer<'a> {
 }
 
 impl<'a> Layer<'a> {
+    pub(crate) fn arenas(self) -> impl Iterator<Item = &'a [Value]> {
+        self.value
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|map| map.values())
+            .filter_map(Value::as_array)
+            .map(Vec::as_slice)
+    }
+
     /// An absent arena is empty; a scalar or map is not interpreted as an arena.
     pub(crate) fn rows(self, arena: &str) -> &'a [Value] {
         self.value
@@ -57,6 +66,7 @@ pub struct Scope<'a> {
     pub(crate) definition: &'a str,
     pub(crate) model: Layer<'a>,
     pub(crate) design: Layer<'a>,
+    pub(crate) geometry: Layer<'a>,
 }
 
 impl ReadView {
@@ -72,7 +82,12 @@ impl ReadView {
 
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
-            document: crate::ir_wire::to_value(ir)?,
+            // Scope readers use the typed model and design arenas only. Projecting
+            // model history here serialized geometry and resolved every feature again.
+            document: serde_json::json!({
+                "model": serde_json::to_value(&ir.model)?,
+                "design": serde_json::to_value(&ir.design)?,
+            }),
         })
     }
 
@@ -82,6 +97,13 @@ impl ReadView {
 
     pub(crate) fn design(&self) -> Layer<'_> {
         self.layer("design")
+    }
+
+    pub(crate) fn has_native_namespace(&self, name: &str) -> bool {
+        self.document
+            .get("native")
+            .and_then(|native| native.get(name))
+            .is_some()
     }
 
     fn layer(&self, name: &str) -> Layer<'_> {
@@ -95,6 +117,7 @@ impl ReadView {
             definition,
             model: self.model(),
             design: self.design(),
+            geometry: self.layer("geometry"),
         }
     }
 

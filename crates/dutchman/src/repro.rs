@@ -14,6 +14,7 @@ use crate::{diagnostics, ConvertOptions};
 
 pub const SCHEMA: &str = crate::json::REPRO;
 const MAX_TRIALS: usize = 256;
+const KIT_README: &str = "# Local reproduction kit\n\nOnly kit/anonymous.json is safe to share. It contains categories, counts, and structure, not source names, paths, or dimensions.\n\nKeep this kit private. Never share kit/local-key.json, the original design, or the command response, which contains local paths. Do not upload the whole kit folder.\n\nFollow next-steps.md locally to rebuild a small synthetic candidate. Review any rebuilt design separately before sharing it.\n";
 
 struct Capture {
     diagnostic: Arc<dyn MemberObserver>,
@@ -155,7 +156,7 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
         if let Some(retained) = model {
             narrow(retained, &failure, &writer, &mut narrowed, &mut trials)?;
         } else {
-            narrowed.limit("No decoded model is available at this failure stage; component, body, feature and sketch checks are not possible.");
+            narrowed.limit("No decoded model is available at this failure stage; component, body, feature, and sketch checks are not possible.");
         }
     }
     let result = finish_kit(
@@ -293,6 +294,8 @@ fn finish_kit(
     write_json(&kit.join("local-key.json"), &local, true)?;
     std::fs::write(kit.join("next-steps.md"), next_steps(&anonymous))
         .map_err(|e| format!("cannot write reproduction instructions: {e}"))?;
+    std::fs::write(kit.join("README.md"), KIT_README)
+        .map_err(|e| format!("cannot write kit README: {e}"))?;
     let summary = if failure.is_null() {
         "Conversion succeeded: no failure to reproduce. Share only kit/anonymous.json. Do not share kit/local-key.json or the original file."
     } else {
@@ -441,7 +444,7 @@ fn narrow(
         .is_some_and(|m| m.is_empty())
     {
         result.limit("No structured finding codes are available. Subset trials compare stage and category only; these are candidates, not a proven isolation of the same failure.");
-        result.limit("Writer trials run mapping, restatement and any replay as one writer operation; separate retries of those steps are not supported here.");
+        result.limit("Writer trials run mapping, restatement, and any replay as one writer operation; separate retries of those steps are not supported here.");
     }
     if !trial_matches(failure, &test_model(&model, failure, writer)) {
         result.limit("The captured model does not reproduce the same structured check codes in isolation. No smaller unit is claimed.");
