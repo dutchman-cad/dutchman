@@ -1544,8 +1544,8 @@ mod tests {
                 "Prepare the report",
             ),
             (
-                "inspect",
-                json!({"input": unsupported, "layers": "x"}),
+                "convert",
+                json!({"input": unsupported, "output": output, "layers": "x"}),
                 "layers must be a list",
             ),
         ] {
