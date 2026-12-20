@@ -114,6 +114,15 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // Datum frames are resolved entirely from source data. In particular a
+    // principal plane must never enter candidate replay, even at the end of a
+    // long timeline. Leave validation and frame registration to datum::map.
+    if matches!(
+        super::operation_kind(feature),
+        Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
+    ) {
+        return None;
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -1008,6 +1017,69 @@ mod tests {
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
     use crate::work::Budget;
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct CountingHost(usize);
+
+    impl super::Host for CountingHost {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn extent_fit(&mut self, _: &super::History, _: Duration) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn regions(&mut self, _: &super::History, _: u64, _: Duration) -> Option<usize> {
+            self.0 += 1;
+            None
+        }
+    }
+
+    #[test]
+    fn principal_plane_histories_request_no_evaluator_work() {
+        for count in [1, 10_000] {
+            let mut model = crate::testing::cube();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["features"] = serde_json::Value::Array(
+                (0..count)
+                    .map(|i| {
+                        serde_json::json!({
+                            "id": format!("test:datum:feature#{i}"),
+                            "ordinal": i, "name": "Synthetic principal plane", "outputs": [],
+                            "definition": {"kind": "operation", "value": {
+                                "kind": "datum_principal_plane", "value": {"plane": "top"}
+                            }}
+                        })
+                    })
+                    .collect(),
+            );
+            wire["model"]["sketches"] = serde_json::json!([]);
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            let mut host = CountingHost::default();
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::V0_52_0,
+                true,
+                &mut host,
+                None,
+            );
+            assert!(mapping.result.is_ok());
+            assert_eq!(mapping.features.len(), count);
+            assert!(mapping
+                .features
+                .iter()
+                .all(|feature| feature.status == dutchman_core::FeatureStatus::NotNeeded));
+            assert_eq!(host.0, 0);
+        }
+    }
 
     fn extent_match() -> Fit {
         Fit::Matches(Measure {
