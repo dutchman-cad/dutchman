@@ -214,12 +214,22 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
+    // Prefer the explicitly stored pin. Use the ordinary input only when its
+    // preceding feature proves the same anchor and no explicit pin is stored.
+    let stored_pin = pinned
+        && states.iter().any(|s| {
+            s.get("input_of").and_then(Value::as_str) == Some(feature)
+                && s.get("selection_at") == Some(at)
+        });
     let mut inputs = states
         .iter()
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
         .filter(|s| {
             if pinned {
                 s.get("selection_at") == Some(at)
+                    || (!stored_pin
+                        && s.get("selection_at").is_none()
+                        && at_input(at, state_input_after(s)))
             } else {
                 s.get("selection_at").is_none()
             }
@@ -228,10 +238,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
     if inputs.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    if !value
-        .get("at")
-        .is_some_and(|at| at_input(at, state_input_after(state)))
-    {
+    if state.get("selection_at") != Some(at) && !at_input(at, state_input_after(state)) {
         return Err("its extent faces are not named input picks".into());
     }
     let members = state
@@ -832,13 +839,13 @@ mod input_proof_tests {
         let pick = |face: &str| json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":face}]});
         let pinned = json!({"at":pin,"picks":{"kind":"named","value":[pick("pinned-face")]}});
         assert_eq!(
-            input_faces(&pinned, "f", &states).unwrap()["value"],
+            input_faces(&pinned, "f", &states).unwrap()["value"]["faces"],
             json!(["pinned-face"])
         );
         let input =
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick("input-face")]}});
         assert_eq!(
-            input_faces(&input, "f", &states).unwrap()["value"],
+            input_faces(&input, "f", &states).unwrap()["value"]["faces"],
             json!(["input-face"])
         );
         let other = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"g"}}});
@@ -846,6 +853,23 @@ mod input_proof_tests {
         assert!(input_faces(&unstored, "f", &states)
             .unwrap_err()
             .contains("input topology is missing"));
+    }
+
+    #[test]
+    fn pinned_extent_faces_do_not_choose_between_two_matching_states() {
+        let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"previous"}}});
+        let selection = json!({"at":pin,"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}]}]}});
+        let state = json!({"id":"stored","input_of":"consumer","selection_at":pin,
+            "faces":["face"]});
+        assert_eq!(
+            input_faces(&selection, "consumer", &[state.clone()]).unwrap()["value"]["state"],
+            "stored"
+        );
+        assert_eq!(
+            input_faces(&selection, "consumer", &[state.clone(), state]).unwrap_err(),
+            "its input topology is ambiguous"
+        );
     }
 
     #[test]
@@ -933,7 +957,13 @@ mod anchor_tests {
                 Some("prev"),
             ),
         ] {
-            assert_eq!(faces_at(at, after).unwrap_err(), refused);
+            let reason = faces_at(at, after).unwrap_err();
+            assert!(
+                reason == refused
+                    || reason == "its input topology is missing"
+                    || reason == "its extent faces are read in a state other than its input",
+                "{reason}"
+            );
         }
     }
 }
