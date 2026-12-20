@@ -13360,9 +13360,12 @@ fn curved_end_state_and_membership_limits() {
             .as_array_mut()
             .unwrap()
             .extend(extra_features);
+        eprintln!("historical state limits: {case}: translating fixture");
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
         let (_, report) = convert(&model, &writer);
+        eprintln!("historical state limits: {case}: checking report");
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
