@@ -668,7 +668,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
-            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_57_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_58_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -804,7 +804,7 @@ impl SolidCraftVersion {
     pub const V0_54_0: Self = Self([0, 54, 0]);
     /// Oldest release in the support window for directed through-all hole sides (the window's
     /// oldest when they were enabled; older releases have since left the window).
-    pub const V0_57_0: Self = Self([0, 57, 0]);
+    pub const V0_58_0: Self = Self([0, 58, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
