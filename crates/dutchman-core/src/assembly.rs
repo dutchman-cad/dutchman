@@ -7403,6 +7403,47 @@ mod tests {
     }
 
     #[test]
+    fn rigid_group_root_preserves_holder_and_child_transforms() {
+        let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 23.0),
+            ])),
+        );
+        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let holder = wire["model"]["occurrences"][0]["id"].as_str().unwrap();
+        let child = wire["model"]["occurrences"][1]["id"].as_str().unwrap();
+        for members in [
+            json!([[step(holder), step(child)], []]),
+            json!([[], [step(holder), step(child)]]),
+        ] {
+            let document = json!({"model":{"occurrences":[
+                {"id":holder,"prototype":"assembly","transform":IDENTITY},
+                {"id":child,"transform":at([23.,0.,0.],0.)}
+            ]},"design":{
+                "scopes":[{"definition":"assembly","roots":["timeline"]}],
+                "containers":[{"kind":"ordered","value":{"id":"timeline",
+                    "kind":"timeline","members":[{"kind":"feature","value":"group"}]}}],
+                "features":[{"id":"group","definition":{"operation":{
+                    "kind":"rigid_group","value":{"members":members}}}}]
+            }});
+            let view = crate::ir_read::ReadView::from_test_document(document);
+            let projected = crate::joints::read_for_export(&view, "assembly");
+            assert_eq!(projected.source, crate::ir_read::Source::Design);
+            let model = with_joints(model.clone(), json!(projected.rows));
+            let (assembly, _) = local_components(&model).unwrap().unwrap();
+            assert!(assembly.joints.is_empty());
+            assert!(near(&world_at(&assembly, &[0]).unwrap(), &IDENTITY));
+            assert!(near(
+                &world_at(&assembly, &[0, 0]).unwrap(),
+                &at([23., 0., 0.], 0.)
+            ));
+        }
+    }
+
+    #[test]
     fn rigid_group_members_follow_the_first_joint_by_member_number() {
         let rows: Vec<Value> = [
             "f3d:model:joint#3:abc1",

@@ -30,7 +30,6 @@ pub(crate) fn read_for_export(view: &ReadView, definition: &str) -> ScopeRead<Va
 }
 
 fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value, String> {
-    let definition_id = definition;
     view.read_design_first(definition, |scope, record| {
         let order = crate::design_history::timeline::scoped::read(view, definition);
         if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
@@ -111,14 +110,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                     continue;
                 }
                 if export && operation_kind == "rigid_group" {
-                    let owner = feature.get("component").and_then(Value::as_str);
-                    rigid_group(
-                        &id,
-                        feature,
-                        owner.unwrap_or(definition_id),
-                        &occurrences,
-                        &mut out,
-                    )?;
+                    rigid_group(&id, feature, &occurrences, &mut out)?;
                     continue;
                 }
 
@@ -228,7 +220,6 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
 fn rigid_group(
     id: &str,
     feature: &Value,
-    owner: &str,
     occurrences: &BTreeMap<&str, &Value>,
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
@@ -238,19 +229,16 @@ fn rigid_group(
         .pointer("/suppressed/value")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    // The empty path is the owning definition's origin: its one occurrence, or the document.
-    let mut holders = occurrences
-        .iter()
-        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
-    let origin = match (holders.next(), holders.next()) {
-        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
-        (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
-    };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
     for member in members {
-        match member_connector(member, origin.as_ref(), occurrences) {
+        // An empty path names the assembly root. Older readers omitted that member;
+        // retain the stored placement rather than introducing a root-frame joint that
+        // can lift and move an identity holder.
+        if member.as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        match member_connector(member, occurrences) {
             Some(connector) => connectors.push(connector),
             None => unread = true,
         }
@@ -278,11 +266,7 @@ fn rigid_group(
 
 /// One member's side of its group's joints, or `None` when the design does not say where the
 /// member is.
-fn member_connector(
-    member: &Value,
-    origin: Option<&Value>,
-    occurrences: &BTreeMap<&str, &Value>,
-) -> Option<Value> {
+fn member_connector(member: &Value, occurrences: &BTreeMap<&str, &Value>) -> Option<Value> {
     let path = member.as_array().filter(|path| path.len() <= MAX_PATH)?;
     let mut ids = Vec::new();
     let mut placed = IDENTITY;
@@ -296,10 +280,7 @@ fn member_connector(
         placed = crate::placement::compose(&placed, &transform);
         ids.push(id);
     }
-    let Some((top, below)) = ids.split_first() else {
-        return Some(json!({"frame":IDENTITY,
-            "operand":{"container":origin?,"subelements":[]}}));
-    };
+    let (top, below) = ids.split_first()?;
     // Read in the outermost occurrence the path names: the definition's frame as the member's
     // stored placement sees it.
     let frame = crate::placement::inverse(&placed);
