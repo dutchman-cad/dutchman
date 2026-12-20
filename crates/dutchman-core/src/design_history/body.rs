@@ -385,6 +385,26 @@ pub(super) fn input_bodies(
             .then(|| payload(entity).as_str())
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        // A native pick names the body by the source's own id in the input state's names.
+        if body.is_none() && kind(entity) == Some("native") {
+            if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+                let named: Vec<&str> = state
+                    .get("entity_names")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        row.pointer("/entity/kind").and_then(Value::as_str) == Some("body")
+                            && row.get("native") == Some(native)
+                    })
+                    .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                    .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
+                    .collect();
+                if let [id] = named.as_slice() {
+                    body = Some(*id);
+                }
+            }
+        }
         if body.is_none() && kind(entity) == Some("face") {
             body = state
                 .get("face_owners")

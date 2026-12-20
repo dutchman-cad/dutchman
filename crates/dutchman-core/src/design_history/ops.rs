@@ -1976,6 +1976,16 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err(refusal.into());
     }
     let target = pick.get("target").ok_or(refusal)?;
+    // An Onshape native id alone proves membership, not an unambiguous producer.
+    if kind(target) == Some("native")
+        && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+        && target
+            .pointer("/value/within/kind")
+            .and_then(Value::as_str)
+            != Some("feature")
+    {
+        return Err("its native edge has no proved producing feature".into());
+    }
     let resolved = pick.get("resolved").and_then(Value::as_array);
     if let Some(rows) = resolved {
         if rows.len() > 256 {

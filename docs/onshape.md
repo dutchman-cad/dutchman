@@ -883,3 +883,7 @@ Other projection refusals still preserve the final geometry.
 
 Stored historical topology is resolved with cadmpeg’s state resolver, including inherited
 records and removals. History projection shares one resolver for each conversion.
+
+Native edge picks require a proved producing feature even when an input evaluation
+names the edge. Resolving native picks in an input state preserves their stated
+producer as a history dependency.

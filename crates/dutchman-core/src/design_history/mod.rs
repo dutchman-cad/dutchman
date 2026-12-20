@@ -1072,6 +1072,24 @@ impl Plan {
                 }),
             None => ops::project(&normalized, id, self, sketches, binder),
         };
+        let built = built.and_then(|(definition, mut dependencies)| {
+            let mut picks = Vec::new();
+            native_pick_producers(&normalized, &mut picks);
+            for producer in picks {
+                if !self
+                    .positions
+                    .get(producer)
+                    .zip(self.positions.get(id))
+                    .is_some_and(|(before, current)| before < current)
+                {
+                    return Err("its native pick producer is not an earlier resolved feature".into());
+                }
+                if !dependencies.iter().any(|dependency| dependency == producer) {
+                    dependencies.push(producer.to_owned());
+                }
+            }
+            Ok((definition, dependencies))
+        });
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
@@ -1600,6 +1618,36 @@ fn set_operation(row: &mut Value, operation: Value) {
             "definition".to_owned(),
             json!({"kind": "operation", "value": operation}),
         );
+    }
+}
+
+/// Preserve the provenance of native picks after resolving their input identities.
+fn native_pick_producers<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::Array(rows) => {
+            for row in rows {
+                native_pick_producers(row, out);
+            }
+        }
+        Value::Object(fields) => {
+            if value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && value
+                    .pointer("/target/value/within/kind")
+                    .and_then(Value::as_str)
+                    == Some("feature")
+            {
+                if let Some(producer) = value
+                    .pointer("/target/value/within/value")
+                    .and_then(Value::as_str)
+                {
+                    out.push(producer);
+                }
+            }
+            for child in fields.values() {
+                native_pick_producers(child, out);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -438,7 +438,10 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
         .find(|row| row.id.as_str() == id)?;
     let state = ir
         .evaluation_resolver()
-        .resolve(&evaluation.id, &cadmpeg_core::decode::ResourceLimits::desktop())
+        .resolve(
+            &evaluation.id,
+            &cadmpeg_core::decode::ResourceLimits::desktop(),
+        )
         .ok()?;
     if !state.poses().is_empty() || !state.instance_bodies().is_empty() {
         return None;
