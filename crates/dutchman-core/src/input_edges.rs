@@ -427,23 +427,25 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     if evaluations.next().is_some()
         || evaluation.get("status")?.as_str()? != "current"
         || evaluation.get("configuration").is_some()
-        || evaluation.pointer("/content/base/kind")?.as_str()? != "empty"
     {
         return None;
     }
-    let delta = evaluation.pointer("/content/delta")?;
-    // Composed, removed or separately posed records need the state composer.
-    for key in ["removed", "poses", "instance_bodies", "names"] {
-        if !delta.get(key)?.as_array()?.is_empty() {
-            return None;
-        }
+    let id = evaluation.get("id")?.as_str()?;
+    let evaluation = ir
+        .design
+        .evaluations
+        .iter()
+        .find(|row| row.id.as_str() == id)?;
+    let state = ir
+        .evaluation_resolver()
+        .resolve(&evaluation.id, &cadmpeg_core::decode::ResourceLimits::desktop())
+        .ok()?;
+    if !state.poses().is_empty() || !state.instance_bodies().is_empty() {
+        return None;
     }
-    for key in ["members", "owners"] {
-        if !delta.get(key)?.as_object()?.is_empty() {
-            return None;
-        }
-    }
-    let records = delta.get("records")?;
+    let records = serde_json::to_value(state.records()).ok()?;
+    let mut stored = ir.clone();
+    stored.geometry = state.records().clone();
     let count = records
         .as_object()?
         .values()
@@ -451,8 +453,6 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     if count > LIMIT {
         return None;
     }
-    let mut stored = ir.clone();
-    stored.geometry = serde_json::from_value(records.clone()).ok()?;
     let rows: BTreeMap<&str, &Value> = records
         .as_object()?
         .values()

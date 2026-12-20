@@ -880,3 +880,6 @@ Typed thin extrusion writer fixtures retain the complete design timeline and ske
 producer. When ordinary solid-profile projection refuses a thin feature, the writer
 checks its typed wall operands and reports unsupported profile or curve picks by name.
 Other projection refusals still preserve the final geometry.
+
+Stored historical topology is resolved with cadmpeg’s state resolver, including inherited
+records and removals. History projection shares one resolver for each conversion.
