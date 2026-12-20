@@ -7024,8 +7024,7 @@ fn nested_native_profile(radii: &[f64]) -> Model {
 
 /// Concentric circles under the given profile reference.
 fn nested_circles(radii: &[f64], profile: Value) -> Model {
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
     let entities: Vec<Value> = radii
@@ -7045,8 +7044,7 @@ fn nested_circles(radii: &[f64], profile: Value) -> Model {
         .collect();
     m["sketch_entities"] = json!(entities);
     m["sketches"][0]["profiles"] = json!(profiles);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]

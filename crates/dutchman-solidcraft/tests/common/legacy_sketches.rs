@@ -98,11 +98,16 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
     else {
         return;
     };
+    let source_features: std::collections::BTreeMap<_, _> = source["model"]["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+        .collect();
     for feature in features {
-        let Some(row) = source
-            .pointer("/model/features")
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
+        let Some(row) = feature["id"]
+            .as_str()
+            .and_then(|id| source_features.get(id))
         else {
             continue;
         };

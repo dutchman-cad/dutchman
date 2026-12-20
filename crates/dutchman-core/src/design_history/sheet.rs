@@ -272,6 +272,9 @@ fn operation(
             let thickness = data
                 .get("thickness")
                 .ok_or("its contour thickness is missing")?;
+            if kind(thickness) == Some("symmetric") {
+                return Err("its contour thickness is centered on its profile".into());
+            }
             if kind(thickness) != Some("one_side") {
                 return Err("its contour thickness is not on one side".into());
             }

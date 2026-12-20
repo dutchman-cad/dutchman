@@ -166,12 +166,15 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
                         );
                     }
                 }
+                let legacy_features: BTreeMap<_, _> = legacy["model"]["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+                    .collect();
                 for feature in &mut ir.design.features {
-                    if let Some(slots) = legacy["model"]["features"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|row| row["id"].as_str() == Some(feature.id.as_str()))
+                    if let Some(slots) = legacy_features
+                        .get(feature.id.as_str())
                         .and_then(|row| row.pointer("/source_properties/affected_bodies"))
                         .and_then(Value::as_str)
                     {
@@ -1757,6 +1760,11 @@ fn hole(value: &Value) -> Option<Value> {
         "bottom",
         "taper_angle",
         "feature_input",
+        // Projection proof requests are derived from the target/start operands,
+        // rather than additional hole parameters. Rebuild them on projection.
+        "infer_target_face",
+        "infer_target_body",
+        "prove_design_entry",
     ];
     if value
         .as_object()?
