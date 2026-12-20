@@ -3208,6 +3208,29 @@ mod boolean_target_tests {
     }
 
     #[test]
+    fn drops_boolean_subset_is_not_erased_for_any_boolean_operation() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let selected = json!({"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+                "resolved":[{"kind":"body","value":"test:geometry:body#chosen"}]}]}});
+        for op in ["join", "cut", "intersect"] {
+            let output = json!({"body":{"kind":"solid"},"boolean":{
+                "kind":"apply","op":{"kind":op},"targets":selected}});
+            plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+                "bodies":["test:geometry:body#chosen"]})];
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            plan.input_topologies[0]["bodies"] =
+                json!(["test:geometry:body#chosen", "test:geometry:body#untouched"]);
+            assert_eq!(
+                extrude_op(&output, "consumer", &plan).unwrap_err(),
+                "a Boolean targeting only some input bodies is not supported yet"
+            );
+        }
+    }
+
+    #[test]
     fn explicit_targets_must_equal_the_complete_input_body_set() {
         let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();

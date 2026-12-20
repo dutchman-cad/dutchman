@@ -69,6 +69,8 @@ fn seeds(
                 .ok_or("its seed features are missing")?;
             match seeds.get("method").map(kind) {
                 None | Some(Some("identical")) => {}
+                // Model-history patterns carry seeds and layout, but no rebuild method.
+                // Dropping Adjust would silently turn a recomputed pattern into copies.
                 Some(Some("adjust")) => {
                     return Err("its instances are rebuilt against the model (an adjusting pattern), which is not projected yet".to_owned())
                 }
@@ -1040,6 +1042,24 @@ mod tests {
             reason.contains("it states no resolved direction"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn drops_adjusting_method_is_not_erased_by_a_resolved_layout() {
+        let layout = json!({"kind":"linear","value":{
+            "first":linear_run([1.0, 0.0, 0.0], pitch(4.0, 7.0))}});
+        let mut identical = of_features(&[1]);
+        identical["method"] = json!({"kind":"identical"});
+        let row = project_seeds(identical, layout.clone()).unwrap();
+        assert_eq!(row["pattern"]["count"], 4);
+        assert_eq!(
+            row["seeds"],
+            json!([{"kind":"feature","value":feature_id(1)}])
+        );
+        let mut adjusting = of_features(&[1]);
+        adjusting["method"] = json!({"kind":"adjust"});
+        let reason = project_seeds(adjusting, layout).unwrap_err();
+        assert!(reason.contains("adjusting pattern"), "{reason}");
     }
 
     #[test]
