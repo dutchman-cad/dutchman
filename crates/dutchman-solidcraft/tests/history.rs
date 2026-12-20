@@ -1005,8 +1005,22 @@ fn a_loft_between_sketch_profiles_becomes_a_solidcraft_loft() {
     assert_eq!(sections.len(), 2);
     assert_eq!(sections[0]["sketch"], id_of("Base sketch"));
     assert_eq!(sections[1]["sketch"], id_of("Top sketch"));
-    // The sketch's one loop, taken whole, is every profile of the sketch.
-    assert_eq!(sections[1]["profiles"]["type"], "all");
+    // The design projection states the selected boundary explicitly.
+    assert_eq!(sections[1]["profiles"]["type"], "curves");
+    let top = features.iter().find(|f| f["name"] == "Top sketch").unwrap();
+    let ids: Vec<_> = top["sketch"]["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|curve| curve["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    let selected = sections[1]["profiles"]["loops"].as_array().unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].as_array().unwrap().len(), 4);
+    assert!(ids
+        .iter()
+        .all(|id| selected[0].as_array().unwrap().contains(id)));
     assert!(
         history_line(&report).contains("3 of 3 features rebuilt"),
         "{}",
@@ -1379,11 +1393,25 @@ fn loft_sections_in_one_sketch_keep_their_selected_regions() {
         .find(|f| f["type"] == "loft")
         .unwrap();
     assert_eq!(loft["sections"][0]["sketch"], loft["sections"][2]["sketch"]);
-    // Both sections select one of the sketch's two loops, stated by its boundary.
-    assert_eq!(loft["sections"][0]["profiles"]["type"], "whole_boundaries");
-    assert_eq!(loft["sections"][2]["profiles"]["type"], "whole_boundaries");
-    let first = &loft["sections"][0]["profiles"]["profiles"][0]["outer"];
-    let last = &loft["sections"][2]["profiles"]["profiles"][0]["outer"];
+    // Both sections select one of the sketch's two explicit curve loops.
+    assert_eq!(loft["sections"][0]["profiles"]["type"], "curves");
+    assert_eq!(loft["sections"][2]["profiles"]["type"], "curves");
+    assert_eq!(
+        loft["sections"][0]["profiles"]["loops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        loft["sections"][2]["profiles"]["loops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let first = &loft["sections"][0]["profiles"]["loops"][0];
+    let last = &loft["sections"][2]["profiles"]["loops"][0];
     assert_eq!(first.as_array().unwrap().len(), 4);
     assert_eq!(last.as_array().unwrap().len(), 4);
     assert!(first
@@ -11106,12 +11134,25 @@ fn edge_flanges_refuse_final_body_edge_selections() {
     let model = sheet_operation(
         json!({"kind": "sheet_metal_edge_flange", "value": {"height": {"kind": "distance", "value": 30.0}, "angle": std::f64::consts::FRAC_PI_2, "height_datum": "outer_faces", "bend_position": "outside", "width": {"kind": "full_edge"}, "bend_radius": 2.0}}),
     );
-    let (_, report) = convert(
+    let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "edge_flange"));
+    let wall = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Sheet wall"))
+        .unwrap();
+    assert!(wall.output.ids.is_empty());
     assert!(
-        history_line(&report).contains("needs this feature's input edge geometry"),
+        history_line(&report).contains("its edge pick can't be matched to the model before it"),
         "{}",
         history_line(&report)
     );
@@ -30622,7 +30663,25 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
 /// Synthetic CADIR: an unchanged captured box followed by an outward directed bore.
 #[test]
 fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
-    let Some(cli) = solidcraft() else { return };
+    let cli = solidcraft();
+    let replay = cli.filter(|cli| {
+        let release = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+            .and_then(|line| {
+                line.split_whitespace()
+                    .last()?
+                    .trim_start_matches('v')
+                    .parse::<dutchman_solidcraft::SolidCraftVersion>()
+                    .ok()
+            })
+            .expect("the configured SolidCraft CLI must report its release");
+        let supported = release >= "0.58.0".parse().unwrap();
+        if !supported {
+            eprintln!(
+                "structural check only: directed through-all replay needs SolidCraft 0.58 or newer"
+            );
+        }
+        supported
+    });
     let version = "0.58.0".parse().unwrap();
     for upward in [true, false] {
         let base = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
@@ -30674,13 +30733,37 @@ fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
         }
         let writer = SolidCraftWriter::new()
             .target_version(Some(version))
-            .verification(if upward {
-                Verification::With(cli.clone())
-            } else {
-                Verification::Off
+            .verification(match (&replay, upward) {
+                (Some(cli), true) => Verification::With(cli.clone()),
+                _ => Verification::Off,
             });
+        let (document, structural_report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some(version))
+                .verification(Verification::Off),
+        );
+        let hole = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "hole")
+            .unwrap_or_else(|| panic!("{structural_report:?}"));
+        assert_eq!(hole["position"], json!([15.0, 10.0, 10.0]));
+        assert_eq!(
+            hole["direction"],
+            json!([0.0, 0.0, if upward { 1.0 } else { -1.0 }])
+        );
+        assert_eq!(
+            hole["points"]
+                .get("flip")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            upward
+        );
+        let Some(cli) = &replay else { continue };
         let (bytes, report) = written_with(&model, &writer);
-        let measured = volumes(&cli, &bytes);
+        let measured = volumes(cli, &bytes);
         let expected = 6000.0
             - if upward {
                 0.0
@@ -30915,7 +30998,9 @@ fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
     };
     let (document, report) = convert(
         &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.60.0".parse().unwrap())),
     );
     assert!(
         history_line(&report).contains("its sweep target bodies could not be mapped: it selects a body that an earlier feature has not named"),
