@@ -6860,6 +6860,97 @@ mod tests {
     }
 
     #[test]
+    fn component_slices_keep_stored_input_evaluations() {
+        use crate::design_history::tests as design;
+        let features = (1..=4)
+            .map(|n| {
+                design::feature(
+                    n,
+                    "Step",
+                    design::extrude(
+                        if n % 2 == 1 { 1 } else { 2 },
+                        Some(design::blind(2.0)),
+                        design::new_body(),
+                    ),
+                )
+            })
+            .collect();
+        let mut model = component_histories(
+            design::two_scopes(
+                features,
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2, 4],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let mut evaluations = Vec::new();
+        for (scope_index, first, second) in [(0, 1, 3), (1, 2, 4)] {
+            let scope = wire["design"]["scopes"][scope_index]["definition"].clone();
+            let at = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(second)}});
+            wire["design"]["scopes"][scope_index]["current"] = json!([
+                {"at":at,"bodies":[],"poses":[],"status":"current"}]);
+            let later = format!("test:design:evaluation#later-{first}");
+            for (id, feature, base, records) in [
+                (
+                    format!("test:design:evaluation#input-{first}"),
+                    first,
+                    json!({"kind":"evaluation","value":later}),
+                    records.clone(),
+                ),
+                (
+                    later,
+                    second,
+                    json!({"kind":"current","value":at}),
+                    json!({}),
+                ),
+            ] {
+                evaluations.push(json!({"id":id,"scope":scope,"status":"current",
+                    "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(feature)}}},
+                    "content":{"base":base,"delta":{"records":records,"removed":[],"names":[],
+                        "owners":{},"members":{},"instance_bodies":[],"poses":[]}}}));
+            }
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = crate::test_products::read(&wire);
+        assert_eq!(model.ir.design.evaluations.len(), 4);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, second) in [("Block", 3), ("Other", 4)] {
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap();
+            eprintln!(
+                "{name}: evaluations before=4 after={}",
+                part.ir.design.evaluations.len()
+            );
+            assert_eq!(part.ir.design.evaluations.len(), 2);
+            assert_eq!(part.ir.design.scopes.len(), 1);
+            assert!(part
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .all(|evaluation| evaluation.scope == part.ir.design.scopes[0].definition));
+            let index = crate::design_history::states::StateIndex::new(&part.ir);
+            assert!(index.input_topology(&design::feature_id(second)).is_some());
+        }
+    }
+
+    #[test]
     fn each_components_own_history_comes_with_the_component() {
         use crate::design_history::tests as design;
         let model = with_history();
