@@ -598,12 +598,12 @@ mod tests {
         let at = |x| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
         let mut model = json!({"product_definitions":[
             {"id":"root", "storage":{"kind":"file"}, "occurrences":["a"]},
-            {"id":"sub", "storage":{"kind":"embedded"}, "occurrences":["xref-7-6","right"]},
+            {"id":"sub", "storage":{"kind":"embedded"}, "occurrences":["left","right"]},
             {"id":"group", "storage":{"kind":"embedded"}, "occurrences":["leaf"]},
             {"id":"part", "storage":{"kind":"embedded"}, "occurrences":[]}
         ], "occurrences":[
             {"id":"a", "prototype":"sub", "transform":at(10.)},
-            {"id":"xref-7-6", "prototype":"group", "transform":at(2.)},
+            {"id":"left", "prototype":"group", "transform":at(2.)},
             {"id":"right", "prototype":"group", "transform":at(3.)},
             {"id":"leaf", "prototype":"part", "transform":at(4.)}
         ]});
@@ -628,10 +628,7 @@ mod tests {
             .iter()
             .map(|(id, pose)| (id.as_str(), *pose))
             .collect();
-        for (group, path, x) in [
-            ("xref-7-6", vec![0, 0, 0], 16.),
-            ("right", vec![0, 1, 0], 17.),
-        ] {
+        for (group, path, x) in [("left", vec![0, 0, 0], 16.), ("right", vec![0, 1, 0], 17.)] {
             let operand = json!({"container":{"kind":"occurrence", "occurrence":"a", "occurrence_path":[group,"leaf"]},
                 "object":"a", "subelements":[]});
             let (located, outer, selected) =
