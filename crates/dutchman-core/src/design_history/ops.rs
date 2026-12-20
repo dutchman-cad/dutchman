@@ -3183,6 +3183,23 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        // An offset origin is measured along the profile normal, separately
+        // from the signed distance offset at the target.
+        for offset in [3.0, -3.0] {
+            let mut shifted = operation.clone();
+            shifted["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":1.5}});
+            shifted["span"]["end"]["value"]["offset"] =
+                json!({"kind":"distance","value":{"kind":"literal","value":offset}});
+            let (row, _) = run(&shifted, &plan).unwrap();
+            assert_eq!(
+                row["value"]["start"],
+                json!({"kind":"offset_profile_plane","offset":1.5})
+            );
+            assert_eq!(
+                row["value"]["extent"]["side"]["termination"]["offset"],
+                offset
+            );
+        }
         // Native from-face origins use the same historical witness proof as limits.
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
