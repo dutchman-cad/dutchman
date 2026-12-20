@@ -225,7 +225,17 @@ impl Mapper<'_, '_> {
                     .collect::<Option<Vec<_>>>()
                 {
                     Some(points) => Some(coincident(&points)),
-                    None => self.center_alignment(loci),
+                    None => self.center_alignment(loci).or_else(|| {
+                        let entities: Option<Vec<_>> = loci
+                            .iter()
+                            .map(|locus| {
+                                (locus.get("kind")?.as_str()? == "entity")
+                                    .then(|| locus.get("value").cloned())
+                                    .flatten()
+                            })
+                            .collect();
+                        self.entity_coincident(&json!(entities?))
+                    }),
                 }
             }),
             "point_on_object" => {
@@ -1690,6 +1700,21 @@ mod tests {
         // The shared corner is one point already: its coincidence adds nothing.
         assert_eq!(out[0], json!({"id": "k1", "type": "horizontal", "l": 0}));
         assert_eq!(out[5]["c"], 5);
+    }
+
+    #[test]
+    fn projected_entity_coincidences_keep_point_on_curve_relations() {
+        let (out, report) = run(vec![
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"m"},{"kind":"entity","value":"b"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"b"},{"kind":"entity","value":"m"}]}),
+        ]);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(out.len(), 2);
+        assert!(out
+            .iter()
+            .all(|constraint| constraint["type"] == "point_on_curve"));
     }
 
     #[test]
