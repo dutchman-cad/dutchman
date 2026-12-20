@@ -1816,6 +1816,16 @@ fn convert_reporting(
 ) -> (Value, Report) {
     let mut bytes = Vec::new();
     writer.write(model, &mut bytes, &mut report).unwrap();
+    // Cargo shows this only for a failing test: the history line and refusals explain
+    // assertions that carry no message of their own.
+    for loss in report.losses() {
+        if loss.subject == "history"
+            || loss.detail.contains("not projected")
+            || loss.detail.contains("refused")
+        {
+            eprintln!("history report: {}: {}", loss.subject, loss.detail);
+        }
+    }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut text = String::new();
     archive
