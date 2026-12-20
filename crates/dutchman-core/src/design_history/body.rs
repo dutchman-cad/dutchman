@@ -834,6 +834,9 @@ fn combine_selection(
         return super::pattern::generated_seeds(value, feature, plan)
             .map(|(selection, _)| (selection, Vec::new()));
     }
+    if let Some(result) = captured_combine_selection(value, feature, plan) {
+        return result;
+    }
     // Preserve every operand accepted before named-body support was added.
     // In particular, final IDs and pinned producer selections keep their original
     // tool naming, retention and version gates in the SolidCraft mapper.
@@ -892,4 +895,78 @@ fn combine_selection(
         json!({"kind":"generated","value":{"bodies":references}}),
         dependencies,
     ))
+}
+
+/// Some design readers preserve a captured operand as neutral history JSON in a
+/// native pick. Keep its producer identities; the writer still checks the stored
+/// result and the insert's body bindings before assigning a replayed body name.
+fn captured_combine_selection(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Option<Result<(Value, Vec<String>), String>> {
+    if selection.get("at")? != &json!({"kind":"input"}) {
+        return None;
+    }
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if selection.pointer("/picks/kind")?.as_str()? != "named"
+        || selection
+            .as_object()?
+            .keys()
+            .any(|key| !matches!(key.as_str(), "at" | "picks"))
+        || pick
+            .as_object()?
+            .keys()
+            .any(|key| !matches!(key.as_str(), "target" | "native"))
+    {
+        return None;
+    }
+    let text = super::json::native_pick_text(pick)?;
+    if text.len() > 100_000 {
+        return None;
+    }
+    let operand: Value = serde_json::from_str(text).ok()?;
+    if kind(&operand) != Some("generated") {
+        return None;
+    }
+    Some((|| {
+        super::ops::refuse_stated(&operand, &["kind", "value"], &[])?;
+        super::ops::refuse_stated(payload(&operand), &["bodies", "native"], &[])?;
+        let bodies = operand
+            .pointer("/value/bodies")
+            .and_then(Value::as_array)
+            .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
+            .ok_or("its captured combine bodies are missing or exceed the limit")?;
+        let consumer = plan
+            .positions
+            .get(feature)
+            .ok_or("its feature is not in the timeline")?;
+        let mut seen = BTreeSet::new();
+        let mut dependencies = BTreeSet::new();
+        for body in bodies {
+            super::ops::refuse_stated(body, &["feature", "local_id"], &[])?;
+            let producer = text_field(body, "feature")?;
+            let local = text_field(body, "local_id")?;
+            if !plan
+                .positions
+                .get(producer)
+                .is_some_and(|position| position < consumer)
+            {
+                return Err("its captured combine body producer is not an earlier feature".into());
+            }
+            if !seen.insert(local) {
+                return Err("its body selection repeats a body".into());
+            }
+            dependencies.insert(producer.to_owned());
+        }
+        Ok((operand, dependencies.into_iter().collect()))
+    })())
+}
+
+fn text_field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    text(value, key)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| format!("its captured combine body {key} is missing"))
 }
