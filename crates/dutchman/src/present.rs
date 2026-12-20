@@ -96,6 +96,7 @@ pub struct FileView {
     /// sentence, for the "Details" toggle. A note with no plain sentence that changes nothing
     /// the person sees is in neither list.
     pub details: Vec<LossLine>,
+    pub developer_details: Vec<LossLine>,
     /// Whether the report has any note, so the full log is worth saving.
     pub has_log: bool,
     pub can_report: bool,
@@ -336,7 +337,7 @@ impl FileView {
         };
         let input = path("/input/path").unwrap_or_default();
         let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
-            || (json::unplaced_message(report).is_some() && report.get("error").is_none())
+            || (json::incomplete_message(report).is_some() && report.get("error").is_none())
         {
             Progress::Converted
         } else {
@@ -370,7 +371,10 @@ impl FileView {
         let raw: Vec<&Value> = every_note
             .iter()
             .copied()
-            .filter(|loss| json::is_shown(loss))
+            .filter(|loss| {
+                json::is_shown(loss)
+                    && (!json::developer_detail(loss) || json::plain_view(loss).rewritten)
+            })
             .collect();
         let flattened = report
             .and_then(|r| r.pointer("/verification/status"))
@@ -514,7 +518,12 @@ impl FileView {
             components,
             details: raw
                 .iter()
-                .filter(|loss| json::plain_view(loss).rewritten)
+                .filter(|loss| json::plain_view(loss).rewritten && !json::developer_detail(loss))
+                .map(|loss| raw_loss_line(loss))
+                .collect(),
+            developer_details: every_note
+                .iter()
+                .filter(|loss| json::developer_detail(loss))
                 .map(|loss| raw_loss_line(loss))
                 .collect(),
             has_log: !every_note.is_empty(),
@@ -648,7 +657,7 @@ impl RunView {
 /// Whether an assembly converted with placements left out or placed empty, or with linked
 /// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::unplaced_message(report).is_some() || json::missing_links_message(report).is_some() {
+    if json::incomplete_message(report).is_some() || json::missing_links_message(report).is_some() {
         return true;
     }
     report
@@ -754,6 +763,19 @@ pub fn outcome(report: &Value) -> String {
     }
     let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if text == "Geometry without history." {
+        if let Some(reason) = report
+            .get("losses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
+            .filter_map(|loss| loss.get("message").and_then(Value::as_str))
+            .find_map(|message| message.strip_prefix("flattened: "))
+        {
+            text = format!("Geometry without history: {reason}.");
+        }
+    }
     if let Some(note) = note.filter(|note| !text.contains(note)) {
         text.push(' ');
         text.push_str(note);
@@ -763,7 +785,7 @@ pub fn outcome(report: &Value) -> String {
             text.push_str(&format!(" {message}"));
         }
     }
-    if let Some(message) = json::unplaced_message(report) {
+    if let Some(message) = json::incomplete_message(report) {
         text.push_str(&format!(" {message}"));
     }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
@@ -1707,10 +1729,10 @@ mod plain_note_tests {
              "message": "The kernel carrier's delta_state chain does not frame or close."},
             {"level": "Degraded", "code": "inventor/rse.segment-pair-untyped",
              "subject": "inventor/rse.segment-pair-untyped",
-             "message": "Retained 1 structurally paired RSe segment(s) without record semantics."},
+             "message": "Retained 1 structurally paired RSe segment without record semantics."},
             {"level": "Info", "code": "step/native.source-record-omitted",
              "subject": "step/native.source-record-omitted",
-             "message": "67 source-native record(s) were not represented in STEP"},
+             "message": "67 source-native records were not represented in STEP"},
         ]})
     }
 
@@ -1725,10 +1747,10 @@ mod plain_note_tests {
             .text
             .starts_with("This part's feature history couldn't be read"));
         assert!(!lines[0].text.contains("delta_state"));
-        // Details hold the raw words of the listed note only; the notes that change nothing
-        // are in the full log alone.
-        assert_eq!(view.details.len(), 1);
-        assert!(view.details[0].text.contains("delta_state"));
+        // Raw decoder wording belongs under Developer details, including hidden notes.
+        assert!(view.details.is_empty());
+        assert_eq!(view.developer_details.len(), 3);
+        assert!(view.developer_details[0].text.contains("delta_state"));
         assert!(view.has_log);
     }
 

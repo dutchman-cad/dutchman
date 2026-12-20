@@ -11,7 +11,7 @@ Their actual boundary edges still determine shell closure; native face associati
 cannot be carried are reported.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and resolved
-sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
+sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before. The report names the blocker and counts retained source features;
 `mode: partial_history` and verification `partial` distinguish this from full verified
 history. The reason says whether retained features replayed or remain unverified. Later
 sketches with unresolved planes or external geometry are reported and left out. A sketch
@@ -110,6 +110,14 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
+Native edge picks saved by FreeCAD 1.1.4 can use their resolved design edge when a
+single stored dependency evaluation contains that exact edge. Dutchman still checks
+the sampled geometry against the rebuilt body; missing or ambiguous matches keep
+the final imported shape and explain which binding could not be established.
+
+Dutchman 0.5.0 to 0.6.0 keep only the shape of FreeCAD fillets and chamfers. They aren't
+editable there. The report names each one.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts
@@ -175,9 +183,8 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
-because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.46–0.63. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
+0.54–0.66. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.

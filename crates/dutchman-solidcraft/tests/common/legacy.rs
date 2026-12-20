@@ -432,9 +432,11 @@ fn to_design(wire: &mut Value) {
                 && wire["model"].get(arena) == original["model"].get(arena)
         })
     };
-    let mut keep_features = unchanged("features");
     let keep_sketches = unchanged("sketches");
     let keep_entities = unchanged("sketch_entities");
+    // Sketch edits can change the operands of otherwise unchanged features.
+    // Do not restore their old definitions at the end of this translation.
+    let mut keep_features = unchanged("features") && keep_sketches && keep_entities;
     let keep_parameters = unchanged("parameters");
     let Some(model) = wire.get_mut("model").and_then(Value::as_object_mut) else {
         return;
@@ -494,6 +496,21 @@ fn to_design(wire: &mut Value) {
             {
                 continue;
             }
+            // An unused legacy sketch beside body history has no design owner.
+            // Do not invent one unless the source explicitly retained the sketch
+            // or assigned it to a product.
+            if has_history
+                && !original_design["sketches"]
+                    .as_array()
+                    .is_some_and(|sketches| sketches.iter().any(|sketch| sketch["id"] == id))
+                && !definitions.iter().any(|owner| {
+                    owner["sketches"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                })
+            {
+                continue;
+            }
             // Existing synthetic reference features must follow edits to product ownership too.
             let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
                 "ordinal": rows.len(), "name": sketch["name"],
@@ -505,21 +522,6 @@ fn to_design(wire: &mut Value) {
                     .is_some_and(|ids| ids.contains(&json!(id)))
             }) {
                 carrier["product_definition"] = owner["id"].clone();
-            }
-            // An unused legacy sketch without stated ownership is not a new
-            // reference feature. Keep only references the original design owns.
-            if has_history
-                && carrier.get("product_definition").is_none()
-                && !original_design["sketches"]
-                    .as_array()
-                    .is_some_and(|sketches| {
-                        sketches.iter().any(|sketch| {
-                            sketch["id"] == id
-                                && rows.iter().any(|row| row["id"] == sketch["owner"])
-                        })
-                    })
-            {
-                continue;
             }
             // A retained reference has an owner in design, but no timeline row.
             // Product-owned assembly carriers retain their existing timeline semantics.
@@ -622,7 +624,10 @@ fn to_design(wire: &mut Value) {
                         rows.iter()
                             .find(|old| old["definition"] == row["definition"])
                     });
-                if previous.is_some_and(|old| old["definition"] == row["definition"]) {
+                if keep_sketches
+                    && keep_entities
+                    && previous.is_some_and(|old| old["definition"] == row["definition"])
+                {
                     if let Some(original) = original_design
                         .get("features")
                         .and_then(Value::as_array)
@@ -894,7 +899,8 @@ impl Ctx {
             _ => json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {}}),
         };
         let mut row = json!({"id": id, "owner": owner, "plane": plane,
-            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+            "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().map(|ring|
+                json!({"kind":"boundary","value":ring.as_array().into_iter().flatten().cloned().collect::<Vec<_>>()})).collect::<Vec<_>>(), "native_options": {}, "source_settings": {}});
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
         }
@@ -963,7 +969,7 @@ fn operation(op: &Value) -> Value {
         "datum_principal_plane" => Some(principal(value["plane"].as_str().unwrap_or("top"))),
         "extrude" => extrude(value),
         "revolve" => revolve(value),
-        "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
+        "sphere" | "torus" | "block" | "primitive" | "coil" => primitives::operation(kind, value),
         "stored_geometry" | "insert_bodies" => {
             let origin = if kind == "stored_geometry" { "imported" } else { "base" };
             Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":origin},"native_options":{},"source_settings":{}}}))
@@ -1245,6 +1251,11 @@ fn swept_profile(value: &Value) -> Option<Value> {
         };
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
     }
+    // The projection names exact regions, not the old profile index. Their
+    // boundaries are installed after the sketch entities have been translated.
+    if value["kind"] == "sketch_regions" {
+        return Some(profile(value["value"]["sketch"].as_str()?));
+    }
     if value["kind"] == "spatial_sketch_curves" {
         let picks: Vec<_> = value["value"]["curves"]
             .as_array()?
@@ -1252,6 +1263,9 @@ fn swept_profile(value: &Value) -> Option<Value> {
             .map(|id| json!({"target":{"kind":"spatial_sketch_entity","value":id}}))
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
+    if value["kind"] == "unresolved" {
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
     }
     if value["kind"] == "native" {
         return Some(
@@ -1300,6 +1314,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "solid",
         "feature_input",
         "inner_wire_taper",
+        "outside",
     ];
     if value
         .as_object()?
@@ -1309,9 +1324,12 @@ fn extrude(value: &Value) -> Option<Value> {
         return None;
     }
     let selected = swept_profile(&value["profile"])?;
-    let reversed = match value["direction"]["kind"].as_str()? {
-        "profile_normal" => false,
-        "reversed_profile_normal" => true,
+    let direction = match value["direction"]["kind"].as_str()? {
+        "profile_normal" => json!({"kind":"profile_normal","reversed":lit(json!(false))}),
+        "reversed_profile_normal" => json!({"kind":"profile_normal","reversed":lit(json!(true))}),
+        "explicit" => {
+            json!({"kind":"along","direction":resolved(value["direction"]["vector"].clone())})
+        }
         _ => return None,
     };
     let origin = match value["start"]["kind"].as_str()? {
@@ -1343,9 +1361,12 @@ fn extrude(value: &Value) -> Option<Value> {
     let output = output(&value["op"], value["solid"].as_bool().or(Some(true)))?;
     let mut operation = json!({"kind": "extrude", "value": {
         "profile": selected,
-        "direction": {"kind": "profile_normal", "reversed": lit(json!(reversed))},
+        "direction": direction,
         "origin": origin, "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    if let Some(outside) = value.get("outside") {
+        operation["value"]["outside"] = outside.clone();
+    }
     let (first, second) = match extent["kind"].as_str()? {
         "one_sided" | "symmetric" => (&extent["side"], None),
         "two_sided" => (&extent["first"], Some(&extent["second"])),
@@ -1981,6 +2002,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sketch_fixtures_keep_the_source_loop_inventory() {
+        let sketch = json!({"id":"test:design:sketch#1","profiles":[
+            [{"entity":"test:design:sketch-entity#1","reversed":true}],
+            [{"entity":"test:design:sketch-entity#2","reversed":false}]]});
+        let feature = json!({"id":"test:design:feature#1","definition":{"kind":"operation","value":{
+            "kind":"sketch","value":{"sketch":{"kind":"planar","sketch":sketch["id"]}}}}});
+        let context = Ctx::new(&[feature], std::slice::from_ref(&sketch));
+        let converted = context.sketch(&sketch).unwrap();
+        let typed: cadmpeg_ir::design::ops::sketch::Sketch =
+            serde_json::from_value(converted.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(typed).unwrap()["loops"],
+            json!([
+            {"kind":"boundary","value":[{"entity":"test:design:sketch-entity#1","reversed":true}]},
+            {"kind":"boundary","value":[{"entity":"test:design:sketch-entity#2","reversed":false}]}])
+        );
+    }
+
+    #[test]
     fn coordinate_system_fixtures_keep_the_resolved_design_frame() {
         let frame = json!({"origin":{"x":2.0,"y":3.0,"z":4.0},
             "x_axis":{"x":1.0,"y":0.0,"z":0.0},
@@ -2146,6 +2186,20 @@ mod face_extent_schema_tests {
             "faces":["test:input:face#top"],"state":"test:input:state#1"}}))
         .unwrap();
         assert_eq!(historical["at"]["kind"], "input");
+    }
+
+    #[test]
+    fn outside_cuts_survive_model_view_translation() {
+        for outside in [false, true] {
+            let value = json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"through_all"}}},
+                "op":"cut","outside":{"kind":"literal","value":outside}});
+            let operation = extrude(&value).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(operation.clone()).unwrap();
+            assert_eq!(operation["value"]["outside"], value["outside"]);
+        }
     }
 
     #[test]

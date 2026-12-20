@@ -43,7 +43,7 @@ paths or reports.
 Each file converts in its own process, so running low on memory or a crash ends that file and not the app, and closing the app ends what is still converting. A file stopped because it ran out of memory alongside others converts again on its own at the end of the run, and its card says so. On Windows these processes open no terminal windows.
 
 While a file converts, its card shows the design-read count and a separate running-step
-line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket: 12 s**. The time belongs
+line beneath it: **Building history for Bracket: 12 s** or **Checking Bracket in SolidCraft: 12 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The time belongs
 to that step and updates every five seconds, even while the count stays at, for example,
 261 of 264. Parallel conversion shows the current step that has run longest. Reading,
 checking the decoded model, and saving also have their own stage lines.
@@ -51,11 +51,11 @@ checking the decoded model, and saving also have their own stage lines.
 During a folder run, the bottom bar keeps the longest-running file visible below the
 completed-file count, even when its card is offscreen. It shows the filename, stage and
 current step on two lines, for example **Assembly.iam: building history (2 other files running)** above
-**Still checking Bracket (rebuilt history): 1 min 1 s**. The other-running count excludes queued and finished files;
+**Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**. The other-running count excludes queued and finished files;
 selection follows total file time, even when a part's step clock resets.
 
 Times use one format throughout: **45 s**, **1 min 1 s**, **2 min**, **1 h 5 min**, or **1 h**.
-Past the usual duration the line says **Still checking Bracket: 1 min 1 s**.
+Past the usual duration the line says **Still checking Bracket in SolidCraft: 1 min 1 s. Turn off "Check feature history in SolidCraft" to skip this step.**.
 While a design's history is built, the card names the feature it is on, such as
 **Feature 29 of 37 · Extrude 1**, and, while SolidCraft checks that feature by measurement,
 adds a short note that features checked by measurement take longer.
@@ -286,7 +286,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.63 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.66 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -310,7 +310,7 @@ tool that is too slow to answer, as SolidCraft's can be the first time it runs, 
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.52, because 0.53's evaluation is slow), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.60), even when history checking is off. **Match installed SolidCraft (0.60 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.66 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -504,10 +504,10 @@ A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --
 is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
-SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.63), the default is the recommended version: a
-SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
-Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.60) is
+older than the newest supported release (0.66), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.60 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.60, not 0.66. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
 default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
@@ -826,7 +826,12 @@ SolidCraft can open a converted design's actions directly in Dutchman:
 
 When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
 when switched on, including when it was stopped. Switching off saves the folder
-setting. Quitting Sync turns the switch off within a second.
+setting. Quitting Sync turns the switch off within a second. **About Dutchman Sync**, beside
+the switch, opens the [Dutchman Sync](keep-up-to-date.md#dutchman-sync) page of the guide in
+your browser.
+After one file converts to a design, its card offers **Keep it up to date** (with the line "Will
+you keep editing this file? Dutchman Sync converts it again whenever it changes."), which opens
+Dutchman Sync with that file's folder and the output folder already added.
 Sync's first-run source/output picker closes after **Start** and shows a notification.
 Open its status window from the tray or launcher. At startup, Auto-update off leaves
 sources alone; Auto-update on prepares only sources without an output.
@@ -857,3 +862,17 @@ includes FreeCAD documents containing TechDraw pages.
 Update failure cards state what happened, with recovery actions on their buttons. The
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
+
+SolidCraft checking keeps the running progress bar below full until conversion finishes.
+Measured estimate uncertainty is displayed as a range. When checking time cannot be
+estimated, the conversion estimate excludes it: the check runs afterward and shows its
+elapsed time. Turn off **Check feature history in SolidCraft** to skip checking.
+The GUI screenshot workflow covers the Dutchman Sync first-screen explanation and the
+post-conversion offer in English and German at 1280×800, in Day and Night themes.
+Its artifacts include side-by-side language comparisons for checking text fit.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.

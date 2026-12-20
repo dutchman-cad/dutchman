@@ -91,7 +91,7 @@ center, with volume breaking ties. When the evaluator gives no box for a pair, t
 |---|---|
 | `verified` | The history replays in SolidCraft and matches the original. |
 | `unverified` | The history was written without the check: no `solidcraft-cli` was found, it timed out, or `--no-verify`. The reason is given. |
-| `partial` | An editable prefix and resolved sketches stay live in the part's timeline, then a Remove feature takes away the bodies they make and one Import named "Rest of the design (from <first feature not converted>)" holds the imported final shape. The reason names the blocker, counts kept features, and says whether retained features replayed; this does not verify the full history. |
+| `partial` | An editable prefix and resolved sketches stay live in the part's timeline, then a Remove feature takes away the bodies they make and one Import named "Rest of the design" holds the imported final shape. The reason names the blocker, counts kept features, and says whether retained features replayed; this does not verify the full history. |
 | `flattened` | The source has a feature history and no body-building prefix of it could be retained, including a history cadmpeg keeps entirely in native form or holds only in its design layer. The reason says why. The design keeps the imported geometry and mapped sketches with resolved planes, hidden for reference. |
 | `not_applicable` | The source has no feature history to write (none, or only stored base bodies), or `--import-only`. A source with a history never reports this: when nothing of it is rebuilt, the status is `flattened`. |
 
@@ -169,7 +169,7 @@ The advisory body comparison behind `dutchman diagnose` uses its own, looser num
 volume and area, 0.1 mm to 0.5 mm for position) and does not decide whether a history verifies.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -178,6 +178,19 @@ For a flattened design, one Info line reports `sketches: kept N sketches for ref
 with `; M left out` when any sketches did not map or their planes did not resolve.
 `--import-only` leaves out history while retaining reference sketches when the preset
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
+
+A part with a live history starts with its source-hidden sketches hidden. A sketch the source
+states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
+take only what the file states.
+
+When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
+is built on belong to features the imported shape holds. They go into one timeline folder named
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
+reports the count. Folders keep no description or open state in the design, so the line carries
+the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
+feature converts.
 
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
@@ -188,7 +201,7 @@ does not move with the component.
 Assemblies with multiple top-level designs put each design's features in a uniquely named
 timeline folder, including the root's own features when present. Feature order stays the
 same, and joints stay outside folders. Each folder added produces an Info note with subject
-`timeline folders`: `"Name": N feature(s) grouped`. Parts and assemblies with one top-level
+`timeline folders`: `"Name": N features grouped`. Parts and assemblies with one top-level
 design get no folders.
 Root-owned bodies and adjacent root reference sketches share a folder. If another design's
 features separate them, they use numbered folders so timeline order stays unchanged.
@@ -196,7 +209,7 @@ features separate them, they use numbered folders so timeline order stays unchan
 When the design is written as geometry, the same `solidcraft-cli` opens it too. Faces it
 cannot mesh, bodies inside out, solids without volume, and timeline errors still produce a
 `Degraded: geometry: …` loss, such as
-`Degraded: geometry: solid 'unit cube': 3 face(s) could not be meshed and are not shown`.
+`Degraded: geometry: solid 'unit cube': 3 faces could not be meshed and are not shown`.
 Look over those bodies in SolidCraft before relying on them. SolidCraft can merge faces that
 share a surface, so a face-count difference alone produces no loss. The history comparison
 uses position, box, area, and volume, so an open-shell warning there produces no loss when
@@ -243,8 +256,9 @@ or designation does not block a known metric size: `3 mm` and `0.5 mm` become `M
 without rounding. A genuine contradiction names the designation's dimensions and the
 secondary numbers and asks you to check the source thread table.
 
-UNC/UNF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
-millimeters or threads per inch. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
+UNC/UNF/UNEF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
+millimeters or threads per inch. An explicit `UNEF` standard is accepted alongside
+`UNC` and `UNF`; the designation keeps its class and the resolved extent keeps its length. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
 SolidCraft's Unified form (`#2-56 UNC`, `1/4-20 UNC`), keeping a class the source names
 (`-2A` external, `-2B` internal), on SolidCraft 0.50 and newer. Earlier targets report "Unified threads need SolidCraft 0.50 or newer"
 rather than mislabeling the thread as ISO metric. Tapped-hole support is separate: a UNC/UNF tapped hole
@@ -324,9 +338,8 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
-chain direction. Their radius positions need a binding to an ordered, directed input chain;
-carrier sample order alone does not establish that binding. A fillet with several radius
+cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+chain start (below); carrier sample order alone does not establish a direction. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -523,6 +536,8 @@ chain is not mapped yet: more edges in a section would make a different lofted s
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
+A loft section that is an open curve chain (a surface loft through arcs, for example) is not
+supported yet: SolidCraft lofts take closed profiles only.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -538,6 +553,10 @@ an `Info` note. Unsupported functions, conditionals, ambiguous references, and c
 available scalar values with a specific reason. See [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions)
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
+
+When a typed thin extrusion disagrees with its model-history projection, its refusal
+names the field (for example, profile/curves, direction, span/extent, boolean, or
+options). The final geometry is kept when that disagreement prevents editable history.
 
 ## Sheet metal
 
@@ -580,7 +599,7 @@ is still converted.
 Roll the timeline marker back before **Remove** to see and edit the body the converted features build.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
-resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
+resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
 retained source features; `mode: partial_history` and verification `partial` distinguish
 this from full verified history. The reason says whether retained features replayed or
 remain unverified. Later sketches with unresolved planes or external geometry are
@@ -597,7 +616,7 @@ When a partial history is checked against the source's stored bodies, each kept 
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.
 
-Dutchman targets SolidCraft 0.52 by default (0.53 is supported, but its evaluation is slow) with the writer capabilities available in 0.50 and
+Dutchman targets SolidCraft 0.60 by default with the writer capabilities available for that target and
 keeps design format 23, as for earlier targets. SolidCraft 0.50 opens every earlier
 design format. Saving in SolidCraft 0.50 upgrades a design to format 69 (drawing format 8);
 SolidCraft 0.49 warns about a design saved in 0.50, opens what it can read and keeps the rest.
@@ -781,8 +800,7 @@ format 14. Dutchman still writes design format 23; drawings are created through
 SolidCraft's drawing commands, so SolidCraft writes its own drawing format.
 0.54.1 fixes 0.54.0's failure to reopen Custom threads from 0.53. The new
 Certify Geometry setting defaults off, including for older designs; STEP export
-and explicit validation prove unchecked faces on demand. The default Dutchman
-target remains 0.52.
+and explicit validation prove unchecked faces on demand.
 
 SolidCraft 0.55.0 saves design format 78 and drawing format 15. Dutchman still
 writes design format 23; drawings are created through SolidCraft's drawing
@@ -790,27 +808,22 @@ commands, so SolidCraft writes its own drawing format. None of Dutchman's writte
 features change shape in this release. Its STEP import merges a revolved face
 split into thirds back into one face and names rational B-spline cones as cones,
 so face counts in Dutchman's reports can be lower on 0.55 for the same design.
-The default Dutchman target remains 0.52 pending performance measurements on
-representative designs.
 
 SolidCraft 0.56.0 saves design format 79 and drawing format 16. Older SolidCraft
 versions warn on a design saved in 0.56.0 and open what they can. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 
 SolidCraft 0.57.0 saves design format 80 and drawing format 17. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 The app ID is now `io.tangencylabs.solidcraft`; Dutchman already recognizes both
 app IDs. SolidCraft 0.57 removes `solvecraft-cli` and the `SOLVECRAFT_*` variables;
 use `solidcraft-cli` and `SOLIDCRAFT_*` instead. Older `.solvecraft` files still open.
 
 SolidCraft 0.58.0 saves design format 81 and drawing format 18. Dutchman
 still writes design format 23; drawings are created through SolidCraft's drawing
-commands, so SolidCraft writes its own drawing format. The default Dutchman
-target remains 0.52.
+commands, so SolidCraft writes its own drawing format.
 The release notes announce new Fillet and Loft continuity choices and New
 Component operations, without announcing changed defaults. Dutchman's writer
 settings stay unchanged. Sweep and Split Body now keep spline and
@@ -819,7 +832,7 @@ ellipse profiles whole, which can change replay face counts.
 SolidCraft 0.60.0 saves design format 85 and drawing format 22 (0.59.0 is
 supported as well). Dutchman still writes design format 23; drawings are created
 through SolidCraft's drawing commands, so SolidCraft writes its own drawing
-format. The default Dutchman target remains 0.52. The release notes announce
+format. Dutchman targets SolidCraft 0.60 by default. The release notes announce
 Joints capturing position on their own, STEP import fixes, and Thin Extrude
 following a picked area's outline, without changing the commands Dutchman calls,
 so writer settings stay unchanged. Designs saved by 0.59 rebuild
@@ -828,7 +841,7 @@ their fillets, booleans, shells, lofts, splits, and imports once on first open i
 
 SolidCraft 0.61.0 saves design format 88; drawings stay at format 23. Dutchman
 still writes design format 23, and SolidCraft writes drawings through its own
-drawing commands. The default Dutchman target remains 0.52. No command or CLI
+drawing commands. The default Dutchman target is 0.60. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
@@ -840,7 +853,7 @@ with a stated sketch carrier still require the existing region and source-body c
 
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
-commands. The default target remains 0.52. Joint origins use explicit coordinate
+commands. The default target is 0.60. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
@@ -858,18 +871,18 @@ sketch curves: several regions may share those curves without making a self-cros
 whole profile.
 
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
-format 23, keeps the default target at 0.52, and preserves all existing writer
+format 23, keeps the default target at 0.60, and preserves all existing writer
 settings and version gates.
 
-A nested unordered group containing modelling features stops editable history at
+A nested unordered group containing modeling features stops editable history at
 that group. Features before the group retain their history; the group and the
-remaining modelling features use the original geometry because the source states
-no safe modelling order within the group.
+remaining modeling features use the original geometry because the source states
+no safe modeling order within the group.
 
 When neutral validation identifies a particular feature or a pick declared within
 it, Dutchman refuses that feature's recipe and checks the document again. If the
 remaining document passes, editable history before the refused feature is kept;
-the refused feature and the remaining modelling history are blocked with the
+the refused feature and the remaining modeling history are blocked with the
 validation reason. Findings that cannot be assigned to a feature, or failures
 that remain after refusing its recipe, still use the geometry-only fallback.
 A missing-anchor finding may identify the selected face or edge rather than its
@@ -881,3 +894,51 @@ the resulting document must still pass neutral validation.
 Several validation issues on one feature share a single refusal recipe. Its
 reason retains each distinct issue text. Diagnostics and recovery consume the
 same attribution results, so the reported owning features are the ones refused.
+
+SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
+the default target at 0.60, and all existing writer settings and version gates.
+STEP import now places Onshape assembly parts where the file puts them and keeps
+part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
+operations. These fixes do not relax Dutchman's existing history refusals.
+
+An extrude or a directed hole can start on part of a split planar face when the
+source explicitly supplies that face’s plane in the feature’s own input topology.
+The start uses the plane and preserves the stated offset. A nonplanar face or a
+face without a stated plane still receives a named refusal; the original shape
+is retained. Existing complete-face history mappings keep their current behavior.
+
+SolidCraft 0.65.0 folds the design format at the release bump (#32844) and saves
+`solidcraft/92`, confirmed with the 0.65.0 release CLI. The CLI also reopens an
+empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
+representation, preserves the 0.18.2 floor and the default target at 0.60, and
+keeps all existing writer gates and history refusals. The release's STEP shell
+and face-operation fixes do not require a writer command change.
+
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
+fillet (0.60 or newer). None of the source readers records a chain start yet, so converted files
+keep their source geometry until one does. One edge of the chain is written, with `radius` at
+the stated start, `radius2` at the other end, `start` at the start vertex, and `mid` for the
+stations between, at positions from 0 to 1 along the whole chain. A smooth radius law sets
+`smooth`; a linear law leaves it out. One end radius may be 0, where the round closes to the
+corner. The selected edges are ordered from the start by their ends and tangents, whatever
+their stored directions, and SolidCraft's replay must show no other edge running on from them.
+
+We keep the original geometry and name the reason when:
+
+- no start is stated, or it does not resolve to a vertex of the input edges;
+- the start is not an end of the chain;
+- the edges are not one open tangent chain (they are closed, branched, separate, or turn a
+  corner), or take only part of a tangent chain;
+- a station is outside the chain, is not placed as a fraction of the whole chain, is out of
+  order, or the ends have no station;
+- a radius is zero anywhere but one end;
+- the interpolation is not stated or is neither linear nor smooth;
+- the target is older than SolidCraft 0.60.
+
+A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
+along single edges or at constructed points are not converted. Each radius set stays its own
+SolidCraft fillet.

@@ -694,6 +694,8 @@ fn throttle_retries_are_bounded_and_never_shorten_long_retry_after() {
     let error = run(&mut mock, &dir, AS, 50).err().unwrap();
     assert_eq!(error.kind, ErrorKind::Throttle);
     assert_eq!(error.calls, 4);
+    assert!(error.message.contains("HTTP 429"));
+    assert!(error.message.contains("retry later using the cache"));
     assert_eq!(mock.sleeps.len(), 3);
     let mut mock = Mock::default();
     mock.replies.push_back(Response {
@@ -1925,6 +1927,78 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
         zip.by_name(&path).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, raw.as_bytes());
     }
+}
+
+// All six fields returned by snapshot.fs, including feature-to-entity provenance.
+// snapshot_with encodes every map key and value and every array as FS values, so
+// privacy must inspect the decoded result rather than just the REST envelope.
+fn full_snapshot_fields() -> Value {
+    let fields = json!({
+        "schemaVersion":1,
+        "entityIds":["body"],
+        "entities":[{"ids":["body"],"entityType":"BODY","name":"Synthetic body",
+            "box":{"minCorner":[0,0,0],"maxCorner":[1,1,1]}}],
+        "featureCreations":{"sketch":[],"extrude":["body"],"fillet":[]},
+        "variables":{"length":1},
+        "sketchPlanes":{"sketch":null,"extrude":null,"fillet":null}
+    });
+    // Couple the fixture to the emitted script's table names: renaming a table
+    // must update this regression too, rather than silently testing another shape.
+    let script = include_str!("../src/onshape/snapshot.fs");
+    for key in fields.as_object().unwrap().keys() {
+        assert!(script.contains(&format!("\"{key}\" :")), "{key}");
+    }
+    fields
+}
+
+#[test]
+fn full_featurescript_snapshot_fetches_without_account_field_false_positive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let reply = snapshot_with(full_snapshot_fields());
+    let raw = reply.body.clone();
+    mock.replies[2] = reply;
+    run(&mut mock, &dir, PS, 50).unwrap();
+    let mut zip = open_bundle(&dir);
+    let mut bytes = Vec::new();
+    zip.by_name(&format!("partstudios/{PS}/featurescript.json"))
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, raw);
+}
+
+#[test]
+fn full_featurescript_snapshot_refuses_account_fields_at_any_depth() {
+    for pointer in [
+        "",
+        "/entities/0",
+        "/entities/0/box",
+        "/featureCreations",
+        "/variables",
+        "/sketchPlanes",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let mut fields = full_snapshot_fields();
+        fields.pointer_mut(pointer).unwrap()["owner"] =
+            json!({"email":"private-person@example.test"});
+        mock.replies[2] = snapshot_with(fields);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Privacy, "{pointer}");
+        assert_eq!(error.calls, 3);
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+    // The old provenance spelling remains forbidden as an account field.
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let mut fields = full_snapshot_fields();
+    fields["createdBy"] = json!({"email":"private-person@example.test"});
+    mock.replies[2] = snapshot_with(fields);
+    assert_eq!(
+        run(&mut mock, &dir, PS, 50).err().unwrap().kind,
+        ErrorKind::Privacy
+    );
 }
 
 #[test]
@@ -3289,6 +3363,8 @@ fn snapshot_with(mut fields: Value) -> Response {
     // incomplete snapshot, rather than the sketch/placement under review.
     for (key, value) in [
         ("entities", json!([])),
+        // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
+        ("createdBy", json!({})),
         ("variables", json!({})),
         ("sketchPlanes", json!({})),
     ] {
@@ -3660,5 +3736,48 @@ fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
     for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let error = parse_min_interval(bad).unwrap_err();
         assert!(error.message.contains("0 to 600"), "{bad}");
+    }
+}
+
+#[test]
+fn fetch_http_failures_explain_the_outcome_and_next_step() {
+    // A reply that holds a key is refused earlier, with its own message.
+    const REPLY: &str = "reply text that is not repeated";
+    for (status, hint) in [
+        (401, "API keys"),
+        (403, "read your own document"),
+        (404, "tab exists in this workspace or version"),
+        (409, "immutable version link"),
+        (500, "retry later"),
+        (503, "retry later"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = Mock::default();
+        // Fail the required document request, after the successful feature probe.
+        mock.replies
+            .push_back(partstudio_replies(MID, "1").pop_front().unwrap());
+        mock.replies
+            .push_back(response(status, json!({"message": REPLY})));
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert!(error.message.contains(&format!("HTTP {status}")), "{error}");
+        assert!(error.message.contains(hint), "{error}");
+        assert!(!error.to_string().contains(REPLY));
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+}
+
+#[test]
+fn malformed_links_explain_the_address_to_copy() {
+    for link in ["not a URL", "https://cad.onshape.com/documents/synthetic"] {
+        let error = DocumentUrl::parse(link, None).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Url);
+        assert!(error.message.contains("/e/"), "{error}");
+        if link.starts_with("https:") {
+            assert!(error.message.contains("Assembly"));
+        }
+    }
+    for kind in ["v", "w"] {
+        let link = format!("https://cad.onshape.com/documents/{DID}/{kind}/{VID}/e/{PS}");
+        assert_eq!(DocumentUrl::parse(&link, None).unwrap().kind, kind);
     }
 }

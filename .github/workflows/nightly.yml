@@ -62,6 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
       - id: compare
@@ -266,7 +267,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}
@@ -298,6 +299,8 @@ jobs:
   # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled. The Intel
   # build runs on a GitHub-hosted runner so the two targets never wait on one machine.
   macos-build:
+    env:
+      CARGO_BUILD_JOBS: 3
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:
@@ -313,7 +316,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}

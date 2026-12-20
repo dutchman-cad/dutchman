@@ -437,7 +437,7 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
         Severity::Info,
         "suppressed components",
         format!(
-            "{} component(s) the source suppresses are placed hidden, at their position ({}{}); \
+            "{} {word_component} the source suppresses {verb_component} placed hidden, at their position ({}{}); \
              show them in SolidCraft to use them",
             suppressed.len(),
             shown.join(", "),
@@ -445,8 +445,9 @@ fn note_suppressed(suppressed: &[String], report: &mut Report) {
                 ", ..."
             } else {
                 ""
-            }
-        ),
+            },
+                word_component = if suppressed.len() == 1 { "component" } else { "components" },
+                verb_component = if suppressed.len() == 1 { "is" } else { "are" }),
     );
 }
 
@@ -572,6 +573,9 @@ fn read_cached(
             return Err(Error::Assembly(format!(
                 "sub-assemblies nest deeper than Dutchman's limit of {MAX_DEPTH}"
             )));
+        }
+        if format == Format::FreeCadDocument {
+            freecad::keep_loose_bodies_as_a_part(&mut model)?;
         }
         open.push(key);
         let resolved = if format == Format::FreeCadDocument {
@@ -1423,7 +1427,7 @@ fn local_components_in_document(
             Severity::Degraded,
             "components",
             format!(
-                "cadmpeg does not say which bodies belong to {} component(s) ({}{}); they stay \
+                "cadmpeg does not say which bodies belong to {} {word_component} ({}{}); they stay \
                  as named empty components and any bodies of theirs are placed with the \
                  design's own, at their stored position",
                 names.len(),
@@ -1432,8 +1436,8 @@ fn local_components_in_document(
                     ", ..."
                 } else {
                     ""
-                }
-            ),
+                },
+                word_component = if names.len() == 1 { "component" } else { "components" }),
         );
     }
     let mut parts = std::mem::take(&mut tree.parts);
@@ -6344,9 +6348,9 @@ mod tests {
             "sketch" => vec![json!({"target":{"kind":"sketch", "value":sketch}})],
             // Preserve the complete saved operand, including its historical
             // state and fallback names, as the typed projection expects it.
-            "historical_faces" => vec![json!({"target":{"kind":"native","value":{
-                "codec":"synthetic","value":{"kind":"text","value":selection.to_string()}
-            }}})],
+            // The design wire states the source's name beside the native target.
+            "historical_faces" => vec![json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":selection.to_string()}}})],
             _ => vec![json!({"target":{"kind":"native", "value":{}}})],
         };
         let mut operation = crate::design_history::tests::extrude(
@@ -6360,7 +6364,7 @@ mod tests {
             {"id":builder,"definition":{"operation":{"kind":"sketch","value":sketch}}},
             {"id":id("feature","extrude"),"component":"f3d:model:component#block", "definition":{"operation":operation}}
         ]);
-        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,"solve":{"status":"current"},"native_options":{},"source_settings":{},
+        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,"solve":{"status":"current"},"loops":[],"native_options":{},"source_settings":{},
             "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
                 "x_axis":{"x":0.0,"y":1.0,"z":0.0},"y_axis":{"x":0.0,"y":0.0,"z":1.0},
                 "z_axis":{"x":1.0,"y":0.0,"z":0.0}}}}]);

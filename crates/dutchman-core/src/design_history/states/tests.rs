@@ -151,6 +151,11 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
     assert!(samples
         .iter()
         .all(|sample| sample["faces"].as_array().unwrap().len() == 2));
+    // And names the vertex at each end, apart on an open edge.
+    assert!(samples.iter().all(|sample| {
+        sample["ends_vertices"]["start"].is_string()
+            && sample["ends_vertices"]["start"] != sample["ends_vertices"]["end"]
+    }));
     let view = crate::ir_wire::to_value(&ir).unwrap();
     assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
     let again = crate::ir_wire::from_value(view).unwrap();
@@ -533,4 +538,156 @@ fn current_base_delta_samples_unranged_line_edges_for_bounded_blends() {
         projected["value"]["groups"][0]["edges"]["kind"],
         "historical"
     );
+}
+
+#[test]
+fn input_topology_keeps_native_only_edge_names() {
+    let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge pick"}});
+    let ir = history(|earlier, nothing| {
+        let mut before = state(1, 1, earlier);
+        let edge = earlier["edges"][0]["id"].clone();
+        before["content"]["delta"]["names"] = json!([
+            [{"kind":"edge","value":edge}, {"native":native}]
+        ]);
+        vec![before, state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let rows = input["entity_names"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["native"] == native));
+}
+
+#[test]
+fn every_input_topology_consumer_requests_the_recorded_previous_state() {
+    // Synthetic CADIR supplies the same recorded cube to each consumer. Operation
+    // payloads are irrelevant to admission, so vary only the projected kind here.
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    for kind in [
+        "datum",
+        "extrude",
+        "sweep",
+        "loft",
+        "revolve",
+        "hole",
+        "fillet",
+        "chamfer",
+        "shell",
+        "draft",
+        "offset",
+        "sheet_metal",
+        "move_faces",
+        "delete_faces",
+        "replace_faces",
+        "split",
+        "pattern",
+    ] {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["kind"] = json!(kind);
+        let plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        assert!(plan.reads_input_topology(&feature_id(2)), "{kind}");
+        let index = super::StateIndex::new(&ir);
+        let input = if kind == "pattern" {
+            index.input_bodies(&feature_id(2))
+        } else {
+            index.input_topology(&feature_id(2))
+        }
+        .unwrap();
+        assert_eq!(
+            input["bodies"],
+            json!(["synthetic:earlier:body#0"]),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn replace_faces_uses_the_previous_recorded_state_and_refuses_two_candidates() {
+    for ambiguous in [false, true] {
+        let mut ir = history(|earlier, nothing| {
+            let mut evaluations = vec![state(1, 1, earlier), state(2, 2, nothing)];
+            if ambiguous {
+                evaluations.push(state(3, 1, earlier));
+            }
+            evaluations
+        });
+        let unambiguous =
+            history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+        let face = input_topology(&unambiguous, &feature_id(2)).unwrap()["faces"][0].clone();
+        let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"face","feature":feature_id(1)}}},"resolved":[{"kind":"face","value":face}]
+        }]}});
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] = json!({
+            "kind":"replace_faces","value":{"faces":faces,"replacement":faces,"native_options":{},"source_settings":{}}
+        });
+        ir = crate::ir_wire::from_value(wire).unwrap();
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let inputs = rows["feature_input_topologies"].as_array().unwrap();
+        assert_eq!(inputs.len(), usize::from(!ambiguous), "{rows}");
+        let mut plan =
+            crate::design_history::Plan::new(&crate::ir_wire::to_value(&ir).unwrap()["design"])
+                .unwrap();
+        plan.input_topologies = inputs.clone();
+        let result = crate::design_history::body::historical(Some(&faces), &feature_id(2), &plan);
+        if ambiguous {
+            assert_eq!(result.unwrap_err(), "its input topology is missing");
+        } else {
+            assert_eq!(result.unwrap()["value"]["faces"], json!([face]));
+        }
+    }
+}
+
+#[test]
+fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
+    // Synthetic cube topology only. A retained face and an added face witness
+    // the joined body; an independent renamed cube must remain untouched.
+    for (two_bodies, touch_both) in [(false, false), (true, false), (true, true)] {
+        let ir = history(|earlier, _| {
+            let mut before = earlier.clone();
+            if two_bodies {
+                let second: Value = serde_json::from_str(
+                    &earlier
+                        .to_string()
+                        .replace("synthetic:earlier:", "synthetic:second:"),
+                )
+                .unwrap();
+                for (arena, rows) in second.as_object().unwrap() {
+                    before[arena]
+                        .as_array_mut()
+                        .unwrap()
+                        .extend(rows.as_array().unwrap().clone());
+                }
+            }
+            let mut after = before.clone();
+            let faces = after["faces"].as_array_mut().unwrap();
+            let mut added = faces[0].clone();
+            added["id"] = json!("synthetic:joined:face#1");
+            faces.push(added);
+            if touch_both {
+                let mut added = faces
+                    .iter()
+                    .find(|face| {
+                        face["id"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("synthetic:second:")
+                    })
+                    .unwrap()
+                    .clone();
+                added["id"] = json!("synthetic:joined:face#2");
+                faces.push(added);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let target = super::StateIndex::new(&ir).unique_join(&feature_id(2));
+        assert_eq!(
+            target.as_deref(),
+            if touch_both {
+                None
+            } else {
+                Some("synthetic:earlier:body#0")
+            }
+        );
+    }
 }

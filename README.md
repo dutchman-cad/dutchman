@@ -17,7 +17,7 @@ See it first: [converted designs in your browser](https://dutchmancad.xyz/demo/)
 - **Linux:** download for [x86_64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) or [ARM64](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz), extract it, and open `dutchman-gui`; or `brew install dutchman-cad/tap/dutchman`.
 - **Arch Linux** (0.2.10 and later): download `dutchman-bin-<version>-x86_64.pkg.tar.zst` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) and run `sudo pacman -U dutchman-bin-<version>-x86_64.pkg.tar.zst`. Once the package is on the AUR: `yay -S dutchman-bin`.
 - **Linux AppImage** (0.2.10 and later): download `dutchman-<version>-x86_64.AppImage` (or `-aarch64`) from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest), run `chmod +x` on it, and run it. It works on any distribution and starts the desktop app. A launcher such as Gear Lever adds it to your menu and `PATH`; the command line programs are in it too ([how](docs/install.md#linux-the-appimage)).
-- **SolidCraft plugin:** install from the SolidCraft Workshop or the separate [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip); install it in SolidCraft 0.52 or newer with **Install plugin...** ([details](docs/solidcraft-plugin.md#install)). The app downloads above are not the plugin, and SolidCraft refuses them.
+- **SolidCraft plugin:** install from the SolidCraft Workshop or the separate [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip); install it in SolidCraft 0.55 or newer with **Install plugin...** ([details](docs/solidcraft-plugin.md#install)). The app downloads above are not the plugin, and SolidCraft refuses them.
 
 The Windows installer is unsigned. If SmartScreen says **Windows protected your PC**, click
 **More info**, then **Run anyway**. Windows 11's Smart App Control blocks it with no **Run anyway**
@@ -26,7 +26,7 @@ button; see [Smart App Control](docs/install.md#smart-app-control).
 Release packages include local `skills/`, Markdown `docs/`, and an `AGENTS.md` explaining
 commands and saved reports ([locations and omitted images](docs/install.md#included-guidance)).
 
-The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.52 or newer. On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
+The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives, AppImage, and Arch package) hold the desktop app (`dutchman-gui`), the `dutchman` command, and the `dutchman-mcp` server; the Mac command-line archive and Homebrew formula hold the command line only. The [SolidCraft plugin ZIP](docs/solidcraft-plugin.md) is separate and needs SolidCraft 0.55 or newer (0.52 to 0.54 have their own ZIP). On macOS, the app needs a [one-time approval](docs/install.md#opening-the-app-the-first-time). [Install](docs/install.md) has Docker, nightly builds, and building from source.
 
 <details>
 <summary>All downloads, with checksums</summary>
@@ -40,7 +40,7 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 | Windows, 64-bit: Dutchman Convert app, portable ZIP (not the SolidCraft plugin) | [dutchman-x86_64-pc-windows-msvc.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip.sha256) |
 | Linux, x86_64 | [dutchman-x86_64-unknown-linux-gnu.tar.gz](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-unknown-linux-gnu.tar.gz.sha256) |
 | Linux, ARM 64-bit (aarch64) | [dutchman-aarch64-unknown-linux-gnu.tar.gz](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64-unknown-linux-gnu.tar.gz.sha256) |
-| SolidCraft plugin (SolidCraft 0.52 or newer, any computer): use **Install plugin...** in SolidCraft | [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip.sha256) |
+| SolidCraft plugin (SolidCraft 0.55 or newer, any computer): use **Install plugin...** in SolidCraft | [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) | [SHA-256](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip.sha256) |
 <!-- /downloads -->
 
 </details>
@@ -65,15 +65,16 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks, and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.5.2
+## What's new in v0.5.3
 
-- **SolidCraft 0.56 to 0.60 are supported; 0.52 stays the default.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
+- **SolidCraft 0.60 is the default target; older targets down to 0.18.2 remain selectable.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
 - **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
 - **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
-- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes and parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
+- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes, Alibre parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
 - **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
+- **Onshape Part Studio links fetch again:** Dutchman 0.5.1 and 0.5.2 stopped Part Studio fetches with a privacy error, because a table of feature creation IDs in the fetched snapshot was mistaken for account data.
 
-[v0.5.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.2) · [Changelog](CHANGELOG.md)
+[v0.5.3 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.3) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
@@ -159,7 +160,8 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Convert v0.5.2 bundles Electronics v0.3.0 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar, or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.2 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Support for newer releases through 0.63 is in development. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -223,7 +225,7 @@ For other clients:
 }
 ```
 
-[The MCP server](docs/mcp.md) has every argument, client setup, and safety; [JSON reports](docs/json.md) has every field. Exit codes: `0` converted, `1` could not convert, `2` usage error.
+[The MCP server](docs/mcp.md) has every argument, client setup, and safety; [JSON reports](docs/json.md) has every field. Exit codes: `0` converted, `1` could not convert, `2` usage error, `3` converted, but some parts couldn't be placed.
 
 ## Docs
 
@@ -277,7 +279,7 @@ Dutchman is pure Rust, licensed under the [Apache License, Version 2.0](LICENSE)
 
 [Dutchman in SolidCraft](docs/solidcraft-plugin.md): a plugin that opens Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files, and downloaded Onshape `.onshape-bundle` files, in SolidCraft (SolidCraft 0.52 or newer, desktop only for now), keeping editable history where it maps; [how it is built](docs/plugin.md).
 
-Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip). Solid Edge `.par` and `.psm` files open as geometry without part history; `.asm` files open the stored bodies without component placements.
+Install from the SolidCraft Workshop or download the [current plugin ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) for SolidCraft 0.55 or newer; for SolidCraft 0.52 to 0.54, download `dutchman-plugin-X.Y.Z-solidcraft-0.52-0.54.zip` from the [latest release](https://github.com/dutchman-cad/dutchman/releases/latest) (the Workshop installs the newest plugin your SolidCraft supports by itself). Solid Edge `.par` and `.psm` files open as geometry without part history; `.asm` files open the stored bodies without component placements.
 
 **Plugin or desktop app?**
 
@@ -298,3 +300,5 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD, or downl
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.66. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
