@@ -343,9 +343,11 @@ impl<'a> StateIndex<'a> {
         resolved
             .entry(evaluation.id.as_str().to_owned())
             .or_insert_with(|| {
+                // Use the same bounded resource profile as native decoding. Stored input
+                // checkpoints can depend on a long chain of later checkpoints.
                 let state = self
                     .ir
-                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
                     .ok()?;
                 Some(Rc::new(StoredState {
                     records: Rc::new(state.records().clone()),
@@ -561,7 +563,7 @@ impl<'a> StateIndex<'a> {
                 return None;
             }
             self.ir
-                .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+                .resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
                 .ok()
         };
         match (unique(&place.before), unique(&place.after)) {
