@@ -159,7 +159,7 @@ pub(super) fn map(
     // Enumerate all candidates before admitting any opaque profile reading.
     if super::operation_kind(feature) == Some("extrude")
         && unresolved(feature, ctx).is_some()
-        && super::captured_centers(feature, ctx).is_some()
+        && (final_state || super::captured_centers(feature, ctx).is_some())
     {
         return Some(
             measured(feature, ctx, report, history, params, final_state, check)
@@ -509,7 +509,8 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let mut stored = super::captured_centers(feature, ctx);
-    let checkpoint = stored.is_some() && super::operation_kind(feature) == Some("extrude");
+    let checkpoint =
+        !final_state && stored.is_some() && super::operation_kind(feature) == Some("extrude");
     if !final_state && !checkpoint {
         return None;
     }
@@ -521,7 +522,14 @@ fn measured(
     }
     let discovery = Budget::new(1, "profile region discovery");
     let features = match discover(&discovery, MEASURE_BUDGET, |_| {
-        regions(feature, ctx, history, params, check, checkpoint)
+        regions(
+            feature,
+            ctx,
+            history,
+            params,
+            check,
+            checkpoint || super::operation_kind(feature) == Some("extrude"),
+        )
     })? {
         Ok(features) => features,
         Err(why) => return Some(Err(why)),
@@ -590,7 +598,7 @@ fn measured(
         ));
     }
     let matches = found.len();
-    if checkpoint && matches != 1 {
+    if super::operation_kind(feature) == Some("extrude") && matches != 1 {
         return Some(Err(if matches == 0 {
             "no region of its sketch reproduces its stored result".to_owned()
         } else {
@@ -681,6 +689,25 @@ fn regions(
     }
     let row = ctx.row("sketches", sketch)?;
     let entities = profile::sketch_entities(ctx, sketch);
+    if super::operation_kind(feature) == Some("extrude") {
+        if let Some(points) = super::crossing::arrangement(&entities) {
+            let choices = match checkpoint_choices(points.len()) {
+                Ok(choices) => choices,
+                Err(why) => return Some(Err(why)),
+            };
+            let mut candidates = Vec::new();
+            for choice in choices {
+                let selected: Option<Vec<_>> =
+                    choice.iter().map(|i| points.get(*i).copied()).collect();
+                let mut candidate = feature.clone();
+                *candidate.pointer_mut(path)? = json!({"kind":"inferred_arrangement_points",
+                    "value":{"sketch":sketch,"points":selected?}});
+                candidates.push(candidate);
+            }
+            return Some(Ok(candidates));
+        }
+    }
+
     // A native design pick can retain solved lines without the old reader's
     // profile table. Recover candidate rings locally; never add source evidence
     // to the sketch or bypass the later uniqueness and body-measure checks.
@@ -1197,6 +1224,7 @@ mod tests {
         matches: usize,
         calls: usize,
         geometry: Option<serde_json::Value>,
+        final_target: bool,
     }
     impl super::Host for StoredRegionHost {
         fn fit(
@@ -1206,8 +1234,10 @@ mod tests {
             final_state: bool,
             _: bool,
         ) -> Fit {
-            assert!(stored.is_some());
-            assert!(!final_state);
+            assert_eq!(final_state, self.final_target);
+            if !final_state {
+                assert!(stored.is_some());
+            }
             self.calls += 1;
             if self.calls <= self.matches {
                 self.geometry = prefix.features.last().cloned();
@@ -1224,37 +1254,76 @@ mod tests {
     #[test]
     fn stored_result_regions_require_exactly_one_match() {
         use serde_json::json;
-        for matches in [0, 1, 2] {
+        for (matches, final_target) in [
+            (0, false),
+            (1, false),
+            (2, false),
+            (0, true),
+            (1, true),
+            (2, true),
+        ] {
             let mut model = crate::historical_profiles::tests::model();
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = json!({
                 "kind":"sketch_selection", "value":{"sketch":"synthetic:model:sketch#rings",
                 "selections":[]}});
+            if final_target {
+                // Two bounded faces require splitting the bottom carrier at T-junctions;
+                // its extensions are dangling edges. No after-state is stored.
+                wire["model"]["sketches"][0]["profiles"] = json!([]);
+                wire["model"]["sketch_entities"] = json!([]);
+                for (i, (a, b)) in [
+                    ([-1.0, 0.0], [4.0, 0.0]),
+                    ([0.0, 0.0], [0.0, 3.0]),
+                    ([0.0, 3.0], [3.0, 3.0]),
+                    ([3.0, 3.0], [3.0, 0.0]),
+                    ([1.5, 0.0], [1.5, 3.0]),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    wire["model"]["sketch_entities"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                        "id":format!("synthetic:model:sketch-entity#junction{i}"),
+                        "sketch":"synthetic:model:sketch#rings","construction":false,
+                        "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},
+                            "end":{"u":b[0],"v":b[1]}},"endpoint_refs":[]}));
+                }
+            } else {
+                // The small circle crosses the large one; neither nesting nor a
+                // whole-curve selection can name all of their arrangement faces.
+                wire["model"]["sketch_entities"][1]["geometry"]["center"]["u"] = json!(8.0);
+            }
             model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
-            let scope = wire["design"]["scopes"][0]["definition"].clone();
-            let records = wire["geometry"].clone();
-            wire["design"]["evaluations"].as_array_mut().unwrap().push(json!({
+            if !final_target {
+                let mut wire = serde_json::to_value(&model.ir).unwrap();
+                let scope = wire["design"]["scopes"][0]["definition"].clone();
+                let records = wire["geometry"].clone();
+                wire["design"]["evaluations"].as_array_mut().unwrap().push(json!({
                 "id":"synthetic:region:evaluation#after", "scope":scope,"status":"current",
                 "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#3"}}},
                 "content":{"base":{"kind":"empty"},"delta":{"records":records,
                 "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
             }));
-            model.ir = serde_json::from_value(wire).unwrap();
-            // A later active operation makes this a nonfinal checkpoint search.
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            let mut later = wire["model"]["features"][2].clone();
-            later["id"] = json!("synthetic:model:feature#later");
-            later["ordinal"] = json!(3);
-            later["definition"]["value"]["value"]["profile"]["value"] = json!({
+                model.ir = serde_json::from_value(wire).unwrap();
+                // A later active operation makes this a nonfinal checkpoint search.
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                let mut later = wire["model"]["features"][2].clone();
+                later["id"] = json!("synthetic:model:feature#later");
+                later["ordinal"] = json!(3);
+                later["definition"]["value"]["value"]["profile"]["value"] = json!({
                 "kind":"sketch_profiles", "value":{"sketch":"synthetic:model:sketch#rings","profiles":[0]}});
-            // Keep the design evaluation while adding the later operation through the adapter.
-            wire["model"]["features"]
-                .as_array_mut()
-                .unwrap()
-                .push(later);
-            model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+                // Keep the design evaluation while adding the later operation through the adapter.
+                wire["model"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(later);
+                model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+            }
             let mut host = StoredRegionHost {
+                final_target,
                 matches,
                 calls: 0,
                 geometry: None,
@@ -1282,7 +1351,7 @@ mod tests {
                     "{reason}"
                 );
             }
-            assert!(host.calls >= 6);
+            assert!(host.calls >= if final_target { 3 } else { 6 });
         }
     }
 

@@ -1926,6 +1926,158 @@ pub(super) fn merged_regions(members: &[Value], entities: &[&Value]) -> bool {
     false
 }
 
+/// Discover bounded faces of the exact line/circle arrangement. Sampling only
+/// chooses interior points; emitted curves remain the original analytic curves.
+pub(super) fn arrangement(entities: &[&Value]) -> Option<Vec<P2>> {
+    let curves: Vec<Piece> = entities
+        .iter()
+        .filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
+        .filter(|e| e.pointer("/geometry/kind").and_then(Value::as_str) != Some("point"))
+        .take(MAX_LINES + 1)
+        .map(|e| Piece::of(e))
+        .collect::<Option<_>>()?;
+    if curves.is_empty() || curves.len() > MAX_LINES {
+        return None;
+    }
+    for &piece in &curves {
+        if !piece.ends().into_iter().flatten().all(f64::is_finite) {
+            return None;
+        }
+        match piece {
+            Piece::Line(a, b) if super::sketch::distance(a, b) <= EPS => return None,
+            Piece::Arc(_, r, _, s) if !r.is_finite() || r <= EPS || !s.is_finite() || s <= 0.0 => {
+                return None
+            }
+            _ => {}
+        }
+    }
+    let at = |piece: Piece, t: f64| match piece {
+        Piece::Line(a, b) => along(a, b, t),
+        Piece::Arc(c, r, a, s) => [c[0] + r * (a + s * t).cos(), c[1] + r * (a + s * t).sin()],
+    };
+    let parameter = |piece: Piece, p: P2| match piece {
+        Piece::Line(a, b) => {
+            let d = subtract(b, a);
+            let q = subtract(p, a);
+            (q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])
+        }
+        Piece::Arc(c, _, a, s) => {
+            ((p[1] - c[1]).atan2(p[0] - c[0]) - a).rem_euclid(std::f64::consts::TAU) / s
+        }
+    };
+    let mut cuts = vec![vec![0.0, 1.0]; curves.len()];
+    for (i, &a) in curves.iter().enumerate() {
+        for (j, &b) in curves.iter().enumerate().skip(i + 1) {
+            if let (Piece::Line(p, q), Piece::Line(r, s)) = (a, b) {
+                // Overlapping carriers do not establish distinct edges.
+                intersection(p, q, r, s).ok()?;
+            }
+            for point in meetings(a, b, EPS) {
+                cuts.get_mut(i)?.push(parameter(a, point).clamp(0.0, 1.0));
+                cuts.get_mut(j)?.push(parameter(b, point).clamp(0.0, 1.0));
+            }
+        }
+    }
+    let mut vertices: Vec<P2> = Vec::new();
+    let mut links = Vec::new();
+    for (&piece, cuts) in curves.iter().zip(&mut cuts) {
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+        for pair in cuts.windows(2) {
+            let lo = *pair.first()?;
+            let hi = *pair.get(1)?;
+            let mut vertex = |p: P2| {
+                if let Some(i) = vertices
+                    .iter()
+                    .position(|q| super::sketch::distance(p, *q) <= EPS)
+                {
+                    i
+                } else {
+                    vertices.push(p);
+                    vertices.len() - 1
+                }
+            };
+            let a = vertex(at(piece, lo));
+            let b = vertex(at(piece, hi));
+            let tangent = |t| match piece {
+                Piece::Line(p, q) => subtract(q, p),
+                Piece::Arc(_, _, start, sweep) => {
+                    [-(start + sweep * t).sin(), (start + sweep * t).cos()]
+                }
+            };
+            let u = tangent(lo);
+            let v = tangent(hi);
+            let steps = match piece {
+                Piece::Line(..) => 1,
+                _ => 64,
+            };
+            let points: Vec<P2> = (0..=steps)
+                .map(|i| at(piece, lo + (hi - lo) * f64::from(i) / f64::from(steps)))
+                .collect();
+            let mut reverse = points.clone();
+            reverse.reverse();
+            links.push((a, b, u[1].atan2(u[0]), points));
+            links.push((b, a, (-v[1]).atan2(-v[0]), reverse));
+            if links.len() > MAX_EDGES {
+                return None;
+            }
+        }
+    }
+    let mut outgoing = vec![Vec::new(); vertices.len()];
+    for (i, (a, _, _, _)) in links.iter().enumerate() {
+        outgoing.get_mut(*a)?.push(i);
+    }
+    for exits in &mut outgoing {
+        exits.sort_by(|a, b| {
+            links
+                .get(*a)
+                .map(|e| e.2)
+                .partial_cmp(&links.get(*b).map(|e| e.2))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    let mut visited = vec![false; links.len()];
+    let mut rings = Vec::new();
+    for start in 0..links.len() {
+        if *visited.get(start)? {
+            continue;
+        }
+        let mut edge = start;
+        let mut ring = Vec::new();
+        loop {
+            if *visited.get(edge)? {
+                if edge != start {
+                    return None;
+                }
+                break;
+            }
+            *visited.get_mut(edge)? = true;
+            let (_, b, _, points) = links.get(edge)?;
+            ring.extend(points.iter().copied().take(points.len().saturating_sub(1)));
+            let exits = outgoing.get(*b)?;
+            let index = exits.iter().position(|e| *e == (edge ^ 1))?;
+            edge = *exits.get((index + exits.len() - 1) % exits.len())?;
+        }
+        if signed_area(edges(&ring)) > EPS * EPS {
+            rings.push(ring);
+        }
+        if rings.len() > 128 {
+            return None;
+        }
+    }
+    rings
+        .iter()
+        .map(|ring| {
+            let others: Vec<&[P2]> = rings
+                .iter()
+                .filter(|other| ring_area(other) < ring_area(ring))
+                .map(Vec::as_slice)
+                .collect();
+            interior_point(ring, &others, EPS * 10.0)
+        })
+        .collect()
+}
+
 /// Split straight sketch curves at their intersections, then walk the left side of
 /// every directed edge. Each positive-area walk bounds an atomic region. The returned
 /// ids still name the original curves: SolidCraft matches their pieces on recompute.
@@ -3187,5 +3339,64 @@ mod tests {
             };
             assert!((low - expected).abs() < 1e-12);
         }
+    }
+}
+
+#[cfg(test)]
+mod arrangement_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn line(id: usize, a: P2, b: P2) -> Value {
+        json!({"id":format!("edge-{id}"),"geometry":{"kind":"line",
+            "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+    }
+
+    #[test]
+    fn arrangement_splits_t_junctions_and_ignores_dangling_edges() {
+        let entities = [
+            line(0, [-2.0, 0.0], [4.0, 0.0]),
+            line(1, [0.0, 0.0], [0.0, 3.0]),
+            line(2, [0.0, 3.0], [3.0, 3.0]),
+            line(3, [3.0, 3.0], [3.0, 0.0]),
+        ];
+        let points = arrangement(&entities.iter().collect::<Vec<_>>()).unwrap();
+        assert_eq!(points.len(), 1);
+        assert!(points[0][0] > 0.0 && points[0][0] < 3.0);
+        assert!(points[0][1] > 0.0 && points[0][1] < 3.0);
+    }
+
+    #[test]
+    fn arrangement_crossing_circles_have_three_distinct_faces() {
+        let entities = [
+            json!({"id":"a","geometry":{"kind":"circle",
+            "center":{"u":0.0,"v":0.0},"radius":2.0}}),
+            json!({"id":"b","geometry":{"kind":"circle",
+            "center":{"u":2.0,"v":0.0},"radius":2.0}}),
+        ];
+        let points = arrangement(&entities.iter().collect::<Vec<_>>()).unwrap();
+        let mut membership: Vec<_> = points
+            .iter()
+            .map(|p| (p[0].hypot(p[1]) < 2.0, (p[0] - 2.0).hypot(p[1]) < 2.0))
+            .collect();
+        membership.sort();
+        assert_eq!(membership, vec![(false, true), (true, false), (true, true)]);
+    }
+
+    #[test]
+    fn arrangement_accepts_sixty_four_curves_within_the_cap() {
+        let entities: Vec<_> = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 64.0;
+                let b = std::f64::consts::TAU * f64::from(i + 1) / 64.0;
+                line(i as usize, [a.cos(), a.sin()], [b.cos(), b.sin()])
+            })
+            .collect();
+        assert_eq!(
+            arrangement(&entities.iter().collect::<Vec<_>>())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

@@ -622,6 +622,12 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+For unresolved extrusion picks, Dutchman can enumerate bounded faces of line and
+circle arrangements, splitting crossings and T-junctions and ignoring dangling
+edges. Exactly one candidate must reproduce the source result. The last builder
+can be compared with the final body when no after-state is stored. Discovery and
+candidate comparisons retain deterministic work limits; ambiguous matches refuse.
+
 Profile fragments with stated ends use those ends to trim their analytic carrier,
 including across a closed curve's seam. Dutchman checks that both ends lie on the
 carrier and preserves a stated traversal direction. Without ends, the sketch
