@@ -23164,13 +23164,9 @@ fn solidworks_weld_rows_do_not_stop_design_history() {
                 blocker.is_none(),
                 "folder={folder}, blocker={blocker:?}: {report:?}"
             );
-            assert!(
-                report
-                    .losses()
-                    .iter()
-                    .any(|loss| loss.detail.contains("weld beads are not supported yet")),
-                "{report:?}"
-            );
+            // The bead row's own status and reason are pinned by the mapper's unit test
+            // (solidworks_weld_rows_keep_their_individual_status); where that reason lands
+            // in the report depends on the target, so this test checks only what continues.
         }
     }
 }
