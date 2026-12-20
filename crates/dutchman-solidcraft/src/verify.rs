@@ -745,8 +745,10 @@ pub enum VersionGate {
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
-    /// Join, cut and intersect extrudes whose source names only some bodies as targets. New work
-    /// targets the oldest release of the support window; older targets retain the original
+    /// Join, cut and intersect extrudes whose source names only some bodies as targets. SolidCraft
+    /// has accepted extrude `targets` by body name since 0.44 (see `ScopedBodies`), and no 0.57
+    /// release note changes that: 0.57.0 is only the oldest release of the support window, which
+    /// `scripts/check-version-gates.py` requires for new gates. Older targets retain the original
     /// geometry.
     StoredBodyTargets,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
@@ -954,7 +956,8 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-    /// Release targeted for extrudes that combine with only the bodies their source names.
+    /// Oldest release of the support window when extrudes that combine with only the bodies their
+    /// source names were added; no 0.57 feature is involved.
     pub const V0_57_0: Self = Self([0, 57, 0]);
 
     /// Release targeted for fillets with a setback on each face.

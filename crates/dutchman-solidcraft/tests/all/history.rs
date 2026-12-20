@@ -27248,6 +27248,74 @@ fn a_boolean_with_stored_targets_combines_with_only_the_bodies_it_names() {
     }
 }
 
+/// SolidCraft's evaluated bodies for a design, by name, with volume and face count.
+fn named_bodies(cli: &Path, design: &[u8]) -> std::collections::BTreeMap<String, (f64, u64)> {
+    evaluated(cli, design)["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["name"].as_str().unwrap().to_owned(),
+                (
+                    body["volume_mm3"].as_f64().unwrap(),
+                    body["faces"].as_u64().unwrap(),
+                ),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn stored_targets_replay_on_only_the_named_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let cube = json!({"kind": "named", "value": [
+        {"target": {"kind": "feature_result", "value": "f3d:model:feature#2"}}]});
+    // Two 10 mm cubes in the input, the extrude naming only the first. A join 15 mm tall
+    // grows that cube by half; a cut 5 mm deep removes half of it. The other cube stays whole.
+    for (operation, length, expected) in [("join", 15.0, 1500.0), ("cut", 5.0, 500.0)] {
+        let mut model = stored_target_extrude(operation, cube.clone());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let scoped = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "Scoped extrusion")
+            .unwrap();
+        scoped["definition"]["value"]["value"]["extent"]["side"]["termination"]["length"] =
+            json!(length);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap()));
+        let (bytes, report) = written_with(&model, &writer);
+        let document: Value = serde_json::from_reader(
+            ZipArchive::new(Cursor::new(&bytes))
+                .unwrap()
+                .by_name("document.json")
+                .unwrap(),
+        )
+        .unwrap();
+        let feature = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Scoped extrusion")
+            .unwrap_or_else(|| panic!("{operation}: {report:?}"));
+        assert_eq!(feature["targets"], json!(["unit cube"]), "{report:?}");
+
+        let bodies = named_bodies(&cli, &bytes);
+        assert_eq!(bodies.len(), 2, "{operation}: {bodies:?}");
+        let (other, other_faces) = bodies["Other cube"];
+        assert!((other - 1000.0).abs() < 1e-6, "{operation}: {bodies:?}");
+        assert_eq!(other_faces, 6, "{operation}: {bodies:?}");
+        let (target, target_faces) = bodies["unit cube"];
+        assert!((target - expected).abs() < 1e-6, "{operation}: {bodies:?}");
+        assert_eq!(target_faces, 6, "{operation}: {bodies:?}");
+    }
+}
+
 #[test]
 fn stored_targets_that_name_no_unique_body_keep_the_previous_mapping() {
     let _integration_test = crate::parallel_test();
