@@ -7260,7 +7260,13 @@ fn an_inventor_shaped_extrude_needs_confirmation_for_several_profiles() {
         "side": {"termination": {"kind": "blind", "length": 10.0}}});
     let model = cube_with_history(10.0, inventor_profile.clone(), Some(extent.clone()));
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let (document, _) = convert(&model, &writer);
+    // Native picks are candidates in the design layer, even for one loop.
+    // Supply the source-body confirmation that this positive case requires.
+    let confirmed = SolidCraftWriter::new().evaluator(std::sync::Arc::new(PrefixEvaluator {
+        source: 10.0,
+        kept: 10.0,
+    }));
+    let (document, _) = convert(&model, &confirmed);
     assert_eq!(
         types(&document),
         [
@@ -10966,7 +10972,7 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
         (json!({"side": "centered"}), "centered on its profile"),
         (
             json!({"direction": {"x": 1.0, "y": 0.0, "z": 1.0}}),
-            "oblique to its sketch",
+            "kept hidden beside the original, which stays the visible model",
         ),
         (
             json!({"extent": {"kind": "symmetric", "side": {
@@ -10981,7 +10987,7 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
         (
             json!({"extent": {"kind": "one_sided", "side": {
             "termination": {"kind": "blind", "length": 10.0}, "draft": 0.1}}}),
-            "drafted contour flange",
+            "kept hidden beside the original, which stays the visible model",
         ),
         (
             json!({"profile": {"kind": "sketch_entities", "value": {"sketch": SKETCH,
@@ -10996,10 +11002,17 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
         ),
     ] {
         let (document, report) = convert(
-            &contour_flange_model(change),
+            &contour_flange_model(change.clone()),
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(reason), "{report:?}");
+        if change.get("direction").is_some() || change.pointer("/extent/side/draft").is_some() {
+            assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("design-history/native-options-unread")));
+        }
         assert!(document["features"]
             .as_array()
             .unwrap()
@@ -13346,13 +13359,14 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
 }
 
 fn curved_end_state_and_membership_limits() {
-    for case in ["too many states", "absent member", "too many faces"] {
+    for case in ["absent member", "too many faces", "too many states"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut extra_features = Vec::new();
         let states = wire["model"]["feature_input_topologies"]
             .as_array_mut()
             .unwrap();
+        let original_states = states.len();
         let face = states[0]["faces"][0].clone();
         let reason = match case {
             "too many states" => {
@@ -13361,11 +13375,16 @@ fn curved_end_state_and_membership_limits() {
                     other["id"] = json!(format!("test:ring:feature-input#extra-{i}"));
                     let consumer = format!("test:ring:feature#extra-{i}");
                     other["input_of"] = json!(consumer);
+                    // Inventory count is the negative operand, not repeated face
+                    // sampling. Keep the distinct body states lightweight.
+                    other["faces"] = json!([]);
+                    other["edges"] = json!([]);
+                    other["edge_geometry"] = json!([]);
                     // A typed design has one authoritative state per position.
                     // Exercise the inventory limit with distinct positions rather
                     // than duplicate snapshots of the same consumer.
                     extra_features.push(json!({"id":consumer,"ordinal":3+i,
-                        "name":"Extra state position","outputs":[],
+                        "name":"Extra state position","outputs":[],"suppressed":true,
                         // Only a feature that can pick from its input gets a state.
                         "definition":{"kind":"operation","value":{"kind":"datum_principal_plane",
                             "value":{"plane":"top"}}}}));
@@ -13392,6 +13411,25 @@ fn curved_end_state_and_membership_limits() {
             .extend(extra_features);
         eprintln!("historical state limits: {case}: translating fixture");
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        if case == "too many states" {
+            // The added datums leave the body unchanged. Keep their distinct
+            // consumer positions, but let them read the nearest retained state
+            // instead of storing ten thousand redundant evaluation snapshots.
+            // The projection still emits one input topology per consumer.
+            let mut design = serde_json::to_value(&model.ir).unwrap();
+            design["design"]["evaluations"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|evaluation| {
+                    evaluation["id"]
+                        .as_str()
+                        .and_then(|id| id.strip_prefix("test:input-"))
+                        .and_then(|rest| rest.split(':').next())
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .is_none_or(|index| index < original_states)
+                });
+            model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+        }
         eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
         let (_, report) = convert(&model, &writer);
@@ -20086,33 +20124,36 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let (document, report) = convert(&model, &writer);
     assert_eq!(
         report.outcome().unwrap().mode,
-        Mode::PartialHistory,
+        Mode::Import,
         "{}; losses: {:?}",
         history_line(&report),
         report.losses()
     );
-    assert_partial(&document, &report, 2);
-    let features = document["features"].as_array().unwrap();
+    // CADIR 0.7 states two modeling roots. Their relative feature order is not
+    // established, so retaining one root as an editable prefix is not supported.
+    assert_eq!(types(&document), [("import".to_owned(), false)]);
     assert_eq!(
-        features.iter().filter(|f| f["type"] == "extrude").count(),
-        1
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .count(),
+        0
     );
-    assert!(history_line(&report).contains("DatumReference"));
+    assert!(report.losses().iter().any(|loss|
+        loss.code.as_deref() == Some("design-history/not-projected") &&
+        loss.detail.contains("the extra root fcstd:design:container#SecondBody carries body-producing or unsupported features; multiple modeling timelines are not supported yet")));
     if let Some(cli) = solidcraft() {
-        assert!(history_line(&report).contains("retained features replay in SolidCraft"));
         let (bytes, _) = written_with(&model, &writer);
         let mut measured = volumes(&cli, &bytes);
         measured.sort_by(f64::total_cmp);
         // The visible original is two solids, 3000 + 6000 mm³, as the recipe's CC0 manifest
-        // records; the prefix's body is removed again before the import adds them.
+        // records; both must survive the whole-design import.
         assert_eq!(measured.len(), 2);
         for (actual, expected) in measured.iter().zip([3000.0, 6000.0]) {
             assert!((actual - expected).abs() < 1e-6, "{measured:?}");
         }
-        // Rolled back to before the Remove, the prefix is one 6000 mm³ body.
-        let replay = replayed_prefix_bodies(&cli, &bytes);
-        assert_eq!(replay.len(), 1, "{replay:?}");
-        assert_eq!(replay[0]["volume_mm3"], 6000.0);
         let dir = tempfile::tempdir().unwrap();
         let design = dir.path().join("F16b.solidcraft");
         let script = dir.path().join("visibility.json");
@@ -20154,7 +20195,6 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
             .iter()
             .all(|b| b["name"].as_str().unwrap().starts_with("F16b")));
         assert!(bodies.iter().all(|b| b["visible"] == true));
-        assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);
     }
 }
@@ -22341,16 +22381,22 @@ fn an_offset_datum_with_independent_sketch_consumers_does_not_stop_history() {
         ir: common::legacy::from_str(&unresolved.to_string()).unwrap(),
         ..changed
     };
+    // The datum itself still has its resolved plane. The explicitly unresolved
+    // sketch is the blocker in the design-first projection.
     let (_, report) = convert(
         &changed,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
     assert_eq!(
-        report.outcome().unwrap().features[0].status,
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::LeftOut
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[2].status,
         dutchman_core::FeatureStatus::Blocked
     );
     assert!(
-        history_line(&report).contains("offset plane reference is not resolved"),
+        history_line(&report).contains("its sketch is not an earlier mapped sketch"),
         "{}",
         history_line(&report)
     );
@@ -27537,10 +27583,82 @@ fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
     cut["source_properties"] = json!({"body_centers": "1:2,2,12", "body_centers_exact": "1"});
     rows[2]["ordinal"] = json!(3);
     rows.push(cut);
-    let model = Model {
+    let mut model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     };
+    // Checkpoints require complete source B-reps in 0.7. The sampled blend
+    // input is insufficient evidence of the body's centre after either extrude.
+    let mut design = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for (number, offset) in [(2, 0.0), (4, 10.0)] {
+        let mut records = wire["geometry"].clone();
+        for (arena, path) in [
+            ("points", "/position"),
+            ("curves", "/geometry/value/origin"),
+            ("surfaces", "/geometry/value/origin"),
+        ] {
+            for row in records[arena].as_array_mut().unwrap() {
+                if let Some(point) = row.pointer_mut(path) {
+                    for axis in ["x", "y", "z"] {
+                        point[axis] = json!(
+                            point[axis].as_f64().unwrap() * 0.4
+                                + if axis == "z" { offset } else { 0.0 }
+                        );
+                    }
+                }
+            }
+        }
+        for edge in records["edges"].as_array_mut().unwrap() {
+            if let Some(range) = edge
+                .pointer_mut("/carrier/param_range")
+                .and_then(Value::as_array_mut)
+            {
+                for parameter in range {
+                    *parameter = json!(parameter.as_f64().unwrap() * 0.4);
+                }
+            }
+        }
+        // Keep the blend's original edge identities in the complete checkpoint.
+        // Replacing its sampled input must not turn that blend into a native
+        // blocker: the final guard needs to know it cannot add material.
+        let input = wire["model"]["feature_input_topologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|state| state["input_of"] == "f3d:model:feature#3")
+            .unwrap();
+        let edge_names: std::collections::BTreeMap<String, Value> = records["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(input["edges"].as_array().unwrap())
+            .map(|(edge, id)| (edge["id"].as_str().unwrap().to_owned(), id.clone()))
+            .collect();
+        for edge in records["edges"].as_array_mut().unwrap() {
+            if let Some(id) = edge_names.get(edge["id"].as_str().unwrap()) {
+                edge["id"] = id.clone();
+            }
+        }
+        for coedge in records["coedges"].as_array_mut().unwrap() {
+            if let Some(id) = edge_names.get(coedge["edge"].as_str().unwrap()) {
+                coedge["edge"] = id.clone();
+            }
+        }
+        let position = json!({"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("f3d:model:feature#{number}")}}});
+        let scope = design["design"]["scopes"][0]["definition"].clone();
+        let evaluations = design["design"]["evaluations"].as_array_mut().unwrap();
+        evaluations.retain(|evaluation| evaluation["of"] != position);
+        let owners: serde_json::Map<String, Value> = records["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|body| (body["id"].as_str().unwrap().to_owned(), scope.clone()))
+            .collect();
+        evaluations.push(json!({"id":format!("test:checkpoint:evaluation#{number}"),"scope":scope,
+            "status":"current","of":position,"content":{"base":{"kind":"empty"},
+            "delta":{"records":records,"removed":[],"names":[],"owners":owners,"members":{},"instance_bodies":[],"poses":[]}}}));
+    }
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(PrefixEvaluator {
         source: 10.0,
         kept: 4.0,
