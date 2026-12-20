@@ -73,6 +73,18 @@ pub mod code {
     pub const NOTE_ROTATION_DROPPED: &str = "drawing.note.rotation_dropped";
     /// A note's font, color, line spacing and style are not carried.
     pub const NOTE_STYLE_NOT_CARRIED: &str = "drawing.note.style_not_carried";
+    /// A view's scale is not in the file; SolidCraft chooses one.
+    pub const VIEW_SCALE_MISSING: &str = "drawing.view.scale_missing";
+    /// A perspective view is drawn orthographic from the same direction.
+    pub const VIEW_PERSPECTIVE_DROPPED: &str = "drawing.view.perspective_dropped";
+}
+
+/// Settings for [`plan_with`] that are still being rolled out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Give each view its effective scale: the page's when the view follows the page, its
+    /// projection group's when it has none of its own, and a named loss when none is found.
+    pub effective_scale: bool,
 }
 
 /// The most sheets, views and drawing objects read from one file.
@@ -204,7 +216,7 @@ pub fn not_decoded_message(format: Format) -> String {
 pub struct ViewPlan {
     /// The view's name in the source.
     pub name: String,
-    /// Where its centre goes, in paper millimetres from the sheet's lower-left corner.
+    /// Where its center goes, in paper millimeters from the sheet's lower-left corner.
     pub position_mm: [f64; 2],
     /// The scale as paper:model text, when SolidCraft takes it.
     pub scale: Option<String>,
@@ -279,7 +291,7 @@ pub struct NotePlan {
     pub position_mm: [f64; 2],
     /// The text, one line per source line.
     pub text: String,
-    /// The height of a capital letter in millimetres, when the source gives a text size.
+    /// The height of a capital letter in millimeters, when the source gives a text size.
     pub cap_mm: Option<f64>,
 }
 
@@ -288,7 +300,7 @@ pub struct NotePlan {
 pub struct SheetPlan {
     /// The sheet's name in the source.
     pub name: String,
-    /// The paper, width and height in millimetres, when the source says.
+    /// The paper, width and height in millimeters, when the source says.
     pub size_mm: Option<[f64; 2]>,
     /// The views kept, in source order.
     pub views: Vec<ViewPlan>,
@@ -482,14 +494,22 @@ impl<'a> Arena<'a> {
         let from = stated
             .scale_from
             .or(group.and_then(|group| group.scale_from));
-        own.or_else(|| {
-            from.filter(|from| *from == ScaleFrom::Sheet)?;
-            match &sheet.definition {
+        let sheet_scale = (from == Some(ScaleFrom::Sheet))
+            .then(|| match &sheet.definition {
                 DrawingDefinition::Sheet(sheet) => sheet.scale,
                 _ => None,
-            }
-        })
-        .map(|scale| scale.get())
+            })
+            .flatten();
+        sheet_scale
+            .or(own)
+            .or_else(|| {
+                from.filter(|from| *from == ScaleFrom::Sheet)?;
+                match &sheet.definition {
+                    DrawingDefinition::Sheet(sheet) => sheet.scale,
+                    _ => None,
+                }
+            })
+            .map(|scale| scale.get())
     }
 }
 
@@ -549,10 +569,25 @@ pub fn locate<'a>(
 /// Reads the pages of a FreeCAD TechDraw drawing into a plan of sheets and views, recording
 /// everything it leaves out in `report` under the codes in [`code`].
 pub fn plan(model: &Model, report: &mut Report) -> Plan {
-    plan_records(&model.ir.model.drawings, &model.ir.model.pmi, report)
+    plan_with(model, report, Options::default())
 }
 
-fn plan_records(drawings: &[Drawing], pmi: &[PmiAnnotation], report: &mut Report) -> Plan {
+/// [`plan`] with rollout settings.
+pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
+    plan_records(
+        &model.ir.model.drawings,
+        &model.ir.model.pmi,
+        report,
+        options,
+    )
+}
+
+fn plan_records(
+    drawings: &[Drawing],
+    pmi: &[PmiAnnotation],
+    report: &mut Report,
+    options: Options,
+) -> Plan {
     let mut plan = Plan::default();
     if drawings.len() > MAX_OBJECTS {
         report.push_coded(
@@ -743,7 +778,20 @@ fn plan_records(drawings: &[Drawing], pmi: &[PmiAnnotation], report: &mut Report
                 ])
                 .unwrap_or([0.0, 0.0, 1.0])
             };
-            let scale = arena.scale(drawing, page).and_then(|s| {
+            if view.perspective.is_some() {
+                report.push_coded(Severity::Degraded, name(drawing), code::VIEW_PERSPECTIVE_DROPPED,
+                    "perspective drawing views are not supported yet; the view is drawn orthographic from the same direction");
+            }
+            let source_scale = arena.scale(drawing, page);
+            if options.effective_scale && source_scale.is_none() {
+                report.push_coded(
+                    Severity::Degraded,
+                    name(drawing),
+                    code::VIEW_SCALE_MISSING,
+                    "the view's scale is not in the file; SolidCraft chooses its scale",
+                );
+            }
+            let scale = source_scale.and_then(|s| {
                 let text = scale_text(s);
                 if text.is_none() {
                     report.push_coded(
@@ -1508,6 +1556,156 @@ mod tests {
             .find(|n| n.name == "Hung")
             .unwrap();
         assert_eq!(hung.position_mm, [156.0, 107.0]);
+    }
+
+    /// A page at 1:10 holding a group that follows it (its members store the group's 1:2), a
+    /// view of its own that follows it too, and a view with no scale in the file.
+    fn page_scaled_model() -> Model {
+        let mut model = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Right", RIGHT, [80.0, 0.0])],
+        );
+        let mut alone = view("Alone", TOP.0, TOP.1);
+        if let DrawingDefinition::View(alone) = &mut alone.definition {
+            alone.x_direction = NonzeroVector::new(TOP.1);
+            alone.scale = PositiveReal::new(2.0);
+            alone.scale_from = Some(ScaleFrom::Sheet);
+        }
+        let mut bare = view("Bare", FRONT.0, FRONT.1);
+        if let DrawingDefinition::View(bare) = &mut bare.definition {
+            bare.scale = None;
+        }
+        let drawings = &mut model.ir.model.drawings;
+        for drawing in drawings.iter_mut() {
+            match name(drawing) {
+                "Page" => {
+                    if let DrawingDefinition::Sheet(sheet) = &mut drawing.definition {
+                        sheet.scale = PositiveReal::new(0.1);
+                        sheet.items = vec![
+                            at("Group", [0.0, 0.0]),
+                            at("Alone", [0.0, 0.0]),
+                            at("Bare", [0.0, 0.0]),
+                        ];
+                    }
+                }
+                "Group" => {
+                    if let DrawingDefinition::ProjectionGroup(group) = &mut drawing.definition {
+                        group.scale_from = Some(ScaleFrom::Sheet);
+                    }
+                }
+                _ => {}
+            }
+        }
+        drawings.extend([alone, bare]);
+        model
+    }
+
+    fn scales(plan: &Plan) -> Vec<(&str, Option<&str>)> {
+        plan.sheets[0]
+            .views
+            .iter()
+            .map(|v| (v.name.as_str(), v.scale.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn effective_scale_is_off_by_default() {
+        let model = page_scaled_model();
+        let mut by_default = Report::default();
+        let mut off = Report::default();
+        let default_plan = plan(&model, &mut by_default);
+        assert_eq!(
+            plan_with(&model, &mut off, Options::default()),
+            default_plan
+        );
+        assert_eq!(format!("{off:?}"), format!("{by_default:?}"));
+        assert_eq!(
+            scales(&default_plan),
+            [
+                ("Front", Some("1:10")),
+                ("Right", Some("1:10")),
+                ("Alone", Some("1:10")),
+                ("Bare", None),
+            ]
+        );
+        assert!(!codes(&by_default, "Bare").contains(&code::VIEW_SCALE_MISSING));
+    }
+
+    #[test]
+    fn effective_scale_follows_the_page_and_names_a_missing_scale() {
+        let model = page_scaled_model();
+        let mut report = Report::default();
+        let plan = plan_with(
+            &model,
+            &mut report,
+            Options {
+                effective_scale: true,
+            },
+        );
+        assert_eq!(
+            scales(&plan),
+            [
+                ("Front", Some("1:10")),
+                ("Right", Some("1:10")),
+                ("Alone", Some("1:10")),
+                ("Bare", None),
+            ]
+        );
+        assert_eq!(codes(&report, "Bare"), [code::VIEW_SCALE_MISSING]);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_SCALE_MISSING));
+    }
+
+    #[test]
+    fn effective_scale_falls_back_to_the_group() {
+        let mut model = group_model(Some(ProjectionAngle::Third), Vec::new());
+        for drawing in model.ir.model.drawings.iter_mut() {
+            if name(drawing) == "Front" {
+                match &mut drawing.definition {
+                    DrawingDefinition::View(view) => view.scale = None,
+                    DrawingDefinition::Sheet(sheet) => sheet.scale = None,
+                    _ => {}
+                }
+            }
+        }
+        let settings = Options {
+            effective_scale: true,
+        };
+        let mut report = Report::default();
+        let plan = plan_with(&model, &mut report, settings);
+        assert_eq!(view_named(&plan, "Front").scale.as_deref(), Some("1:2"));
+        assert!(codes(&report, "Front").is_empty());
+        // Without the page's scale, a view that follows the page keeps its own.
+        let mut model = page_scaled_model();
+        for drawing in model.ir.model.drawings.iter_mut() {
+            if name(drawing) == "Page" {
+                match &mut drawing.definition {
+                    DrawingDefinition::View(view) => view.scale = None,
+                    DrawingDefinition::Sheet(sheet) => sheet.scale = None,
+                    _ => {}
+                }
+            }
+        }
+        let plan = plan_with(&model, &mut Report::default(), settings);
+        assert_eq!(view_named(&plan, "Alone").scale.as_deref(), Some("2:1"));
+    }
+
+    #[test]
+    fn perspective_loss_is_named_by_default() {
+        let orthographic = group_model(
+            Some(ProjectionAngle::Third),
+            vec![member("Far", RIGHT, [80.0, 0.0])],
+        );
+        let mut far = member("Far", RIGHT, [80.0, 0.0]);
+        if let DrawingDefinition::View(view) = &mut far.0.definition {
+            view.perspective = PositiveLength::new(400.0);
+        }
+        let model = group_model(Some(ProjectionAngle::Third), vec![far]);
+        let mut report = Report::default();
+        let drawn = plan(&model, &mut report);
+        // The view is still drawn, from the same direction and place.
+        assert_eq!(drawn, plan(&orthographic, &mut Report::default()));
+        assert_eq!(codes(&report, "Far"), [code::VIEW_PERSPECTIVE_DROPPED]);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_PERSPECTIVE_DROPPED));
     }
 
     #[test]

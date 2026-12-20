@@ -12,6 +12,27 @@ service retain their supplied language. The Discord bot message also stays Engli
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
+Install errors for Windows installer, Scoop, and AppImage updates, the release download and
+checksum errors, the portable ZIP update errors, and the update download's progress line have
+catalog entries in both languages. Like the other package-manager errors, they are still shown
+in English, so the update card can shorten them by their English advice. The system's reason,
+network details, HTTP codes, log paths, file names, and processor names inside them are not
+translated.
+
+Errors about a design's link record, the report attachment, handing a design to Dutchman or
+another Dutchman instance, and opening a design in SolidCraft also have catalog entries in both
+languages and are still shown in English. The paths, program names, and system reasons inside
+them are not translated.
+
+The update check's cache and server errors, and the CAD Lifeboat request errors for a missing
+home folder or a job id that cannot be made, have catalog entries in both languages too. They
+are still shown in English, and the system's reason inside them is not translated.
+
+The desktop app's startup errors in the terminal, for a missing or unknown command-line argument,
+a design or link record that cannot be found, another instance that cannot be reached, and
+graphics that do not start, have catalog entries in both languages as well. They are still
+printed in English, and the argument and system reason inside them are not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English
@@ -107,7 +128,7 @@ label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day
 images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
-run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+run in the screenshot workflow's `--test all ui::` target; the Sync unit tests remain in place.
 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.

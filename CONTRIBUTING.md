@@ -112,6 +112,17 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
+Development and test profiles disable debug information and strip linker symbols to keep
+local and CI test builds small. To debug a test, override these with
+`CARGO_PROFILE_TEST_DEBUG=2 CARGO_PROFILE_TEST_STRIP=none`. Each crate has one integration
+test target: `cargo test -p dutchman-solidcraft --test all history::` selects the history module.
+Plugin routing tests run with default features; its component and SolidCraft host modules require
+`--features host-tests`. Add new integration modules under `tests/all/` and register them in its `main.rs`.
+CLI and SolidCraft integration tests hold `let _integration_test = crate::parallel_test();`
+for the whole test. Watcher and robustness checks use `crate::exclusive_test()` instead,
+so their existing time budgets run without sibling test work. Stress tests that delegate to
+other tests let those tests take their own guards. Keep these guards when adding tests.
+
 The optional `dutchman-multicall` package combines the CLI, MCP server, desktop app,
 Sync helper, and web server. Build it with
 `cargo build --release -p dutchman-multicall --bin dutchman`; the output shares the
@@ -121,6 +132,11 @@ The combined build needs the desktop app's platform dependencies. Its
 `--no-default-features` build includes only the CLI and MCP entry points.
 See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
 Keep argument parsing in the library entry points so both kinds of executable behave alike.
+
+The offline help-link check (`python3 scripts/check-help-links.py`) checks docs paths
+and heading anchors in help annotations, message strings, and web templates against
+`docs/`. The CLI integration test also checks strings in the built executable. Run
+this check when changing a help link or renaming a docs page or heading.
 
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
@@ -154,6 +170,14 @@ The helper bounds accepting by a deadline and restores blocking reads on every p
 
 Windows, macOS, ARM64, Rust 1.88, WebAssembly,
 Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
+The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
+wraps the real web conversion worker in a bounded barrier. It verifies that the default two
+conversion slots can run together, a third upload waits, and each job keeps its own result
+page, report, design download, and ZIP archive. It uses the existing synthetic cube fixture
+and requests different output formats to detect crossed downloads.
+
+Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
+Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
@@ -168,8 +192,15 @@ To run a round trip locally, put a SolidCraft release's `solidcraft-cli`
 where `SOLIDCRAFT_CLI` points:
 
 ```sh
-SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
+SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test all
 ```
+
+The desktop keyboard regression test uses `egui_kittest` to reach Add files, Convert,
+Show in folder, and Settings with Tab and Enter at narrow and wide window sizes in both
+themes. Run it with `cargo test -p dutchman-gui --test all ui::
+keyboard_main_actions_work_with_tab_and_enter`. File selection and folder launches use
+injected handlers; conversion uses the synthetic cube fixture. Keep these tests on the
+real focus chain rather than assigning focus or clicking accessibility nodes.
 
 ### Refresh the formats JSON golden
 
@@ -178,7 +209,7 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test 
 changed, regenerate it by running the test, and review the full diff:
 
 ```sh
-DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden
+DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test all cli::formats_json_matches_golden
 ```
 
 Run the same test without `DUTCHMAN_UPDATE_GOLDEN` to check the saved output. The golden
@@ -236,7 +267,7 @@ updates `Cargo.lock`; do not commit what it changes either.
 The conversion text report golden is in
 `crates/dutchman/tests/golden/partial-conversion.report.txt`. Its synthetic report is
 built in `crates/dutchman/tests/text_report.rs`; only the build identity header is
-normalized. Run `cargo test -p dutchman --test text_report` to compare it. To update
+normalized. Run `cargo test -p dutchman --test all text_report::` to compare it. To update
 it after an intentional report change, run the same command with
 `DUTCHMAN_UPDATE_GOLDEN=1` and review the golden diff before committing.
 
@@ -269,6 +300,22 @@ warning at 1280×800 in both themes and English/German locale settings. Its
 currently use English text in both locales. The target selector exposes its full displayed
 label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
 release case; the 0.50 window capture checks the warning about losing feature history.
+
+### Desktop control text
+
+Keep English and German button labels and column headers within **43 Unicode characters**
+(`str::chars().count()`, not UTF-8 bytes). The longest current
+label, the German **In CAD Lifeboat öffnen (ohne API-Schlüssel)**, is exactly 43 characters.
+The `button_and_column_header_strings_stay_within_length_budget` test in
+`crates/dutchman-gui/src/i18n.rs` checks the control inventory in both displayed languages,
+including English fallback for pending translations. Add new button and column-header IDs
+and every conditional label to that inventory. Placeholder names count as written in the
+catalog; user data, such as design names and formatted counts, can be longer.
+
+Keep labels concise instead of raising the budget to make a failing test pass. A character
+budget is an early warning, not a pixel-width guarantee: review English and German screenshots
+when changing control text, especially labels with placeholders. The same test checks controls still written with English literals. Update
+the literal inventory when changing those labels, and use catalog IDs for new controls.
 
 ### Flaky and known-failing tests
 
@@ -306,6 +353,10 @@ To fetch by hand: `gh run download <run> -n <artifact>`; a downloaded
 artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
+
+Use American English in documentation, Rust strings, comments, and test function names.
+Run `python3 scripts/check-american-english.py` to check spelling. Keep stable interface
+names and quoted external text in `scripts/american-english-allowlist.txt`, with a reason.
 
 Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
 `scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
@@ -402,6 +453,11 @@ decoding, and goes there.
 
 ## Test files
 
+The MCP timeout regression uses a debug-only worker stall on a synthetic fixture and a real
+one-minute `DUTCHMAN_DESIGN_TIME_LIMIT`. Allow a little over a minute for
+`convert_timeout_names_the_limit_and_leaves_no_output`; release builds omit the stall hook
+and this test.
+
 The files in [`crates/dutchman-core/tests/fixtures/`](crates/dutchman-core/tests/fixtures/)
 are synthetic inputs from cadmpeg's test suite, or generated with cadmpeg's own encoders;
 none is a real design. Their README records where each came from. Expected results are kept
@@ -426,9 +482,9 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 3. Add its row to `dutchman formats` in `crates/dutchman/src/formats.rs`, saying plainly what
    converts.
 4. Add a synthetic fixture with its provenance, and tests: decoding in
-   `crates/dutchman-core/tests/decode.rs`, the written design against a golden file in
-   `crates/dutchman-solidcraft/tests/end_to_end.rs`. The hostile-input test
-   (`crates/dutchman-solidcraft/tests/robustness.rs`) picks up every fixture in that folder
+   `crates/dutchman-core/tests/all/decode.rs`, the written design against a golden file in
+   `crates/dutchman-solidcraft/tests/all/end_to_end.rs`. The hostile-input test
+   (`crates/dutchman-solidcraft/tests/all/robustness.rs`) picks up every fixture in that folder
    by itself. Add the fixture to the round-trip job's list in `.github/workflows/ci.yml`.
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
