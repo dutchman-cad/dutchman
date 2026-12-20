@@ -695,7 +695,11 @@ impl Plan {
             .filter_map(|feature| {
                 let origin = feature.pointer("/definition/operation/value/origin")?;
                 (text(origin, "kind") == Some("linked"))
-                    .then(|| origin.pointer("/document/definition").and_then(Value::as_str))
+                    .then(|| {
+                        origin
+                            .pointer("/document/definition")
+                            .and_then(Value::as_str)
+                    })
                     .flatten()
             })
             .collect();
