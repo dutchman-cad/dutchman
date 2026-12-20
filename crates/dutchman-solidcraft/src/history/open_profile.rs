@@ -23,7 +23,7 @@ enum Kind {
     Arc,
 }
 
-/// A line or arc, by the indices of its end points (and centre, for an arc).
+/// A line or arc, by the indices of its end points (and center, for an arc).
 #[derive(Clone, Copy)]
 struct Piece {
     kind: Kind,
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_line_and_arc_that_meet_again_may_close_a_region() {
-        // The arc's circle (centre p3, radius 5) is crossed again by the line from its start.
+        // The arc's circle (center p3, radius 5) is crossed again by the line from its start.
         let pts = points(&[[5.0, 0.0], [0.0, 5.0], [0.0, 0.0], [-5.0, 0.0]]);
         let arc = Piece {
             kind: Kind::Arc,
