@@ -27,6 +27,11 @@ the same reader and the same report. It stays offline too: the plugin asks for n
 access, and making a bundle (`dutchman onshape fetch` or the app) still happens outside
 SolidCraft.
 
+If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
+or directory. A bundle without its manifest reports `manifest.json is missing`.
+Download the bundle again with `dutchman onshape fetch` using the same Part Studio
+link, then convert the new bundle.
+
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json`, and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
@@ -379,8 +384,8 @@ the same pacing as the CLI. Before fetching multiple queued links, the app asks 
 to confirm their approximate total call count once for the batch and shows the pacing
 time; network, processing, retries, and polling can add time. Listing documents to
 estimate them uses up to three calls per link. After a batch finishes or you stop
-it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
-with the same range and default.
+it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. The CLI and MCP's `onshape_fetch` (`min_interval`, in seconds)
+accept up to 31536000, with the same default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
@@ -409,7 +414,7 @@ with the same range and default.
   under Onshape's short-term rate limit ("too many requests"). Dutchman leaves at least that
   long between one API call and the next, and between one fetch and the next when it fetches
   several in a row, such as an estimate followed by its fetch or a series in one MCP session.
-  The value is a number from 0 to 600 and the default is 0, which adds no wait. It does not
+  The value is a number from 0 to 31536000 and the default is 0, which adds no wait. It does not
   change how a 429 is handled: Dutchman still waits for `Retry-After`, retries up to three
   times, and stops when Onshape asks for more than ten minutes. A paced fetch takes longer, by
   about the interval times its call count.
@@ -525,7 +530,7 @@ file** removes the selection. It is not saved across app restarts.
 Switching from API-key editing to a bearer token clears abandoned key inputs and
 restores the document-link controls.
 
-HTTP 401 and 403 return `onshape/auth`: the token expired or lacks document access. Obtain
+HTTP 401 and 403 return `onshape/auth`: for 401 the token expired; for 403 its account has no access to the document. Obtain
 a fresh token with read access, replace the file or environment variable, and retry. Token
 values are hidden in diagnostics and reports, including `--json` and MCP. Responses that
 echo a token are refused before their content is saved; response headers and error bodies
@@ -684,8 +689,10 @@ STEP exports are polled at increasing intervals (one second, doubling to at most
 allowance. HTTP 429 waits according to `Retry-After` (seconds or an HTTP date) with
 at most three retries. A requested wait over ten minutes returns an actionable
 error without retrying early. Interrupted GET downloads retry up to twice, waiting one
-second between attempts and keeping the minimum call interval. If the download still
-cannot finish, Dutchman asks you to check the connection and retry using the cache.
+second between attempts and keeping the minimum call interval. A download counts as
+interrupted when no data arrives for two minutes, when the connection closes early, or after
+15 minutes in all. If the download still cannot finish, the error names the reason. It also
+states how many bytes had arrived. Check the connection, then retry using the cache.
 Every retry consumes the budget; reaching the limit reports how many calls were made
 and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
@@ -807,4 +814,41 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
-Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry. HTTP 404 reads "Onshape couldn't find this document (<call> call, HTTP 404)." and then names the three causes that Onshape does not tell apart: the link is wrong, the document or tab was deleted, or the document is not shared with the signed-in account. It says to open the link in a browser to check. In the desktop app, the message also names the connected account. Because no document was fetched, the result card for a 404 or 403 is titled "Onshape link" and offers no STEP match or problem report. For server errors (5xx), the hint says to retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+
+Onshape API-key JSON config diagnostics name the file, line, and key and describe
+what value is expected, without printing credential values. Unknown keys produce a
+warning and are ignored; existing API-key settings continue to work.
+
+Fetch troubleshooting:
+
+- **401 (`onshape/auth`)**: Onshape refused authentication.
+  Check that the API keys are complete and current. For a bearer token, obtain a fresh
+  token with read access and replace its file or environment variable; for a saved
+  sign-in, run `dutchman onshape login` and retry.
+- **403 (`onshape/auth`)**: The signed-in account has no access to the document. Ask the
+  document's owner to share it with that account, or connect an account that can open it.
+- **404 (`onshape/response`)**: Onshape gives the same answer for a wrong link, a deleted
+  document or tab, and a document that is not shared with the signed-in account. Open the
+  link in a browser while signed in as that account to see which one applies. An initial Part Studio probe
+  returning 404 can be normal for an Assembly link: Dutchman resolves the tab type
+  and fetches the assembly instead.
+- **409 (`onshape/response`)**: Onshape reported a conflict. Stop editing and retry,
+  or copy an immutable version link (`/v/`) instead of a workspace link (`/w/`).
+- **429 (`onshape/throttle`)**: Dutchman honors `Retry-After` (seconds or HTTP date)
+  for up to three retries. If throttling persists, retry later with the same cache.
+  A wait longer than ten minutes is reported immediately and is never shortened.
+- **5xx (`onshape/response`)**: Onshape reported a server error; retry later.
+- **Connection failure or timeout (`onshape/transport`)**: Check the connection and
+  retry the same link to reuse cached replies.
+- **Malformed link (`onshape/url`)**: Open the Part Studio or Assembly tab and copy
+  its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
+  version (`/v/`) links work; workspace fetches check that the document did not
+  change while being fetched. A document-only address does not select a tab.
+
+### Incomplete bundles
+
+If a derived Part Studio is missing or a Part Studio response is truncated,
+Dutchman names the missing or unreadable data in the conversion report. Parts
+available in the final STEP export still convert; unavailable history is reported
+as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.

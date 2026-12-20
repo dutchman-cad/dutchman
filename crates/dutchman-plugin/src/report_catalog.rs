@@ -103,6 +103,65 @@ pub(crate) fn translate(value: &Value, locale: Locale) -> Value {
 mod tests {
     use super::*;
 
+    // English literals are frozen independently of the German catalog.
+    #[test]
+    fn all_catalog_literals_keep_english_and_have_german() {
+        for english in include_str!("../locales/report-en.txt").lines() {
+            assert_eq!(text(english, Locale::English), english);
+            let german = text(english, Locale::German);
+            assert!(!german.trim().is_empty(), "{english}");
+            assert_ne!(german, english, "{english}");
+        }
+        let pinned: Vec<_> = include_str!("../locales/report-plain-en.txt")
+            .lines()
+            .collect();
+        let current: Vec<_> = dutchman_core::PLAIN_NOTES
+            .iter()
+            .map(|row| row.sentence)
+            .collect();
+        assert_eq!(current, pinned);
+        for english in pinned {
+            assert_eq!(text(english, Locale::English), english);
+            assert_ne!(text(english, Locale::German), english, "{english}");
+        }
+    }
+
+    #[test]
+    fn folded_descriptions_follow_counts_in_both_languages() {
+        for (singular, plural, one, many) in [
+            (
+                "technical note from the file reader",
+                "technical notes from the file reader",
+                "technischer Hinweis des Dateilesers",
+                "technische Hinweise des Dateilesers",
+            ),
+            (
+                "approximate curve carrier",
+                "approximate curve carriers",
+                "angenäherter Kurventräger",
+                "angenäherte Kurventräger",
+            ),
+            (
+                "sketch relation not read",
+                "sketch relations not read",
+                "nicht gelesene Skizzenbeziehung",
+                "nicht gelesene Skizzenbeziehungen",
+            ),
+            (
+                "appearance scope not resolved",
+                "appearance scopes not resolved",
+                "nicht zugeordneter Darstellungsbereich",
+                "nicht zugeordnete Darstellungsbereiche",
+            ),
+        ] {
+            for (count, noun, german) in [(1, singular, one), (3, plural, many)] {
+                let english = format!("{count} {noun}");
+                assert_eq!(text(&english, Locale::English), english);
+                assert_eq!(text(&english, Locale::German), format!("{count} {german}"));
+            }
+        }
+    }
+
     #[test]
     fn explicit_tags_only() {
         for tag in [None, Some("en-US"), Some("fr")] {
@@ -134,6 +193,39 @@ mod tests {
     fn catalog_keeps_identifiers_and_unknown_diagnostics() {
         let source = serde_json::json!({"severity":"dropped", "code":"Info", "name":"Converted", "message":"A reader-specific diagnostic"});
         assert_eq!(translate(&source, Locale::German), source);
+    }
+
+    #[test]
+    fn every_summary_status_and_row_type_has_pinned_wording() {
+        for english in [
+            "Converted",
+            "Converted, no history",
+            "Partly converted",
+            "Incomplete",
+            "Info",
+            "Degraded",
+            "Dropped",
+            "Not needed",
+            "Left out",
+            "Not supported yet",
+            "Checked against the original shape",
+            "Partly checked",
+            "The rebuilt shape differs",
+            "Not checked",
+            "Original shape kept without editable history",
+            "No editable history to check",
+        ] {
+            assert_eq!(text(english, Locale::English), english);
+            assert_ne!(text(english, Locale::German), english);
+            assert!(!text(english, Locale::German).is_empty());
+        }
+        for english in [
+            "Converted; Losses: 1 Info, 1 Degraded, 1 Dropped",
+            "Converted; Losses: 3 Info, 3 Degraded, 3 Dropped",
+        ] {
+            assert_eq!(text(english, Locale::English), english);
+            assert_ne!(text(english, Locale::German), english);
+        }
     }
 
     #[test]

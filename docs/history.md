@@ -172,6 +172,19 @@ with `; M left out` when any sketches did not map or their planes did not resolv
 `--import-only` leaves out history while retaining reference sketches when the preset
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
+A part with a live history starts with its source-hidden sketches hidden. A sketch the source
+states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
+take only what the file states.
+
+When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
+is built on belong to features the imported shape holds. They go into one timeline folder named
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
+reports the count. Folders keep no description or open state in the design, so the line carries
+the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
+feature converts.
+
 An assembly keeps the sketches of its own file the same way, hidden, in the design itself
 (SolidCraft's root component), with the parameters their dimensions use; one Info line
 reports `sketches: kept N sketches in the design itself, for reference`. cadmpeg does not say
@@ -236,8 +249,9 @@ or designation does not block a known metric size: `3 mm` and `0.5 mm` become `M
 without rounding. A genuine contradiction names the designation's dimensions and the
 secondary numbers and asks you to check the source thread table.
 
-UNC/UNF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
-millimeters or threads per inch. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
+UNC/UNF/UNEF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
+millimeters or threads per inch. An explicit `UNEF` standard is accepted alongside
+`UNC` and `UNF`; the designation keeps its class and the resolved extent keeps its length. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
 SolidCraft's Unified form (`#2-56 UNC`, `1/4-20 UNC`), keeping a class the source names
 (`-2A` external, `-2B` internal), on SolidCraft 0.50 and newer. Earlier targets report "Unified threads need SolidCraft 0.50 or newer"
 rather than mislabeling the thread as ISO metric. Tapped-hole support is separate: a UNC/UNF tapped hole
@@ -849,3 +863,15 @@ empty format 23 design. Dutchman keeps writing `solidcraft/23` for its existing
 representation, preserves the 0.18.2 floor and the default target at 0.60, and
 keeps all existing writer gates and history refusals. The release's STEP shell
 and face-operation fixes do not require a writer command change.
+
+SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.68.0 still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
