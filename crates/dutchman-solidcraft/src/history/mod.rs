@@ -6166,12 +6166,12 @@ mod tests {
     fn solidworks_weld_rows_keep_their_individual_status() {
         let model = with(
             cube(),
-            json!([
-                native_named(1, 0, "Renamed", "sldprt:Weld Folder"),
-                native_named(2, 1, "Bead", "sldprt:Weld Bead"),
-                opaque(3, 2, "Real blocker")
-            ]),
-            json!([]),
+            vec![
+                design::native(1, "Renamed", "sldprt:Weld Folder"),
+                design::native(2, "Bead", "sldprt:Weld Bead"),
+                opaque(3, "Real blocker"),
+            ],
+            Vec::new(),
         );
         let mapping = map(
             &model,
@@ -6187,7 +6187,7 @@ mod tests {
             .contains("weld beads are not supported yet"));
         assert_eq!(
             mapping.features[2].reason.as_deref(),
-            Some("native is not mapped yet")
+            Some("the source states only its own kind (\"test:Mystery\")")
         );
     }
 

@@ -495,7 +495,7 @@ impl<'a> Arena<'a> {
             .scale_from
             .or(group.and_then(|group| group.scale_from));
         let sheet_scale = (from == Some(ScaleFrom::Sheet))
-            .then(|| match &sheet.definition {
+            .then_some(match &sheet.definition {
                 DrawingDefinition::Sheet(sheet) => sheet.scale,
                 _ => None,
             })

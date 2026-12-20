@@ -3732,7 +3732,7 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     let records = wire["geometry"].clone();
     wire["design"]["evaluations"] = json!([{
-        "id":"test:blend-input", "scope":SCOPE, "status":"current",
+        "id":"test:design:evaluation#blend-input", "scope":SCOPE, "status":"current",
         "of":{"kind":"state","value":{"kind":"start","value":TIMELINE}},
         "content":{"base":{"kind":"empty"},"delta":{"records":records,
             "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
