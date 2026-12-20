@@ -23098,6 +23098,7 @@ fn design_features_map_in_timeline_order() {
 
 #[test]
 fn solidworks_weld_rows_do_not_stop_design_history() {
+    let _integration_test = crate::parallel_test();
     for folder in [
         "sldprt:Weld Folder",
         "sldprt:Weld Sub Folder",
@@ -23137,13 +23138,32 @@ fn solidworks_weld_rows_do_not_stop_design_history() {
                     json!({"kind": "new_body"}),
                 ),
             ));
-            let (document, report) = projected(design_cube(features, &[(1, 3)], None));
+            let mut model = design_cube(features, &[(1, 3)], None);
+            let mut report = Report::default();
+            let projection =
+                dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
+            assert_eq!(projection.features, if blocker.is_some() { 5 } else { 4 });
+            // Verification::Off still detects the installed CLI's target version.
+            // Keep this row-classification regression independent of that installation.
+            let (document, written) = convert(
+                &model,
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default())),
+            );
+            for loss in written.losses() {
+                report.push(loss.severity, loss.subject.clone(), loss.detail.clone());
+            }
             let extruded = document["features"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|f| f["type"] == "extrude" && f["name"] == "Boss-Extrude1");
-            assert_eq!(extruded, blocker.is_none(), "{report:?}");
+            assert_eq!(
+                extruded,
+                blocker.is_none(),
+                "folder={folder}, blocker={blocker:?}: {report:?}"
+            );
             assert!(
                 report
                     .losses()
