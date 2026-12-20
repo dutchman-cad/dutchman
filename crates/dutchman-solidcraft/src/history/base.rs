@@ -455,6 +455,43 @@ fn import_history_body(
             ctx.named_bodies.push((alias, name.clone()));
         }
     }
+    if let [name] = names.as_slice() {
+        // Input checkpoints may rename the sole live body without storing faces.
+        // A chain of non-copying moves retains that body; bind its resolved input
+        // identities only when each exact checkpoint proves a single-body model.
+        let aliases: Vec<String> = later_changes(feature, &[body], ctx)
+            .into_iter()
+            .take_while(|row| {
+                super::operation_kind(row) == Some("move_body")
+                    && super::operation(row)
+                        .get("copies")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        == 0
+            })
+            .filter(|row| {
+                row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    ctx.states().and_then(|states| states.body_counts(id)) == Some((1, 1))
+                })
+            })
+            .filter_map(|row| {
+                let definition = super::operation(row);
+                let selection = definition.get("bodies")?;
+                let ids = match selection.get("kind").and_then(Value::as_str) {
+                    Some("bodies") => selection.get("value")?.as_array()?,
+                    _ => return None,
+                };
+                let [id] = ids.as_slice() else { return None };
+                id.as_str().map(str::to_owned)
+            })
+            .collect();
+        for alias in aliases {
+            if !ctx.named_bodies.iter().any(|(id, _)| *id == alias) {
+                ctx.body_aliases.insert(alias.clone());
+                ctx.named_bodies.push((alias, name.clone()));
+            }
+        }
+    }
     let mut mapped = json!({
         "id": id,
         "name": name,

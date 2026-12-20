@@ -27178,6 +27178,8 @@ fn body_moves_use_the_stored_base_state_with_unchanged_face_ids() {
     features.retain(|f| f["ordinal"] == 0 || f["ordinal"] == 9);
     let moved = features.iter_mut().find(|f| f["ordinal"] == 9).unwrap();
     moved["definition"]["value"] = body_move([7.0, 0.0, 0.0], None);
+    // State this fixture's edited timeline without retaining the old design timeline.
+    legacy["design"] = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap()["design"].clone();
     let ir = common::legacy::from_str(&legacy.to_string()).unwrap();
     let mut wire = serde_json::to_value(&ir).unwrap();
     let records = wire["geometry"].clone();
