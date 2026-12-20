@@ -319,6 +319,9 @@ fn timeline(
                     return Err(format!("the nested timeline {target} is rolled back"));
                 }
             }
+            // Structural timeline items do not produce feature geometry. Keep their
+            // boundary in `local` for rollback, but omit them from feature order.
+            "timeline_item" => {}
             other => return Err(format!("a member of {id} is a {other}")),
         }
     }
@@ -340,5 +343,31 @@ fn timeline(
             }
         }
         _ => Err(format!("the rollback of {id} is malformed")),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn timeline_items_leave_feature_order_unchanged() {
+        for index in [0, 1] {
+            let mut members = vec![
+                json!({"kind":"feature","value":"extrude1"}),
+                json!({"kind":"feature","value":"extrude2"}),
+            ];
+            members.insert(index, json!({"kind":"timeline_item","value":"placement"}));
+            let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":members}}]});
+            assert_eq!(
+                order(&design).unwrap().members,
+                vec!["extrude1", "extrude2"]
+            );
+            design["containers"][0]["value"]["members"][index]["kind"] = json!("future_member");
+            assert!(order(&design).is_err());
+        }
     }
 }

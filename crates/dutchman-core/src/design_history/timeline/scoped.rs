@@ -213,6 +213,8 @@ impl Walk<'_> {
                     members.push(target.to_owned());
                 }
                 "container" => members.extend(self.container(target, depth + 1)?),
+                // Retain direct membership indices for rollback; this is not a feature.
+                "timeline_item" => {}
                 _ => return Err(format!("the member kind {what} is not supported yet")),
             }
             if members.len() > start {

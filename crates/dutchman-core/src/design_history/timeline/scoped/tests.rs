@@ -266,3 +266,34 @@ fn duplicate_container_ids_never_choose_an_arena_winner() {
     );
     declined(&view, "id root is repeated");
 }
+
+#[test]
+fn timeline_items_leave_feature_order_unchanged() {
+    for index in [0, 1] {
+        let mut members = vec![feature("a"), feature("b")];
+        members.insert(
+            index,
+            json!({"kind": "timeline_item", "value": "placement"}),
+        );
+        let view = document(vec![container("root", true, members)], scopes());
+        let result = read(&view, "part");
+        assert_eq!(result.rows[0].members, vec!["a", "b"]);
+    }
+}
+
+#[test]
+fn unknown_timeline_members_refuse_order() {
+    let view = document(
+        vec![container(
+            "root",
+            true,
+            vec![
+                feature("a"),
+                json!({"kind": "future_member", "value": "unknown"}),
+                feature("b"),
+            ],
+        )],
+        scopes(),
+    );
+    declined(&view, "member kind future_member");
+}
