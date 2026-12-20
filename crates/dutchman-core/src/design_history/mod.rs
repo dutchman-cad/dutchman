@@ -1371,6 +1371,30 @@ impl Rows {
         built: BuiltOperation,
         report: &mut Report,
     ) {
+        // These SolidWorks rows describe folders or display-only beads, never body state.
+        // Keep their stated kind so the mapper can distinguish them from solid operations.
+        if kind(operation) == Some("native")
+            && matches!(
+                text(payload(operation), "kind"),
+                Some(
+                    "sldprt:Weld Folder"
+                        | "sldprt:Weld Sub Folder"
+                        | "sldprt:Detail Folder"
+                        | "sldprt:Weld Bead"
+                )
+            )
+        {
+            let mut row = self.row(&header);
+            set_operation(
+                &mut row,
+                native_operation(text(payload(operation), "kind").unwrap_or("native")),
+            );
+            if admits(&row) {
+                self.rolled_back += usize::from(header.rolled_back);
+                self.features.push(row);
+                return;
+            }
+        }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
             Ok((definition, dependencies)) => {
@@ -1743,12 +1767,12 @@ fn input_references(value: &Value, id: &str) -> bool {
     }
 }
 
-/// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
 /// Whether `state` is the implicit input topology of `feature`, not a state a selection pins.
 fn implicit_input_of(state: &Value, feature: &str) -> bool {
     text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
 }
 
+/// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
 fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Value>) {
     if depth > 12 || pins.len() >= 256 {
         return;
@@ -1771,4 +1795,10 @@ fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Valu
         }
         _ => {}
     }
+}
+
+/// Resolve a blend seed against its own input evaluation, with bounded state composition.
+pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
+    states::blend_input(ir, feature)
+        .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }
