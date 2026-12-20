@@ -1722,9 +1722,7 @@ fn input_references(value: &Value, id: &str) -> bool {
 }
 
 /// Resolve a blend seed against its own input evaluation, with bounded state composition.
-pub fn resolve_blend_input(
-    design: &serde_json::Value,
-    feature: &str,
-) -> Result<serde_json::Value, String> {
-    crate::input_edges::stored_state::blend_input(design, feature)
+pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
+    states::blend_input(ir, feature)
+        .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }

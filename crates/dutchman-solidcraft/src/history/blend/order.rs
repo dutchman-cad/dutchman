@@ -204,8 +204,9 @@ pub(super) fn binding(
         .get("id")
         .and_then(Value::as_str)
         .ok_or(UNRESOLVED)?;
-    let topology = dutchman_core::design_history::resolve_blend_input(ctx.design, id)
-        .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
+    let topology =
+        dutchman_core::design_history::resolve_blend_input(&ctx.source.ok_or(UNRESOLVED)?.ir, id)
+            .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
     let set = source_set(feature, group, ctx);
     let first = set.as_ref().map(first_faces).transpose()?.flatten();
     let ids = group
@@ -248,10 +249,9 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
     let Some(groups) = groups else {
         return Vec::new();
     };
-    let topology = feature
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| dutchman_core::design_history::resolve_blend_input(ctx.design, id).ok());
+    let topology = feature.get("id").and_then(Value::as_str).and_then(|id| {
+        dutchman_core::design_history::resolve_blend_input(&ctx.source?.ir, id).ok()
+    });
     groups
         .iter()
         .take(LIMIT)
@@ -457,9 +457,60 @@ mod tests {
             "of":{"kind":"state","value":{"kind":"before","value":{"kind":"feature","value":"blend"}}},
             "content":{"base":{"kind":"empty"},"delta":{"records":topology(),"removed":[],
                 "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]});
+        // Store the synthetic input at the start of a 0.7 ordered design container.
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        let mut typed = serde_json::to_value(&ir.design).unwrap();
+        typed["scopes"] = json!([{"definition":"part","roots":["timeline"],
+            "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]}]);
+        typed["containers"] = json!([{"kind":"ordered","value":{"id":"timeline",
+            "kind":"timeline","members":[{"kind":"feature","value":"blend"}],
+            "folders":[],"rollback":{"kind":"end"}}}]);
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for (arena, rows) in topology().as_object().unwrap() {
+            records[arena] = rows.clone();
+        }
+        for face in records["faces"].as_array_mut().unwrap() {
+            face["loops"]["kind"] = json!("classified");
+            face["loops"]["inner"] = json!([]);
+            face["shell"] = json!("shell");
+            face["sense"] = json!("forward");
+        }
+        for curve in records["curves"].as_array_mut().unwrap() {
+            curve["geometry"] = json!({"kind":"solved","value":{"kind":"line",
+                "origin":{"x":0.,"y":0.,"z":0.},"direction":{"x":1.,"y":0.,"z":0.}}});
+        }
+        for surface in records["surfaces"].as_array_mut().unwrap() {
+            surface["geometry"]["kind"] = json!("solved");
+        }
+        for coedge in records["coedges"].as_array_mut().unwrap() {
+            let id = coedge["id"].as_str().unwrap();
+            coedge["owner_loop"] = json!(if id.starts_with("top") {
+                "top"
+            } else {
+                "front"
+            });
+            coedge["radial_next"] = coedge["id"].clone();
+            coedge["pcurves"] = json!([]);
+        }
+        typed["evaluations"] = design["evaluations"].clone();
+        typed["evaluations"][0]["of"]["value"] = json!({"kind":"start","value":"timeline"});
+        typed["evaluations"][0]["content"]["delta"]["records"] = records;
+        ir.design = serde_json::from_value(typed).unwrap();
+        let source = dutchman_core::Model {
+            ir,
+            fidelity: None,
+            name: "Synthetic blend".into(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            merge_bodies: false,
+            openscad: None,
+            configuration_geometry: Default::default(),
+        };
         let model = json!({});
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
+        ctx.source = Some(&source);
         let bound = binding(&feature, &group, &ctx, std::slice::from_ref(&input)).unwrap();
         assert_eq!(bound, vec![(input.point, [0., 0., 1.])]);
         assert_eq!(
