@@ -419,6 +419,30 @@ fn axis_angle(row: &Value, index: usize) -> Option<(Value, Vec<Value>)> {
 // number or replacing the source parameter with an inferred equality.
 fn constraints(row: &Value) -> Vec<Value> {
     let definition = &row["definition"];
+    if definition["kind"] == "at_intersection" {
+        return ["first", "second"]
+            .into_iter()
+            .map(|key| {
+                let mut member = row.clone();
+                member["id"] = json!(format!("{}-{key}", row["id"].as_str().unwrap()));
+                member["definition"] = json!({"kind":"coincident_loci","loci":[
+                    definition["point"], operand(&definition[key])
+                ]});
+                constraint(&member)
+            })
+            .collect();
+    }
+    if definition["kind"] == "coradial" {
+        return ["concentric", "equal"]
+            .into_iter()
+            .map(|kind| {
+                let mut member = row.clone();
+                member["id"] = json!(format!("{}-{kind}", row["id"].as_str().unwrap()));
+                member["definition"]["kind"] = json!(kind);
+                constraint(&member)
+            })
+            .collect();
+    }
     let measure = match definition["kind"].as_str() {
         Some("repeated_radius") => "radius",
         Some("repeated_diameter") => "diameter",
@@ -479,6 +503,10 @@ fn constraint(row: &Value) -> Value {
             "b":operand(&d["second_curve"]),"contact":{"kind":"ends","value":[d["first"]["value"],d["second"]["value"]]}}),
         ),
         "fixed" => (kind, json!({"of": operand(&d["entity"])})),
+        "midpoint" => (
+            kind,
+            json!({"point":d["point"]["value"],"of":operand(&d["entity"])}),
+        ),
         "distance" => (
             "length",
             json!({"of": d["entities"], "value": {"kind": "parameter", "value": d["parameter"]}}),

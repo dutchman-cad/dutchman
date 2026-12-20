@@ -1816,6 +1816,16 @@ fn convert_reporting(
 ) -> (Value, Report) {
     let mut bytes = Vec::new();
     writer.write(model, &mut bytes, &mut report).unwrap();
+    // Cargo shows this only for a failing test: the history line and refusals explain
+    // assertions that carry no message of their own.
+    for loss in report.losses() {
+        if loss.subject == "history"
+            || loss.detail.contains("not projected")
+            || loss.detail.contains("refused")
+        {
+            eprintln!("history report: {}: {}", loss.subject, loss.detail);
+        }
+    }
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut text = String::new();
     archive
@@ -6760,8 +6770,13 @@ fn solidcraft_replays_a_region_beside_a_loop_no_feature_takes() {
 fn tab_taken_history() -> Model {
     let mut model = unused_loop_history(true);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"] = json!([{"kind": "loops", "outer": 0, "holes": []}, {"kind": "loops", "outer": 1, "holes": []}]);
+    // Projection can express the first selection as sketch_profiles. Replace its
+    // kind as well as its operands: adding a regions field to that variant leaves
+    // the original single-profile selection in effect.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({
+        "kind":"planar","value":{"kind":"sketch_regions","value":{"sketch":SKETCH,
+        "regions":[{"kind":"loops","outer":0,"holes":[]},{"kind":"loops","outer":1,"holes":[]}]}}
+    });
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -11176,7 +11191,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         (
             "/model/feature_input_topologies/0/input_of",
             json!("f3d:model:feature#2"),
-            "does not belong",
+            "its edge pick can't be matched to the model before it",
         ),
         (
             "/model/feature_input_topologies/0/edge_geometry",
@@ -11239,6 +11254,19 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     for (path, value, reason) in mutations {
         let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let input = input_topology_index(&wire, "f3d:model:feature#3");
+        wire["model"]["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, input);
+        let samples = wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+            .as_array_mut()
+            .unwrap();
+        let front = samples
+            .iter()
+            .position(|sample| sample["edge"] == "test:sheet:historical-edge#front")
+            .unwrap();
+        samples.swap(0, front);
         *wire.pointer_mut(path).unwrap() = value;
         if path.contains("/edge_geometry/0/") {
             // The stored state keeps a curve and two vertices. State the inconsistent
@@ -11257,8 +11285,10 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         );
         assert!(
             history_line(&report).contains(reason),
-            "{path}: {}",
-            history_line(&report)
+            "{path}: {}; projected inputs: {}",
+            history_line(&report),
+            dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]
+                ["feature_input_topologies"]
         );
     }
 }
@@ -11690,11 +11720,15 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
 
 /// Where the plate feature's input topology is in the arena, which cadmpeg writes in id order.
 fn plate_input_index(wire: &Value) -> usize {
+    input_topology_index(wire, "f3d:model:feature#4")
+}
+
+fn input_topology_index(wire: &Value, consumer: &str) -> usize {
     wire["model"]["feature_input_topologies"]
         .as_array()
         .unwrap()
         .iter()
-        .position(|state| state["input_of"] == "f3d:model:feature#4")
+        .position(|state| state["input_of"] == consumer)
         .unwrap()
 }
 
@@ -11872,6 +11906,12 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
             .unwrap();
         row.as_object_mut().unwrap().remove("carrier");
         row[field] = point;
+        if field == "tangent" {
+            // A carrier inferred from the unchanged vertices would repair this
+            // deliberate inconsistency and erase the negative input.
+            row["carrier"] = json!({"curve":{"kind":"line",
+                "origin":row["interior"],"direction":row["tangent"]},"range":[-5.0,5.0]});
+        }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
@@ -13266,6 +13306,31 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
     assert!(curved_end_import(&report).is_none());
 }
 
+/// A SolidCraft host that never answers, like a machine without SolidCraft.
+#[derive(Debug)]
+struct NoEngine;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
+    fn evaluate(
+        &self,
+        _design: &[u8],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Value, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+
+    fn run(
+        &self,
+        _design: &[u8],
+        _commands: &[Value],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+}
+
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     // Ten thousand state positions once made the fixture builder quadratic, and this test
@@ -13328,7 +13393,8 @@ fn curved_end_state_and_membership_limits() {
             .unwrap()
             .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(&model, &trim_extent_writer());
+        let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
+        let (_, report) = convert(&model, &writer);
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
@@ -17672,12 +17738,24 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
     let base = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
     let check = |cli: &Path, change: fn(&mut Value), reason: &str| {
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+        let input = input_topology_index(&wire, "f3d:model:feature#3");
+        wire["model"]["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, input);
         change(&mut wire["model"]);
         let model = Model {
             ir: common::legacy::from_str(&wire.to_string()).unwrap(),
             ..base.clone()
         };
         let (document, report) = convert(&model, &replaying(cli));
+        if report.outcome().unwrap().mode == Mode::History {
+            eprintln!(
+                "projected input captures: {}",
+                dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]
+                    ["feature_input_topologies"]
+            );
+        }
         let types = types(&document);
         assert_partial(&document, &report, 1);
         assert_eq!(document["features"][1]["type"], "extrude");
@@ -19059,17 +19137,26 @@ fn freecad_cc0_negative_distance_replays_without_flattening() {
         .find(|f| f["name"] == "Sketch001")
         .unwrap();
     let constraints = sketch["sketch"]["constraints"].as_array().unwrap();
-    let dimension = constraints
-        .iter()
-        .find(|c| c["type"] == "distance_x")
-        .unwrap();
+    let dimension = constraints.iter().find(|c| c["type"] == "distance_x");
+    assert!(
+        dimension.is_some(),
+        "Sketch001 has no horizontal dimension: {constraints:?}; source relations: {:?}",
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["design"]["sketch_constraints"]
+    );
+    let dimension = dimension.unwrap();
     assert_eq!(dimension["value"], 2.5);
     let magnitude = document["params"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["name"] == dimension["param"])
-        .unwrap();
+        .find(|p| p["name"] == dimension["param"]);
+    assert!(
+        magnitude.is_some(),
+        "dimension: {dimension}; params: {}; source parameters: {:?}",
+        document["params"],
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["design"]["parameters"]
+    );
+    let magnitude = magnitude.unwrap();
     assert_eq!(magnitude["expr"], "-(Constraint9)");
     let Some(cli) = solidcraft() else { return };
     let (_, report) = convert(
@@ -22440,10 +22527,12 @@ fn shells_require_their_own_historical_input_faces() {
     let original = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     for missing_geometry in [true, false] {
         let mut wire = original.clone();
+        let input = input_topology_index(&wire, "f3d:model:feature#3");
         if missing_geometry {
-            wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
+            wire["model"]["feature_input_topologies"][input]["edge_geometry"] = json!([]);
         } else {
-            wire["model"]["feature_input_topologies"][0]["input_of"] = json!("f3d:model:feature#2");
+            wire["model"]["feature_input_topologies"][input]["input_of"] =
+                json!("f3d:model:feature#2");
         }
         let changed = Model {
             ir: common::legacy::from_str(&wire.to_string()).unwrap(),
@@ -22463,7 +22552,7 @@ fn shells_require_their_own_historical_input_faces() {
                 "no edge geometry"
             } else {
                 // A state stored for another feature holds none of the picked faces.
-                "not unique members of its input topology"
+                "its face pick can't be matched to the model before it"
             }),
             "{}",
             history_line(&report)
@@ -28692,19 +28781,26 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
         .verification(Verification::Off)
         .target_version(Some("0.51.2".parse().unwrap()));
     let (document, report) = convert(&model, &writer);
-    assert!(!document["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["type"] == "split_face"));
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"),
+        "projected inputs: {}",
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["feature_input_topologies"]
+    );
     assert!(
         split_face_line(&report).contains("SolidCraft 0.52"),
         "{}",
         split_face_line(&report)
     );
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["feature_input_topologies"][0]["edge_geometry"] = json!([]);
-    wire["model"]["feature_input_topologies"][0]["face_geometry"] = json!([]);
+    // The datum also reads a captured input. Remove geometry from the split's
+    // own state, rather than relying on its position in the projected arena.
+    let input = input_topology_index(&wire, "f3d:model:feature#3");
+    wire["model"]["feature_input_topologies"][input]["edge_geometry"] = json!([]);
+    wire["model"]["feature_input_topologies"][input]["face_geometry"] = json!([]);
     let changed = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -28715,11 +28811,15 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
             .verification(Verification::Off)
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
     );
-    assert!(!document["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["type"] == "split_face"));
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split_face"),
+        "projected inputs: {}",
+        dutchman_core::ir_wire::to_value(&changed.ir).unwrap()["model"]["feature_input_topologies"]
+    );
 }
 
 #[test]
@@ -30460,7 +30560,16 @@ fn solidworks_outside_cut_preserves_the_profile_island() {
         "{}",
         history_line(&report)
     );
-    let cut = document["features"].as_array().unwrap().last().unwrap();
+    let features = document["features"].as_array().unwrap();
+    // Live history keeps the source shape after the editable features as a
+    // suppressed reference. It must not be mistaken for the outside cut.
+    let original = features.last().unwrap();
+    assert_eq!(original["type"], "import");
+    assert_eq!(original["suppressed"], true);
+    let cut = features
+        .iter()
+        .rfind(|feature| feature["suppressed"] == false)
+        .unwrap();
     assert_eq!(cut["type"], "extrude");
     assert_eq!(cut["operation"], "cut");
     assert!(document["features"]
@@ -30489,7 +30598,14 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
         "{}",
         history_line(&report)
     );
-    let hole = document["features"].as_array().unwrap().last().unwrap();
+    let features = document["features"].as_array().unwrap();
+    let original = features.last().unwrap();
+    assert_eq!(original["type"], "import");
+    assert_eq!(original["suppressed"], true);
+    let hole = features
+        .iter()
+        .rfind(|feature| feature["suppressed"] == false)
+        .unwrap();
     assert_eq!(hole["type"], "hole");
     assert_eq!(hole["position"], json!([5.0, 5.0, 13.0]));
     if let Some(cli) = solidcraft() {
@@ -31521,4 +31637,33 @@ fn solidcraft_replays_variable_fillets_from_their_stated_start() {
         let x = body["center_of_mass"][0].as_f64().unwrap();
         assert_eq!(x > 20.0, reversed, "{name}: {body}");
     }
+}
+
+#[test]
+fn outside_cut_construction_with_verification_off_never_calls_a_supplied_host() {
+    #[derive(Debug, Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+    impl dutchman_solidcraft::SolidCraftEvaluator for Counting {
+        fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("unexpected construction evaluation".into())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("unexpected construction replay".into())
+        }
+    }
+    let host = std::sync::Arc::new(Counting::default());
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .evaluator(host.clone());
+    let (_, report) = convert(&solidworks_outside_datum_model(true), &writer);
+    assert!(report.outcome().is_some());
+    assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 }

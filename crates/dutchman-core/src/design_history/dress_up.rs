@@ -278,7 +278,9 @@ fn selection_ids(
         .get("at")
         .is_some_and(|at| at_input(at, state_input_after(topology)))
     {
-        return Err("its dress-up selection is not at the input state".into());
+        return Err(format!(
+            "its {target_kind} pick can't be matched to the model before it"
+        ));
     }
     let picks = selection
         .get("picks")

@@ -108,7 +108,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             continue;
         }
         let owner = match row.get("owner") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(value) if matches!(kind(value), Some("feature" | "container")) => Some((
                 kind(value) == Some("container"),
                 payload(value)
@@ -144,6 +144,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         let Some(id) = text(row, "id") else { continue };
         let owner = row
             .get("owner")
+            .filter(|owner| !owner.is_null())
             .map(|owner| payload(owner).as_str().unwrap_or(""));
         let owner_name = match row.get("owner") {
             Some(value) if kind(value) == Some("container") => owner
@@ -199,6 +200,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
                 let (pieces, unplaced) = pieces(payload(definition))?;
                 let from = row
                     .get("owner")
+                    .filter(|owner| !owner.is_null())
                     .map(|owner| payload(owner).as_str().unwrap_or(""));
                 let mut dependencies: Vec<String> = Vec::new();
                 for piece in &pieces {

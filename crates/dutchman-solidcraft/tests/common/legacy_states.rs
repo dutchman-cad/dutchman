@@ -2,6 +2,74 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+/// A historical pick names a particular capture, not whichever state happens
+/// to be at its consumer after an edit. Retain that capture's timeline anchor.
+pub(super) fn anchor_selections(wire: &mut Value) {
+    let mut features = rows(&wire["model"], "features");
+    features.sort_by_key(|feature| feature["ordinal"].as_u64().unwrap_or(0));
+    let mut last = BTreeMap::new();
+    let mut before = BTreeMap::new();
+    for feature in features {
+        let Some(id) = feature["id"].as_str() else {
+            continue;
+        };
+        let owner = feature["product_definition"]
+            .as_str()
+            .unwrap_or("root")
+            .to_owned();
+        if let Some(previous) = last.insert(owner, id.to_owned()) {
+            before.insert(
+                id.to_owned(),
+                json!({"kind":"pinned","value":{
+                "kind":"after","value":{"kind":"feature","value":previous}}}),
+            );
+        }
+    }
+    let anchors: BTreeMap<_, _> = arr(&wire["model"], "feature_input_topologies")
+        .iter()
+        .filter_map(|state| {
+            Some((
+                state["id"].as_str()?.to_owned(),
+                (
+                    state["input_of"].as_str()?.to_owned(),
+                    before.get(state["input_of"].as_str()?)?.clone(),
+                ),
+            ))
+        })
+        .collect();
+    fn visit(value: &mut Value, anchors: &BTreeMap<String, (String, Value)>, consumer: &str) {
+        if value["kind"] == "historical" {
+            if let Some(at) = value
+                .pointer("/value/state")
+                .and_then(Value::as_str)
+                .and_then(|id| anchors.get(id))
+                .filter(|(owner, _)| owner != consumer)
+                .map(|(_, at)| at.clone())
+            {
+                value["value"]["test_selection_at"] = at;
+            }
+        }
+        match value {
+            Value::Array(rows) => rows
+                .iter_mut()
+                .for_each(|row| visit(row, anchors, consumer)),
+            Value::Object(fields) => fields
+                .values_mut()
+                .for_each(|row| visit(row, anchors, consumer)),
+            _ => {}
+        }
+    }
+    if let Some(features) = wire
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            let id = feature["id"].as_str().unwrap_or_default().to_owned();
+            visit(feature, &anchors, &id);
+        }
+    }
+}
+
 fn rows(v: &Value, key: &str) -> Vec<Value> {
     v[key].as_array().cloned().unwrap_or_default()
 }

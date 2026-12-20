@@ -533,7 +533,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     )?;
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
-        return Err("its edge selection needs this feature's input edge geometry".into());
+        return Err("its edge pick can't be matched to the model before it".into());
     }
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
         || selection.get("native").is_some()

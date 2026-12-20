@@ -5,6 +5,13 @@ fn endpoint(curve: &Value, role: &str) -> Option<Value> {
     let value = &curve["value"];
     match curve["kind"].as_str()? {
         "line" => value.get(role).cloned(),
+        "arc" => {
+            let angle = value.get(role)?.as_f64()?;
+            let radius = value["radius"].as_f64()?;
+            let u = value["center"]["u"].as_f64()? + radius * angle.cos();
+            let v = value["center"]["v"].as_f64()? + radius * angle.sin();
+            Some(json!({"u":u,"v":v}))
+        }
         "nurbs" => {
             let degree = usize::try_from(value["degree"].as_u64()?).ok()?;
             let knots = value["knots"].as_array()?;
@@ -81,10 +88,118 @@ fn locus(locus: &Value, wire: &mut Value) -> Option<Value> {
     Some(json!({"kind":"entity","value":helper["id"]}))
 }
 
+/// An auxiliary construction segment shares its ends with the source points.
+/// Endpoint roles preserve that identity when the points move; this is not a
+/// second, independently solved copy of their coordinates.
+fn midpoint_segment(
+    first: &Value,
+    second: &Value,
+    center: &Value,
+    key: &str,
+    sketch: &Value,
+    wire: &mut Value,
+) -> Option<String> {
+    let first = locus(first, wire)?;
+    let second = locus(second, wire)?;
+    let entities = wire["design"]["sketch_entities"].as_array_mut()?;
+    let point = |operand: &Value| {
+        let entity = entities
+            .iter()
+            .find(|entity| entity["id"] == operand["value"])?;
+        let curve = &entity["definition"]["value"];
+        (entity["sketch"] == *sketch && curve["kind"] == "point" && entity["roles"].is_array())
+            .then(|| curve["value"].clone())
+    };
+    let (start, end) = (point(&first)?, point(&second)?);
+    let center = point(center)?;
+    let middle_u = start["u"].as_f64()? * 0.5 + end["u"].as_f64()? * 0.5;
+    let middle_v = start["v"].as_f64()? * 0.5 + end["v"].as_f64()? * 0.5;
+    if (middle_u - center["u"].as_f64()?).hypot(middle_v - center["v"].as_f64()?) > 1e-6 {
+        return None;
+    }
+    if start == end {
+        return None;
+    }
+    let id = format!("test:segment:sketch-entity#{}", key.replace('#', "_"));
+    let line = json!({"id":id,"sketch":sketch,"construction":true,"roles":[],
+        "definition":{"kind":"free","value":{"kind":"line","value":{"start":start,"end":end}}},
+        "native_options":{},"source_settings":{}});
+    if let Some(existing) = entities.iter_mut().find(|entity| entity["id"] == id) {
+        *existing = line;
+    } else {
+        entities.push(line);
+    }
+    for (operand, role) in [(first, "start"), (second, "end")] {
+        let point = entities
+            .iter_mut()
+            .find(|entity| entity["id"] == operand["value"])?;
+        let roles = point["roles"].as_array_mut()?;
+        let binding = json!({"of":id,"role":{"kind":role}});
+        if !roles.contains(&binding) {
+            roles.push(binding);
+        }
+    }
+    Some(id)
+}
+
 pub(super) fn prepare(row: &Value, wire: &mut Value) -> Option<Value> {
     let mut row = row.clone();
+    let id = row["id"].clone();
+    let sketch = row["sketch"].clone();
     let d = &mut row["definition"];
     match d["kind"].as_str()? {
+        "point_symmetric" => {
+            let translated = (|| -> Option<Value> {
+                let center = locus(&d["center"], wire)?;
+                let line = midpoint_segment(
+                    &d["first"],
+                    &d["second"],
+                    &center,
+                    id.as_str()?,
+                    &sketch,
+                    wire,
+                )?;
+                Some(json!({"kind":"midpoint","point":center,"entity":line}))
+            })();
+            if let Some(translated) = translated {
+                *d = translated;
+            }
+        }
+        "point_coordinate_values" => {
+            let translated = (|| -> Option<Value> {
+                let mapped = locus(&d["point"], wire)?;
+                let point = wire["design"]["sketch_entities"]
+                    .as_array()?
+                    .iter()
+                    .find(|entity| entity["id"] == mapped["value"])?;
+                let curve = &point["definition"]["value"];
+                let coordinates = [curve["value"]["u"].as_f64()?, curve["value"]["v"].as_f64()?];
+                let stated = [d["values"][0].as_f64()?, d["values"][1].as_f64()?];
+                // A fixed solved point states these literal coordinates exactly. Do not
+                // replace a different coordinate requirement by fixing the current shape.
+                if curve["kind"] == "point"
+                    && coordinates
+                        .iter()
+                        .zip(stated)
+                        .all(|(a, b)| (a - b).abs() <= 1e-6)
+                {
+                    return Some(if stated.iter().all(|v| v.abs() <= 1e-6) {
+                        json!({"kind":"coincident_loci","loci":[mapped,{"kind":"frame","value":"origin"}]})
+                    } else {
+                        json!({"kind":"fixed","entity":mapped["value"]})
+                    });
+                }
+                None
+            })();
+            if let Some(translated) = translated {
+                *d = translated;
+            }
+        }
+        "at_intersection" => {
+            if let Some(mapped) = locus(&d["point"], wire) {
+                d["point"] = mapped;
+            }
+        }
         "projected_copy" => {
             let source = d["source"].clone();
             let target = wire["design"]["sketch_entities"]
