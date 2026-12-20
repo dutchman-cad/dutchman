@@ -73,6 +73,9 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
         _ => return None,
     };
     let mut selected = picks(ids, kind);
+    if let Some(at) = value.pointer("/value/test_selection_at") {
+        selected["at"] = at.clone();
+    }
     if kind == "body" && value["kind"] == "historical" {
         for pick in selected["picks"]["value"].as_array_mut()? {
             pick["target"] = json!({"kind":"feature_result","value":super::super::feature_id(1)});

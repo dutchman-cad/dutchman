@@ -1041,6 +1041,14 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             if kind(operand) != Some("entity") { return None; }
             roles.locus(sketch, payload(operand).as_str()?)
         };
+        let dimension_locus = |key: &str| {
+            let operand = v.get(key)?;
+            if kind(operand) == Some("frame") && payload(operand).as_str() == Some("origin") {
+                Some(json!({"kind":"origin"}))
+            } else {
+                locus(key)
+            }
+        };
         let is_line = |id: &str| {
             let curve = roles.entity(sketch, id).and_then(|entity| {
                 match entity.pointer("/definition/kind").and_then(Value::as_str) {
@@ -1105,8 +1113,8 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
             }
             "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
-                let first = locus("a")?;
-                let second = locus("b")?;
+                let first = dimension_locus("a")?;
+                let second = dimension_locus("b")?;
                 // Onshape's LENGTH reads as the distance between a line's ends. Keep it as the
                 // line's length; an arc's ends are its chord, not its length.
                 if sketch.starts_with("onshape:")
@@ -1124,7 +1132,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     Some("vertical") => "vertical_distance",
                     _ => return None,
                 };
-                json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
+                json!({"kind":axis, "first":first, "second":second,
                     "parameter":parameter()?})
                 }
             }

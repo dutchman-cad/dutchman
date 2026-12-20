@@ -179,7 +179,9 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(self.projected.selected(selection, owner));
+                return Ok(super::sketch::whole_loops_as_profiles(
+                    self.projected.selected(selection, owner),
+                ));
             }
             if !path && kind(target) == Some("native") && picks.len() == 1 {
                 return Ok(json!({"kind":"native","value":"design native section"}));
