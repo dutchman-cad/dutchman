@@ -11191,7 +11191,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         (
             "/model/feature_input_topologies/0/input_of",
             json!("f3d:model:feature#2"),
-            "its edge selection needs this feature's input edge geometry",
+            "its edge pick can't be matched to the model before it",
         ),
         (
             "/model/feature_input_topologies/0/edge_geometry",
@@ -22552,7 +22552,7 @@ fn shells_require_their_own_historical_input_faces() {
                 "no edge geometry"
             } else {
                 // A state stored for another feature holds none of the picked faces.
-                "its dress-up selection is not at the input state"
+                "its face pick can't be matched to the model before it"
             }),
             "{}",
             history_line(&report)
