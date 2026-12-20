@@ -577,8 +577,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         edges.push(edge);
     }
     let mut states = plan
-        .input_topologies
-        .iter()
+        .inputs(feature)
         .filter(|s| super::implicit_input_of(s, feature));
     let state = states
         .next()

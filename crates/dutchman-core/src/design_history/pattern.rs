@@ -106,19 +106,15 @@ fn seeds(
                             == Some("feature_result")
                     })
                 });
-            let historical = plan
-                .input_topologies
-                .iter()
-                .filter(|_| input_pick)
-                .find(|state| {
-                    state.get("input_of").and_then(Value::as_str) == Some(feature)
-                        && bodies.iter().all(|id| {
-                            state
-                                .get("bodies")
-                                .and_then(Value::as_array)
-                                .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
-                        })
-                });
+            let historical = plan.inputs(feature).filter(|_| input_pick).find(|state| {
+                state.get("input_of").and_then(Value::as_str) == Some(feature)
+                    && bodies.iter().all(|id| {
+                        state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                    })
+            });
             let value = if let Some(state) = historical {
                 json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
             } else {

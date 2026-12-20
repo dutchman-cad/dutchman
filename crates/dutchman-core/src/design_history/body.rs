@@ -50,7 +50,7 @@ pub(super) fn project(
                     json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
-                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                    if let Some(state) = plan.inputs(feature).find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
                                 state
@@ -246,8 +246,7 @@ pub(super) fn historical(
     plan: &Plan,
 ) -> Result<Value, String> {
     let mut states = plan
-        .input_topologies
-        .iter()
+        .inputs(feature)
         .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
@@ -324,8 +323,7 @@ pub(super) fn input_bodies(
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let mut states = plan
-        .input_topologies
-        .iter()
+        .inputs(feature)
         .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
@@ -814,8 +812,7 @@ fn combine_selection(
     // a topology reference (topology references are not typed selection targets).
     if let Ok(bodies) = input_bodies(value, feature, plan) {
         let state = plan
-            .input_topologies
-            .iter()
+            .inputs(feature)
             .find(|s| super::implicit_input_of(s, feature))
             .ok_or("its input topology is missing")?;
         return Ok((

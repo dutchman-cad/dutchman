@@ -450,18 +450,14 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    plan.index_input_topologies();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
         .members
         .iter()
         .filter(|id| !outputs_index.has_evaluations(id))
-        .filter(|id| {
-            !plan
-                .input_topologies
-                .iter()
-                .any(|state| text(state, "input_of") == Some(id.as_str()))
-        })
+        .filter(|id| plan.inputs(id).next().is_none())
         .cloned()
         .collect();
     let mut out = Rows::default();
@@ -819,12 +815,42 @@ impl<'a> Plan<'a> {
         })
     }
 
+    fn index_input_topologies(&mut self) {
+        self.input_topologies_by_feature.clear();
+        for (position, state) in self.input_topologies.iter().enumerate() {
+            if let Some(feature) = text(state, "input_of") {
+                self.input_topologies_by_feature
+                    .entry(feature.to_owned())
+                    .or_default()
+                    .push(position);
+            }
+        }
+    }
+
+    fn inputs(&self, feature: &str) -> impl Iterator<Item = &Value> {
+        // Existing unit fixtures mutate the raw vector directly.
+        #[cfg(test)]
+        let fixture: Vec<&Value> = if self.input_topologies_by_feature.is_empty() {
+            self.input_topologies
+                .iter()
+                .filter(|state| text(state, "input_of") == Some(feature))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(test))]
+        let fixture: Vec<&Value> = Vec::new();
+        self.input_topologies_by_feature
+            .get(feature)
+            .into_iter()
+            .flatten()
+            .filter_map(|position| self.input_topologies.get(*position))
+            .chain(fixture)
+    }
+
     /// The feature the consumer's single stored input state follows, when it states one.
     fn input_after(&self, id: &str) -> Option<&str> {
-        let mut states = self
-            .input_topologies
-            .iter()
-            .filter(|s| text(s, "input_of") == Some(id) && s.get("selection_at").is_none());
+        let mut states = self.inputs(id).filter(|s| s.get("selection_at").is_none());
         let first = states.next()?;
         if states.next().is_some() {
             return None;

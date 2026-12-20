@@ -8,41 +8,94 @@ use serde_json::{json, Value};
 /// intersection curves to about this, so an exact match would refuse ordinary edges.
 const END_MM: f64 = 1e-3;
 
+/// Lookup tables shared by every edge sampled from one immutable topology.
+/// Keep the first record for repeated identities, matching the original scans.
+pub(crate) struct Sampler<'a> {
+    geometry: &'a cadmpeg_ir::document::Topology,
+    bodies: std::collections::BTreeMap<&'a str, usize>,
+    edges: std::collections::BTreeMap<&'a str, usize>,
+    curves: std::collections::BTreeMap<&'a str, usize>,
+    vertices: std::collections::BTreeMap<&'a str, usize>,
+    points: std::collections::BTreeMap<&'a str, usize>,
+}
+
+impl<'a> Sampler<'a> {
+    pub(crate) fn new(geometry: &'a cadmpeg_ir::document::Topology) -> Self {
+        fn first<'a>(
+            ids: impl Iterator<Item = &'a str>,
+        ) -> std::collections::BTreeMap<&'a str, usize> {
+            let mut index = std::collections::BTreeMap::new();
+            for (position, id) in ids.enumerate() {
+                index.entry(id).or_insert(position);
+            }
+            index
+        }
+        Self {
+            geometry,
+            bodies: first(geometry.bodies.iter().map(|v| v.id.as_str())),
+            edges: first(geometry.edges.iter().map(|v| v.id.as_str())),
+            curves: first(geometry.curves.iter().map(|v| v.id.as_str())),
+            vertices: first(geometry.vertices.iter().map(|v| v.id.as_str())),
+            points: first(geometry.points.iter().map(|v| v.id.as_str())),
+        }
+    }
+
+    pub(crate) fn sample(&self, id: &str, body: &str) -> Option<Value> {
+        sample_with(self.geometry, id, body, Some(self))
+    }
+}
+
 pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
+    sample_with(&ir.geometry, id, body, None)
+}
+
+fn sample_with(
+    geometry: &cadmpeg_ir::document::Topology,
+    id: &str,
+    body: &str,
+    index: Option<&Sampler<'_>>,
+) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let transform = ir
-            .geometry
-            .bodies
-            .iter()
-            .find(|row| row.id.as_str() == body)?
-            .transform
-            .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+        let transform = match index {
+            Some(index) => geometry.bodies.get(*index.bodies.get(body)?),
+            None => geometry.bodies.iter().find(|row| row.id.as_str() == body),
+        }?
+        .transform
+        .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
         if !rigid(transform) {
             return None;
         }
         let placed = |point: cadmpeg_ir::units::FinitePoint3| transform.apply_point(point.get());
-        let edge = ir
-            .geometry
-            .edges
-            .iter()
-            .find(|edge| edge.id.as_str() == id)?;
-        let curve = ir
-            .geometry
-            .curves
-            .iter()
-            .find(|curve| Some(&curve.id) == edge.curve())?;
+        let edge = match index {
+            Some(index) => geometry.edges.get(*index.edges.get(id)?),
+            None => geometry.edges.iter().find(|edge| edge.id.as_str() == id),
+        }?;
+        let curve = match index {
+            Some(index) => geometry
+                .curves
+                .get(*index.curves.get(edge.curve()?.as_str())?),
+            None => geometry
+                .curves
+                .iter()
+                .find(|curve| Some(&curve.id) == edge.curve()),
+        }?;
         let kind = curve_kind(curve.geometry.solved()?)?;
         let curved = matches!(kind, "ellipse" | "nurbs");
         if edge.param_range().is_none() && kind == "line" {
             let position = |id: &cadmpeg_ir::ids::VertexId| {
-                let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-                ir.geometry
-                    .points
-                    .iter()
-                    .find(|p| p.id == vertex.point)
-                    .map(|p| p.position())
+                let vertex = match index {
+                    Some(index) => geometry.vertices.get(*index.vertices.get(id.as_str())?),
+                    None => geometry.vertices.iter().find(|v| v.id == *id),
+                }?;
+                match index {
+                    Some(index) => geometry
+                        .points
+                        .get(*index.points.get(vertex.point.as_str())?),
+                    None => geometry.points.iter().find(|p| p.id == vertex.point),
+                }
+                .map(|p| p.position())
             };
             let start = placed(position(edge.start()?)?)?;
             let end = placed(position(edge.end()?)?)?;
@@ -86,12 +139,17 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
         let (x, y, z) = (along.x, along.y, along.z);
         let mut tangent = cadmpeg_ir::units::UnitVector3::normalized(along)?;
         let position = |id: &cadmpeg_ir::ids::VertexId| {
-            let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-            ir.geometry
-                .points
-                .iter()
-                .find(|p| p.id == vertex.point)
-                .map(|p| p.position())
+            let vertex = match index {
+                Some(index) => geometry.vertices.get(*index.vertices.get(id.as_str())?),
+                None => geometry.vertices.iter().find(|v| v.id == *id),
+            }?;
+            match index {
+                Some(index) => geometry
+                    .points
+                    .get(*index.points.get(vertex.point.as_str())?),
+                None => geometry.points.iter().find(|p| p.id == vertex.point),
+            }
+            .map(|p| p.position())
         };
         let start = placed(position(edge.start()?)?)?;
         let end = placed(position(edge.end()?)?)?;
@@ -776,6 +834,28 @@ mod curved_tests {
         crate::read(Format::InventorPart, &path, &mut Report::default())
             .unwrap()
             .ir
+    }
+
+    #[test]
+    fn indexed_sampler_matches_scans_and_keeps_first_identity() {
+        let mut ir = cube();
+        // A repeated identity must still select the first record.
+        ir.geometry.edges.push(ir.geometry.edges[0].clone());
+        let sampler = super::Sampler::new(&ir.geometry);
+        for body in &ir.geometry.bodies {
+            for edge in &ir.geometry.edges {
+                assert_eq!(
+                    sampler.sample(edge.id.as_str(), body.id.as_str()),
+                    super::sample(&ir, edge.id.as_str(), body.id.as_str())
+                );
+            }
+        }
+        assert!(sampler
+            .sample("missing", ir.geometry.bodies[0].id.as_str())
+            .is_none());
+        assert!(sampler
+            .sample(ir.geometry.edges[0].id.as_str(), "missing")
+            .is_none());
     }
 
     pub(super) fn selection(ir: &cadmpeg_ir::CadIr) -> Value {

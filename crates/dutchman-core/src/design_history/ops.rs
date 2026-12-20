@@ -569,9 +569,8 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     // Diagnose that state before typed pick decoding obscures it with a different
     // selection-schema error. Ambiguous states still use the normal checks below.
     let mut inputs = plan
-        .input_topologies
-        .iter()
-        .filter(|state| super::implicit_input_of(state, feature));
+        .inputs(feature)
+        .filter(|s| super::implicit_input_of(s, feature));
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -596,10 +595,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
         }
     }
     let selected = super::body::input_bodies(&selection, feature, plan)?;
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let mut states = plan.inputs(feature);
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;
@@ -660,9 +656,8 @@ pub(super) fn extrude_op(
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
                 let mut inputs = plan
-                    .input_topologies
-                    .iter()
-                    .filter(|state| super::implicit_input_of(state, feature));
+                    .inputs(feature)
+                    .filter(|s| super::implicit_input_of(s, feature));
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -711,7 +706,7 @@ pub(super) fn extrude_op(
                 Some("sketch" | "datum")
             )
     });
-    let cached_body = plan.input_topologies.iter().any(|state| {
+    let cached_body = plan.inputs(feature).any(|state| {
         state.get("input_of").and_then(Value::as_str) == Some(feature)
             && state
                 .get("bodies")

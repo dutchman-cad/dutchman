@@ -573,9 +573,8 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     }
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
-            .input_topologies
-            .iter()
-            .filter(|state| super::implicit_input_of(state, feature))
+            .inputs(feature)
+            .filter(|s| super::implicit_input_of(s, feature))
             .take(2)
             .collect();
         if states.len() > 1 {
@@ -623,9 +622,8 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         return Err("its input topology exceeds the face resolution limit".to_owned());
     }
     let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|state| super::implicit_input_of(state, feature));
+        .inputs(feature)
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;

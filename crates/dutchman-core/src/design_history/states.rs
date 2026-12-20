@@ -927,8 +927,14 @@ fn input_topology_in(
     }
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
-    let mut geometry_ir = CadIr::empty();
-    geometry_ir.geometry = records.clone();
+    let sampler = crate::input_edges::Sampler::new(records);
+    let mut placements = BTreeMap::new();
+    for body in &records.bodies {
+        placements.entry(body.id.as_str()).or_insert_with(|| {
+            body.transform
+                .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
+        });
+    }
     for (edge, beside) in &edge_faces {
         // Shared carriers can border faces from different bodies. Sampling is
         // unambiguous only when those bodies have the same placement. A wire edge
@@ -940,22 +946,12 @@ fn input_topology_in(
         };
         let first_body = bodies.keys().next().copied()?;
         let edge_body = owning.first().copied().unwrap_or(first_body);
-        let placement = |body: &str| {
-            geometry_ir
-                .geometry
-                .bodies
-                .iter()
-                .find(|row| row.id.as_str() == body)
-                .map(|row| {
-                    row.transform
-                        .unwrap_or_else(cadmpeg_ir::transform::Transform::identity)
-                })
-        };
+        let placement = |body: &str| placements.get(body).copied();
         let same_placement = owning
             .iter()
             .all(|body| placement(body) == placement(edge_body));
         match same_placement
-            .then(|| crate::input_edges::sample(&geometry_ir, edge, edge_body))
+            .then(|| sampler.sample(edge, edge_body))
             .flatten()
         {
             Some(mut sample) => {

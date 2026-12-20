@@ -4040,3 +4040,52 @@ fn linked_plane_patch_preserves_the_source_and_other_design_rows() {
     assert_eq!(patched.as_ref(), &expected);
     assert_eq!(design, before);
 }
+
+#[test]
+fn indexed_input_topologies_ignore_unrelated_states_and_keep_ambiguity() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::Plan::new(&design).unwrap();
+    let state = json!({"id":"input","input_of":"consumer","bodies":["body"],"faces":["face"]});
+    plan.input_topologies.push(state.clone());
+    plan.index_input_topologies();
+    let expected = super::body::input_bodies(
+        &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"body","value":"body"}}
+        ]}}),
+        "consumer",
+        &plan,
+    );
+    for i in 0..10_000 {
+        plan.input_topologies
+            .push(json!({"input_of":format!("other-{i}")}));
+    }
+    plan.index_input_topologies();
+    assert_eq!(plan.input_topologies_by_feature["consumer"].len(), 1);
+    // A scan would now see a second candidate. The immutable production plan
+    // uses the index, so it must never inspect this unrelated position.
+    plan.input_topologies[10_000]["input_of"] = json!("consumer");
+    assert_eq!(plan.inputs("consumer").count(), 1);
+    plan.input_topologies[10_000]["input_of"] = json!("other-9999");
+    assert_eq!(plan.inputs("consumer").collect::<Vec<_>>(), vec![&state]);
+    assert_eq!(
+        super::body::input_bodies(
+            &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"body","value":"body"}}
+            ]}}),
+            "consumer",
+            &plan
+        ),
+        expected
+    );
+    plan.input_topologies.push(state);
+    plan.index_input_topologies();
+    assert_eq!(plan.inputs("consumer").count(), 2);
+    assert!(super::body::input_bodies(
+        &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),
+        "consumer",
+        &plan
+    )
+    .unwrap_err()
+    .contains("ambiguous"));
+}
