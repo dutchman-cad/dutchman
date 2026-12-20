@@ -576,10 +576,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
         }
         edges.push(edge);
     }
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+    let mut states = plan.inputs(feature);
     let state = states
         .next()
         .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;

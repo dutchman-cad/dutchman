@@ -572,12 +572,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         }
     }
     if let Some(faces) = resolved_faces(selection) {
-        let states: Vec<_> = plan
-            .input_topologies
-            .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
-            .take(2)
-            .collect();
+        let states: Vec<_> = plan.inputs(feature).take(2).collect();
         if states.len() > 1 {
             return Err("its historical input topology is ambiguous".to_owned());
         }
@@ -622,10 +617,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     if plan.input_topologies.len() > 10_000 {
         return Err("its input topology exceeds the face resolution limit".to_owned());
     }
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let mut states = plan.inputs(feature);
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;

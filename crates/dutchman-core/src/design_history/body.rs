@@ -50,7 +50,7 @@ pub(super) fn project(
                     json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
-                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                    if let Some(state) = plan.inputs(feature).find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
                                 state
@@ -245,10 +245,7 @@ pub(super) fn historical(
     feature: &str,
     plan: &Plan,
 ) -> Result<Value, String> {
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+    let mut states = plan.inputs(feature);
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -323,10 +320,7 @@ pub(super) fn input_bodies(
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+    let mut states = plan.inputs(feature);
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -816,9 +810,8 @@ fn combine_selection(
     // a topology reference (topology references are not typed selection targets).
     if let Ok(bodies) = input_bodies(value, feature, plan) {
         let state = plan
-            .input_topologies
-            .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
+            .inputs(feature)
+            .next()
             .ok_or("its input topology is missing")?;
         return Ok((
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
