@@ -9,7 +9,7 @@ RELEASE = ROOT / ".github/workflows/release-build.yml"
 NIGHTLY = ROOT / ".github/workflows/nightly.yml"
 # Swatinem/rust-cache hashes every variable with these prefixes into its key.
 HASHED = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
-CACHE = re.compile(r"^      - uses: Swatinem/rust-cache@v2\n        with:\n((?:          .*\n)+)", re.M)
+CACHE = re.compile(r"^      - uses: Swatinem/rust-cache@[0-9a-f]{40}[^\n]*\n        with:\n((?:          .*\n)+)", re.M)
 
 
 def jobs(path):
@@ -49,27 +49,28 @@ class ReleaseBuildCacheTests(unittest.TestCase):
                 with self.subTest(job=name):
                     self.assertEqual(cache.get("save-if"), "false")
 
-    def test_release_builds_restore_what_main_nightly_saves(self):
-        nightly = jobs(NIGHTLY)
+    def test_native_builds_restore_nightly_dependencies(self):
+        native = jobs(RELEASE)["native-build"]
+        (restored,) = caches(native)
+        self.assertEqual(restored["shared-key"], "release-${{ matrix.platform.target }}")
+        self.assertNotIn("cache-workspace-crates: true", native)
         for name in ("build", "macos-build"):
-            with self.subTest(job=name):
-                release_job = jobs(RELEASE)[name]
-                (restored,) = caches(release_job)
-                self.assertEqual(restored["shared-key"], "release-${{ matrix.target }}")
-                (saved,) = caches(nightly[name])
-                self.assertEqual(saved["shared-key"], restored["shared-key"])
-                self.assertEqual(saved["save-if"], "${{ github.ref == 'refs/heads/main' && needs.probe.outputs.mode == 'pinned' }}")
-                # Same targets with the same compile jobs, and the same hashed variables.
-                self.assertTrue(targets(release_job))
-                self.assertEqual(targets(nightly[name]), targets(release_job))
-                self.assertEqual(hashed_env(NIGHTLY, name), hashed_env(RELEASE, name))
-                for workflow, job in ((RELEASE, release_job), (NIGHTLY, nightly[name])):
-                    steps = job.split("\n      - ")
-                    toolchain = next(i for i, step in enumerate(steps) if "dtolnay/rust-toolchain" in step)
-                    cache = next(i for i, step in enumerate(steps) if "Swatinem/rust-cache" in step)
-                    self.assertLess(toolchain, cache, workflow.name)
-                    cadmpeg = [i for i, step in enumerate(steps) if "use-cadmpeg-main.sh" in step]
-                    self.assertTrue(all(cache < i for i in cadmpeg), workflow.name)
+            (saved,) = caches(jobs(NIGHTLY)[name])
+            self.assertEqual(saved["shared-key"], "release-${{ matrix.target }}")
+        self.assertIn('"jobs":3', native)
+        self.assertEqual(hashed_env(NIGHTLY, "macos-build")["CARGO_BUILD_JOBS"], "3")
+        self.assertIn("CARGO_BUILD_JOBS: ${{ matrix.platform.jobs }}", native)
+        self.assertEqual(targets(jobs(NIGHTLY)["build"]), targets(jobs(RELEASE)["build"]))
+        for name in ("build", "macos-build"):
+            self.assertNotIn("cargo build", jobs(RELEASE)[name])
+
+    def test_ci_wait_does_not_block_plan(self):
+        release = jobs(RELEASE)
+        self.assertNotIn("require-green-ci", release["plan"])
+        self.assertIn("require-green-ci", release["ci-gate"])
+        self.assertIn("ci-gate", release["required"])
+        self.assertIn("--no-run", release["native-build"])
+        self.assertNotIn("cargo test", release["build"])
 
     def test_target_reader_sees_every_matrix(self):
         self.assertEqual(json.dumps(targets(jobs(RELEASE)["build"]), sort_keys=True), json.dumps({

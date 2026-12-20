@@ -96,15 +96,13 @@ pub fn run(
         .map_err(|e| format!("Cannot find the converter: {e}"))?;
     let checkpoints = out.join("private-checkpoints");
     dutchman_serve::hardening::prepare_data_dir(&checkpoints).map_err(|e| e.to_string())?;
-    // Include the entire project inventory so a changed referenced part invalidates assembly
-    // checkpoints too. ZIP identities use the archive, never temporary extraction paths.
-    let inventory = inventory(input)?;
+    // ZIP identities use the archive, never temporary extraction paths.
     let reports = Mutex::new(BTreeMap::new());
     batch::run_with(
         &plan.jobs,
         workers,
         &AtomicBool::new(false),
-        |job, index| {
+        |job, _index| {
             let mut settings = diagnose.clone();
             settings.options.project = job.search.project.clone().or(settings.options.project);
             settings.options.search.extend(job.search.also.clone());
@@ -113,7 +111,18 @@ pub fn run(
                 .or_else(|| job.fallback.clone())
                 .or_else(|| diagnose::step::matching(&job.input));
             let mut digest = Sha256::new();
-            digest.update(&inventory);
+            digest.update(file_identity(if job.project_files.is_some() {
+                input
+            } else {
+                &job.input
+            }));
+            if let Some(root) = &job.project_files {
+                // Distinguish archive members without depending on extraction directories.
+                if let Ok(relative) = job.input.strip_prefix(root.path()) {
+                    digest.update(relative.to_string_lossy().as_bytes());
+                }
+            }
+            digest.update(b"doctor-checkpoint/2");
             match dependencies(job, &settings.options) {
                 Some(dependencies) => digest.update(dependencies),
                 // Never reuse an incomplete inventory. Keep the random private checkpoint
@@ -129,7 +138,7 @@ pub fn run(
                 ));
             }
             digest.update(format!(
-                "{}:{index}:{:?}:{:?}:{:?}:{:?}",
+                "{}:{:?}:{:?}:{:?}:{:?}",
                 crate::BUILD_VERSION,
                 settings.options.to_args(),
                 settings.time_limit,
@@ -150,11 +159,23 @@ pub fn run(
             let saved = folder.join("complete.json");
             if let Ok(bytes) = std::fs::read(&saved) {
                 if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                    if value.pointer("/conversion/ok") != Some(&json!(true)) || job.output.is_file()
+                    if value.get("checkpoint_schema").and_then(Value::as_str)
+                        == Some("dutchman.doctor-checkpoint/2")
+                        && value.get("ok") == Some(&json!(true))
+                        && value.get("diagnose").is_some_and(Value::is_object)
+                        && value
+                            .pointer("/conversion/ok")
+                            .and_then(Value::as_bool)
+                            .is_some()
+                        && (value.pointer("/conversion/ok") != Some(&json!(true))
+                            || job.output.is_file())
                     {
                         return value;
                     }
                 }
+            }
+            if saved.exists() {
+                eprintln!("The saved check is incomplete or from another version. Rechecking this design; run the same command again if interrupted.");
             }
             let mut native = job.clone();
             // A fallback opening successfully must never hide the native failure being checked.
@@ -167,7 +188,7 @@ pub fn run(
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .filter(|report| {
-                    report.is_object()
+                    report.get("ok").and_then(Value::as_bool).is_some()
                         && (report.get("ok") != Some(&json!(true)) || job.output.is_file())
                 });
             let conversion = cached.unwrap_or_else(|| {
@@ -198,7 +219,7 @@ pub fn run(
             let ranking = diagnose::run_resuming(&job.input, &folder, &settings, &|_| {});
             let result = match ranking {
                 Ok(ranking) => {
-                    json!({"ok": true, "conversion": conversion, "diagnose": ranking.get("report"), "bundle": ranking.get("bundle"), "checkpoint": folder})
+                    json!({"checkpoint_schema": "dutchman.doctor-checkpoint/2", "ok": true, "conversion": conversion, "diagnose": ranking.get("report"), "bundle": ranking.get("bundle"), "checkpoint": folder})
                 }
                 Err(_) => {
                     json!({"ok": false, "conversion": conversion, "check_error": "checkpoint_write_failed"})
@@ -311,31 +332,6 @@ fn file_identity(path: &Path) -> Vec<u8> {
         metadata.and_then(|m| m.modified().ok())
     )
     .into_bytes()
-}
-
-fn inventory(input: &Path) -> Result<Vec<u8>, String> {
-    let mut pending = vec![input.to_path_buf()];
-    let mut entries = Vec::new();
-    while let Some(path) = pending.pop() {
-        if entries.len() >= dutchman_core::MAX_SEARCHED {
-            return Err("Choose a smaller folder; too many entries to checkpoint.".into());
-        }
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if meta.is_symlink() {
-            continue;
-        }
-        entries.push(file_identity(&path));
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(&path).map_err(|e| e.to_string())? {
-                pending.push(entry.map_err(|e| e.to_string())?.path());
-                if pending.len() >= dutchman_core::MAX_SEARCHED {
-                    return Err("Choose a smaller folder; too many entries to checkpoint.".into());
-                }
-            }
-        }
-    }
-    entries.sort();
-    Ok(entries.concat())
 }
 
 fn summarize(
@@ -525,7 +521,8 @@ fn summarize(
             "completeness": completeness,
             "check_status": result.get("check_error").cloned().unwrap_or_else(|| diagnose.get("status").cloned().unwrap_or(json!("unavailable"))),
             "step_comparison": diagnose.get("step_comparison"), "target_part": diagnose.get("target_part"),
-            "placement_checks": diagnose.get("placement_checks"), "geometry_checks": diagnose.get("geometry_checks"), "history_replay": conversion.pointer("/verification/status")}));
+            "placement_checks": diagnose.get("placement_checks"), "geometry_checks": diagnose.get("geometry_checks"), "solidcraft_notice": crate::json::solidcraft_notice(conversion),
+            "history_replay": conversion.pointer("/verification/status")}));
     }
     json!({"schema": SCHEMA, "ok": planning_failed == 0 && reports.values().all(|r| r.get("ok") == Some(&json!(true))),
         "advisory": true, "files": files, "planning_failed": planning_failed,
@@ -545,6 +542,18 @@ fn own_folder_only(jobs: &mut [batch::Job], out: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_explains_an_installed_release_older_than_the_target() {
+        let conversion = json!({"ok": true, "solidcraft": crate::json::solidcraft_values(
+            Some(Default::default()), Some("0.52.0".into()))});
+        let result = json!({"ok": true, "conversion": conversion});
+        let report = summarize(&BTreeMap::from([(0, result)]), 0, 1, 1 << 30);
+        assert!(report["files"][0]["solidcraft_notice"]
+            .as_str()
+            .unwrap()
+            .contains("older than 0.60"));
+    }
 
     #[test]
     fn a_rerun_replaces_only_inside_its_own_folder() {
@@ -597,14 +606,5 @@ mod tests {
     #[test]
     fn budget_never_oversubscribes_memory() {
         assert_eq!(concurrency(NonZeroUsize::new(100), 256 << 20), 1);
-    }
-    #[test]
-    fn changed_project_inventory_invalidates_checkpoints() {
-        let dir = tempfile::tempdir().unwrap();
-        let part = dir.path().join("part.f3d");
-        std::fs::write(&part, b"synthetic").unwrap();
-        let before = inventory(dir.path()).unwrap();
-        std::fs::write(part, b"synthetic changed").unwrap();
-        assert_ne!(before, inventory(dir.path()).unwrap());
     }
 }

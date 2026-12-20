@@ -136,6 +136,7 @@ fn fixture() -> (Model, String, history::History) {
             history.stored_bodies.insert(
                 id,
                 vec![verify::StoredBody {
+                    lengths: None,
                     center: [5.0; 3],
                     exact: true,
                     volume: None,
@@ -384,6 +385,7 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
         .get_mut(&2)
         .unwrap()
         .push(verify::StoredBody {
+            lengths: None,
             center: [25.0; 3],
             exact: true,
             volume: None,
@@ -449,6 +451,7 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
             "body_names":["Stored shell"]});
         for stored in history.stored_bodies.values_mut() {
             stored.push(verify::StoredBody {
+                lengths: None,
                 center: [25.0; 3],
                 exact: true,
                 volume: None,
@@ -500,5 +503,111 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
             )
             .unwrap()
             .is_some());
+    }
+}
+
+#[derive(Debug)]
+struct DelayedHost {
+    host: Host,
+    delay: Duration,
+}
+impl SolidCraftEvaluator for DelayedHost {
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        std::thread::sleep(self.delay);
+        self.host.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        std::thread::sleep(self.delay);
+        self.host.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
+    let (model, step, history) = fixture();
+    let mut baseline = None;
+    for delay in [Duration::ZERO, Duration::from_millis(2)] {
+        for _ in 0..4 {
+            let host = std::sync::Arc::new(DelayedHost {
+                host: Host {
+                    batch: false,
+                    fault: Fault::None,
+                    calls: Mutex::default(),
+                },
+                delay,
+            });
+            let writer = SolidCraftWriter::new().evaluator(host.clone());
+            let checkpoint = writer.checkpoint_stop(
+                &model,
+                &history,
+                &step,
+                host.as_ref(),
+                Duration::from_secs(120),
+                &mut Report::default(),
+            );
+            if let Some(expected) = &baseline {
+                assert_eq!(&checkpoint, expected);
+            } else {
+                baseline = Some(checkpoint);
+            }
+            let stopped = work::with_limit("checkpoint localization", 1, || {
+                writer.checkpoint_stop(
+                    &model,
+                    &history,
+                    &step,
+                    host.as_ref(),
+                    Duration::from_secs(120),
+                    &mut Report::default(),
+                )
+            })
+            .unwrap()
+            .unwrap();
+            assert!(
+                stopped
+                    .1
+                    .contains("checkpoint localization exhausted its work budget of 1 proof steps"),
+                "{stopped:?}"
+            );
+            let mut mapping =
+                history::map(&model, &mut Report::default(), writer.resolved_version());
+            mapping.result = Ok(history.clone());
+            let calls_check = work::with_limit("partial-prefix evaluator calls", 0, || {
+                writer.partial(
+                    &model,
+                    &mut mapping,
+                    &step,
+                    None,
+                    &mut Report::default(),
+                    None,
+                )
+            })
+            .unwrap();
+            assert!(
+                matches!(calls_check, Check::Flattened(ref why) if why.contains("partial-prefix evaluator calls exhausted its work budget of 0 proof steps")),
+                "{calls_check:?}"
+            );
+            mapping.result = Ok(history.clone());
+            let check = work::with_limit("partial-prefix verification", 0, || {
+                writer.partial(
+                    &model,
+                    &mut mapping,
+                    &step,
+                    None,
+                    &mut Report::default(),
+                    None,
+                )
+            })
+            .unwrap();
+            assert!(
+                matches!(check, Check::Flattened(ref why) if why.contains("partial-prefix verification exhausted its work budget of 0 proof steps")),
+                "{check:?}"
+            );
+        }
     }
 }

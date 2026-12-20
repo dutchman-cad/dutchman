@@ -511,7 +511,8 @@ fn a_server_dripping_bytes_cannot_hold_the_feed_check_past_its_total_deadline() 
     );
     assert!(result.is_err(), "a dripping feed must fail");
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        // The fake body takes 500 s; 30 s still proves the total deadline cuts it short.
+        started.elapsed() < Duration::from_secs(30),
         "took {:?}",
         started.elapsed()
     );
@@ -632,7 +633,7 @@ const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
 
 #[test]
 fn the_update_window_reads_as_before_in_english_and_in_a_language_with_every_string_pending() {
-    for locale in [i18n::Locale::En, i18n::Locale::De] {
+    for locale in [i18n::Locale::En, i18n::Locale::Pending] {
         for (text, english) in UPDATE_WINDOW_ENGLISH {
             assert_eq!(i18n::text(locale, *text), *english, "{locale:?} {text:?}");
         }

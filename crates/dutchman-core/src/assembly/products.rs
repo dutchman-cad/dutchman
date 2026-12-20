@@ -304,6 +304,18 @@ fn file_containers(model: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Marks a placed row whose occurrence states no transform, its overrides included.
+pub(super) const UNSTATED: &str = "placement_unstated";
+
+/// The placed view always carries a transform; [`UNSTATED`] tells a stand-in apart from a
+/// stated identity, so the assembly can use a displayed pose or refuse the occurrence.
+fn place_at_identity_if_unstated(fields: &mut serde_json::Map<String, Value>) {
+    if !fields.contains_key("transform") {
+        fields.insert("transform".to_owned(), json!(IDENTITY));
+        fields.insert(UNSTATED.to_owned(), json!(true));
+    }
+}
+
 struct Products<'a> {
     definitions: &'a BTreeMap<&'a str, &'a Value>,
     rows: &'a BTreeMap<&'a str, &'a Value>,
@@ -402,9 +414,7 @@ impl Products<'_> {
                 let fields = placed
                     .as_object_mut()
                     .ok_or("a component placement has no fields")?;
-                fields
-                    .entry("transform".to_owned())
-                    .or_insert_with(|| json!(IDENTITY));
+                place_at_identity_if_unstated(fields);
                 fields.insert("id".to_owned(), json!(id));
                 fields.insert("ordinal".to_owned(), json!(self.out.len()));
                 fields.insert("parent".to_owned(), self.parent_value(parent));
@@ -475,9 +485,7 @@ impl Products<'_> {
             let fields = placed
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;
-            fields
-                .entry("transform".to_owned())
-                .or_insert_with(|| json!(IDENTITY));
+            place_at_identity_if_unstated(fields);
             fields.insert("id".to_owned(), json!(id));
             fields.insert("ordinal".to_owned(), json!(self.out.len()));
             fields.insert("parent".to_owned(), self.parent_value(parent));

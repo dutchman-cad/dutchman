@@ -44,7 +44,7 @@ contradictory choices retain `onshape/history.not-supported`; later records stil
 Captured studio responses are checked against their own manifest microversion, independently
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
-See [Onshape bundles](../../docs/onshape.md) for the supported reference forms.
+See [Onshape bundles](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md) for the supported reference forms.
 
 For Onshape bundles, review constraint losses even when body verification succeeds.
 Each dropped constraint names its source kind and reason; its solved geometry remains.
@@ -55,7 +55,7 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
-See `docs/cadir-v11.md` for the pinned reader contract.
+See [docs/cadir-v11.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/cadir-v11.md) for the pinned reader contract.
 
 Onshape `.onshape-bundle` inputs convert offline through the same inspect/convert
 tools and commands. They must contain a root Part Studio, captured derived references when needed, its feature responses,
@@ -66,7 +66,7 @@ history gap with final STEP geometry preserved, and
 kept. Compressed REST queries can resolve built-in plane frames and explicit sketch
 region boundaries. Do not treat a deterministic region ID as a whole-sketch pick;
 explain a refused boundary using its specific loss. The ordinary history/verification
-report still applies. See `docs/onshape.md`.
+report still applies. See [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
 An active custom FeatureScript feature names why a frozen step cannot be proved:
 bundle format 1 has no complete per-feature body geometry. Explain that rollback
 bodydetails supply selections and STEP supplies only the final shape. Use the retained
@@ -154,7 +154,7 @@ bodies with unknown membership stay.
 Dutchman converts native CAD files into SolidCraft designs. Use the `dutchman-mcp` tools when
 they are connected (`inspect`, `contents`, `convert`, `convert_all`, `formats`, `repro`); otherwise run the
 `dutchman` command with `--json`. Both return the same reports, described in Dutchman's
-`docs/json.md`.
+[docs/json.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md).
 
 A part that holds an imported solid becomes a base-body Import feature at its place in the
 timeline. Later features keep editable history when they map. Stored geometry has no recipe
@@ -195,7 +195,7 @@ selecting among several input bodies is not supported yet. The original geometry
 Older targets keep the previous point-only representation.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
-resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design (from <first feature not converted>)" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
+resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts
 retained source features; `mode: partial_history` and verification `partial` distinguish
 this from full verified history. The reason says whether retained features replayed or
 remain unverified. Later sketches with unresolved planes or external geometry are
@@ -214,7 +214,7 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
@@ -269,6 +269,39 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools and JSON reports are unchanged.
 
+## Complete MCP parameter inventory
+
+This table lists every accepted input parameter, including optional parameters and
+aliases. It is checked against the server's `tools/list` registration. Omission
+from this table means a parameter is not accepted. `layers[].source` and
+`layers[].role` name fields inside each layer mapping, rather than top-level arguments.
+See the descriptions and examples below for required inputs, defaults, and safety rules.
+
+<!-- mcp-parameters:start -->
+| Tool | Accepted parameters |
+| --- | --- |
+| `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
+| `contents` | `input`, `project`, `search` |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
+| `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
+| `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `formats` | none |
+| `inspect` | `input`, `project`, `search` |
+| `make_report` | `input`, `out` |
+| `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
+| `read_report` | `input` |
+| `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
+| `report_submit` | `choice`, `explicit_yes`, `folder`, `public_test` |
+| `repro` | `include_local_key`, `input`, `out` |
+| `same_failure` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `stop_at_feature` | `feature`, `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `verify_repro` | `folder` |
+<!-- mcp-parameters:end -->
+
 ## Conversion choices and memory
 
 Use `threads: 0` (default) for automatic assembly part concurrency, or
@@ -306,7 +339,7 @@ The current phase fits use six public Fusion assemblies and five small Fusion, I
 and SolidWorks parts, measured on Linux with four requested workers and SolidCraft 0.30.1.
 Total-peak RAM bands are ±45% for `.f3d` and ±30% for `.f3z`; Inventor/SolidWorks larger-part
 growth remains a ±100% heuristic, and FreeCAD keeps ±50%. Component costs and their worst
-misses are documented in `docs/presets.md`. These are empirical total-peak
+misses are documented in [docs/presets.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/presets.md). These are empirical total-peak
 envelopes, not guarantees for unseen designs or individual phases.
 
 Time fits include the requested checking cost, including default geometry checking with
@@ -333,10 +366,15 @@ Keep SolidCraft history checking on by default. The peak estimate includes check
 geometry-only conversion also checks its converted shape, using a separate measured
 allowance. The desktop's **Check in SolidCraft** control applies with history on or off.
 Conversion-only preflight can allow a run whose check cannot fit. If memory after reading
-will not fit the same extra check figure shown by the desktop estimate, conversion keeps
-a usable original shape and unverified
-retained history. Explain `history_check_skipped` (`needed_bytes`, `available_bytes`,
-`reason`) when it appears: `History check skipped: needs about N GB, M GB free`.
+will not fit the same extra check figure shown by the desktop estimate, verification
+ends but the built file is still written. Explain `history_check_skipped` (`needed_bytes`,
+`available_bytes`, `reason`) and its message `History check skipped: needs about N GB,
+M GB free`. A transport deadline also ends only verification. The report names the
+unfinished step and time or memory limit; completed checkpoint batches stay checked,
+and remaining written features are `not_checked`, not refused or dropped. Read the
+`saved_design_replay` entry in `verification_checks` for those per-feature results.
+Geometry construction uses counted work before this report-only check, so the saved
+archive does not depend on how far verification got.
 Use `verify: false` / `--no-verify` when checking is unwanted. Only use
 `no_memory_check: true` / `--no-memory-check` to force requested checks intentionally;
 it does not enable a check the user turned off. Desktop Advanced offers **Convert and
@@ -354,6 +392,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 - **Don't overwrite without asking.** `convert` replaces an existing output file and
   `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 
@@ -377,7 +416,7 @@ the parameter rebuilds the feature (what SolidCraft cannot take keeps its value 
 as `openscad/parameter-expression`). Constructs SolidCraft has no feature for (`hull`,
 `minkowski`, `polyhedron`, `projection`, libraries that are not in the script's folder) come
 back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
-read only files inside the script's folder. See `docs/openscad.md`.
+read only files inside the script's folder. See [docs/openscad.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/openscad.md).
 
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
@@ -476,7 +515,7 @@ and stop editable history. When reached in the timeline, a Degraded `history/mod
 preserves the designation when available and explains that an exact groove profile with tolerance allowances cannot be reproduced by
 the target modeled thread. Resolved hand, class and diameters alone do not establish an exact mapping.
 The designation remains in the report; no cosmetic face selection is guessed on the
-threaded final body. See [thread history](../../docs/history.md).
+threaded final body. See [thread history](https://github.com/dutchman-cad/dutchman/blob/main/docs/history.md).
 
 Planar hole-entry faces can have rounded corners or existing circular holes. Their own
 source boundary and SolidCraft replay must prove the face before drilling; placements must
@@ -543,9 +582,9 @@ A bend without its mapped attached plate remains blocked.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at the default, else the default
-  (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
+  (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.62); older targets get simplified features with a named reason.
+  0.54–0.66); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -562,7 +601,7 @@ When a file fails, loses something it should not, or looks wrong in SolidCraft, 
 original opens in its CAD program, point the user to Dutchman's
 [**A file didn't convert**](https://github.com/dutchman-cad/dutchman/issues/new?template=file-did-not-convert.yml)
 form (for a whole library, the **Library test report** form and
-`docs/testing-your-library.md`). It asks for the format, the versions, the operating system,
+[docs/testing-your-library.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/testing-your-library.md)). It asks for the format, the versions, the operating system,
 what was expected and what happened, and an anonymous report for that one file:
 `convert_all` with only that file in `inputs` and a `report_anon` path (or `dutchman
 convert-all --out-dir converted --report-anon report-anon.json /abs/part.f3d`). The user
@@ -588,7 +627,7 @@ no versions block; add command outputs separately. An investigation's `summary.m
 version header instead; preserve it when quoting, without editing the generated summary.
 
 After the report, show the four tiers of the
-[contribution ladder](../../docs/testing-your-library.md#want-to-go-further) together (chase it
+[contribution ladder](https://github.com/dutchman-cad/dutchman/blob/main/docs/testing-your-library.md#want-to-go-further) together (chase it
 down with a synthetic reproduction, find the cause in cadmpeg, fix it in cadmpeg, finish it
 with a Dutchman pull request) and ask once: "How far do you want me to go? (stop here / Tier 1 / Tier 2 / Tier 3 / all the way)". Then do every tier up to the answer without
 asking again; stop early only if a tier fails or needs something from the person (a small
@@ -613,7 +652,7 @@ and `nested_scan_ms`, `layers_ms` and `metadata_ms` locate the stage taking time
 records precede member decoding and are capped at 100,000 per conversion. Ask the user to review
 and share this JSONL log with the Dutchman issue; keep ordinary logs private. A combined
 `report_anon` shares its salt and file ids with diagnostics; keep the salt/key private.
-See `docs/troubleshooting.md#diagnostic-logs-for-unfinished-runs` and `docs/json.md` for the schema.
+See [docs/troubleshooting.md#diagnostic-logs-for-unfinished-runs](https://github.com/dutchman-cad/dutchman/blob/main/docs/troubleshooting.md#diagnostic-logs-for-unfinished-runs) and [docs/json.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md) for the schema.
 
 ## 4. Verify in SolidCraft
 
@@ -648,7 +687,7 @@ Never remove or change the quarantine attribute.
   convert again. Joints touching mirrored components are left out with their pose retained.
 - Assemblies with multiple top-level designs group each design's features in uniquely named
   timeline folders, keeping feature order and leaving joints outside folders. Each folder
-  added has an Info `timeline folders` note: `"Name": N feature(s) grouped`. Parts and
+  added has an Info `timeline folders` note: `"Name": N features grouped`. Parts and
   assemblies with one top-level design get no folders.
 - Open the design and look at it: `solidcraft-cli eval /abs/path/design.sc`, or with
   SolidCraft's MCP server, start it on the design (`solidcraft-cli mcp --in
@@ -671,7 +710,7 @@ For a source consisting of one solid body with disconnected lumps, verification 
 compare the imported pieces together against one replayed body. Every source region
 must remain present; their summed volume and area and combined bounds must agree.
 Single-lump and multiple-source-body comparisons retain their existing checks. See
-[How a history is checked](../../docs/history.md#how-a-history-is-checked).
+[How a history is checked](https://github.com/dutchman-cad/dutchman/blob/main/docs/history.md#how-a-history-is-checked).
 
 When conversion reports `verification_checks`, explain the individual source comparisons:
 volume, surface area, bounds, counts, closure, centroid and evaluated named parameters,
@@ -765,7 +804,8 @@ dutchman convert --json /abs/part.f3d /abs/converted/part.sc
 dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
-Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error.
+Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error,
+3 converted but some parts couldn't be placed (the design is written; `ok` is `false` and `reason` says why).
 
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain
@@ -800,7 +840,7 @@ unresolved or ambiguous reference, cycle, or unsupported syntax. A verified init
 does not certify edit behavior. The current decoder omits named sketch constraint bindings
 such as `.Constraints.width`; their dimensions stay at their evaluated values. Object-label
 references require decoded label identities. Check geometry after editing parameters; see
-[FreeCAD expressions](../../docs/freecad.md#spreadsheet-parameters-and-expressions).
+[FreeCAD expressions](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#spreadsheet-parameters-and-expressions).
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
@@ -913,7 +953,7 @@ imported geometry, with the mapped prefix and mapped sketches hidden in **Rebuil
 `history.features` and their reasons, and that the history is unverified until the macro
 runs. The original remains available for comparison; a runtime
 failure restores it and warns in FreeCAD. Parameter values are kept; source expressions
-remain inert text. See `docs/freecad.md#freecad-output-experimental` for the supported cases and limits.
+remain inert text. See [docs/freecad.md#freecad-output-experimental](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#freecad-output-experimental) for the supported cases and limits.
 Assembly macros also write supported joints (through sub-assemblies too) with frames,
 limits, and grounding. Explain `joints` losses: unsupported operands/options retain stored
 placements, and an ungrounded joint chain gets an inferred grounded part (`Info`). A failed
@@ -928,7 +968,7 @@ process. Explain `differs` using the named part and reason; a runtime fallback r
 STEP and adds a specific loss. A macro may be written with `not checked: FreeCAD not found`;
 native output requires working FreeCAD. These extra flags are CLI-only and experimental.
 
-For browser conversions, consult [Dutchman Web](../../docs/web.md) for upload and storage
+For browser conversions, consult [Dutchman Web](https://github.com/dutchman-cad/dutchman/blob/main/docs/web.md) for upload and storage
 limits and HTTPS setup. A 403 means the browser origin was refused; a 503 means capacity is
 unavailable. Retry after saved jobs expire or adjust the documented server settings.
 
@@ -951,7 +991,7 @@ FreeCAD TechDraw drawing output is available from the CLI:
 the page takes the next free name (`part-Page (2).dxf`) unless `--replace` is set. Page names are FreeCAD
 object names. Pages keep neutral view curves, dimension labels, annotations, template frames, and
 resolved title-block text in millimeter page space. Unsupported content is reported
-in per-page JSON `pages` results. No page is an error. See [FreeCAD coverage](../../docs/freecad.md#techdraw-to-dxf).
+in per-page JSON `pages` results. No page is an error. See [FreeCAD coverage](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#techdraw-to-dxf).
 DXF conversion is not supported yet by convert-all, the MCP convert tool, desktop,
 or web. The MCP formats report includes the additive `drawings` capability list.
 
@@ -975,12 +1015,12 @@ macOS.
 With an explicit target and verification off, Dutchman uses only cached CLI versions for
 `solidcraft.found`; null can mean not checked. Version probes run at most once per resolved
 CLI path per process, with a three-second limit. Successful versions also use a disk cache
-keyed by the CLI path, size, and modification time; see `docs/guide.md` for its location.
+keyed by the CLI path, size, and modification time; see [docs/guide.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/guide.md) for its location.
 
 SolidCraft reports also include `solidcraft.known_newest` (a version string) and
 `solidcraft.status`: `newer`, `too_old`, `older_loses_history`, `current`, or
 `none_found`. History notices follow the selected target’s writer gates. These
-fields require no network check. See [JSON reports](../../docs/json.md).
+fields require no network check. See [JSON reports](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md).
 
 SolidCraft names and report targets use minors: `solidcraft.target` and
 `solidcraft.known_newest` are `x.y` strings such as `"0.50"`. `solidcraft.found`
@@ -1030,11 +1070,11 @@ Use this when a conversion fails and the original file must stay private.
    and the user is free to share it. Never attach the original file or local-key.json.
    Do not post, attach or upload anything yourself.
 7. End by showing the remaining tiers of the
-   [contribution ladder](../../docs/testing-your-library.md#want-to-go-further) and asking once:
+   [contribution ladder](https://github.com/dutchman-cad/dutchman/blob/main/docs/testing-your-library.md#want-to-go-further) and asking once:
    "How far do you want me to go? (stop here / Tier 2 / Tier 3 / all the way)". Then do every tier up to the answer without asking again; stop early only if a tier
    fails or needs something from the person.
 
-The [minimum-reproduction guide](../../docs/minimum-reproduction.md) has a worked
+The [minimum-reproduction guide](https://github.com/dutchman-cad/dutchman/blob/main/docs/minimum-reproduction.md) has a worked
 synthetic example and a prompt usable with any chat assistant or MCP client.
 
 ## Project inputs
@@ -1094,8 +1134,8 @@ per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHE
 Findings group signatures locally with counts; broad categories are candidates only.
 
 MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
-`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept whole
-seconds or strings such as `30s`. `narrow: true` retains the recipe and known-problem
+`time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept positive seconds, including fractions, or strings such as `30s`,
+`1.5m`, or `2h`, with case-insensitive units and optional surrounding spaces. `narrow: true` retains the recipe and known-problem
 results of `diagnose_narrow`; ordinary diagnosis returns an anonymous `report` wrapper.
 `compare_step` accepts the same measurement arguments without
 `out` or `narrow`. CLI: `dutchman diagnose FILE --step EXPORT.step --out CHECKED`.
@@ -1179,7 +1219,8 @@ the summary or bundle reviewed in the consent screen; the log stays local.
 ## Start from an existing desktop result
 
 When the person wants to know what went wrong, start with `dutchman investigate ORIGINAL`
-and follow the procedure in the installed `AGENTS.md`: read the `summary.md` it writes,
+and follow the procedure in the installed `AGENTS.md`: read the `summary.md` it writes
+(at most 16 KiB, starting with the failure and next step),
 explain it, collect versions for any issue draft, ask whether to send it, then run it again
 with `--yes` or `--no-send`. Then show the four tiers in Reporting a problem and ask once how far to go.
 The rest of this section is for when they agree.
@@ -1248,7 +1289,7 @@ means the usual duration has passed, not a deadline. A check-limit notice states
 retention or stop policy in a full sentence. Durations use a single format such as `1 min 1 s`
 or `2 min`. Desktop folder runs keep the longest-running file, stage and step visible below
 the completed count, with the number of other active files. Names in progress are private local text; do not copy them into
-anonymous diagnostic reports. See docs/command-line.md for per-step limits.
+anonymous diagnostic reports. See [docs/command-line.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md) for per-step limits.
 
 A Fusion mesh body (an imported STL, OBJ or 3MF, or a scan) is kept as a SolidCraft mesh
 body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
@@ -1310,13 +1351,13 @@ returns `onshape/changed`: “the document changed while fetching; try again, or
 version link”. Do not retry indefinitely or raise the budget automatically. Both attempts,
 export polling/downloads, and head checks share `max_calls`. Successful manifests contain
 `consistent: true` and `file_sources` with a path kind and microversion for each file.
-See `docs/onshape.md` for the exact consistency, cache, and reference behavior.
+See [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md) for the exact consistency, cache, and reference behavior.
 
 In the desktop app, paste copied files or paths with no text field focused to queue
 them like dropped files. Onshape links continue through Connect Onshape when needed;
 Save continues a waiting link, or focuses the account dialog’s document link field.
 **Onshape connected ✓** reopens that dialog. Direct HTTPS CAD file links (including GitHub blob
-links) ask before downloading, with a 2 GB cap. See `docs/desktop.md` and `docs/onshape.md`.
+links) ask before downloading, with a 2 GB cap. See [docs/desktop.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/desktop.md) and [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
 
 Desktop Onshape jobs retain the `.onshape-bundle` beside the `.sc` with the same base
 name. **Show bundle** reveals it; **Send to Dutchman** opens the existing private report
@@ -1329,7 +1370,7 @@ attachments without stored frames, up-to-next extents without exact stored-targe
 coverage, ambiguous directed regions and incomplete hole facts. Thin walls map stored
 controls after proving the input-body scope; missing or contradictory controls retain
 `onshape/extrude.thin-not-supported`. The final STEP shape remains available. Do not infer an omitted drill angle,
-depth reference, thread hand or presentation; see `docs/onshape-open-items.md`.
+depth reference, thread hand or presentation; see [docs/onshape-open-items.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape-open-items.md).
 
 Meeting 3D curve endpoints do not create relations without a decoded source relation.
 
@@ -1339,7 +1380,7 @@ parameters. Other relations are reported as not carried. A selected planar line
 loop can supply an extrude through a separate planar profile sketch only after
 the source body check confirms it. A message saying its planar 3D sketch profile
 has not been confirmed means the original shape is retained. Earlier targets
-keep their existing output. See [Fusion conversion](../../docs/fusion.md) for the
+keep their existing output. See [Fusion conversion](https://github.com/dutchman-cad/dutchman/blob/main/docs/fusion.md) for the
 remaining spatial constraints and profile limits.
 
 A planar 3D sketch profile copy carries at most 400,000 constraints, including
@@ -1371,7 +1412,7 @@ Each history row in `dutchman.convert/1` and `dutchman.inspect/1` now includes
 `output_ids` and `output_match`, linking it to features in the saved design. A split
 can have several ids; dropped or merged rows have none. Inspection returns empty ids
 with `not_written`. These fields are additive; schemas and existing fields are unchanged.
-See [the JSON report reference](../../docs/json.md) for the matching values.
+See [the JSON report reference](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md) for the matching values.
 
 ## Counts-only anonymous reports
 
@@ -1382,14 +1423,14 @@ it has no messages, file IDs, names, paths, dimensions or geometry. It cannot us
 `report_salt` or `report_key`. Source version bands remain `unknown` when unavailable.
 Review the exact file before sharing. This option writes locally and does not authorize
 sending; retain the existing user confirmation before sharing a report.
-See the counts-only schema in [JSON reports](../../docs/json.md).
+See the counts-only schema in [JSON reports](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md).
 
 For bounded evidence before conversion, run `dutchman preflight <file> --json`.
 The planned tier decodes geometry and history and forecasts the default target
 without writing output. Read `tier`, `stop_reason`, retained feature counts and
 the first blocking kind and reason. Unknown is not a conversion promise. Other
 targets have no planning-only forecast yet. No MCP tool or browser binding is
-provided. See `docs/preflight.md` and `docs/json.md` for bounds and fields.
+provided. See [docs/preflight.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/preflight.md) and [docs/json.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md) for bounds and fields.
 
 A `format_not_supported` reason follows the existing suffix policy before any
 payload is read. Shared part suffixes require bounded content evidence.
@@ -1441,12 +1482,13 @@ evaluator error or nonzero exit without named failed features means verification
 unavailable: the design is still written, marked unverified, with the reason. Verification
 turned off remains unchecked.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 The SolidCraft plugin checks estimated memory, time and Fusion archive fuel before native decoding.
 Its manifest requests 100,000,000,000 fuel, SolidCraft's default **Max plugin fuel**, so no
@@ -1455,7 +1497,7 @@ says the design is too large to open inside SolidCraft, use the
 [Dutchman desktop app](https://github.com/dutchman-cad/dutchman/releases/latest) to save a
 `.sc` and open that in SolidCraft. Its Import report uses the app's result wording and
 "Is there a problem? Is something missing?" help, with Discord and Dutchy before GitHub.
-See [the plugin guide](../../docs/plugin.md).
+See [the plugin guide](https://github.com/dutchman-cad/dutchman/blob/main/docs/plugin.md).
 
 Extrudes and resolved revolves accept a profile that explicitly names an earlier active
 planar sketch feature with a resolved sketch binding. This selects the whole bound sketch
@@ -1529,7 +1571,7 @@ reported as incomplete: a clean native decode does not establish a lossless STEP
 Alibre `.AD_PRT` and `.AD_SMP` conversion keeps embedded STEP geometry and
 reports `alibre/history.not-supported` for feature history, sketches and parameters.
 If no usable geometry can be read, export STEP from Alibre Design and convert that
-file instead. See `docs/alibre.md`.
+file instead. See [docs/alibre.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/alibre.md).
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
 
@@ -1545,3 +1587,27 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.

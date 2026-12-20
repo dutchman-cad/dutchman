@@ -158,7 +158,9 @@ For archives whose root places other designs, a copy of the cube gains a synthet
 `RedirectionsStream.dat` with authored `XREF` rows to two unchanged leaf cubes, following
 cadmpeg `8460f16`'s public `test_support/assembly_fixture.rs` recipe; the names, identifiers
 and lineage strings are placeholders. No archive is written to disk or added to the
-repository.
+repository. The archive link placement regression reuses this synthetic archive to
+check that resolved member occurrences remain placed when their original link records
+do not repeat a pose; separate placement tests retain explicit decoder refusals.
 
 The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
 archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic
@@ -235,7 +237,9 @@ unchanged through File > Open; they add no new fixture.
 `onshape.py`'s synthetic OpenAPI-shaped sketch/feature helpers and SolidCraft 0.44.1
 for elementary STEP references. It contains a 20 × 10 × 2 mm plate, a second studio's
 10 × 5 × 4 mm tool, a whole-studio Derived insert and a cut (300 mm³ remaining).
-The cut stores its explicit `keepTools: false` choice. Repeated-digit
+The Derived reference stores document/version/element IDs directly on its Part Studio
+parameter, matching the cadmpeg 0.7.8 reader. The cut stores its explicit
+`keepTools: false` choice. Repeated-digit
 document/version/element identifiers are invented. No account,
 network request, owner design, private dimensions or third-party CAD file is used.
 Regenerate only this fixture with `python3 onshape-derived.py --cli /path/to/solidcraft-cli`.
@@ -505,3 +509,132 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).
+
+The unused coordinate-frame regression in `dutchman-solidcraft/tests/helpers.rs`
+builds typed design records in code over `cadmpeg_ir::examples::unit_cube()` at the
+workspace pin: a 10 mm square pad and an independent resolved frame. The FreeCAD
+prefix regressions in `dutchman-freecad/src/tests.rs` give copied reference sketches
+their own design identities, owners and entities; their topology is the same generated
+example cube. These inputs contain no third-party design data.
+
+The code-built bundles in `src/onshape/rereview.rs` reuse only the STEP export
+from `onshape-default-plane-regions.onshape-bundle` as synthetic final geometry.
+Their feature responses and historical body-detail snapshots are built independently
+in code. The STEP member has the same synthetic origin documented above.
+
+The point-to-coordinate-frame helper regression also uses the in-code 10 mm pad
+above. Its resolved frame explicitly picks the synthetic datum point through a
+design-layer datum reference; it does not depend on a legacy FreeCAD reader's
+object links. The long-note CLI regression supplies a typed synthetic `Report`
+to the public note renderer; no CAD diagnostic fixture is needed for that check.
+
+The CLI partial-history advice and low-memory history regressions build their
+inputs in code from the synthetic `onshape-unsupported.onshape-bundle` above.
+They preserve the sketch/extrude records and exact STEP reference; the low-memory
+variant removes only the unsupported suffix from the synthetic feature response.
+The tests assert that cadmpeg supplies typed sketch/extrude design records before
+checking advice or retained-history visibility. No private geometry is used.
+
+The missing-source subshape-binder regression in `dutchman-solidcraft/tests/helpers.rs`
+uses the same synthetic typed pad, with a source-native binder record and an explicit
+sketch-plane datum pick. It supplies no resolved binder source geometry, so the
+original helper refusal is checked independently of FreeCAD object decoding.
+
+The historical-face assembly metadata regression authors its rectangular region
+with an independent synthetic typed design consumer in `assembly.rs`. This makes
+the profile index explicit without relying on the removed legacy model profile
+table. Its dimensions, entities and placements are constructed entirely in code.
+
+The Onshape spline-domain regression builds its four-pole polynomial curve in
+code. It checks source-domain admission on the retained geometry adapter, then
+constructs typed design records to check projection of the complete knot domain
+and native fallback for a rejected trimmed source curve.
+
+The FreeCAD MCP/CLI contents parity regression uses the existing public CC0
+`freecad-1.1.4-A01/P01a.FCStd` recipe above. It is copied unchanged to the test's
+project folder; no native object summaries are manufactured or edited. Its
+feature-count/verdict, CLI parity and no-output/no-evaluator assertions remain.
+
+The attachment-frame regression in `onshape/tests.rs` authors its plane, support
+and rectangular sketch in code. It tests the retained source frame adapter and
+then typed design projection, preserving translated placement and native fallback
+for absent, contradictory and off-plane source frames.
+
+The baseline plane-and-selected-region regression in `onshape/tests.rs` now
+constructs its sketch and extrusion through typed design records. Each rectangular
+side is selected as a full-span fragment so the check retains a four-edge trimmed
+boundary, the resolved XY plane and a synthetic 5 mm extrusion depth.
+
+The unresolved-variable dimension regression authors its typed timeline and native
+constraint in code. Source quantity admission checks the unresolved latest binding;
+projection checks that the refused dimension has no fabricated parameter, while
+an inactive depth leaves a through-all extrusion unchanged. Source codec variable
+resolution is separate from these core admission and projection checks.
+
+The next-face coverage regression projects a synthetic typed rectangular sketch
+before calling the retained complete-profile admission checker. Its target planes
+retain the original missing-boundary-evidence cases; a closed profile and supported
+ADD operation are checked first so refusal exercises target coverage. A typed
+native operation separately verifies fallback and neutral validity.
+
+Region resolver unit fixtures in `design_history/sketch.rs` and
+`design_history/loft/tests.rs` supply synthetic circles and lines deserialized as
+cadmpeg typed planar sketch entities. Whole-loop, hole and consumer selections
+therefore have real carriers; the resolved-interval unit case checks that its
+partial carriers remain trimmed rather than becoming whole sketch profiles.
+
+The repeated-sketch assembly recipe preserves historical-face selections as typed
+native text picks containing the complete synthetic operand (state, face IDs and
+fallback names). An empty native placeholder cannot exercise historical-face
+metadata recovery. The regression checks the projected operand before slicing and
+retains all original sketch-ownership and face-fallback assertions.
+
+Cross-stream blend state fixtures name their producing feature as a typed
+feature-result target, retaining the same resolved historical edge. Native
+selection locators have a separate schema and are not interchangeable with
+arbitrary codec/text objects. Validation assertions remain strict and put their
+diagnostic rules before the large entity census in CI failure output.
+
+
+The `solidworks_outside_datum_model` helper in
+`dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
+block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
+started on a datum 3 mm above the top face. No native CAD file is used.
+
+The `shell_box` helper in `dutchman-solidcraft/tests/history.rs` constructs synthetic
+CADIR for a 30 × 20 × 10 mm box with an open top, using the unit-cube history
+helper and resized sketch and historical face coordinates. It tests inward,
+outward, both-sided, and unstated shell directions; no native file is copied.
+
+Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
+in code using the same generic block fixture; no CAD files are added.
+
+
+The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4]);`)
+and unreadable archive placeholders in temporary directories. These synthetic inputs
+exercise settling, renames, deletion, output-name collisions, and Unicode paths.
+
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
+The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
+by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
+synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range
+crossing its carrier domain. No private design is used. Version strings alone are
+normalized. Refresh with `DUTCHMAN_UPDATE_GOLDEN=1` when running that test.
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.
+
+The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
+an unclosed module body, an unterminated string, and a call ending after an argument's
+equals sign. No external designs or files are used.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.
