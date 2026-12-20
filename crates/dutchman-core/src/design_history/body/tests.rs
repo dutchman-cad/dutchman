@@ -398,6 +398,12 @@ fn moved_native_body_projects_the_resolved_body_and_motion() {
         "bodies":{"kind":"bodies","value":["test:body#1"]},
         "copies":0,"translation":{"x":0.0,"y":7.0,"z":0.0}}})
     );
+    let mut fixed = operation;
+    fixed["value"]["transformation"] = json!({"steps":[{"kind":"fixed",
+        "value":[[1,0,0,0],[0,1,0,7],[0,0,1,0]]}],
+        "resolved":[[1,0,0,0],[0,1,0,7],[0,0,1,0]]});
+    let (fixed_row, _) = project(&fixed, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(fixed_row, row);
 }
 
 #[test]
@@ -453,4 +459,61 @@ fn motion_cache_refuses_malformed_matrices() {
             "its stored transform does not match its steps"
         );
     }
+}
+
+#[test]
+fn fixed_motion_moves_once_and_composes_in_order() {
+    let fixed = json!({"kind":"fixed","value":[[0,-1,0,3],[1,0,0,4],[0,0,1,5]]});
+    let mut transform = json!({"steps":[fixed],"resolved":[[0,-1,0,3],[1,0,0,4],[0,0,1,5]]});
+    let (t, r) = motion(&transform).unwrap();
+    assert_eq!(t, [3.0, 4.0, 5.0]);
+    validate_motion_cache(&transform["resolved"], t, r.as_ref()).unwrap();
+    transform["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"translate","value":{
+        "direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}}));
+    transform["resolved"][0][3] = json!(5);
+    let (t, r) = motion(&transform).unwrap();
+    assert_eq!(t, [5.0, 4.0, 5.0]);
+    validate_motion_cache(&transform["resolved"], t, r.as_ref()).unwrap();
+    transform["resolved"][0][3] = json!(7);
+    assert_eq!(
+        motion(&transform).unwrap_err(),
+        "its stored transform does not match its steps"
+    );
+}
+
+#[test]
+fn fixed_motion_refuses_nonrigid_matrices() {
+    for matrix in [
+        json!([[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[1, 0.1, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]),
+        json!([[1, 0, 0, 0], [0, 1, 0, 0]]),
+        json!([[1, 0, 0, null], [0, 1, 0, 0], [0, 0, 1, 0]]),
+    ] {
+        assert_eq!(
+            motion(&json!({"steps":[{"kind":"fixed","value":matrix}]})).unwrap_err(),
+            "its transform is not a rigid move"
+        );
+    }
+}
+
+#[test]
+fn fixed_motion_preserves_half_turns_and_rotates_prior_translation() {
+    for matrix in [
+        json!([[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0]]),
+        json!([[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, -1, 0]]),
+        json!([[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 1, 0]]),
+    ] {
+        let (t, r) = motion(&json!({"steps":[{"kind":"fixed","value":matrix}]})).unwrap();
+        validate_motion_cache(&matrix, t, r.as_ref()).unwrap();
+    }
+    let matrix = json!([[0, -1, 0, 0], [1, 0, 0, 2], [0, 0, 1, 0]]);
+    let (t,r) = motion(&json!({"steps":[
+        {"kind":"translate","value":{"direction":{"resolved":[1,0,0]},"distance":{"kind":"literal","value":2}}},
+        {"kind":"fixed","value":[[0,-1,0,0],[1,0,0,0],[0,0,1,0]]}
+    ]})).unwrap();
+    validate_motion_cache(&matrix, t, r.as_ref()).unwrap();
 }
