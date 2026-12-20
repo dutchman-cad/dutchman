@@ -23222,6 +23222,78 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
 }
 
 #[test]
+fn an_inferred_partial_profile_checks_current_position() {
+    for case in [
+        "complete",
+        "absent",
+        "stale",
+        "other-body",
+        "earlier",
+        "duplicate",
+        "open",
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        // A later timeline row makes this a partial-history conversion, so the
+        // generic final-result proof cannot mask the current-position check.
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:cube:feature#later", "ordinal":2, "name":"Later",
+                "suppressed":false, "definition":{"kind":"operation","value":{
+                    "kind":"native","value":{"kind":"Reference blocker","parameters":{}}}},
+                "dependencies":[], "source_properties":{}, "source_content":[], "outputs":[]
+            }));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["evaluations"] = json!([]);
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        let mut current = json!({
+            "at":{"kind":"after","value":{"kind":"feature",
+                "value":wire["design"]["features"][1]["id"]}},
+            "bodies":[body], "poses":[], "status":"current"
+        });
+        match case {
+            "stale" => current["status"] = json!("stale"),
+            "other-body" => current["bodies"] = json!(["synthetic:cube:body#other"]),
+            "earlier" => {
+                current["at"]["value"]["value"] = wire["design"]["features"][0]["id"].clone()
+            }
+            "open" => {
+                wire["geometry"]["faces"].as_array_mut().unwrap().pop();
+            }
+            _ => {}
+        }
+        // The missing/current identity cases must not recover legacy body witnesses.
+        wire["design"]["scopes"][0]["current"] = match case {
+            "absent" => json!([]),
+            "duplicate" => json!([current.clone(), current]),
+            _ => json!([current]),
+        };
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default())),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            case == "complete",
+            "{case}: {report:?}"
+        );
+        if case != "complete" {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(
+                    "its inferred profile region could not be confirmed by the source body check"
+                ),
+                "{case}: {report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_inferred_partial_profile_checks_resolved_delta_state() {
     for (missing_base, split_face, duplicate, mapped) in [
         (false, false, false, true),
