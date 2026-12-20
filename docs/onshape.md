@@ -871,3 +871,7 @@ Fetch troubleshooting:
   its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
+
+Design-layer fillets with an unstated section profile use the ordinary circular
+profile, including when the optional profile is serialized as null. Explicit
+unsupported profiles still retain the original geometry with a named reason.
