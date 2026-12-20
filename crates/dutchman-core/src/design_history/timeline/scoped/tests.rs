@@ -271,10 +271,7 @@ fn duplicate_container_ids_never_choose_an_arena_winner() {
 fn timeline_items_leave_feature_order_unchanged() {
     for index in [0, 1] {
         let mut members = vec![feature("a"), feature("b")];
-        members.insert(
-            index,
-            feature("f3d:design:timeline-item#1"),
-        );
+        members.insert(index, feature("f3d:design:timeline-item#1"));
         let view = document(vec![container("root", true, members)], scopes());
         let result = read(&view, "part");
         assert_eq!(result.rows[0].members, vec!["a", "b"]);

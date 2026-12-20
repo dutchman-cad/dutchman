@@ -3262,8 +3262,9 @@ mod boolean_target_tests {
 
     #[test]
     fn revolve_named_targets_require_the_complete_unique_input_set() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let plan_design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&plan_design).unwrap();
         let targets = json!({"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body-a"}}]}});
         for op in ["join", "cut", "intersect"] {
@@ -3349,8 +3350,9 @@ mod boolean_target_tests {
     // Doing it properly: https://github.com/dutchman-cad/dutchman/issues/1903
     #[test]
     fn drops_boolean_subset_is_not_erased_for_any_boolean_operation() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let plan_design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&plan_design).unwrap();
         let selected = json!({"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{
                 "target":{"kind":"feature_result","value":"test:design:feature#producer"},
