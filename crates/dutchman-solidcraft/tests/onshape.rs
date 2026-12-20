@@ -1118,6 +1118,18 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
+// Design features are an arena, not timeline order: the sketch operation's
+// value is a sketch ID string, while the extrusion's value contains operands.
+fn thin_extrusion_operands(wire: &mut Value) -> &mut Value {
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+        .unwrap();
+    &mut feature["definition"]["operation"]["value"]
+}
+
 fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
     let (model, report) = synthetic_bundle(|value| {
         value["features"].as_array_mut().unwrap().truncate(2);
@@ -1185,8 +1197,8 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             feature["definition"]["value"]["value"]["direction"] =
                 json!({"kind":"reversed_profile_normal"});
         }
-        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]
-            ["thickness"]["value"]["side"]["kind"] = json!(side);
+        thin_extrusion_operands(&mut wire)["output"]["body"]["thickness"]["value"]["side"]
+            ["kind"] = json!(side);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic_latest(&model, &mut report);
         let extrude = doc["features"]
@@ -1211,8 +1223,7 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     // allowed to supply output semantics to a different model projection.
     let (model, _) = thin_bundle(false, false, 0.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
-        json!({"kind":"named","value":[]});
+    thin_extrusion_operands(&mut wire)["profile"]["picks"] = json!({"kind":"named","value":[]});
     let model = Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
