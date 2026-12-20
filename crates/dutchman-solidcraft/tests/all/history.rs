@@ -24138,7 +24138,7 @@ fn solidworks_weld_rows_do_not_stop_design_history() {
             let mut report = Report::default();
             let projection =
                 dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
-            assert_eq!(projection.features, if blocker.is_some() { 5 } else { 4 });
+            assert_eq!(projection.1.features, if blocker.is_some() { 5 } else { 4 });
             // Verification::Off still detects the installed CLI's target version.
             // Keep this row-classification regression independent of that installation.
             let (document, written) = convert(
