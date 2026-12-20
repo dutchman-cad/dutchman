@@ -229,7 +229,7 @@ pub(super) fn plan_input_faces(
 fn input_faces_in<'a>(
     value: &Value,
     feature: &str,
-    states: impl Iterator<Item = &'a Value>,
+    states: impl Iterator<Item = &'a Value> + Clone,
 ) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let at = value.get("at").ok_or("its extent faces state no state")?;
@@ -249,7 +249,7 @@ fn input_faces_in<'a>(
     // Prefer the explicitly stored pin. Use the ordinary input only when its
     // preceding feature proves the same anchor and no explicit pin is stored.
     let stored_pin = pinned
-        && states.iter().any(|s| {
+        && states.clone().any(|s| {
             s.get("input_of").and_then(Value::as_str) == Some(feature)
                 && s.get("selection_at") == Some(at)
         });
