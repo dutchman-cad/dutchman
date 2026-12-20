@@ -74,7 +74,11 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .and_then(|original| original.pointer("/model/features"))
                 .and_then(Value::as_array)
                 .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
-                .is_some_and(|row| row.get("outputs") != feature.get("outputs"))
+                .is_some_and(|row| {
+                    row.get("outputs") != feature.get("outputs")
+                        || row.pointer("/source_properties/body_centers")
+                            != feature.pointer("/source_properties/body_centers")
+                })
         })
         .filter_map(|feature| feature["id"].as_str())
         .collect();

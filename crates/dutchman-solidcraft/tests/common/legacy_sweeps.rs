@@ -262,14 +262,28 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             } else {
                 json!({"kind":"one_side","value":{"value":lit(c.get("thickness")?.clone()),"side":{"kind":c.get("side")?}}})
             };
-            return Some(
-                json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
+            let mut sheet = json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
                 "profile":pick(c.get("profile")?)?,"extent":span,
                 "thickness":thickness,"vertex_bends":[],
                 "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"},
                 "rule":c.get("neutral_factor").map(|factor| json!({"k_factor":lit(factor.clone())}))
-            }},"native_options":{},"source_settings":{}}}),
-            );
+            }},"native_options":{},"source_settings":{}}});
+            // CADIR's contour has normal travel and no draft operand. Preserve
+            // other stated travel as opaque settings so it cannot silently map
+            // to an ordinary, undrafted normal sweep.
+            let settings = &mut sheet["value"]["source_settings"];
+            if c["direction"]["x"].as_f64().is_some_and(|x| x != 0.0)
+                || c["direction"]["y"].as_f64().is_some_and(|y| y != 0.0)
+            {
+                for axis in ["x", "y", "z"] {
+                    settings[format!("test:contour-travel-{axis}")] =
+                        json!({"kind":"length","value":lit(c["direction"][axis].clone())});
+                }
+            }
+            if let Some(draft) = e.pointer("/side/draft") {
+                settings["test:contour-draft"] = json!({"kind":"angle","value":lit(draft.clone())});
+            }
+            return Some(sheet);
         }
         "sheet_metal_attached_plate" | "sheet_metal_bend" => {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;

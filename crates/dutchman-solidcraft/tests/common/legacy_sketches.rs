@@ -270,6 +270,14 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                 } else {
                     let outer: Vec<_> = edges
                         .iter()
+                        // A retraced interior cut contributes no exterior boundary.
+                        .filter(|edge| {
+                            edges
+                                .iter()
+                                .filter(|other| other["entity"] == edge["entity"])
+                                .count()
+                                == 1
+                        })
                         .map(|edge| json!({"entity":edge["entity"]}))
                         .collect();
                     picks.push(json!({"target":{"kind":"sketch_region","value":{
@@ -384,7 +392,8 @@ fn region_picks(
         } else if r["kind"] == "loops" {
             let ring = |index: &Value| -> Option<Value> {
                 let edges = sketch_row["profiles"].get(usize::try_from(index.as_u64()?).ok()?)?.as_array()?;
-                Some(json!(edges.iter().map(|e| json!({"entity":e["entity"]})).collect::<Vec<_>>()))
+                let closed = closes_once_traced(edges, &serde_json::to_value(entities).ok()?);
+                Some(json!(edges.iter().filter(|e| !closed || edges.iter().filter(|other| other["entity"] == e["entity"]).count() == 1).map(|e| json!({"entity":e["entity"]})).collect::<Vec<_>>()))
             };
             let outer = ring(r.get("outer")?)?;
             let holes: Option<Vec<_>> = r.get("holes")?.as_array()?.iter().map(ring).collect();
