@@ -308,3 +308,15 @@ fn repeated_resolved_body_picks_form_one_operand() {
     absent["picks"]["value"][1]["resolved"] = json!([{"kind":"body","value":"absent"}]);
     assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
+
+#[test]
+fn moved_native_body_uses_explicit_resolution() {
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"resolved-body"}]}]}});
+    assert_eq!(
+        moved_bodies(Some(&selection)).unwrap(),
+        vec!["resolved-body"]
+    );
+    selection["picks"]["value"][0]["resolved"] = json!([{"kind":"face","value":"face"}]);
+    assert!(moved_bodies(Some(&selection)).is_err());
+}
