@@ -68,3 +68,7 @@ Generated-face selections for curvature-continuous fillets must resolve uniquely
 replayed input body. Their edges must be straight, with planar adjacent and end faces;
 otherwise history stops with a geometry-specific reason. Source face indexes and
 unmapped generators still require proven correspondence before they can be replayed.
+
+If the file looks incomplete, open the original in Alibre Design, save it again,
+and convert the new copy. Dutchman keeps cadmpeg's reader details in the message
+so the underlying read failure can be diagnosed.
