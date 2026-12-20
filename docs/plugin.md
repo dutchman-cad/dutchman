@@ -244,9 +244,16 @@ with no WASI adapter:
 
 ```sh
 buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 build --release --target wasm32-unknown-unknown -p dutchman-plugin
-scripts/package-plugin.sh <target>/wasm32-unknown-unknown/release/dutchman_plugin.wasm <folder>
+  cargo +1.98.0 build --profile plugin --target wasm32-unknown-unknown -p dutchman-plugin
+scripts/package-plugin.sh <target>/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm <folder>
 ```
+
+The named `plugin` profile uses size optimization (`z`), fat LTO, one codegen unit,
+abort-on-panic and stripped symbols for the component and its dependencies. Native CLI
+and desktop release builds retain their existing profile. CI's component host tests use
+this same shipping component. These settings previously lived in target-wide rustflags;
+this move is not a measured size reduction. The existing package budget stays in place
+until a fresh measurement supports tightening it.
 
 Install the `wasm32-unknown-unknown` Rust target and the reviewed packager with
 `cargo install --locked wasm-tools --version '=1.263.0'` first (`WASM_TOOLS`
@@ -278,8 +285,9 @@ getrandom's `unsupported` backend instead does not compile with getrandom 0.4.3 
 feature (rust-random/getrandom#875 fixes it); after a release with that fix, the backend
 choice replaces the stubs. Buildq uses a worktree-specific target directory under
 `~/builds/buildq-target/dutchman/` (or `~/.cache/buildq/target/dutchman/` without the build
-drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping, and one codegen unit
-to this target and its dependencies; native release settings stay unchanged.
+drive). The `plugin` profile in `Cargo.toml` applies `opt-level=z`, fat LTO, stripping,
+and one codegen unit to the component and its dependencies; native release settings stay
+unchanged.
 
 On this target `std::time::Instant::now()` panics and threads cannot start. Dutchman reads
 time through `dutchman_core::time::Instant`, which is `std::time::Instant` natively and a
@@ -289,24 +297,27 @@ The plugin uses one worker and no progress heartbeat thread.
 Threads do not exist on this target either: `std::thread::scope`'s `spawn` panics, which is a trap in the host. cadmpeg's Fusion
 decoder runs its scoped tasks through a shim that runs each one when it is spawned on `wasm32-unknown-unknown`. A panic inside the
 plugin is also written to SolidCraft's log by a panic hook before the trap. CI builds the component and runs
-`fusion_designs_do_not_trap` in `tests/component.rs`, which imports every Fusion fixture through it.
+`fusion_designs_do_not_trap` in `tests/all/component.rs`, which imports every Fusion fixture through it.
 
 The host tests are opt-in so the Wasmtime test compiler does not raise the normal
-workspace's Rust 1.88 requirement. `tests/solidcraft_host.rs` runs the package on a real
+workspace's Rust 1.88 requirement. `tests/all/solidcraft_host.rs` runs the package on a real
 SolidCraft instead of this crate's stand-in host: `plugin check` (registration), `plugin test`
 cases (a file handed over directly, an assembly with and without the `input_folder` approval,
 a folder named by a script) and `exec file.import` with a settings folder (settings saved by
 an accepted import only). It needs `SOLIDCRAFT_CLI` (a build from a commit with SolidCraft #20425)
 and `DUTCHMAN_PLUGIN_COMPONENT`, and fails when either is missing. The picked folder itself is granted
-only by the desktop dialog, which no command line can answer, so `tests/component.rs` covers
+only by the desktop dialog, which no command line can answer, so `tests/all/component.rs` covers
 it with its stand-in host: parts read through `folders`, a refusal without the grant, and the
 saved and offered settings. Use a toolchain supported by Wasmtime 50 for them.
+Routing checks run without host features with
+`cargo test -p dutchman-plugin --test all routing::`.
+
 They require an actual component and fail if it is absent:
 
 ```sh
 DUTCHMAN_PLUGIN_COMPONENT=/absolute/path/dutchman.wasm \
   buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test component -- --nocapture
+  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test all component:: -- --nocapture
 ```
 
 The harness uses a fresh instance per file, fuel, a limit per linear memory (2 GiB, which the manifest asks for; set `DUTCHMAN_PLUGIN_OPEN_LIMITS` for the host's 4 GiB with no fuel or time limit, as SolidCraft 0.53 grants), and a
@@ -471,7 +482,7 @@ buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
 The std-only Cargo launcher runs `scripts/measure-plugin-build.sh` through buildq's
 Cargo-only queue. The script uses a fresh temporary target folder and one compiler job, leaves the component
 and `/usr/bin/time -v` output there, and prints their location. It also saves a ready-to-load
-package in `target/dutchman-plugin/`, outside buildq's disposable target cache. This protects
+package in `.lane/plugin-measure.*/package/`, outside buildq's disposable target cache. This protects
 the component from buildq's current cross-target directory trimming. The single-job setting
 bounds compiler concurrency; the initial six-job build reached buildq's 12 GiB scope cap.
 The scope's `memory.peak` measures concurrent build memory; time's maximum RSS measures
