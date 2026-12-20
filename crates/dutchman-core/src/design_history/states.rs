@@ -885,6 +885,11 @@ fn input_topology_in(
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    // Which vertex each sampled end is, for selections that name a vertex.
+                    if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
+                    {
+                        fields.insert("ends_vertices".to_owned(), ends.clone());
+                    }
                 }
                 sampled.push(sample);
             }

@@ -55,6 +55,8 @@ use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
 use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
+mod variable;
+
 const LIMIT: usize = 256;
 /// How far apart, in millimetres, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
@@ -135,6 +137,9 @@ pub(crate) struct Pending {
     pub(super) trimmed: bool,
     /// These edges form a sweep path on one actual body.
     pub(super) path: bool,
+    /// The open tangent chain of a variable fillet, in order from its start: SolidCraft is given
+    /// its first edge and runs the radius law along its own tangent chain from it.
+    pub(super) chain: bool,
 }
 
 impl Pending {
@@ -600,6 +605,10 @@ fn smooth_continuation(
             .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
             .cloned()
     };
+    // A radius law runs along its own chain: joining two would move every station.
+    if variable::is(earlier) {
+        return None;
+    }
     let (first, mut second) = (selection(earlier)?, selection(later)?);
     let state = |s: &Value| s.pointer("/value/state").cloned();
     if size(earlier) != size(later) || state(&first)? != state(&second)? {
@@ -665,6 +674,10 @@ fn without_taken(
     group: &Value,
     taken: &mut Vec<(Value, BTreeSet<(String, String)>)>,
 ) -> Option<Value> {
+    // Dropping an edge from a variable fillet's chain would move its stations.
+    if variable::is(group) {
+        return Some(group.clone());
+    }
     let size = json!([
         group.get("radius"),
         group.get("spec"),
@@ -736,6 +749,7 @@ fn group(
                 .to_owned(),
         );
     }
+    let mut radius_law = None;
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
@@ -767,12 +781,7 @@ fn group(
                 out.insert("style".to_owned(), json!({"type": "chord"}));
             }
             Some("variable") => {
-                // A radius law needs a source binding to an ordered, directed
-                // chain. Carrier sample order alone does not supply that binding.
-                return Err(
-                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
-                        .to_owned(),
-                );
+                radius_law = Some(variable::radius_law(law, ctx.target_version)?);
             }
             _ => {
                 return Err(
@@ -825,12 +834,14 @@ fn group(
     // A source that resolves tangent propagation itself lists every edge it blends, as does a
     // source set that does not run on along tangent edges ([`source_chains`]). SolidCraft would
     // otherwise blend each listed edge's tangent chain with it.
-    if group.get(LISTED).and_then(Value::as_bool) == Some(true)
+    // A variable fillet's selection is proven to be SolidCraft's whole tangent chain, and its
+    // radius law needs the chain left on.
+    let listed_only = group.get(LISTED).and_then(Value::as_bool) == Some(true)
         || feature
             .pointer("/source_properties/tangent_propagation")
             .and_then(Value::as_str)
-            .is_some()
-    {
+            .is_some();
+    if listed_only && radius_law.is_none() {
         if !crate::VersionGate::BlendListedEdges.supported(ctx.target_version) {
             return Err(format!(
                 "blending only its listed edges needs SolidCraft 0.40 or newer (target {})",
@@ -868,6 +879,19 @@ fn group(
         Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
+        Some("native" | "resolved") if ctx.source.is_some() => {
+            let source = ctx.source.ok_or("its stored source model is missing")?;
+            let id = feature.get("id").and_then(Value::as_str).ok_or("its feature identity is missing")?;
+            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id)? else {
+                return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
+                    "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
+                } else {
+                    super::unsupported_selection("edge", Some("native"))
+                });
+            };
+            let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
+            stored_inputs(feature, &selection, &state, ctx)?
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
         }
@@ -879,6 +903,17 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    let (inputs, points) = match radius_law {
+        None => (inputs, points),
+        Some(law) => {
+            let chain = law.along(selection, inputs, ctx)?;
+            out.insert("radius".to_owned(), json!(law.radius));
+            out.insert("style".to_owned(), law.style(chain.start));
+            let first = chain.edges.first().map(|edge| edge.point);
+            (chain.edges, first.into_iter().collect())
+        }
+    };
+    let chain = group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable");
     if curvature && inputs.iter().any(|input| !input.straight) {
         return Err(G2_GEOMETRY.to_owned());
     }
@@ -939,8 +974,10 @@ fn group(
         unequal,
         face: None,
         extra: None,
-        trimmed,
+        // An edge an earlier group shortened would move the stations: require it whole.
+        trimmed: trimmed && !chain,
         path: false,
+        chain,
     };
     if weighted && !curvature {
         report.push(
@@ -1099,6 +1136,15 @@ pub(super) fn historical(
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
+    stored_inputs(feature, selection, state, ctx)
+}
+
+fn stored_inputs(
+    feature: &Value,
+    selection: &Value,
+    state: &Value,
+    ctx: &Context,
+) -> Result<(Vec<Input>, Vec<V3>), String> {
     let ids = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)
@@ -2002,6 +2048,11 @@ pub(crate) fn prove(
             }
         }
     }
+    if pending.chain {
+        variable::prove_whole(&chosen, bodies)?;
+        picks.truncate(1);
+        chosen.truncate(1);
+    }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
         let name = bodies.get(*body).map(|(name, _)| name).ok_or(INPUT)?;
@@ -2896,6 +2947,7 @@ pub(crate) fn candidates(
 ) -> Option<Vec<Vec<Selection>>> {
     if pending.face.is_some()
         || pending.unequal.is_some()
+        || pending.chain
         || pending.edges.is_empty()
         || pending.edges.len() > cap
     {
@@ -3224,6 +3276,7 @@ mod tests {
             extra: None,
             trimmed: false,
             path: false,
+            chain: false,
         }
     }
 
@@ -3730,6 +3783,53 @@ mod tests {
         // Nothing near enough, or more combinations than allowed: no candidates.
         assert!(super::candidates(&proof(vec![straight_input(50.0)]), &bodies, 24).is_none());
         assert!(super::candidates(&proof(vec![a.clone(), a]), &bodies, 3).is_none());
+    }
+
+    #[test]
+    fn edge_candidate_work_stops_are_repeatable_with_slow_measurements() {
+        use super::super::{
+            infer::{self, Fit, Measure},
+            History,
+        };
+        let input = straight_input(0.5);
+        let bodies = vec![(
+            "Synthetic body".to_owned(),
+            vec![rebuilt(&straight_input(0.0)), rebuilt(&straight_input(1.0))],
+        )];
+        let history = History {
+            features: vec![json!({"id":1,"type":"fillet","name":"Treatment","radius":"1 mm"})],
+            next_id: 2,
+            ..History::default()
+        };
+        for delay in [
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(2),
+        ] {
+            for _ in 0..4 {
+                let mut measure = |_: &History, _: std::time::Duration| {
+                    std::thread::sleep(delay);
+                    Fit::Matches(Measure {
+                        against: dutchman_core::InferredAgainst::OriginalShape,
+                        deviation: None,
+                    })
+                };
+                let result = crate::work::with_limit("edge selection inference", 1, || {
+                    infer::edges(
+                        &history,
+                        0,
+                        0,
+                        &proof(vec![input.clone()]),
+                        &bodies,
+                        &mut measure,
+                    )
+                });
+                let why = result.unwrap().unwrap_err();
+                assert_eq!(
+                    why,
+                    "edge selection inference exhausted its work budget of 1 proof steps"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Onshape bundles
+# Onshape links and bundles
 
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
@@ -6,30 +6,19 @@ legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’
 Malformed containers and resource limits do not trigger that fallback. Unsupported individual
 features remain named native operations; they do not switch the entire bundle to the legacy reader.
 
-Onshape history dependencies follow consumed operands in their stored order. Deterministic
-body, face, and edge selections need a unique earlier producer proved by rollback
-transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
-A created-by query may name the proved creator of an entity that later features
-modified; its dependency still follows the latest modification. Missing creation
-proof, unrelated producers, and IDs reused after disappearance remain refused.
-Every present scope query list is validated, while an empty list keeps implicit scope.
-Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
-A record the reader cannot convert becomes a named loss and the remaining records continue.
-Unreadable or oversized members use `onshape/member.not-supported`; malformed features
-remain Native with `onshape/history.not-supported`. Container admission and exhausted
-caller resource budgets can still stop conversion. Inspect the reported losses before
-relying on editable history.
+Use a **Part Studio** tab link to capture editable construction history, or open an
+existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,
+but assembly bundle conversion is not supported yet. For placed assembly geometry,
+request the optional assembly STEP and convert that file separately; it supplies
+geometry without Onshape feature history or mates.
 
-Thin design features require one product scope owning the stored bodies, an ordered
-container with one membership per feature, and a current state at its last member.
-Explicit wall flags and stored line directions or closed-carrier senses determine
-left/right sides for open walls and inside/outside for closed walls. Equal offsets
-become their summed symmetric thickness. Other model timeline operations remain
-native design members (`onshape/design.operation-native`); their decoded construction
-remains in model history. Missing proof data keeps the named thin-feature loss.
-Sketch midpoint admission reserves one carrier and three relations per midpoint
-before construction, including when several midpoints share a sketch.
+In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
+paste the tab's browser address. The panel first offers **Export without an API key
+(recommended)** through [CAD Lifeboat](#without-an-api-key-cad-lifeboat). For the API
+route, use **Or use your own API keys** and the **Open** button after connecting.
+The API route spends calls from your Onshape allowance; offline conversion spends none.
 
+## Convert a local bundle
 
 Assembly bundles also convert offline. Cadmpeg supplies the product identities and saved
 occurrence transforms; Dutchman converts each captured Part Studio through the same
@@ -96,6 +85,34 @@ Design-layer history follows the timeline even when final parts cannot be matche
 producing features. `design-history/parts-unbound` names the missing bindings: rows
 remain, but part identities and colors cannot be attached to those rows. Resolved
 body bindings are retained. Unsupported operations still carry their own named refusal.
+
+Onshape history dependencies follow consumed operands in their stored order. Deterministic
+body, face, and edge selections need a unique earlier producer proved by rollback
+transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
+A created-by query may name the proved creator of an entity that later features
+modified; its dependency still follows the latest modification. Missing creation
+proof, unrelated producers, and IDs reused after disappearance remain refused.
+Every present scope query list is validated, while an empty list keeps implicit scope.
+Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
+An explicitly full thread length remains a hole-depth thread in the projected history;
+an unstated thread length remains unstated.
+A record the reader cannot convert becomes a named loss and the remaining records continue.
+Unreadable or oversized members use `onshape/member.not-supported`; malformed features
+remain Native with `onshape/history.not-supported`. Container admission and exhausted
+caller resource budgets can still stop conversion. Inspect the reported losses before
+relying on editable history.
+
+Thin design features require one product scope owning the stored bodies, an ordered
+container with one membership per feature, and a current state at its last member.
+Explicit wall flags and stored line directions or closed-carrier senses determine
+left/right sides for open walls and inside/outside for closed walls. Equal offsets
+become their summed symmetric thickness. Other model timeline operations remain
+native design members (`onshape/design.operation-native`); their decoded construction
+remains in model history. Missing proof data keeps the named thin-feature loss.
+Sketch midpoint admission reserves one carrier and three relations per midpoint
+before construction, including when several midpoints share a sketch.
+
+
 
 | Source construction | Reader mapping | Limits and named losses |
 |---|---|---|
@@ -293,6 +310,26 @@ of the root studio. Fetch a new bundle when the reported reference evidence is m
 
 ## Checking the result
 
+Check the conversion report before relying on editability. Supported sketches and
+features become history; unsupported construction can leave a retained editable
+prefix with the final STEP shape visible. An imported final body alone does not
+mean that its source features are editable. Target version and replay checks can
+also keep geometry as an import.
+
+These common loss names appear in the report; [JSON reports](json.md) describes
+their stages and subjects:
+
+| Loss | What to check or do next |
+|---|---|
+| `onshape/history.not-supported` | Read the feature's reason. Unsupported features, selections, or missing placement evidence can stop history; inspect the final shape and retained prefix. |
+| `onshape/sketch.constraint-not-supported` | A relation was dropped; solved sketch curves remain. Review the named constraint before editing. |
+| `onshape/history.part-not-matched` | Some part names and colors could not be paired with source features. Older bundles may need fetching again. |
+| `onshape/history.variable-evaluated` | The named value was written as its evaluated number; it no longer follows edits to the source variable. |
+| `onshape/extrude.thin-not-supported` | Thin-wall controls or body scope could not be proved. Keep the final STEP geometry and read the specific reason. |
+| `design/reference.frozen` | The target is below SolidCraft 0.44; Derived bodies remain frozen. Use a supported newer target to retain the link. |
+| `onshape/member.not-supported` | A member or record could not be read within the reader's limits. Inspect the subject and remaining conversion losses. |
+
+
 For a Part Studio with bodies, the STEP export supplies the exact final source
 bodies and the fallback shape. It does not supply construction history or historical
 selections. Sketch-only conversion writes editable sketches without an imported
@@ -335,14 +372,29 @@ This fetcher saves raw API responses; it does not decode or convert CAD geometry
 Use a URL of the form `https://cad.onshape.com/documents/<document>/w/<workspace>/e/<element>`
 or `/v/<version>` instead of `/w/<workspace>`. IDs have 24 hexadecimal characters.
 `--version` takes an immutable Onshape version ID and overrides the URL's workspace
-or version. Query parameters and fragments are not supported yet; one default
-configuration is fetched. The default output is `<document name> - <tab name>.onshape-bundle`
+or version. Query parameters and fragments are accepted but do not select a
+configuration; one default configuration is fetched. The default output is `<document name> - <tab name>.onshape-bundle`
 in the current folder, from the names the fetch already reads (no extra API call), or
 `<element-id>.onshape-bundle` when no name is known (`<host>-<element-id>.onshape-bundle` on an
 Enterprise host). A bundle of the same document and tab
 already there is replaced; when another file has the name, the new bundle gets ` (2)`, ` (3)`
 and so on. An explicit `--out` is used exactly as given, and an existing
 output is replaced only after a successful fetch.
+
+For example, this synthetic tab address illustrates the two separate CLI steps:
+
+```sh
+dutchman onshape login
+dutchman onshape fetch 'https://cad.onshape.com/documents/111111111111111111111111/w/222222222222222222222222/e/333333333333333333333333' --out bracket.onshape-bundle --max-calls 50
+dutchman convert bracket.onshape-bundle bracket.sc
+```
+
+Replace the synthetic address with your own Part Studio tab link. `fetch` saves the
+bundle; `convert` reads the saved file. `dutchman convert` takes local bundles, not
+Onshape document links. Omit `bracket.sc` to write beside the bundle. Existing
+conversion outputs get the next free name unless you explicitly use `--replace`.
+For an Assembly link, add `--assembly-step` to `fetch`, then convert the captured
+`.step` beside the bundle for geometry only.
 
 ### Before you fetch
 
@@ -389,7 +441,8 @@ with the same range and default.
 
 ### Connect your Onshape account
 
-In the Dutchman app, choose **Connect Onshape**. Create API keys in Onshape under
+In the Dutchman app, choose **Connect Onshape**, then **Or use your own API keys**.
+The **Open the API keys page** link opens the key portal. Create API keys in Onshape under
 My account > Developer > API keys > Create new API key. Name it `dutchman` (any name works) and tick exactly two permissions:
 **Application can read your profile information** (the connection test reads your profile)
 and **Application can read your documents**. Leave write, delete, purchase, and share unticked.
@@ -633,7 +686,7 @@ calls it returns error `onshape/approval` with `estimated_calls`, and the callin
 its user and calls again with an explicit `max_calls`. In the desktop app, a fetch above 50
 estimated calls asks "This document needs about N of your yearly Onshape API calls (2,500 on
 Free plans). Continue?" with Continue and Cancel before it fetches anything. If a fetch
-stops at the call limit, the Results card is titled Stopped (not Failed), says how many
+stops at the call limit, the Results card is titled Stopped, says how many
 calls were made, about how many more are needed and how many the document needs in all, and offers only Continue fetching (which confirms the larger estimate); the
 footer reads "0 converted, 1 stopped". Continue fetching asks the same way with that number
 (or says it may use up to 2,000 more calls when it is unknown) and carries on over the
@@ -655,7 +708,11 @@ STEP exports are polled at increasing intervals (one second, doubling to at most
 30 seconds), with at most 20 polls per capture. HTTP 402 reports an exhausted yearly
 allowance. HTTP 429 waits according to `Retry-After` (seconds or an HTTP date) with
 at most three retries. A requested wait over ten minutes returns an actionable
-error without retrying early. Every retry consumes the budget. Redirects are refused
+error without retrying early. Interrupted GET downloads retry up to twice, waiting one
+second between attempts and keeping the minimum call interval. If the download still
+cannot finish, Dutchman asks you to check the connection and retry using the cache.
+Every retry consumes the budget; reaching the limit reports how many calls were made
+and names `--max-calls` to raise it. Redirects are refused
 and never forward API keys to another host. Authentication, transport, export, size,
 privacy, consistency, and write failures have typed `onshape/*` report codes and
 include no server error bodies.
@@ -708,6 +765,28 @@ When a bundle carries a captured STEP, the desktop uses it automatically for
 local matching-STEP checks. The result card hides **Add matching STEP** and the
 report panel omits the request for a STEP export. Sketch-only bundles keep those
 prompts. This uses the existing attachment without contacting Onshape.
+
+## Release check: opt-in live fetch
+
+Normal CI makes no live Onshape requests. The ignored integration test requires
+an explicit Part Studio URL with feature history and the existing API key setup:
+`ONSHAPE_ACCESS_KEY` and `ONSHAPE_SECRET_KEY`, or keys saved by `dutchman onshape login`.
+For Enterprise, configure `DUTCHMAN_ONSHAPE_HOST` as described above.
+
+```sh
+DUTCHMAN_ONSHAPE_LIVE_URL='<Part Studio URL>' \
+  cargo test -p dutchman --test onshape_live -- --ignored --nocapture
+```
+
+Run this deliberately before a release with a small Part Studio you may access.
+It uses the normal gated fetch path with a cold private cache, converts the bundle,
+and requires a successful fetch (including no privacy/refusal error), nonempty
+history rows, and at most 50 API calls, including retries and downloads. The test
+prints the call count; a failed fetch prints only its error category and count.
+An inaccessible document or missing configuration fails the check rather than
+silently skipping it. Captures and conversion outputs are temporary files in Cargo's
+target folder and are removed when the test completes. Do not publish captured bundles,
+URLs, credentials, or conversion diagnostics from private documents.
 
 ## Without an API key: CAD Lifeboat
 
@@ -774,3 +853,31 @@ Captured derived Part Studios retain their linked companion designs when read th
 cadmpeg's typed design history. Reusing a captured studio preserves its design for
 each insert. A reference that was not captured keeps a named message and the final
 geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.
+
+Fetch troubleshooting:
+
+- **401 / 403 (`onshape/auth`)**: Onshape refused authentication or document access.
+  Check that the API keys can read the document. For a bearer token, obtain a fresh
+  token with read access and replace its file or environment variable; for a saved
+  sign-in, run `dutchman onshape login` and retry.
+- **404 (`onshape/response`)**: Check that the linked tab still exists in the selected
+  workspace or version, update Dutchman, and retry. An initial Part Studio probe
+  returning 404 can be normal for an Assembly link: Dutchman resolves the tab type
+  and fetches the assembly instead.
+- **409 (`onshape/response`)**: Onshape reported a conflict. Stop editing and retry,
+  or copy an immutable version link (`/v/`) instead of a workspace link (`/w/`).
+- **429 (`onshape/throttle`)**: Dutchman honors `Retry-After` (seconds or HTTP date)
+  for up to three retries. If throttling persists, retry later with the same cache.
+  A wait longer than ten minutes is reported immediately and is never shortened.
+- **5xx (`onshape/response`)**: Onshape reported a server error; retry later.
+- **Connection failure or timeout (`onshape/transport`)**: Check the connection and
+  retry the same link to reuse cached replies.
+- **Malformed link (`onshape/url`)**: Open the Part Studio or Assembly tab and copy
+  its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
+  version (`/v/`) links work; workspace fetches check that the document did not
+  change while being fetched. A document-only address does not select a tab.

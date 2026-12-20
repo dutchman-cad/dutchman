@@ -214,16 +214,21 @@ fn explicit_sweep_targets_keep_source_order() {
         .rev()
         .map(|i| {
             json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
-            "kind":"body","feature":format!("synthetic:design:feature#{i}")}}},
-            "resolved":[{"kind":"body","value":format!("synthetic:design:body#{i}")}]})
+            "kind":"body","feature":format!("synthetic:design:feature#{:04}", 1023 - i)}}},
+            "resolved":[{"kind":"body","value":format!("synthetic:design:body#{i:04}")}]})
         })
         .collect();
     let selection = json!({"kind":"selected","at":{"kind":"input"},
         "picks":{"kind":"named","value":picks}});
     let mut typed_selection = selection.clone();
     typed_selection.as_object_mut().unwrap().remove("kind");
-    let typed: cadmpeg_ir::design::selection::SetSelection =
-        serde_json::from_value(typed_selection).unwrap();
+    let typed: cadmpeg_ir::design::selection::SetSelection = {
+        typed_selection["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|pick| pick["target"].to_string());
+        serde_json::from_value(typed_selection).unwrap()
+    };
     // Read the serialized CADIR form, as production does after decoding a file.
     let mut selection = serde_json::to_value(typed).unwrap();
     let body_selection = selection.clone();
@@ -231,7 +236,7 @@ fn explicit_sweep_targets_keep_source_order() {
     let projected = targets(&selection).unwrap().unwrap();
     let expected: Vec<_> = (0..1024)
         .rev()
-        .map(|i| format!("synthetic:design:body#{i}"))
+        .map(|i| format!("synthetic:design:body#{i:04}"))
         .collect();
     assert_eq!(projected["value"], json!(expected));
     assert_eq!(

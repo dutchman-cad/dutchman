@@ -51,6 +51,7 @@ mod primitive;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
+mod shape_binder;
 mod sheet;
 mod sketch;
 mod spatial;
@@ -1184,6 +1185,19 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    if feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("stored")
+        && feature
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Some("a mesh is not stated by the reader; replay of an incomplete mesh import is not supported yet".into());
+    }
+
     for (key, what) in [
         ("placement", "a placement of its result"),
         ("driven_by", "a driving feature"),

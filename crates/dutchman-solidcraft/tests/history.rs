@@ -1674,6 +1674,30 @@ fn solidcraft_lofts_along_the_rail() {
 }
 
 #[test]
+fn a_loft_section_of_open_curves_is_refused_by_name() {
+    // A surface loft through two edges of the top square: an open chain, no profile.
+    let model = loft_history(4.0, |definition| {
+        definition["solid"] = json!(false);
+        definition["sections"][1] = json!({"kind": "sketch_entities", "value": {"sketch": TOP,
+            "entities": ["f3d:model:sketch-entity#11", "f3d:model:sketch-entity#12"]}});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "surface_loft"));
+    assert!(
+        history_line(&report).contains("open curve chain"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn ruled_and_surface_lofts_map_to_what_solidcraft_builds() {
     for (change, kind) in [
         (json!({"ruled": true}), "loft"),
@@ -5605,6 +5629,11 @@ fn holes_refuse_unproven_faces_and_unsupported_geometry() {
         ),
     ] {
         let model = holed_cube(4.0, |hole| {
+            if change.get("placements").is_some() {
+                // Exercise the missing face, rather than conflicting sketch and spatial locations.
+                hole.as_object_mut().unwrap().remove("profile");
+                hole.as_object_mut().unwrap().remove("profile_filter");
+            }
             hole.as_object_mut()
                 .unwrap()
                 .extend(change.as_object().unwrap().clone());
@@ -6423,7 +6452,8 @@ fn solidcraft_replays_regions_resolved_by_a_shared_circle() {
 
 /// A 20 mm square beside the cube's sketch with a 5 mm circle inside it that touches its right
 /// side at (40, 10). As Fusion states it, the region between them is one boundary pinched at the
-/// touch: the right side is split there and the circle is run round clockwise from it.
+/// touch: the right side is split there. State outer and hole membership separately,
+/// since typed design boundaries do not promise a traversal through the shared junction.
 fn tangent_hole_history() -> Model {
     let line_use = |key: u32| {
         json!({"entity": format!("f3d:model:sketch-entity#{key}"),
@@ -6433,8 +6463,8 @@ fn tangent_hole_history() -> Model {
         "parameter_range": [0.0, std::f64::consts::TAU], "reversed": true});
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
     "regions": [{"kind": "trimmed", "outer_boundary": [
-        line_use(5), line_use(6), circle_use, line_use(8), line_use(9), line_use(10)
-    ], "hole_boundaries": []}]}});
+        line_use(5), line_use(6), line_use(8), line_use(9), line_use(10)
+    ], "hole_boundaries": [[circle_use]]}]}});
     let mut wire = cube_wire_with_history(2.0, profile, None);
     wire["model"]["sketch_entities"]
         .as_array_mut()
@@ -7978,7 +8008,7 @@ fn later_patterns_can_select_a_whole_composite_mirror_result() {
 }
 
 #[test]
-fn unfinished_pattern_replays_keep_the_original_geometry() {
+fn unfinished_pattern_verification_keeps_the_built_geometry() {
     let Some(cli) = solidcraft() else { return };
     for layout in [
         json!({"kind": "circular_angles", "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -7988,38 +8018,20 @@ fn unfinished_pattern_replays_keep_the_original_geometry() {
             "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}},
             {"pattern": {"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}]}),
     ] {
-        let (document, report) = convert(
-            &patterned(layout),
-            &SolidCraftWriter::new()
-                .verification(Verification::With(cli.clone()))
-                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
-                .timeout(std::time::Duration::ZERO),
-        );
-        // The features before the unverified pattern stay as partial history.
-        assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
-        assert!(
-            history_line(&report).contains("pattern instance set could not be verified"),
-            "{}",
-            history_line(&report)
-        );
-        assert!(history_line(&report).contains("timed out"));
-        // The unverified timeline (sketch, extrusion, then the pattern's mirror or pattern
-        // stages) stays hidden beside the visible original shape.
-        let kinds: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
-        assert_eq!(kinds[..2], ["sketch", "extrude"], "{kinds:?}");
-        assert_eq!(
-            kinds.last().map(String::as_str),
-            Some("import"),
-            "{kinds:?}"
-        );
-        let stages = &kinds[2..kinds.len() - 1];
-        assert!(!stages.is_empty(), "{kinds:?}");
-        assert!(
-            stages
-                .iter()
-                .all(|kind| kind == "mirror" || kind == "pattern"),
-            "{kinds:?}"
-        );
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
+            .timeout(std::time::Duration::ZERO);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer
+            .write(&patterned(layout), &mut bytes, &mut report)
+            .unwrap();
+        assert!(!bytes.is_empty());
+        assert!(report.verification_checks().last().unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("time limit"));
     }
 }
 
@@ -9991,8 +10003,7 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|blob| blob.starts_with("blobs/")));
     assert!(first.get("_step").is_none() && first.get("_bodies").is_none());
     // A second history body for the same base feature leaves it unclear which is its own.
-    let mut doubled = based_cube_changed_later(true);
-    let wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
+    let (mut doubled, wire) = based_cube_changed_later_fixture(true);
     doubled = with_alternative_capture(
         &doubled,
         wire["model"]["history_bodies"][0]["produced_by"]
@@ -17529,25 +17540,23 @@ fn blends_without_a_solidcraft_to_replay_the_history_are_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_replay_that_runs_out_of_time_refuses_the_blend() {
-    let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 5);
+fn construction_proofs_are_independent_of_the_verification_deadline() {
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
-    let started = std::time::Instant::now();
-    let (document, report) = convert(
-        &model,
-        &replaying(&cli.path).timeout(std::time::Duration::from_millis(300)),
-    );
-    assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert_partial(&document, &report, 1);
-    assert_eq!(
-        types(&document),
-        [
-            ("sketch".to_owned(), false),
-            ("extrude".to_owned(), true),
-            ("import".to_owned(), false)
-        ]
-    );
-    assert!(history_line(&report).contains("timed out"), "{report:?}");
+    let mut baseline = None;
+    for delay in [0, 1] {
+        let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], delay);
+        let mut bytes = Vec::new();
+        replaying(&cli.path)
+            .timeout(std::time::Duration::from_secs(1))
+            .write(&model, &mut bytes, &mut Report::default())
+            .unwrap();
+        assert!(!bytes.is_empty());
+        if let Some(expected) = &baseline {
+            assert_eq!(&bytes, expected);
+        } else {
+            baseline = Some(bytes);
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -18701,19 +18710,25 @@ fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
 
 #[cfg(unix)]
 #[test]
-fn an_opening_check_that_runs_out_of_time_leaves_the_design_unverified() {
+fn an_opening_deadline_keeps_the_built_design_with_incomplete_verification() {
     let host = std::sync::Arc::new(RecordedEvaluator::default());
     let writer = SolidCraftWriter::new()
         .evaluator(host)
         .opening_timeout(std::time::Duration::ZERO);
-    let (_, report) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
-    match &report.outcome().unwrap().check {
-        Check::Unverified(why) => assert!(
-            why.contains("SolidCraft didn't finish checking the written design"),
-            "{why}"
-        ),
-        other => panic!("expected unverified, got {other:?}"),
-    }
+    let mut bytes = Vec::new();
+    let mut report = Report::default();
+    writer
+        .write(
+            &cube_with_history(10.0, first_profile(), None),
+            &mut bytes,
+            &mut report,
+        )
+        .unwrap();
+    assert!(!bytes.is_empty());
+    assert!(report.verification_checks().last().unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .contains("time limit"));
 }
 
 #[test]
@@ -18740,7 +18755,8 @@ fn a_fillet_remains_mapped_when_standing_up() {
             "original",
             "history",
             "verification-parameters",
-            "opening"
+            "opening",
+            "saved design opening"
         ]
     );
     assert_eq!(
@@ -19039,7 +19055,23 @@ fn hidden_partial_component(document: &Value) -> bool {
 fn assert_rest_visible(document: &Value, sketches: usize) {
     assert!(!hidden_partial_component(document));
     let features = document["features"].as_array().unwrap();
-    let rest = features.last().unwrap();
+    // Sketches of features the import holds follow it, in one folder.
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let rest = &features[at];
+    let folded: Vec<_> = features[at + 1..].iter().map(|f| f["id"].clone()).collect();
+    assert!(features[at + 1..].iter().all(|f| f["type"] == "sketch"));
+    if folded.is_empty() {
+        assert!(document.get("timeline_groups").is_none());
+    } else {
+        let groups = document["timeline_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["features"], json!(folded));
+        assert_eq!(groups[0]["name"], "Source sketches");
+        let hidden = document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap();
+        assert!(folded.iter().all(|id| hidden.contains(id)));
+    }
     assert_eq!(rest["type"], "import");
     assert_eq!(rest["suppressed"], false);
     assert!(
@@ -19049,7 +19081,7 @@ fn assert_rest_visible(document: &Value, sketches: usize) {
             .starts_with("Rest of the design"),
         "{rest}"
     );
-    let remove = &features[features.len() - 2];
+    let remove = &features[at - 1];
     assert_eq!(remove["type"], "remove");
     assert_eq!(remove["suppressed"], false);
     assert!(!remove["bodies"].as_array().unwrap().is_empty());
@@ -19250,11 +19282,61 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     assert_partial(&document, &report, 2);
     assert_rest_visible(&document, 2);
     let features = document["features"].as_array().unwrap();
-    let remove = &features[features.len() - 2];
-    assert_eq!(remove["bodies"], json!(["Body1"]));
-    assert_eq!(features.last().unwrap()["name"], "Rest of the design");
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    assert_eq!(features[at - 1]["bodies"], json!(["Body1"]));
+    assert_eq!(features[at]["name"], "Rest of the design");
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
+}
+
+#[test]
+fn sketches_of_features_the_import_holds_are_one_hidden_folder_after_it() {
+    let model = partial_history_model();
+    let (document, report) = convert(&model, &naming_writer(Some("Body1")));
+    let features = document["features"].as_array().unwrap();
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let used: std::collections::BTreeSet<u64> = features
+        .iter()
+        .filter_map(|f| f["sketch"].as_u64())
+        .collect();
+    let sketches: Vec<u64> = features
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    let folded: Vec<u64> = sketches
+        .iter()
+        .copied()
+        .filter(|id| !used.contains(id))
+        .collect();
+    // A sketch a kept feature builds on stays before the import; the others follow it.
+    assert!(!folded.is_empty());
+    let after: Vec<u64> = features[at + 1..]
+        .iter()
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(after, folded);
+    assert!(features[..at]
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .all(|f| used.contains(&f["id"].as_u64().unwrap())));
+    let groups = document["timeline_groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["features"], json!(folded));
+    assert!(document["visibility"]["hidden_sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| sketches.contains(&id.as_u64().unwrap())));
+    assert!(folded
+        .iter()
+        .all(|id| document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id))));
+    assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+        && l.detail.contains("Source sketches")
+        && l.detail.contains("build nothing here")));
 }
 
 #[test]
@@ -19944,7 +20026,7 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.detail == "2 editable-history component placement(s) are placed hidden"));
+        .any(|loss| loss.detail == "2 editable-history component placements are placed hidden"));
     assert!(!report
         .losses()
         .iter()
@@ -19963,8 +20045,8 @@ fn a_partial_component_is_hidden_in_every_assembly_placement() {
         3
     );
     for detail in [
-        "1 component placement(s) the source hides are placed hidden",
-        "2 editable-history component placement(s) are placed hidden",
+        "1 component placement the source hides is placed hidden",
+        "2 editable-history component placements are placed hidden",
     ] {
         assert!(report.losses().iter().any(|loss| loss.detail == detail));
     }
@@ -20084,9 +20166,17 @@ fn a_later_sketch_with_a_mismatching_parameter_keeps_its_measured_dimension() {
             assert_partial(&document, &report, 2);
         }
         assert_eq!(document["features"][1]["type"], "extrude");
-        let constraints = document["features"][2]["sketch"]["constraints"]
+        // The later sketch is the one the extrude is not built on. A stopped history keeps it in
+        // the folder after the import, so find it by that and not by its place.
+        let used = &document["features"][1]["sketch"];
+        let later: Vec<_> = document["features"]
             .as_array()
-            .unwrap();
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "sketch" && &f["id"] != used)
+            .collect();
+        assert_eq!(later.len(), 1);
+        let constraints = later[0]["sketch"]["constraints"].as_array().unwrap();
         assert_eq!(constraints.len(), 1);
         assert_eq!(constraints[0]["value"], 10.0);
         assert!(constraints[0].get("param").is_none());
@@ -22557,7 +22647,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
         let document: Value =
             serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-        if self.require_untransformed && label != "opening" {
+        if self.require_untransformed && label != "opening" && !label.starts_with("saved design ") {
             // A verification-parameters document carries no occurrences to check.
             for occurrence in document["occurrences"].as_array().into_iter().flatten() {
                 assert_eq!(
@@ -22587,7 +22677,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
                 "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
-                "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
+                "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
         }))
     }
@@ -22643,7 +22733,8 @@ fn a_host_evaluator_proves_a_blend_and_verifies_the_fixture() {
             "original",
             "history",
             "verification-parameters",
-            "opening"
+            "opening",
+            "saved design opening"
         ]
     );
 }
@@ -22661,7 +22752,7 @@ fn a_host_evaluator_skips_parameter_verification_for_history_without_parameters(
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["original", "history", "opening"]
+        ["original", "history", "opening", "saved design opening"]
     );
 }
 
@@ -22686,7 +22777,13 @@ fn a_host_evaluator_reports_geometry_warnings_after_replacing_a_differing_replay
     // that evaluation instead of asking SolidCraft again.
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["original", "history", "verification-parameters", "import"]
+        [
+            "original",
+            "history",
+            "verification-parameters",
+            "import",
+            "saved design opening"
+        ]
     );
     assert!(report
         .losses()
@@ -29595,7 +29692,7 @@ fn cylindrical_draft(flipped: bool) -> Model {
     for (i, z) in [0.0, 10.0].into_iter().enumerate() {
         rows.push(json!({"edge":format!("ring{i}"),"faces":if i == 0 {vec![wall, base]} else {vec![wall]},"supports":[],
             "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
-            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}}));
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":-1.0,"z":0.0}}));
     }
     rows.push(json!({"edge":"seam","faces":[wall],"supports":[],
         "start":{"x":3.0,"y":0.0,"z":0.0},"end":{"x":3.0,"y":0.0,"z":10.0},
@@ -29613,6 +29710,35 @@ fn cylindrical_draft(flipped: bool) -> Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
+}
+
+#[test]
+fn sketch_only_edits_refresh_the_unchanged_extrusions_profile() {
+    let mut model = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].clone();
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketch_entities"] = json!([circle(1, [5.0, 5.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    assert_eq!(wire["model"]["features"], features);
+    model.ir = common::legacy::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    assert_eq!(
+        document["features"][0]["sketch"]["curves"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(document["features"][1]["type"], "extrude");
 }
 
 #[test]
@@ -30736,8 +30862,8 @@ fn outside_cut_replay_fixture(stock: &str, blind: bool, selected: bool, mismatch
             wire["model"]["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(5.0);
             cube_model(&wire)
         }
-        "behind" => cube_with_history(10.0, whole_sketch(), None),
-        other => panic!("unknown case {other}"),
+        // "behind": a plain cube the cut sits behind.
+        _ => cube_with_history(10.0, whole_sketch(), None),
     };
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
@@ -31111,12 +31237,21 @@ fn consecutive_outside_fixture(symmetric: bool, mismatch: bool) -> Model {
         .clone();
     second["id"] = json!("synthetic:outside:feature#second");
     second["name"] = json!("Second outside cut");
-    second["ordinal"] = json!(second["ordinal"].as_u64().unwrap() + 1);
+
     if symmetric {
         second["definition"]["operation"]["value"]["span"] =
             json!({"kind":"symmetric","limit":{"kind":"through_all"}});
     }
     features.push(second);
+    for container in wire["design"]["containers"].as_array_mut().unwrap() {
+        let members = container["value"]["members"].as_array_mut().unwrap();
+        if members.iter().any(|member| {
+            member["kind"] == "feature" && member["value"] == "synthetic:outside:feature#cut"
+        }) {
+            members.push(json!({"kind":"feature","value":"synthetic:outside:feature#second"}));
+        }
+    }
+
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
@@ -31150,4 +31285,107 @@ fn solidcraft_refuses_consecutive_outside_cuts_with_a_different_final_body() {
         !history_line(&report).starts_with("5 of 5 features rebuilt"),
         "{report:?}"
     );
+}
+
+/// A 40 x 20 x 10 mm box with a variable fillet of its edge from (0, 0, 10) to (40, 0, 10),
+/// its radius law starting at the end at (40, 0, 10) when `reversed`.
+fn variable_fillet_box(radii: &[(f64, f64)], law: &str, reversed: bool) -> Model {
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    let m = &mut wire["model"];
+    m["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [40.0, 0.0]),
+        line(2, [40.0, 0.0], [40.0, 20.0]),
+        line(3, [40.0, 20.0], [0.0, 20.0]),
+        line(4, [0.0, 20.0], [0.0, 0.0]),
+    ]);
+    m["sketch_constraints"] = json!([]);
+    m["parameters"].as_array_mut().unwrap().truncate(1);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:feature#3", "ordinal": 2,
+        "name": "Round", "suppressed": false, "dependencies": ["f3d:model:feature#2"],
+        "outputs": ["synthetic:cube:body#0"], "source_properties": {}, "source_content": [],
+        "definition": {"kind": "operation", "value": {"kind": "fillet", "value": {"groups": [{
+            "edges": {"kind": "historical", "value": {"state": "f3d:model:feature-input-topology#1",
+                "edges": ["test:input:entity#top"], "native": "synthetic input edge"}},
+            "radius": {"kind": "constant", "radius": 1.0}}]}}}}));
+    m["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1",
+        "input_of": "f3d:model:feature#3", "edges": ["test:input:entity#top"], "faces": [],
+        "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": [],
+        "edge_geometry": [{"edge": "test:input:entity#top", "supports": [], "faces": [],
+            "start": {"x": 0.0, "y": 0.0, "z": 10.0}, "end": {"x": 40.0, "y": 0.0, "z": 10.0},
+            "interior": {"x": 20.0, "y": 0.0, "z": 10.0},
+            "tangent": {"x": 1.0, "y": 0.0, "z": 0.0}}]}]);
+    let base = cube_model(&wire);
+    // The row view has no variable radius: state it on the design layer's fillet set. The
+    // input state's vertices are numbered in the order its samples' ends first appear.
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    let points: Vec<_> = radii
+        .iter()
+        .map(|(at, radius)| {
+            json!({"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                    "fraction": {"kind": "literal", "value": at}}},
+                "value": {"kind": "literal", "value": radius}})
+        })
+        .collect();
+    let vertex = format!("test:input-0:vertex#{}", usize::from(reversed));
+    feature["definition"]["operation"]["value"]["sets"][0]["section"]["size"] = json!({
+        "kind": "variable", "value": {"points": points, "law": {"kind": law},
+            "chain_start": {"at": {"kind": "input"}, "picks": {"kind": "named",
+                "value": [{"target": {"kind": "vertex", "value": vertex}}]}}}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    }
+}
+
+/// The measured volumes of SolidCraft 0.60's own variable fillet on this box; the two
+/// directions of one law have the same volume, so the centre of mass tells them apart: it lies
+/// away from the end with the wider round.
+#[test]
+fn solidcraft_replays_variable_fillets_from_their_stated_start() {
+    let Some(cli) = closed_blend_cli() else {
+        return;
+    };
+    let version = std::process::Command::new(&cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(version.stdout).unwrap();
+    let version: dutchman_solidcraft::SolidCraftVersion =
+        text.split_whitespace().last().unwrap().parse().unwrap();
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: variable fillet replay needs SolidCraft 0.60.0 or newer");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let writer = replaying(&cli).target_version(Some("0.60.0".parse().unwrap()));
+    let ends = [(0.0, 1.0), (1.0, 4.0)];
+    let mid = [(0.0, 1.0), (0.25, 3.0), (1.0, 4.0)];
+    for (name, radii, law, reversed, volume) in [
+        ("fwd", &ends[..], "linear", false, 7940.0227),
+        ("rev", &ends[..], "linear", true, 7940.0227),
+        ("mid", &mid[..], "smooth", false, 7905.7779),
+    ] {
+        let model = variable_fillet_box(radii, law, reversed);
+        let (bytes, report) = written_with(&model, &writer);
+        assert!(
+            !history_line(&report).starts_with("flattened"),
+            "{report:?}"
+        );
+        let path = dir.path().join(format!("{name}.sc"));
+        std::fs::write(&path, bytes).unwrap();
+        let body = blend_measurement(&cli, &path, &dir.path().join(format!("{name}.json")));
+        let got = body["volume_mm3"].as_f64().unwrap();
+        assert!((got - volume).abs() < 1e-3, "{name}: {got}");
+        let x = body["center_of_mass"][0].as_f64().unwrap();
+        assert_eq!(x > 20.0, reversed, "{name}: {body}");
+    }
 }
