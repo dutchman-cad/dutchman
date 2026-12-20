@@ -216,6 +216,18 @@ mod tests {
     }
 
     #[test]
+    fn derived_host_history_keeps_linked_source_features_in_the_companion() {
+        let (ir, _, _) = captured();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert_eq!(features.len(), 4);
+        assert!(features.iter().all(|feature| feature["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("onshape:model:feature#")));
+    }
+
+    #[test]
     fn two_inserts_share_the_source_design_but_keep_their_host_bindings() {
         let (mut ir, id, op) = captured();
         let first: Value = serde_json::from_str(&payload(&ir, &id, &op).unwrap()).unwrap();

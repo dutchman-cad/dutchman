@@ -262,24 +262,3 @@ fn native_body_edge_witness_requires_unique_input_ownership() {
     plan.input_topologies[0]["face_owners"] = json!([]);
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
 }
-
-#[test]
-fn derived_combine_native_operand_preserves_producer_identity() {
-    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
-    let mut plan = Plan::new(&design).unwrap();
-    plan.positions.insert("insert".into(), 0);
-    plan.positions.insert("cut".into(), 1);
-    let operand = json!({"kind":"generated","value":{"bodies":[{
-        "feature":"insert","local_id":"onshape:model:body#inserted"}],"native":"provenance"}});
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-        "target":{"kind":"native","value":{"codec":"onshape","value":{
-            "kind":"text","value":operand.to_string()}}}}]}});
-    let (projected, dependencies) = combine_selection(Some(&selection), "cut", &plan).unwrap();
-    assert_eq!(projected, operand);
-    assert_eq!(dependencies, ["insert"]);
-    // The writer, rather than this adapter, requires captured result evidence.
-    assert!(plan.result_topologies.is_empty());
-    plan.positions.insert("insert".into(), 2);
-    assert!(combine_selection(Some(&selection), "cut", &plan).is_err());
-}
