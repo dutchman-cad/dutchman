@@ -106,7 +106,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                     json!({"kind":"after","value":members[at-1]})
                 };
                 positions
-                    .entry(member["value"].as_str().unwrap())
+                    .entry(member["value"].as_str().unwrap().to_owned())
                     .or_insert((container, position));
             }
         }
