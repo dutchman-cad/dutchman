@@ -279,6 +279,9 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
             cadmpeg_ir::design::evaluation::StateBase::Evaluation(base) => {
                 current = evaluations.get(base)?;
             }
+            // A state based on the scope's current state is not an evaluation chain this
+            // check can walk, so it proves nothing here.
+            cadmpeg_ir::design::evaluation::StateBase::Current(_) => return None,
         }
     }
     if !matches!(
