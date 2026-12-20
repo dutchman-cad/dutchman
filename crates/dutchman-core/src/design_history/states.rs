@@ -60,7 +60,7 @@ type Walked = (FeatureId, Position, Position, Option<FeatureId>);
 /// features that never change a body.
 fn walk(
     containers: &BTreeMap<&str, &Container>,
-    bodyless: &BTreeSet<&str>,
+    bodyless: &BTreeMap<&str, bool>,
     id: &ContainerId,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<Walked>,
@@ -85,13 +85,19 @@ fn walk(
         let after = Position::After(member.clone());
         match member {
             Member::Feature(feature) => {
+                // Missing feature records are structural timeline slots, not input anchors.
+                let Some(is_bodyless) = bodyless.get(feature.as_str()) else {
+                    positions.insert(after.clone(), out.len());
+                    before = after;
+                    continue;
+                };
                 out.push((
                     feature.clone(),
                     before.clone(),
                     after.clone(),
                     anchor.clone(),
                 ));
-                if !bodyless.contains(feature.as_str()) {
+                if !is_bodyless {
                     anchor = Some(feature.clone());
                 }
             }
@@ -122,20 +128,22 @@ impl<'a> OutputIndex<'a> {
             .collect();
         // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
         // model before it.
-        let bodyless: BTreeSet<&str> = ir
+        let bodyless: BTreeMap<&str, bool> = ir
             .design
             .features
             .iter()
-            .filter(|feature| {
-                matches!(
-                    feature.definition.operation,
-                    FeatureOperation::Sketch(_)
-                        | FeatureOperation::SpatialSketch(_)
-                        | FeatureOperation::Spreadsheet(_)
-                        | FeatureOperation::Datum(_)
+            .map(|feature| {
+                (
+                    feature.id.as_str(),
+                    matches!(
+                        feature.definition.operation,
+                        FeatureOperation::Sketch(_)
+                            | FeatureOperation::SpatialSketch(_)
+                            | FeatureOperation::Spreadsheet(_)
+                            | FeatureOperation::Datum(_)
+                    ),
                 )
             })
-            .map(|feature| feature.id.as_str())
             .collect();
         let mut places = BTreeMap::new();
         let mut positions = BTreeMap::new();

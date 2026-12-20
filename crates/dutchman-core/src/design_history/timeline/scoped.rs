@@ -202,7 +202,10 @@ impl Walk<'_> {
             let start = members.len();
             match what {
                 "feature" => {
-                    if !self.features.contains(target) || self.duplicates.contains(target) {
+                    if !self.features.contains(target) {
+                        continue;
+                    }
+                    if self.duplicates.contains(target) {
                         return Err(format!("the feature {target} is missing or ambiguous"));
                     }
                     if !self.seen.insert(target.to_owned()) {
