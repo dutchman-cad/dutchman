@@ -422,8 +422,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        let mut bodies: Vec<String> = outputs_index.made_by(id).into_iter().map(|body| body.id).collect();
-        if bodies.is_empty() { bodies = outputs_index.identity_results(id); }
+        // An explicit tool result names this feature's result independently of the
+        // model checkpoint, which may contain unrelated or later sampled bodies.
+        let mut bodies = outputs_index.identity_results(id);
+        if bodies.is_empty() { bodies = outputs_index.made_by(id).into_iter().map(|body| body.id).collect(); }
         if bodies.is_empty() { return None; }
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))

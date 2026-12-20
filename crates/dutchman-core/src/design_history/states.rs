@@ -378,9 +378,7 @@ impl<'a> StateIndex<'a> {
             };
             for body in &state.records.bodies {
                 let id = body.id.as_str();
-                if faces(&state.records, id).is_empty()
-                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
-                {
+                if faces(&state.records, id).is_empty() {
                     found.insert(id.to_owned());
                 }
             }

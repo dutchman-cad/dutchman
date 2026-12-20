@@ -192,6 +192,11 @@ pub(super) fn project(
             "the source states only its family",
             text(payload(operation), "family"),
         )),
+        // Spreadsheet cells are read by the scope parameter binder. The timeline
+        // row itself changes no geometry.
+        Some("spreadsheet") => {
+            Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
+        }
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
         Some("native")

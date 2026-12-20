@@ -30,16 +30,18 @@ pub(super) struct ScopeOrder {
     pub rolled_back: BTreeSet<String>,
 }
 
-// Sketch owners and explicit structural nodes build no body geometry. Their
+// Sketch owners, spreadsheets and explicit structural nodes build no body geometry. Their
 // relative order beside the body timeline does not imply a modelling recipe.
 pub(super) fn independent_group_feature(feature: &Value) -> bool {
     let Some(operation) = feature.pointer("/definition/operation") else {
         return false;
     };
-    matches!(kind(operation), Some("sketch" | "spatial_sketch"))
-        || (kind(operation) == Some("native")
-            && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
-                == Some("tree_node"))
+    matches!(
+        kind(operation),
+        Some("sketch" | "spatial_sketch" | "spreadsheet")
+    ) || (kind(operation) == Some("native")
+        && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
+            == Some("tree_node"))
 }
 
 /// The order of every scope's history. A design of several scopes, one per product
