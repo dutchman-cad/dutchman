@@ -233,7 +233,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    let limits = cadmpeg_core::decode::ResourceLimits::desktop();
     if ir.design.evaluations.len() > 100_000 {
         return None;
     }
@@ -261,7 +260,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     }
     // Measurements are local topology only. Reject placement/instance changes
     // throughout the chain, including those inherited from a base checkpoint.
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let topology = ctx.states()?.records(evaluation.id.as_str())?;
     let evaluations: BTreeMap<_, _> = ir
         .design
         .evaluations
@@ -279,9 +278,28 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
             cadmpeg_ir::design::evaluation::StateBase::Evaluation(base) => {
                 current = evaluations.get(base)?;
             }
-            // A state based on the scope's current state is not an evaluation chain this
-            // check can walk, so it proves nothing here.
-            cadmpeg_ir::design::evaluation::StateBase::Current(_) => return None,
+            cadmpeg_ir::design::evaluation::StateBase::Current(position) => {
+                // Topology comes from the shared resolver. This walk only guards
+                // local measurement against placements inherited from any base.
+                let scope = ir
+                    .design
+                    .scopes
+                    .iter()
+                    .find(|scope| scope.definition == current.scope)?;
+                if scope.current.len() > 4096 {
+                    return None;
+                }
+                let position = serde_json::to_value(position).ok()?;
+                let mut matches = scope.current.iter().filter_map(|state| {
+                    let state = serde_json::to_value(state).ok()?;
+                    (state.get("at") == Some(&position)).then_some(state)
+                });
+                let state = matches.next()?;
+                if matches.next().is_some() || !state.get("poses")?.as_array()?.is_empty() {
+                    return None;
+                }
+                break;
+            }
         }
     }
     if !matches!(
@@ -290,7 +308,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let topology = state.records();
     if [
         topology.points.len(),
         topology.vertices.len(),
@@ -309,7 +326,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     {
         return None;
     }
-    let records = serde_json::to_value(state.records()).ok()?;
+    let records = serde_json::to_value(topology.as_ref()).ok()?;
     checkpoint_centers(&records)
 }
 

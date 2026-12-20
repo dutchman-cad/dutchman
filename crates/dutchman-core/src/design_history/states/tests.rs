@@ -919,3 +919,37 @@ fn missing_input_diagnostics_distinguish_lookup_and_resolution() {
     assert!(reason.contains("could not resolve"), "{reason}");
     assert!(reason.contains("test:missing-evaluation"), "{reason}");
 }
+
+#[test]
+fn shared_checkpoint_resolver_requires_current_base() {
+    let mut wire = cross_stream_blend();
+    let records =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let position = json!({"kind":"after","value":{"kind":"feature","value":feature_id(1)}});
+    let mut evaluation = state(1, 1, &json!({}));
+    evaluation["content"]["base"] = json!({"kind":"current","value":position});
+    evaluation["content"]["delta"] = json!(cadmpeg_ir::design::evaluation::StateDelta::default());
+    wire["design"]["evaluations"] = json!([evaluation]);
+    wire["geometry"] = records.clone();
+    for present in [true, false] {
+        wire["design"]["scopes"][0]["current"] = if present {
+            json!([{"at":position,"bodies":[records["bodies"][0]["id"]],"poses":[],"status":"current"}])
+        } else {
+            json!([])
+        };
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let index = super::StateIndex::new(&ir);
+        let result = index.records(ir.design.evaluations.first().unwrap().id.as_str());
+        if present {
+            assert_eq!(
+                serde_json::to_value(result.unwrap().as_ref()).unwrap(),
+                records
+            );
+        } else {
+            assert!(
+                result.is_none(),
+                "A missing current base supplies no checkpoint evidence"
+            );
+        }
+    }
+}
