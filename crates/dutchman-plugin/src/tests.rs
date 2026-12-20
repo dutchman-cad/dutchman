@@ -712,6 +712,7 @@ fn only_the_three_dialog_options_are_saved_and_offered() {
         up_axis: crate::UpAxis::StandUp,
         include_hidden_bodies: true,
         parts_folder: Some("/a/folder/that/is/not/saved".into()),
+        locale: Some("de-DE".into()),
     };
     let saved = encode(&options, "f3d", None);
     assert_eq!(
@@ -1236,4 +1237,24 @@ fn plugin_dialog_can_switch_back_to_english() {
         let patch: Value = serde_json::from_str(&field_updates(None, &context)).unwrap();
         assert_eq!(patch["fields"], english["fields"]);
     }
+}
+
+#[test]
+fn readable_assembly_summary_includes_all_omissions() {
+    let mut report = dutchman_core::Report::default();
+    report.set_completeness(dutchman_core::Completeness {
+        placed: 4,
+        unplaced: [("Spacer".to_owned(), 3)].into(),
+        left_out: vec![dutchman_core::LeftOutGroup {
+            file: Some("Plate".to_owned()),
+            reason: "not found".to_owned(),
+            stage: dutchman_core::Stage::Input,
+            count: 2,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(
+        crate::report::readable(&report)["assembly"]["summary"],
+        "assembly: 4 of 9 placements placed; 5 left out:"
+    );
 }
