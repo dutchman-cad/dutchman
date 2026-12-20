@@ -1,16 +1,13 @@
 name: Profiling build
 
 # Builds the dutchman program with line tables and symbols kept, for perf and heaptrack, and
-# uploads it for three days. Dispatch it with the branch, tag or commit to build. The release
-# profile overrides below also give symbols on refs that predate the profiling profile.
+# uploads it for three days. It builds the branch it is dispatched on
+# (gh workflow run profiling-build.yml --ref <branch>), so a run never builds another ref in
+# main's context, and it saves no cache. The release profile overrides below give symbols even
+# where the branch's Cargo.toml predates the profiling profile.
 
 on:
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Branch, tag or commit to build
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -27,21 +24,8 @@ jobs:
       # setting only in a per-worktree file it then ignores, so most files stay missing.
       - name: Clear a leftover partial checkout
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
-      # Only build a branch, tag or commit that exists in this repository, and never save a
-      # cache: a build of any ref must not leave anything a later main build would read.
-      - name: Check the ref belongs to this repository
-        id: ref
-        env:
-          REF: ${{ inputs.ref }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          case "$REF" in *[!A-Za-z0-9._/-]*|-*|"") echo "::error::not a branch, tag or commit name: $REF"; exit 1;; esac
-          sha=$(gh api "repos/$REPO/commits/$REF" --jq .sha) || { echo "::error::$REF is not in $REPO"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.ref.outputs.sha }}
           persist-credentials: false
       - name: Build with symbols
         env:
