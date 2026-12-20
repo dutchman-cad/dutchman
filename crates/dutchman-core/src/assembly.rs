@@ -8148,6 +8148,16 @@ mod tests {
         // stays there. The child stays at its world pose either way.
         for (record, holder_x) in [
             (json!({}), 100.0),
+            // Operation carriers are not current world poses. Neither gaining an
+            // identity carrier nor choosing a later one may freeze this holder.
+            (
+                json!({"operation_pose": {"carrier_record_index": 3, "transform": IDENTITY}}),
+                100.0,
+            ),
+            (
+                json!({"operation_pose": {"carrier_record_index": 9, "transform": IDENTITY}}),
+                100.0,
+            ),
             (json!({"transform": at([0.0, 0.0, 0.0], 0.0)}), 0.0),
             (
                 json!({"current_pose": {"carrier_record_index": 1, "transform": at([0.0, 0.0, 0.0], 0.0)}}),
@@ -8204,6 +8214,40 @@ mod tests {
                     world_at(&assembly, &path)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn identity_operation_carriers_preserve_linked_pose_classification() {
+        let mut document = json!({"model": {"occurrences": [
+            {"id": "holder", "native_ref": "local", "transform": IDENTITY},
+            {"id": "link", "native_ref": "external", "transform": IDENTITY,
+             "parent": {"occurrence": "holder"}}
+        ]}, "native": {"f3d": {
+            "design_component_occurrences": [{"id": "local"}],
+            "xref_references": [{"id": "external", "current_pose": {
+                "transform": at([7.0, 2.0, 3.0], 0.0)
+            }}]
+        }}});
+        let before = (
+            source_posed(&document),
+            world_posed(&document),
+            unstored_poses(&document),
+        );
+        assert!(before.0.contains("link"));
+        assert!(before.1.contains("link"));
+        assert!(before.2.contains("holder"));
+        for carrier in [2, 8] {
+            document["native"]["f3d"]["design_component_occurrences"][0]["operation_pose"] =
+                json!({"carrier_record_index": carrier, "transform": IDENTITY});
+            assert_eq!(
+                (
+                    source_posed(&document),
+                    world_posed(&document),
+                    unstored_poses(&document)
+                ),
+                before
+            );
         }
     }
 
