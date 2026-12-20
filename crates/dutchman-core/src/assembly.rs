@@ -7403,6 +7403,48 @@ mod tests {
     }
 
     #[test]
+    fn rigid_group_root_keeps_nested_members_at_stored_poses() {
+        let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 41.0),
+                placed(1, "block", inside(0), 23.0),
+                placed(2, "block", inside(0), 37.0),
+            ])),
+        );
+        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let holder = wire["model"]["occurrences"][0]["id"].as_str().unwrap();
+        let a = wire["model"]["occurrences"][1]["id"].as_str().unwrap();
+        let b = wire["model"]["occurrences"][2]["id"].as_str().unwrap();
+        let document = json!({"model":{"occurrences":[
+            {"id":holder,"transform":at([41.,0.,0.],0.)},
+            {"id":a,"transform":at([23.,0.,0.],0.)},
+            {"id":b,"transform":at([37.,0.,0.],0.)}
+        ]},"design":{
+            "scopes":[{"definition":"assembly","roots":["timeline"]}],
+            "containers":[{"kind":"ordered","value":{"id":"timeline",
+                "kind":"timeline","members":[{"kind":"feature","value":"group"}]}}],
+            "features":[{"id":"group","definition":{"operation":{
+                "kind":"rigid_group","value":{"members":[[],
+                    [step(holder),step(a)],[step(holder),step(b)]]}}}}]
+        }});
+        let view = crate::ir_read::ReadView::from_test_document(document);
+        let projected = crate::joints::read_for_export(&view, "assembly");
+        assert_eq!(projected.source, crate::ir_read::Source::Design);
+        assert_eq!(projected.rows.len(), 2);
+        let model = with_joints(model, json!(projected.rows));
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (path, x) in [(vec![0], 41.), (vec![0, 0], 64.), (vec![0, 1], 78.)] {
+            assert!(near(
+                &world_at(&assembly, &path).unwrap(),
+                &at([x, 0., 0.], 0.)
+            ));
+        }
+    }
+
+    #[test]
     fn rigid_group_members_follow_the_first_joint_by_member_number() {
         let rows: Vec<Value> = [
             "f3d:model:joint#3:abc1",

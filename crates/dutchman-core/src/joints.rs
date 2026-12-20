@@ -245,7 +245,26 @@ fn rigid_group(
     let origin = match (holders.next(), holders.next()) {
         (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
         (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
+        _ => {
+            // A path through an owner occurrence disambiguates repeated holders.
+            let named: BTreeSet<&str> = members
+                .iter()
+                .filter_map(|member| member.as_array()?.first())
+                .filter_map(|step| step.pointer("/occurrence/value")?.as_str())
+                .filter(|id| {
+                    occurrences.get(id).is_some_and(|row| {
+                        row.get("prototype").and_then(Value::as_str) == Some(owner)
+                    })
+                })
+                .collect();
+            if named.len() == 1 {
+                named
+                    .first()
+                    .map(|holder| json!({"kind":"occurrence","occurrence":holder}))
+            } else {
+                None
+            }
+        }
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
@@ -293,7 +312,11 @@ fn member_connector(
         let id = step.pointer("/occurrence/value")?.as_str()?;
         let transform = occurrences.get(id)?.get("transform")?;
         let transform: [[f64; 4]; 3] = serde_json::from_value(transform.clone()).ok()?;
-        placed = crate::placement::compose(&placed, &transform);
+        // The connector frame belongs to the outermost container, not the leaf.
+        // The remaining path selects the held member without changing that frame.
+        if ids.is_empty() {
+            placed = transform;
+        }
         ids.push(id);
     }
     let Some((top, below)) = ids.split_first() else {
@@ -302,7 +325,15 @@ fn member_connector(
     };
     // Read in the outermost occurrence the path names: the definition's frame as the member's
     // stored placement sees it.
-    let frame = crate::placement::inverse(&placed);
+    let frame = if origin
+        .and_then(|origin| origin.get("occurrence"))
+        .and_then(Value::as_str)
+        == Some(*top)
+    {
+        IDENTITY
+    } else {
+        crate::placement::inverse(&placed)
+    };
     Some(
         json!({"frame":frame,"operand":{"container":{"kind":"occurrence",
         "occurrence":top,"occurrence_path":below},"subelements":[]}}),

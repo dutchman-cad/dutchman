@@ -389,9 +389,57 @@ fn rigid_group_keeps_a_stated_nested_member_pose() {
     assert_eq!(result.rows.len(), 1);
     let connectors = &result.rows[0]["operands"]["value"]["connectors"];
     assert_eq!(connectors[0]["frame"], at(-7.));
-    assert_eq!(connectors[1]["frame"], at(-62.));
+    assert_eq!(connectors[1]["frame"], at(-40.));
     assert_eq!(
         connectors[1]["operand"]["container"]["occurrence_path"],
         json!(["holder", "child"])
     );
+}
+
+#[test]
+fn rigid_group_root_keeps_two_stored_member_poses() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[],[{"occurrence":{"kind":"occurrence","value":"a"}}],
+        [{"occurrence":{"kind":"occurrence","value":"b"}}]]}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"a","transform":at(17.)},{"id":"b","transform":at(31.)}]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 2);
+    for (row, x) in result.rows.iter().zip([17., 31.]) {
+        let sides = &row["operands"]["value"]["connectors"];
+        assert_eq!(sides[0]["operand"]["container"]["kind"], "root");
+        assert_eq!(sides[1]["frame"], at(-x));
+    }
+}
+
+#[test]
+fn rigid_group_root_uses_the_named_owner_copy_and_xref_member() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["component"] = json!("holder");
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[],[{"occurrence":{"kind":"occurrence","value":"copy-b"}},
+        {"occurrence":{"kind":"occurrence","value":"xref:member#2"}}]]}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"copy-a","prototype":"holder","transform":at(11.)},
+        {"id":"copy-b","prototype":"holder","transform":at(47.)},
+        {"id":"xref:member#1","transform":at(3.)},
+        {"id":"xref:member#2","transform":at(19.)}]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    let sides = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(sides[0]["operand"]["container"]["occurrence"], "copy-b");
+    assert_eq!(
+        sides[1]["operand"]["container"]["occurrence_path"],
+        json!(["xref:member#2"])
+    );
+    // Both connectors meet in the holder's stored world frame.
+    assert_eq!(sides[0]["frame"], json!(IDENTITY));
+    assert_eq!(sides[1]["frame"], json!(IDENTITY));
 }
