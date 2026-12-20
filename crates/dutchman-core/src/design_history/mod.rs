@@ -735,6 +735,31 @@ impl<'a> Plan<'a> {
         let features: BTreeMap<String, Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
             .collect();
+        // Captured Onshape studios are replayed in their linked companion, not
+        // as earlier features of the host. Replaying both creates duplicate bodies
+        // before the Derived insert binds the referenced body's identity.
+        let captured: BTreeSet<&str> = features
+            .iter()
+            .filter(|(id, _)| id.starts_with("onshape:"))
+            .filter_map(|(_, feature)| {
+                let origin = feature.pointer("/definition/operation/value/origin")?;
+                (text(origin, "kind") == Some("linked"))
+                    .then(|| {
+                        origin
+                            .pointer("/document/definition")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        order
+            .scopes
+            .retain(|scope| !captured.contains(scope.definition.as_str()));
+        order.members = order
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.members.iter().cloned())
+            .collect();
         // Feature members without a feature record are structural timeline slots.
         order.members.retain(|id| features.contains_key(id));
         for scope in &mut order.scopes {

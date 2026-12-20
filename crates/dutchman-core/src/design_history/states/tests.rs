@@ -799,7 +799,7 @@ fn missing_feature_members_preserve_the_previous_real_input() {
         let cadmpeg_ir::design::container::Container::Ordered { members, .. } =
             ir.design.containers.first_mut().unwrap()
         else {
-            unreachable!();
+            panic!("synthetic history must have an ordered container");
         };
         members.insert(position, missing);
         let input = input_topology(&ir, &feature_id(2)).unwrap();

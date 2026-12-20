@@ -1061,7 +1061,7 @@ mod tests {
                     .collect(),
             );
             wire["model"]["sketches"] = serde_json::json!([]);
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
             let mut host = CountingHost::default();
             let mapping = crate::history::map_with_profile_check(
                 &model,
@@ -1071,7 +1071,10 @@ mod tests {
                 &mut host,
                 None,
             );
-            assert!(mapping.result.is_ok());
+            assert_eq!(
+                mapping.result.unwrap_err(),
+                "no feature in the history builds geometry"
+            );
             assert_eq!(mapping.features.len(), count);
             assert!(mapping
                 .features
@@ -1169,9 +1172,14 @@ mod tests {
 
     #[test]
     fn region_candidate_work_exhaustion_is_independent_of_host_speed() {
-        let model = crate::historical_profiles::tests::model();
-        // The model's sweep selects faces of a stored input state, so its candidate regions are
-        // the retained loops of the sketch: the inference the budget bounds.
+        let mut model = crate::historical_profiles::tests::model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        // Region inference handles opaque sketch picks. Historical face picks now
+        // use stored-state evidence and do not enter this candidate search.
+        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{
+                "sketch":"synthetic:model:sketch#rings",
+                "selections":["synthetic:native:selection#ring"]}});
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {
