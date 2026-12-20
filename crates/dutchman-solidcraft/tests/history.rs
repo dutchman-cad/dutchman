@@ -14036,6 +14036,25 @@ fn solidcraft_rebuilds_shape_ended_extrudes() {
 }
 
 #[test]
+fn object_distance_offsets_reach_solidcraft_with_their_sign() {
+    for offset in [0.75, -0.75] {
+        let (document, report) = convert(
+            &face_ended_extrude(false, offset, true),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let extent = &document["features"][2]["extent"];
+        assert_eq!(extent["direction"], "negative");
+        assert_eq!(extent["to_offset"], format!("{offset} mm"));
+        assert_eq!(extent["start_offset"], "12 mm");
+    }
+}
+
+#[test]
 fn resolved_face_ends_and_starts_use_solidcraft_picks() {
     for resolved in [false, true] {
         for from in [false, true] {

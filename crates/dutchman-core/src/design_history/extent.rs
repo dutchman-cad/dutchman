@@ -456,8 +456,18 @@ pub(super) fn extrude_selected(
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
         let offset = match body.get("offset") {
             None => 0.0,
-            Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
-            Some(_) => return Err("its object offset is not supported yet".into()),
+            // CADIR LimitOffset measures positive values farther in this end's
+            // travel direction, independently of the target face orientation.
+            // The model ToFace offset uses that same signed convention.
+            Some(offset) if matches!(kind(offset), Some("translated" | "distance")) => {
+                binder.number(payload(offset))?
+            }
+            Some(offset) => {
+                return Err(super::json::kind_reason(
+                    "its object offset is not supported yet",
+                    kind(offset),
+                ));
+            }
         };
         if body.get("offset").is_none() {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
@@ -637,6 +647,36 @@ mod tests {
 #[cfg(test)]
 mod object_tests {
     use super::*;
+    #[test]
+    fn object_distance_offsets_keep_sign_in_either_travel_direction() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for offset in [2.5, -2.5] {
+            for reversed in [false, true] {
+                let target = json!({"face":"synthetic"});
+                let limit = json!({"kind":"to_geometry","value":{"target":target,
+                    "offset":{"kind":"distance","value":{"kind":"literal","value":offset}}}});
+                let origin = json!({"kind":"at_origin"});
+                let span = if reversed {
+                    json!({"kind":"between","start":limit,"end":origin})
+                } else {
+                    json!({"kind":"between","start":origin,"end":limit})
+                };
+                let (row, against) = extrude_selected(&span, &binder, |v| Ok(v.clone())).unwrap();
+                assert_eq!(against, reversed);
+                assert_eq!(
+                    row["side"]["termination"],
+                    json!({"kind":"to_face","face":target,"offset":offset})
+                );
+            }
+        }
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
+            "kind":"to_geometry","value":{"target":{},"offset":{"kind":"future_offset"}}}});
+        assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
+            .unwrap_err()
+            .contains("future_offset"));
+    }
+
     #[test]
     fn object_limits_keep_side_direction_and_refuse_unhandled_options() {
         let d = json!({});
