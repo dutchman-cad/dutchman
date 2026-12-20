@@ -864,7 +864,7 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn inputs(&self, feature: &str) -> impl Iterator<Item = &Value> {
+    fn inputs(&self, feature: &str) -> impl Iterator<Item = &Value> + Clone {
         // Existing unit fixtures mutate the raw vector directly.
         #[cfg(test)]
         let fixture: Vec<&Value> = if self.input_topologies_by_feature.is_empty() {

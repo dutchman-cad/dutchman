@@ -215,15 +215,7 @@ pub(super) fn plan_input_faces(
     if plan.input_topology_limit_exceeded || plan.input_topologies.len() > 10_000 {
         return Err("its input topology exceeds the face resolution limit".into());
     }
-    input_faces_in(
-        value,
-        feature,
-        plan.input_topologies_by_feature
-            .get(feature)
-            .into_iter()
-            .flatten()
-            .filter_map(|index| plan.input_topologies.get(*index)),
-    )
+    input_faces_in(value, feature, plan.inputs(feature))
 }
 
 fn input_faces_in<'a>(

@@ -312,10 +312,16 @@ fn member_connector(
         let id = step.pointer("/occurrence/value")?.as_str()?;
         let transform = occurrences.get(id)?.get("transform")?;
         let transform: [[f64; 4]; 3] = serde_json::from_value(transform.clone()).ok()?;
-        // The connector frame belongs to the outermost container, not the leaf.
-        // The remaining path selects the held member without changing that frame.
-        if ids.is_empty() {
-            placed = transform;
+        // Nested frames are rebased from the leaf to the outer container by the
+        // assembly mapper. Cancel the complete member path in that leaf frame.
+        // The owning occurrence itself establishes the group's origin.
+        let owner_step = ids.is_empty()
+            && origin
+                .and_then(|origin| origin.get("occurrence"))
+                .and_then(Value::as_str)
+                == Some(id);
+        if !owner_step {
+            placed = crate::placement::compose(&placed, &transform);
         }
         ids.push(id);
     }
@@ -325,15 +331,7 @@ fn member_connector(
     };
     // Read in the outermost occurrence the path names: the definition's frame as the member's
     // stored placement sees it.
-    let frame = if origin
-        .and_then(|origin| origin.get("occurrence"))
-        .and_then(Value::as_str)
-        == Some(*top)
-    {
-        IDENTITY
-    } else {
-        crate::placement::inverse(&placed)
-    };
+    let frame = crate::placement::inverse(&placed);
     Some(
         json!({"frame":frame,"operand":{"container":{"kind":"occurrence",
         "occurrence":top,"occurrence_path":below},"subelements":[]}}),

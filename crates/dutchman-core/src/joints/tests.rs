@@ -389,7 +389,7 @@ fn rigid_group_keeps_a_stated_nested_member_pose() {
     assert_eq!(result.rows.len(), 1);
     let connectors = &result.rows[0]["operands"]["value"]["connectors"];
     assert_eq!(connectors[0]["frame"], at(-7.));
-    assert_eq!(connectors[1]["frame"], at(-40.));
+    assert_eq!(connectors[1]["frame"], at(-62.));
     assert_eq!(
         connectors[1]["operand"]["container"]["occurrence_path"],
         json!(["holder", "child"])
@@ -441,5 +441,5 @@ fn rigid_group_root_uses_the_named_owner_copy_and_xref_member() {
     );
     // Both connectors meet in the holder's stored world frame.
     assert_eq!(sides[0]["frame"], json!(IDENTITY));
-    assert_eq!(sides[1]["frame"], json!(IDENTITY));
+    assert_eq!(sides[1]["frame"], at(-19.));
 }

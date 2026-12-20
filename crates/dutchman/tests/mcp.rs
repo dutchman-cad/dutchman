@@ -592,8 +592,8 @@ fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
     );
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(
-        result["structuredContent"]["result"]["first_failing_feature"],
-        2
+        result["structuredContent"]["result"]["first_failing_feature"], 2,
+        "{result}"
     );
     let recipe = result["structuredContent"]["result"]["recipe"]
         .as_str()

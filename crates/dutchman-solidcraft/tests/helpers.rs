@@ -245,15 +245,14 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("shape_binder.FCStd");
     std::fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
-    let model =
-        dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
     let mut report = Report::default();
+    let model = dutchman_core::read(Format::FreeCadDocument, &path, &mut report).unwrap();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     // This two-Body recipe has a separate replay body-count mismatch. Verify the helper's
     // source-plane mapping independently of that unrelated body grouping.
     assert!(
         mapping.features.is_ok(),
-        "{:?}",
+        "{:?}; {report:?}",
         mapping.features.as_ref().err()
     );
     let attached = mapping

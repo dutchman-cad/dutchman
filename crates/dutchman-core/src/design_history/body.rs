@@ -905,7 +905,11 @@ fn motion_affine(
             return Err("its rotation axis has no finite direction".into());
         }
         let [x, y, z] = axis.map(|v| v / norm);
-        let angle = number(rotation.get("angle").ok_or(mismatch)?)?;
+        let angle = rotation
+            .get("angle")
+            .and_then(Value::as_f64)
+            .filter(|angle| angle.is_finite())
+            .ok_or(mismatch)?;
         let (s, c) = angle.sin_cos();
         let k = 1.0 - c;
         matrix = [

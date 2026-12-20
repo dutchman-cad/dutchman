@@ -1999,7 +1999,7 @@ pub(super) fn arrangement(entities: &[&Value]) -> Option<Vec<P2>> {
             };
             let a = vertex(at(piece, lo));
             let b = vertex(at(piece, hi));
-            let tangent = |t| match piece {
+            let tangent = |t: f64| match piece {
                 Piece::Line(p, q) => subtract(q, p),
                 Piece::Arc(_, _, start, sweep) => {
                     [-(start + sweep * t).sin(), (start + sweep * t).cos()]
