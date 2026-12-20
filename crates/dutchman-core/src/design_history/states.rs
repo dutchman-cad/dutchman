@@ -906,6 +906,7 @@ fn input_topology_in(
     feature: &str,
     pinned: Option<&Position>,
 ) -> Option<Value> {
+    let place = index.outputs.places.get(feature)?;
     let evaluation = input_evaluation(index, feature, pinned)?;
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
