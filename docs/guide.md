@@ -912,6 +912,9 @@ Use `--solidcraft-version 0.44.1` to select this patch release. The exact target
 effect through input preparation and geometry-only fallbacks; JSON displays its minor, `0.44`.
 Older targets report `blends on closed input circles need SolidCraft 0.44 patch 1 or newer`
 and keep the original geometry. The existing history status and reason fields report refusals.
+Missing input topology reasons distinguish absent evaluations, ambiguous evaluations within a
+component scope, and evaluation resolver failures. Resolver failures include the evaluation id
+and the resolver’s reason.
 
 Chamfers with unequal distances or a distance and an angle other than 45 degrees keep
 editable history when the source's final body proves which face takes the distance.

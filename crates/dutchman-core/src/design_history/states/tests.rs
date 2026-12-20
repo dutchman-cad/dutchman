@@ -778,13 +778,21 @@ fn exact_input_position_survives_a_shared_traversal_boundary() {
     let mut index = super::StateIndex::new(&ir);
     let place = index.outputs.places.get(&feature_id(2)).unwrap();
     let position = place.before.clone();
-    let rank = *index.outputs.positions.get(&position).unwrap();
+    let rank = *index
+        .outputs
+        .positions
+        .get(&(SCOPE.to_owned(), position.clone()))
+        .unwrap();
     // Model two container positions sharing this traversal boundary. The
     // rank alone is ambiguous; the exact stored position remains unique.
-    index.input_evaluations.insert(rank, None);
+    index
+        .input_evaluations
+        .insert((SCOPE.to_owned(), rank), None);
     assert!(index.input_topology(&feature_id(2)).is_some());
     // Two evaluations of the exact position must still be refused.
-    index.pinned_evaluations.insert(position, None);
+    index
+        .pinned_evaluations
+        .insert((SCOPE.to_owned(), position), None);
     assert!(index.input_topology(&feature_id(2)).is_none());
 }
 
@@ -832,4 +840,82 @@ fn input_topology_resolves_a_long_chain_of_stored_evaluations() {
     let input = input_topology(&ir, &feature_id(2)).unwrap();
     assert_eq!(input["faces"].as_array().unwrap().len(), 6);
     assert_eq!(input["edges"].as_array().unwrap().len(), 12);
+}
+
+#[test]
+fn input_evaluations_isolate_scopes_at_the_same_boundary() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let second_scope = "test:design:product-definition#2";
+    let mut scope = wire["design"]["scopes"][0].clone();
+    scope["definition"] = json!(second_scope);
+    wire["design"]["scopes"].as_array_mut().unwrap().push(scope);
+    let mut evaluation = wire["design"]["evaluations"][0].clone();
+    evaluation["id"] = json!("test:design:evaluation#2");
+    evaluation["scope"] = json!(second_scope);
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(evaluation.clone());
+    let ir: CadIr = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut index = super::StateIndex::new(&ir);
+    assert!(index.input_topology(&feature_id(2)).is_some());
+    for scope in [SCOPE, second_scope] {
+        let bucket = index
+            .input_evaluations
+            .iter()
+            .find(|((definition, _), _)| definition == scope)
+            .unwrap()
+            .1;
+        assert_eq!(bucket.unwrap().scope.as_str(), scope);
+        index.outputs.places.get_mut(&feature_id(2)).unwrap().scope = ir
+            .design
+            .scopes
+            .iter()
+            .find(|s| s.definition.as_str() == scope)
+            .unwrap();
+        assert_eq!(
+            index
+                .input_evaluation(&feature_id(2), None)
+                .unwrap()
+                .scope
+                .as_str(),
+            scope
+        );
+        assert!(index.input_topology(&feature_id(2)).is_some());
+    }
+    evaluation["id"] = json!("test:design:evaluation#3");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(evaluation);
+    // Make the duplicated scope the selected scope too.
+    wire["design"]["scopes"].as_array_mut().unwrap().reverse();
+    let ir: CadIr = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    assert!(index.input_topology(&feature_id(2)).is_none());
+    assert_eq!(
+        index.input_failure(&feature_id(2)),
+        "ambiguous evaluations for its input"
+    );
+}
+
+#[test]
+fn missing_input_diagnostics_distinguish_lookup_and_resolution() {
+    let ir = history(|_, _| vec![]);
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.input_failure(&feature_id(2)),
+        "no evaluation found for its input"
+    );
+    let ir = history(|earlier, _| {
+        let mut evaluation = state(1, 1, earlier);
+        evaluation["content"]["base"] =
+            json!({"kind":"evaluation","value":"test:missing-evaluation"});
+        vec![evaluation]
+    });
+    let index = super::StateIndex::new(&ir);
+    let reason = index.input_failure(&feature_id(2));
+    assert!(reason.contains("could not resolve"), "{reason}");
+    assert!(reason.contains("test:missing-evaluation"), "{reason}");
 }
