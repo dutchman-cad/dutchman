@@ -871,3 +871,8 @@ Fetch troubleshooting:
   its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
+
+Typed thin extrusion writer fixtures retain the complete design timeline and sketch
+producer. When ordinary solid-profile projection refuses a thin feature, the writer
+checks its typed wall operands and reports unsupported profile or curve picks by name.
+Other projection refusals still preserve the final geometry.

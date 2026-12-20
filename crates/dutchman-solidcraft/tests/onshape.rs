@@ -1100,11 +1100,21 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         .iter()
         .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
         .collect();
-    wire["design"]["features"] = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
+    let feature_id = feature["id"].clone();
+    let operation = json!({"kind":"extrude","value":{
         "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
         "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
         "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
-        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
+        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}});
+    // Keep the sketch producer, timeline membership and feature envelope. Only
+    // the extrusion operands change; replacing the arena loses design history.
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == feature_id)
+        .unwrap();
+    feature["definition"]["operation"] = operation;
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
