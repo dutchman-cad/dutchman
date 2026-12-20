@@ -248,7 +248,7 @@ pub(super) fn historical(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -326,7 +326,7 @@ pub(super) fn input_bodies(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -816,7 +816,7 @@ fn combine_selection(
         let state = plan
             .input_topologies
             .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
+            .find(|s| super::implicit_input_of(s, feature))
             .ok_or("its input topology is missing")?;
         return Ok((
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),

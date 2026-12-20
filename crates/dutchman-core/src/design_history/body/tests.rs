@@ -308,3 +308,26 @@ fn repeated_resolved_body_picks_form_one_operand() {
     absent["picks"]["value"][1]["resolved"] = json!([{"kind":"body","value":"absent"}]);
     assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
+
+#[test]
+fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"earlier"}}});
+    plan.input_topologies = vec![
+        json!({"id":"input","input_of":"consumer","bodies":["test:model:body#1"]}),
+        json!({"id":"pinned","input_of":"consumer","bodies":["test:model:body#1"],"selection_at":pin}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"body","value":"test:model:body#1"}}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:model:body#1"]
+    );
+    plan.input_topologies
+        .push(json!({"id":"second","input_of":"consumer","bodies":[]}));
+    assert!(input_bodies(&selection, "consumer", &plan)
+        .unwrap_err()
+        .contains("ambiguous"));
+}

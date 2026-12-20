@@ -571,7 +571,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut inputs = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -662,7 +662,7 @@ pub(super) fn extrude_op(
                 let mut inputs = plan
                     .input_topologies
                     .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
+                    .filter(|state| super::implicit_input_of(state, feature));
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")

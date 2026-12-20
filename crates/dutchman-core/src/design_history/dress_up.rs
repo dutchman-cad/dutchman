@@ -28,7 +28,7 @@ pub(super) fn project(
     }
     let mut states = topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states.next().ok_or_else(|| match family {
         "draft" => "a draft requires faces from its own input topology".to_owned(),
         "shell" => "shell requires faces from its own input topology".to_owned(),

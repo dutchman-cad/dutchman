@@ -1810,6 +1810,11 @@ fn input_references(value: &Value, id: &str) -> bool {
 }
 
 /// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
+/// Whether `state` is the implicit input topology of `feature`, not a state a selection pins.
+fn implicit_input_of(state: &Value, feature: &str) -> bool {
+    text(state, "input_of") == Some(feature) && state.get("selection_at").is_none()
+}
+
 fn pinned_selections<'v>(value: &'v Value, depth: usize, pins: &mut Vec<&'v Value>) {
     if depth > 12 || pins.len() >= 256 {
         return;
