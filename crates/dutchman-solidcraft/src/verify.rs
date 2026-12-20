@@ -745,6 +745,10 @@ pub enum VersionGate {
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
+    /// Join, cut and intersect extrudes whose source names only some bodies as targets. New work
+    /// targets the oldest release of the support window; older targets retain the original
+    /// geometry.
+    StoredBodyTargets,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
     /// open circular arcs and straight edges beside a curved one, with or without the curve in
     /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
@@ -826,6 +830,7 @@ impl VersionGate {
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
+            Self::StoredBodyTargets => SolidCraftVersion::V0_57_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -949,6 +954,9 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
+    /// Release targeted for extrudes that combine with only the bodies their source names.
+    pub const V0_57_0: Self = Self([0, 57, 0]);
+
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
     /// The default target since 0.60 left the release window; history added after that starts

@@ -386,11 +386,19 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("new_body") => "new_body",
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("apply") => {
             // "all", or a selection cadmpeg could not read: the boolean then applies as the
-            // non-thin extrude's does (to the bodies it meets). Named target bodies are not
-            // mapped yet.
+            // non-thin extrude's does (to the bodies it meets). Picks that each name a body
+            // are resolved by the extrude mapper, which refuses picks that name no unique
+            // body; other picks (native ones) are not interpreted.
             if b.get("targets").is_some_and(|t| {
                 t.get("kind").and_then(Value::as_str) != Some("all")
-                    && t.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
+                    && match t.pointer("/picks/kind").and_then(Value::as_str) {
+                        Some("unread") => false,
+                        Some("named") => !t
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .is_some_and(|picks| picks.iter().all(super::extrude::names_a_body)),
+                        _ => true,
+                    }
             }) {
                 return Err(refusal("boolean targets"));
             }
@@ -731,6 +739,12 @@ mod tests {
                 json!({"kind":"apply","op":{"kind":"intersect"}}),
                 "intersect",
             ),
+            (
+                json!({"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"selected",
+                    "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                        {"target":{"kind":"feature_result","value":"synthetic:base"}}]}}}),
+                "cut",
+            ),
         ] {
             op["output"]["boolean"] = boolean;
             assert_eq!(typed(&op).unwrap().definition["op"], expected);
@@ -781,6 +795,19 @@ mod tests {
             ),
             ("/span/start/kind", json!("from_face"), "span start"),
             ("/output/boolean/kind", json!("unknown"), "boolean"),
+            // Body picks pass here (the extrude mapper resolves them); a rule or a native
+            // pick does not.
+            (
+                "/output/boolean/targets",
+                json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named",
+                    "value":[{"target":{"kind":"native","value":{}}}]}}),
+                "boolean targets",
+            ),
+            (
+                "/output/boolean/targets",
+                json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"rule"}}),
+                "boolean targets",
+            ),
             (
                 "/output/boolean/targets",
                 json!({"kind":"named"}),
