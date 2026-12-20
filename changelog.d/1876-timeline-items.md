@@ -1,3 +1,3 @@
 ### History
 
-- Recognize structural timeline items when ordering Fusion feature history.
+- Preserve feature input states across Fusion timeline slots that have no feature record.

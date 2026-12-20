@@ -273,7 +273,7 @@ fn timeline_items_leave_feature_order_unchanged() {
         let mut members = vec![feature("a"), feature("b")];
         members.insert(
             index,
-            json!({"kind": "timeline_item", "value": "placement"}),
+            feature("f3d:design:timeline-item#1"),
         );
         let view = document(vec![container("root", true, members)], scopes());
         let result = read(&view, "part");

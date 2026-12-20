@@ -319,9 +319,6 @@ fn timeline(
                     return Err(format!("the nested timeline {target} is rolled back"));
                 }
             }
-            // Structural timeline items do not produce feature geometry. Keep their
-            // boundary in `local` for rollback, but omit them from feature order.
-            "timeline_item" => {}
             other => return Err(format!("a member of {id} is a {other}")),
         }
     }
@@ -353,7 +350,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn timeline_items_leave_feature_order_unchanged() {
+    fn unknown_member_kinds_refuse_order() {
         for index in [0, 1] {
             let mut members = vec![
                 json!({"kind":"feature","value":"extrude1"}),
@@ -362,10 +359,7 @@ mod tests {
             members.insert(index, json!({"kind":"timeline_item","value":"placement"}));
             let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
                 "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":members}}]});
-            assert_eq!(
-                order(&design).unwrap().members,
-                vec!["extrude1", "extrude2"]
-            );
+            assert!(order(&design).is_err());
             design["containers"][0]["value"]["members"][index]["kind"] = json!("future_member");
             assert!(order(&design).is_err());
         }

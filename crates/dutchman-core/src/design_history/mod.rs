@@ -704,12 +704,10 @@ impl Plan {
         let features: BTreeMap<String, Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
             .collect();
-        for id in &order.members {
-            if !features.contains_key(id) {
-                return Err(format!(
-                    "the timeline names a feature that is not stated ({id})"
-                ));
-            }
+        // Feature members without a feature record are structural timeline slots.
+        order.members.retain(|id| features.contains_key(id));
+        for scope in &mut order.scopes {
+            scope.members.retain(|id| features.contains_key(id));
         }
         sort_scopes(design, &features, &mut order)?;
         let several = order.scopes.len() > 1;

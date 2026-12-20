@@ -788,3 +788,27 @@ fn exact_input_position_survives_a_shared_traversal_boundary() {
     index.pinned_evaluations.insert(position, None);
     assert!(index.input_topology(&feature_id(2)).is_none());
 }
+
+#[test]
+fn missing_feature_members_preserve_the_previous_real_input() {
+    for position in [0, 1] {
+        let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+        let missing = serde_json::from_value(json!({
+            "kind": "feature", "value": "f3d:design:timeline-item#42"
+        }))
+        .unwrap();
+        let cadmpeg_ir::design::container::Container::Ordered { members, .. } =
+            ir.design.containers.first_mut().unwrap()
+        else {
+            unreachable!();
+        };
+        members.insert(position, missing);
+        let input = input_topology(&ir, &feature_id(2)).unwrap();
+        assert_eq!(input["input_after"], feature_id(1));
+        let baseline = history(|earlier, _| vec![state(1, 1, earlier)]);
+        assert_eq!(input, input_topology(&baseline, &feature_id(2)).unwrap());
+        let design = crate::ir_wire::to_value(&ir).unwrap();
+        let plan = crate::design_history::Plan::new(&design["design"]).unwrap();
+        assert_eq!(plan.order.members, vec![feature_id(1), feature_id(2)]);
+    }
+}
