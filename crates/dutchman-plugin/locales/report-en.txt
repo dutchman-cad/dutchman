@@ -15,9 +15,9 @@ A feature couldn't be rebuilt from its sketch, so its stored result was imported
 A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that featu
 Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with yo
 SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept in
-Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable 
+Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable
 Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks
-Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape 
+Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape
 Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe
 Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affe
 Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not a
