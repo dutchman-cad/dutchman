@@ -291,10 +291,9 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         {
             return Err("a native body reference is not supported yet".into());
         }
-        if pick.get("context").is_some()
-            || pick.get("domain").is_some()
-            || pick.get("native").is_some()
-        {
+        // Native integers are provenance, not occurrence context. The typed
+        // resolution below establishes which input bodies the move acts on.
+        if pick.get("context").is_some() || pick.get("domain").is_some() {
             return Err("moved body instances are not supported yet".into());
         }
         let resolved = pick

@@ -335,11 +335,67 @@ fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
 #[test]
 fn moved_native_body_uses_explicit_resolution() {
     let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-        "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"resolved-body"}]}]}});
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+        "resolved":[{"kind":"body","value":"resolved-body"}]}]}});
     assert_eq!(
         moved_bodies(Some(&selection)).unwrap(),
         vec!["resolved-body"]
     );
     selection["picks"]["value"][0]["resolved"] = json!([{"kind":"face","value":"face"}]);
     assert!(moved_bodies(Some(&selection)).is_err());
+}
+
+#[test]
+fn moved_native_body_without_resolution_keeps_its_refusal() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}}}]}});
+    assert_eq!(
+        moved_bodies(Some(&selection)).unwrap_err(),
+        "a native body reference is not supported yet"
+    );
+}
+
+#[test]
+fn moved_native_body_still_refuses_occurrences() {
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+        "resolved":[{"kind":"occurrence","value":"test:occurrence#1"}]}]}});
+    assert!(moved_bodies(Some(&selection)).is_err());
+    selection["picks"]["value"][0]["resolved"] = json!([{"kind":"body","value":"test:body#1"}]);
+    for field in ["context", "domain"] {
+        let mut contextual = selection.clone();
+        contextual["picks"]["value"][0][field] = json!({"occurrence":"test:occurrence#1"});
+        assert_eq!(
+            moved_bodies(Some(&contextual)).unwrap_err(),
+            "moved body instances are not supported yet"
+        );
+    }
+}
+
+#[test]
+fn moved_native_body_projects_the_resolved_body_and_motion() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&design).unwrap();
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"test","value":{"kind":"integers","value":[12]}},
+            "resolved":[{"kind":"body","value":"test:body#1"}]}]}},
+        "mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"translate","value":{
+            "direction":{"resolved":[0,1,0]},"distance":{"kind":"literal","value":7}}}]},
+        "native_options":{},"source_settings":{}}});
+    let (row, _) = project(&operation, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"move_body","value":{
+        "bodies":{"kind":"bodies","value":["test:body#1"]},
+        "copies":0,"translation":{"x":0.0,"y":7.0,"z":0.0}}})
+    );
 }
