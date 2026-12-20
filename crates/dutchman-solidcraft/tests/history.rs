@@ -22591,6 +22591,64 @@ fn design_features_map_in_timeline_order() {
 }
 
 #[test]
+fn solidworks_weld_rows_do_not_stop_design_history() {
+    for folder in [
+        "sldprt:Weld Folder",
+        "sldprt:Weld Sub Folder",
+        "sldprt:Detail Folder",
+    ] {
+        for blocker in [
+            None,
+            Some("test:solid-operation"),
+            Some("sldprt:Weld Bead impostor"),
+        ] {
+            let native = |n, name, kind| {
+                design_feature(
+                    n,
+                    name,
+                    json!({"kind": "native", "value": {"kind": kind, "native_options": {}, "source_settings": {}}}),
+                )
+            };
+            let mut features = vec![
+                native(1, "Renamed folder", folder),
+                native(2, "Weld Bead1", "sldprt:Weld Bead"),
+            ];
+            if let Some(kind) = blocker {
+                // Even a weld display name must not exempt a real blocker.
+                features.push(native(5, "Weld Folder", kind));
+            }
+            features.push(design_feature(
+                3,
+                "Sketch1",
+                json!({"kind": "sketch", "value": "se:design:sketch#1"}),
+            ));
+            features.push(design_feature(
+                4,
+                "Boss-Extrude1",
+                design_extrude(
+                    1,
+                    design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                    json!({"kind": "new_body"}),
+                ),
+            ));
+            let (document, report) = projected(design_cube(features, &[(1, 3)], None));
+            let extruded = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "extrude" && f["name"] == "Boss-Extrude1");
+            assert_eq!(extruded, blocker.is_none(), "{report:?}");
+            assert!(
+                report.losses().iter().any(|loss| loss
+                    .detail
+                    .contains("weld beads are not supported yet")),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     let native = design_feature(
         1,
