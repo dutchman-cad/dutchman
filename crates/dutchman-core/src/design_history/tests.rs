@@ -1768,20 +1768,85 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
 }
 
-#[test]
-fn two_modelling_timelines_in_one_scope_are_declined() {
-    let ir = timeline_beside_section_group(Vec::new());
+fn independent_modeling_roots() -> Value {
+    let ir = design_only(
+        vec![
+            feature(1, "Primary", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
-        "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(2)}],
-        "folders": [], "rollback": {"kind": "end"}}});
-    wire["design"]["features"][0]["definition"]["operation"] =
-        json!({"kind": "extrude", "value": {}});
-    wire["design"]["features"][1]["definition"]["operation"] =
-        json!({"kind": "extrude", "value": {}});
+    wire["design"]["containers"] = json!([
+        {"kind":"ordered", "value":{"id":TIMELINE, "kind":"timeline",
+            "members":[{"kind":"feature", "value":feature_id(1)}],
+            "folders":[], "rollback":{"kind":"end"}}},
+        {"kind":"ordered", "value":{"id":SECTIONS, "kind":"timeline",
+            "members":[{"kind":"feature", "value":feature_id(2)}],
+            "folders":[], "rollback":{"kind":"end"}}}
+    ]);
+    wire["design"]["scopes"][0]["roots"] = json!([TIMELINE, SECTIONS]);
+    wire
+}
+
+#[test]
+fn independent_modeling_roots_keep_the_primary_prefix() {
+    let wire = independent_modeling_roots();
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert_eq!(order.members, [feature_id(1), feature_id(2)]);
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("imported geometry"));
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (projected, written) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 1);
+    let features = projected["features"].as_array().unwrap();
+    assert_eq!(
+        operation(features.iter().find(|f| f["id"] == feature_id(1)).unwrap())["kind"],
+        "extrude"
+    );
+    assert_eq!(
+        operation(features.iter().find(|f| f["id"] == feature_id(2)).unwrap())["kind"],
+        "native"
+    );
+}
+
+#[test]
+fn cross_root_consumption_is_declined() {
+    for (consumer, producer) in [(0, 2), (1, 1)] {
+        let mut wire = independent_modeling_roots();
+        wire["design"]["features"][consumer]["inputs"] =
+            json!([{"kind":"feature", "value":feature_id(producer)}]);
+        let error = super::timeline::order(&wire["design"]).err().unwrap();
+        assert!(error.contains("cross-root"), "{error}");
+    }
+}
+
+#[test]
+fn cross_root_named_body_consumption_is_declined() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = crate::ir_wire::from_value(independent_modeling_roots()).unwrap();
+    let body = ir.geometry.bodies[0].id.clone();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(body.clone()),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: ir.design.features[0].id.clone(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["inputs"] = json!([{"kind":"body", "value":body}]);
     let error = super::timeline::order(&wire["design"]).err().unwrap();
-    assert!(error.contains(SECTIONS), "{error}");
-    assert!(error.contains("extra root"), "{error}");
+    assert!(error.contains("cross-root"), "{error}");
 }
 
 fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
