@@ -33,7 +33,7 @@ pub(crate) fn text(source: &str, locale: Locale) -> String {
         .lines()
         .filter_map(|line| line.split_once('\t'))
         .collect();
-    rows.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.0.len()));
     let mut result = source.to_owned();
     for (english, german) in rows {
         result = result.replace(english, german);
