@@ -233,7 +233,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let limits = cadmpeg_core::decode::ResourceLimits::desktop();
     if ir.design.evaluations.len() > 100_000 {
         return None;
     }
@@ -246,19 +246,39 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     if candidates.next().is_some() {
         return None;
     }
-    // A source-reference-only cache may bind final geometry to an earlier body
-    // identity. It is useful for selection, but is not a neutral checkpoint proof.
-    if evaluation.native_ref.is_some() {
-        return None;
-    }
     let content = evaluation.content.as_ref()?;
-    if !matches!(
-        &content.base,
-        cadmpeg_ir::design::evaluation::StateBase::Empty
-    ) || !content.delta.poses.is_empty()
-        || !content.delta.instance_bodies.is_empty()
+    // Native snapshot aliases can contain final geometry under an earlier body
+    // identity. An evaluation-based delta instead describes this boundary: let
+    // the resolver apply its base and removals before measuring the result.
+    if evaluation.native_ref.is_some()
+        && matches!(
+            &content.base,
+            cadmpeg_ir::design::evaluation::StateBase::Empty
+        )
     {
         return None;
+    }
+    // Measurements are local topology only. Reject placement/instance changes
+    // throughout the chain, including those inherited from a base checkpoint.
+    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let evaluations: BTreeMap<_, _> = ir
+        .design
+        .evaluations
+        .iter()
+        .map(|row| (&row.id, row))
+        .collect();
+    let mut current = evaluation;
+    for _ in 0..=ir.design.evaluations.len() {
+        let content = current.content.as_ref()?;
+        if !content.delta.poses.is_empty() || !content.delta.instance_bodies.is_empty() {
+            return None;
+        }
+        match &content.base {
+            cadmpeg_ir::design::evaluation::StateBase::Empty => break,
+            cadmpeg_ir::design::evaluation::StateBase::Evaluation(base) => {
+                current = evaluations.get(base)?;
+            }
+        }
     }
     if !matches!(
         &evaluation.status,
@@ -266,7 +286,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
     let topology = state.records();
     if [
         topology.points.len(),
