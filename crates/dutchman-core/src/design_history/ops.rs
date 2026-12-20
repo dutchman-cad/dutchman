@@ -1105,7 +1105,14 @@ fn extrude(
     }
     row.insert(
         "profile".to_owned(),
-        json!({"kind": "planar", "value": selected}),
+        // Spatial sections must reach the writer's source-body confirmation
+        // path as spatial operands. A planar wrapper hides that requirement
+        // from history admission even though the extrude mapper unwraps it.
+        if kind(&selected) == Some("spatial_sketch_profiles") {
+            selected
+        } else {
+            json!({"kind": "planar", "value": selected})
+        },
     );
     // The model row cannot leave a direction or a start out; what the design does not state
     // is written as the row's own unresolved state, which the mapper refuses by name.

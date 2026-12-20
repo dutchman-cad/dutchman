@@ -110,6 +110,7 @@ pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
     named: BTreeMap<&'a str, Vec<String>>,
     positions: BTreeMap<Position, usize>,
+    new_body_births: BTreeMap<String, (String, usize)>,
 }
 
 impl<'a> OutputIndex<'a> {
@@ -181,10 +182,42 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
+        let new_bodies: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter_map(|feature| {
+                let FeatureOperation::Extrude(extrude) = &feature.definition.operation else {
+                    return None;
+                };
+                let output = serde_json::to_value(&extrude.output).ok()?;
+                (output.pointer("/boolean/kind").and_then(Value::as_str) == Some("new_body"))
+                    .then_some(feature.id.as_str())
+            })
+            .collect();
+        let mut new_body_births = BTreeMap::new();
+        for (producer, bodies) in &named {
+            if !new_bodies.contains(producer) {
+                continue;
+            }
+            let Some(place) = places.get(*producer) else {
+                continue;
+            };
+            let Some(rank) = positions.get(&place.after) else {
+                continue;
+            };
+            for body in bodies {
+                new_body_births.insert(
+                    body.clone(),
+                    (place.scope.definition.as_str().to_owned(), *rank),
+                );
+            }
+        }
         Self {
             places,
             named,
             positions,
+            new_body_births,
         }
     }
 
@@ -852,6 +885,22 @@ fn input_topology_in(
     }
     if state.name_count > SAMPLED_EDGES {
         return None;
+    }
+    if let Some(position) = pinned {
+        let pin_rank = index.outputs.positions.get(position)?;
+        // A complete capture is not proof of an input body when that body's
+        // declared new-body extrude has not executed at the pinned position.
+        if state.records.bodies.iter().any(|body| {
+            index
+                .outputs
+                .new_body_births
+                .get(body.id.as_str())
+                .is_some_and(|(scope, birth)| {
+                    scope == place.scope.definition.as_str() && birth > pin_rank
+                })
+        }) {
+            return None;
+        }
     }
     let entity_names = &state.names;
     let records = state.records.as_ref();

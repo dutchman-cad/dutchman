@@ -73,6 +73,7 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     restore_closed_profiles(&mut wire);
     resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);
+    states::anchor_selections(&mut wire);
     sweeps::resolve_vertices(&mut wire);
     sweeps::spatial_profiles(&mut wire);
     let legacy = wire.clone();
@@ -885,6 +886,7 @@ fn references(value: &Value, id: &str) -> bool {
 }
 
 struct Ctx {
+    datum_dependencies: BTreeMap<String, Vec<Value>>,
     /// The feature that owns each sketch, by sketch id.
     owners: BTreeMap<String, String>,
     /// Sketches a native selection takes a profile from: the source states no loop table for
@@ -973,7 +975,40 @@ impl Ctx {
         }
         stated.extend(elsewhere);
         let native = native.difference(&stated).cloned().collect();
-        Self { owners, native }
+        let datums: std::collections::BTreeSet<_> = features
+            .iter()
+            .filter(|candidate| {
+                candidate
+                    .pointer("/definition/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("datum_"))
+            })
+            .filter_map(|candidate| candidate["id"].as_str())
+            .collect();
+        let datum_dependencies = features
+            .iter()
+            .filter_map(|feature| {
+                let id = feature["id"].as_str()?;
+                let inputs: Vec<_> = feature["dependencies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|dependency| dependency.as_str().is_some_and(|id| datums.contains(id)))
+                    .map(|dependency| {
+                        json!({"reference":{"kind":"picks","value":{
+                            "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                                "target":{"kind":"datum","value":{"feature":dependency}}}]}
+                        }}})
+                    })
+                    .collect();
+                Some((id.to_owned(), inputs))
+            })
+            .collect();
+        Self {
+            owners,
+            native,
+            datum_dependencies,
+        }
     }
 
     // An edited owner may no longer consume its earlier sketch (for example a
@@ -1019,6 +1054,13 @@ impl Ctx {
         let mut row = json!({"id": id, "owner": owner, "plane": plane,
             "solve": {"status": "current"}, "loops": sketch["profiles"].as_array().into_iter().flatten().filter(|_| !self.native.contains(id)).map(|ring|
                 json!({"kind":"boundary","value":ring.as_array().into_iter().flatten().cloned().collect::<Vec<_>>()})).collect::<Vec<_>>(), "native_options": {}, "source_settings": {}});
+        if let Some(inputs) = self
+            .datum_dependencies
+            .get(owner)
+            .filter(|inputs| !inputs.is_empty())
+        {
+            row["plane"]["inputs"] = json!(inputs);
+        }
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
         }
@@ -1322,7 +1364,9 @@ fn extent_plane(value: &Value) -> Value {
     );
     if value["source"] == "face_surface" {
         if let Some(mut selection) = body::selection(&value["face"], "face") {
-            // This shorthand explicitly supplies the historical face surface.
+            // This construction explicitly states an input face's supporting
+            // plane. The generic final-face shorthand otherwise anchors it at
+            // current geometry, losing the historical surface provenance.
             selection["at"] = json!({"kind":"input"});
             construction["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},
                 "reference":{"kind":"picks","value":selection}}]);
@@ -2533,6 +2577,7 @@ mod unused_sketch_tests {
         missing.retain_stated_owners(&design, &[]);
         assert!(missing.sketch(&sketches[0]).is_none());
         let mut changed = Ctx {
+            datum_dependencies: Default::default(),
             owners: BTreeMap::from([("test:design:sketch#1".to_owned(), "new-owner".to_owned())]),
             native: Default::default(),
         };

@@ -283,6 +283,9 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 })
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            if let Some(at) = v.pointer("/attachment/value/test_selection_at") {
+                data["attachment"]["at"] = at.clone();
+            }
             if kind == "sheet_metal_attached_plate" {
                 data["profile"] = pick(v.get("profile")?)?;
                 data["thickness"] = lit(v.get("thickness")?.clone());
@@ -334,6 +337,9 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            if let Some(at) = v.pointer("/edges/value/test_selection_at") {
+                data["edges"]["at"] = at.clone();
+            }
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
