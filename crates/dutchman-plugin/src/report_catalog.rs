@@ -27,11 +27,16 @@ pub(crate) fn text(source: &str, locale: Locale) -> String {
         return source.to_owned();
     }
     let catalog = include_str!("../locales/report-de.tsv");
+    // Longer English keys first, so a short key ("file reader") never rewrites part
+    // of a longer phrase that has its own row.
+    let mut rows: Vec<(&str, &str)> = catalog
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    rows.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
     let mut result = source.to_owned();
-    for line in catalog.lines() {
-        if let Some((english, german)) = line.split_once('\t') {
-            result = result.replace(english, german);
-        }
+    for (english, german) in rows {
+        result = result.replace(english, german);
     }
     // Counted assembly diagnostics from both current and older producers. The
     // core has already expanded optional English endings before this boundary.
