@@ -31522,3 +31522,107 @@ fn solidcraft_replays_variable_fillets_from_their_stated_start() {
         assert_eq!(x > 20.0, reversed, "{name}: {body}");
     }
 }
+
+// A generic box checkpoint with a joining extrude.
+fn evaluated_base_box(stored: bool, consumed: bool) -> Model {
+    let model = rolled_back_history(None, &[]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.retain(|row| row["name"] != "Boss B" && (consumed || row["name"] != "Boss A"));
+    let base = features
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#2")
+        .unwrap();
+    base["name"] = json!("Base box");
+    base["definition"] = json!({"kind":"operation","value":{"kind":"base_feature",
+        "value":{"bodies":{"kind":"resolved","value":{"bodies":[]}}}}});
+    base["dependencies"] = json!([]);
+    base["outputs"] = json!([]);
+    let mut model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    if stored {
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = wire["geometry"].clone();
+        let body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        delta["owners"][&body] = scope.clone();
+        wire["design"]["evaluations"].as_array_mut().unwrap().push(json!({
+            "id":"synthetic:base:evaluation#1", "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#2"}}},
+            "content":{"base":{"kind":"empty"},"delta":delta}
+        }));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    }
+    model
+}
+
+#[test]
+fn consumed_base_box_imports_once_and_join_targets_its_identity() {
+    let (document, report) = convert(
+        &evaluated_base_box(true, true),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    for name in ["Base box", "Boss A"] {
+        let row = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|row| row.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(row.status, dutchman_core::FeatureStatus::Mapped, "{row:?}");
+    }
+    let features = document["features"].as_array().unwrap();
+    let imports: Vec<_> = features
+        .iter()
+        .filter(|row| row["name"] == "Base box")
+        .collect();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0]["type"], "import");
+    let join = features.iter().find(|row| row["name"] == "Boss A").unwrap();
+    assert_eq!(join["targets"], imports[0]["body_names"]);
+}
+
+#[test]
+fn unconsumed_base_box_stays_not_needed() {
+    let (_, report) = convert(
+        &evaluated_base_box(true, false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Base box"))
+        .unwrap();
+    assert_eq!(row.status, dutchman_core::FeatureStatus::NotNeeded);
+}
+
+#[test]
+fn consumed_base_box_without_stored_bodies_explains_what_is_missing() {
+    let (_, report) = convert(
+        &evaluated_base_box(false, true),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Base box"))
+        .unwrap();
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("its stored body is missing")),
+        "{row:?}"
+    );
+}

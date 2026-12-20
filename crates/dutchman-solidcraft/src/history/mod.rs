@@ -4773,6 +4773,9 @@ fn map_feature(
             reference::map(feature, feature.pointer("/source_properties/design_reference").unwrap_or(&Value::Null), ctx, report).map(Mapped::Feature)
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
+        Some("base_feature") if base::holds_none(definition) && base::consumed_stored(feature, ctx) => {
+            base::import_after(feature, ctx).map(Mapped::Feature)
+        }
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),

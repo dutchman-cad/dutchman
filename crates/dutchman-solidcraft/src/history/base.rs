@@ -43,6 +43,55 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+/// Empty source selections can still have an evaluated result needed downstream.
+/// Do not activate imports for unconsumed rows: their final geometry stays as before.
+pub(super) fn consumed_stored(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let stored = ctx
+        .states()
+        .map(|states| states.after_bodies(id))
+        .unwrap_or_default();
+    let ids: Vec<&str> = stored.iter().map(|body| body.id.as_str()).collect();
+    !later_changes(feature, &ids, ctx).is_empty()
+        || ctx.arena("features").iter().any(|row| {
+            row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && row.get("ordinal").and_then(Value::as_u64)
+                    > feature.get("ordinal").and_then(Value::as_u64)
+                && row
+                    .get("dependencies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|dependencies| {
+                        dependencies
+                            .iter()
+                            .any(|dependency| dependency.as_str() == Some(id))
+                    })
+        })
+}
+
+pub(super) fn import_after(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let bodies = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states().map(|states| states.after_bodies(id)))
+        .unwrap_or_default();
+    let first = bodies.first().ok_or("its stored body is missing")?;
+    let label = name(feature).unwrap_or("Base Feature").to_owned();
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    let model = nested_model(source, first, &label, ctx)?;
+    let ids: Vec<&str> = bodies.iter().map(|body| body.id.as_str()).collect();
+    let part = dutchman_core::with_bodies(&model, &ids, label.clone())
+        .map_err(|why| format!("its stored body {why}"))?;
+    let text = step::restate(&part, &mut Report::default()).map_err(|err| err.to_string())?;
+    let names = super::faces::import_names(ctx, &ids, Some(&text));
+    ctx.builds = true;
+    Ok(json!({
+        "id": ctx.id(), "name": label, "type": "import", "suppressed": false,
+        "file": format!("{label}.step"), "step": "", STEP: text, "body_names": names
+    }))
+}
+
 /// Maps a base feature whose operation is `definition`.
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
