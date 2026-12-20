@@ -132,12 +132,6 @@ Resolved planar sketches retain their source-plane construction references as
 helper dependencies. A solved frame alone does not imply that a binder is unused;
 its source geometry must still satisfy the writer's existing helper checks.
 
-Captured Boolean operands retained as native selection text can carry neutral
-`generated` body references. Dutchman preserves their producer and local body
-identities, requiring each producer to precede the Boolean. Insert body names
-still require the insert's body bindings and a captured earlier feature result;
-removing that result evidence leaves the Boolean unsupported.
-
 When an Onshape Derived insert arrives only as a native operation, the projection
 cannot supply a referenced design or publish its companion. Its refusal names that
 missing reference and keeps the final geometry. Exporting the referenced Part Studio
@@ -332,3 +326,8 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+Linked design source scopes stay in their companion document. Their features do
+not replay in the host before the insert, where their body names would collide
+with the inserted bodies. This does not establish captured Boolean results:
+those still require evidence from the decoded history.
