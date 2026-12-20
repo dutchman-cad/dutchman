@@ -608,11 +608,16 @@ pub(super) fn ring(
                     };
                     for p in points {
                         if let Some(t) = c.parameter(p) {
+                            // An open carrier's own ends cannot create positive-length
+                            // fragments, even when another curve meets them tangentially.
+                            if !c.closed() && (t <= a + EPS || t >= b - EPS) {
+                                continue;
+                            }
                             // A cut at the seam of a closed curve is its origin,
                             // never the end of a full turn.
                             if c.closed() {
                                 cuts.push(if near(c.at(t), c.at(a)) { a } else { t })
-                            } else if t > a + EPS && t < b - EPS {
+                            } else {
                                 cuts.push(t)
                             }
                         }
@@ -1001,6 +1006,66 @@ mod tests {
             assert!((interval[0].as_f64().unwrap() - from).abs() < 1e-9, "{i}");
             assert!((interval[1].as_f64().unwrap() - to).abs() < 1e-9, "{i}");
         }
+    }
+
+    #[test]
+    fn open_carrier_endpoint_tangencies_do_not_add_fragments() {
+        let mut curves = open_square(&[("bottom", line((0., 0.), (10., 0.)))]);
+        for (id, x) in [("start_arc", 0.), ("end_arc", 10.)] {
+            curves.insert(
+                id.into(),
+                json!({"kind":"arc", "center":{"u":x,"v":1.},
+                "radius":1., "start_angle":std::f64::consts::PI, "end_angle":TAU}),
+            );
+        }
+        for i in 1..=6 {
+            let x = f64::from(i);
+            curves.insert(format!("crossing_{i}"), line((x, -1.), (x, 1.)));
+        }
+        let pieces: Vec<_> = (0..7).map(|i| ("bottom", i, 7)).collect();
+        let resolved = ring(&close(&pieces), &curves).unwrap();
+        assert_intervals(
+            &resolved,
+            &[
+                (0., 0.1),
+                (0.1, 0.2),
+                (0.2, 0.3),
+                (0.3, 0.4),
+                (0.4, 0.5),
+                (0.5, 0.6),
+                (0.6, 1.),
+            ],
+        );
+        assert_eq!(resolved.as_array().unwrap().len(), 10);
+    }
+
+    #[test]
+    fn open_carrier_meeting_beyond_endpoint_tolerance_still_cuts() {
+        for t in [EPS * 2., 1. - EPS * 2.] {
+            let x = 10. * t;
+            let curves = open_square(&[
+                ("bottom", line((0., 0.), (10., 0.))),
+                ("crossing", line((x, -1.), (x, 1.))),
+            ]);
+            let resolved = ring(&close(&[("bottom", 0, 2), ("bottom", 1, 2)]), &curves).unwrap();
+            assert_intervals(&resolved, &[(0., t), (t, 1.)]);
+        }
+    }
+
+    #[test]
+    fn closed_carrier_seam_meetings_remain_cuts() {
+        let curves = sketch(&[
+            ("round", circle(0.)),
+            ("crossing", line((-2., 0.), (2., 0.))),
+        ]);
+        let resolved = ring(&json!([edge("round", 0, 2), edge("round", 1, 2)]), &curves).unwrap();
+        assert_intervals(
+            &resolved,
+            &[(0., std::f64::consts::PI), (std::f64::consts::PI, TAU)],
+        );
+        assert!(ring(&json!([edge("round", 0, 1)]), &curves)
+            .unwrap_err()
+            .contains("cut count mismatch"));
     }
 
     #[test]
