@@ -2320,6 +2320,19 @@ mod tests {
     }
 
     #[test]
+    fn native_within_sketch_uses_legacy_single_region_safeguards() {
+        // The design projection deliberately supplies no native annotation text.
+        let native = json!({"kind":"sketch_selection",
+            "value":{"sketch":"s","selections":[]}});
+        let one = json!({"sketches":[{"id":"s","profiles":[[
+            {"entity":"e0","reversed":false},
+            {"entity":"e1","reversed":false},
+            {"entity":"e2","reversed":false}]]}]});
+        assert_eq!(select(&one, native.clone()).unwrap(), json!({"type":"all"}));
+        assert!(select(&model(), native).unwrap_err().contains("2 profiles"));
+    }
+
+    #[test]
     fn a_selection_cadmpeg_keeps_native_is_the_profile_of_a_one_profile_sketch() {
         let one = json!({"sketches": [{"id": "s", "profiles": [
             [{"entity": "e0", "reversed": false}, {"entity": "e1", "reversed": false}, {"entity": "e2", "reversed": false}],
