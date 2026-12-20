@@ -477,7 +477,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;

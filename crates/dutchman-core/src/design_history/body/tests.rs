@@ -295,6 +295,8 @@ fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
         input_bodies(&selection, "consumer", &plan).unwrap(),
         ["test:model:body#1"]
     );
+    let boolean = crate::design_history::ops::all_input_bodies(&selection, "consumer", &plan);
+    assert!(!boolean.is_err_and(|e| e.contains("ambiguous")));
     plan.input_topologies
         .push(json!({"id":"second","input_of":"consumer","bodies":[]}));
     assert!(input_bodies(&selection, "consumer", &plan)
