@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::edit::state_view::EvaluationResolver;
 use cadmpeg_ir::design::evaluation::Evaluation;
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
@@ -284,6 +285,9 @@ pub struct StateIndex<'a> {
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
+    /// One resolver session for the whole document: evaluation and scope indexes, checked
+    /// chains and ancestor states are built once and shared by every resolution.
+    resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
 }
@@ -333,6 +337,7 @@ impl<'a> StateIndex<'a> {
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
+            resolver: RefCell::new(ir.evaluation_resolver()),
             input_evaluations,
             pinned_evaluations,
         }
@@ -346,8 +351,9 @@ impl<'a> StateIndex<'a> {
                 // Use the same bounded resource profile as native decoding. Stored input
                 // checkpoints can depend on a long chain of later checkpoints.
                 let state = self
-                    .ir
-                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
+                    .resolver
+                    .borrow_mut()
+                    .resolve(&evaluation.id, &ResourceLimits::desktop())
                     .ok()?;
                 Some(Rc::new(StoredState {
                     records: Rc::new(state.records().clone()),
@@ -594,8 +600,9 @@ impl<'a> StateIndex<'a> {
             if matches.next().is_some() || evaluation.content.is_none() {
                 return None;
             }
-            self.ir
-                .resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
+            self.resolver
+                .borrow_mut()
+                .resolve(&evaluation.id, &ResourceLimits::desktop())
                 .ok()
         };
         match (unique(&place.before), unique(&place.after)) {
