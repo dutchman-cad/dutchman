@@ -595,8 +595,8 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     {
         return;
     }
-    // A complete captured single-body checkpoint has no legacy centre string.
-    // Its one body supplies the identity corresponding to the one proven centre.
+    // A complete captured single-body checkpoint has no legacy center string.
+    // Its one body supplies the identity corresponding to the one proven center.
     let captured_entry = match (records.bodies.as_slice(), centers.len()) {
         ([body], 1) => Some(format!("{}:", body.id.as_str())),
         _ => None,
@@ -5957,7 +5957,7 @@ mod tests {
     }
 
     #[test]
-    fn unordered_modelling_group_keeps_the_built_prefix() {
+    fn unordered_modeling_group_keeps_the_built_prefix() {
         let mut model = design::with_design(
             cube(),
             vec![

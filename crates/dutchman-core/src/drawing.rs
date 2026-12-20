@@ -387,7 +387,7 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
 /// counterclockwise, as the listings from the sheet down place it.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
-    /// Where the frame's origin is on the sheet, in millimetres.
+    /// Where the frame's origin is on the sheet, in millimeters.
     pub origin: [f64; 2],
     /// How far the frame is turned counterclockwise, in radians.
     pub angle: f64,
