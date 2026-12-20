@@ -393,7 +393,23 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
     let [_] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    produced(feature, ctx).or_else(|| {
+        // Rigid motion preserves face identities. A complete stored result can
+        // therefore be historical even when `made_by` sees the final face set.
+        // Use the producer's exact body, never a nearby or differently named one.
+        if !later_changes(feature, ids, ctx)
+            .iter()
+            .any(|row| super::operation_kind(row) == Some("move_body"))
+        {
+            return None;
+        }
+        let id = feature.get("id")?.as_str()?;
+        let bodies = ctx.states()?.after_bodies(id);
+        let [body] = ids else { return None };
+        let mut matches = bodies.into_iter().filter(|stored| stored.id == *body);
+        let stored = matches.next()?;
+        matches.next().is_none().then_some(stored)
+    })
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {

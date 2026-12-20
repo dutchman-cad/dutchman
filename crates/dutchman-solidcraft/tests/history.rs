@@ -27172,6 +27172,61 @@ fn body_moves_rebuild_from_a_captured_base_with_two_identity_aliases() {
 }
 
 #[test]
+fn body_moves_use_the_stored_base_state_with_unchanged_face_ids() {
+    let (base, mut legacy) = based_cube_changed_later_fixture(false);
+    let features = legacy["model"]["features"].as_array_mut().unwrap();
+    features.retain(|f| f["ordinal"] == 0 || f["ordinal"] == 9);
+    let moved = features.iter_mut().find(|f| f["ordinal"] == 9).unwrap();
+    moved["definition"]["value"] = body_move([7.0, 0.0, 0.0], None);
+    let ir = common::legacy::from_str(&legacy.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    let records = wire["geometry"].clone();
+    // Final geometry is the translated cube; all topology identities survive.
+    wire["geometry"]["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 7.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let producer = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["definition"]["operation"]["kind"] == "stored")
+        .unwrap()["id"]
+        .clone();
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#base", "scope":scope, "status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":producer}}},
+        "content":{"base":{"kind":"empty"},"delta":delta}
+    }]);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).contains("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let moved = features.iter().find(|f| f["type"] == "move").unwrap();
+    let imported = features.iter().find(|f| f["type"] == "import").unwrap();
+    assert_eq!(moved["bodies"], imported["body_names"]);
+    assert_eq!(moved["translate"], json!(["7 mm", "0 mm", "0 mm"]));
+    if let Some(cli) = solidcraft() {
+        let (_, report) = convert(&model, &writer.verification(Verification::With(cli)));
+        assert!(history_line(&report).contains("verified"), "{report:?}");
+    }
+}
+
+#[test]
 fn body_moves_refuse_copies_unresolved_bodies_and_older_targets() {
     for (change, reason) in [
         // The fixture's move has no outputs, so nothing names its copy.
