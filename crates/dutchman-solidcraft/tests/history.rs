@@ -19,6 +19,39 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
+/// A SolidCraft host that never answers, like a machine without SolidCraft.
+#[derive(Debug)]
+struct NoEngine;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
+    fn evaluate(
+        &self,
+        _design: &[u8],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Value, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+
+    fn run(
+        &self,
+        _design: &[u8],
+        _commands: &[Value],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+}
+
+/// Mapping assertions use a fixed target and never discover an installed engine.
+/// Tests of replay continue to supply their real or recorded evaluator explicitly.
+fn mapping_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()))
+        .evaluator(std::sync::Arc::new(NoEngine))
+}
+
 const SKETCH: &str = "f3d:model:sketch#1";
 
 fn entity(key: u32, geometry: Value) -> Value {
@@ -1349,10 +1382,7 @@ fn a_loft_section_taking_several_loops_of_its_sketch_is_refused() {
             ir: common::legacy::from_str(&wire.to_string()).unwrap(),
             ..model
         };
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
         assert!(!document["features"]
             .as_array()
             .unwrap()
@@ -2946,9 +2976,7 @@ fn written(model: &Model) -> (Vec<u8>, Report) {
         model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::detected(
-                &Verification::Auto,
-            ))),
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default())),
     )
 }
 
@@ -3197,7 +3225,7 @@ fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
     .unwrap();
     let (document, report) = convert(
         &model,
-        &SolidCraftWriter::new()
+        &mapping_writer()
             .verification(Verification::Off)
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1)),
     );
@@ -4919,7 +4947,7 @@ fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refus
     for (rounded, at) in [(true, [0.1, 0.1, 10.0]), (false, [3.0, 5.0, 10.0])] {
         let (_, report) = convert(
             &curved_hole(rounded, directed(at, [0.0, 0.0, -1.0])),
-            &SolidCraftWriter::new()
+            &mapping_writer()
                 .verification(Verification::Off)
                 .target_version(Some("0.40.0".parse().unwrap())),
         );
@@ -4936,7 +4964,7 @@ fn curved_hole_entries_keep_older_targets_open_with_a_named_blocker() {
     for target in ["0.18.2", "0.39.0"] {
         let (_, report) = convert(
             &curved_hole(false, directed([7.0, 5.0, 10.0], [0.0, 0.0, -1.0])),
-            &SolidCraftWriter::new()
+            &mapping_writer()
                 .verification(Verification::Off)
                 .target_version(Some(target.parse().unwrap())),
         );
@@ -4953,7 +4981,7 @@ fn curved_hole_entries_keep_older_targets_open_with_a_named_blocker() {
 fn curved_hole_entries_require_replay_even_when_the_plane_is_known() {
     let (_, report) = convert(
         &curved_hole(false, directed([7.0, 5.0, 10.0], [0.0, 0.0, -1.0])),
-        &SolidCraftWriter::new()
+        &mapping_writer()
             .verification(Verification::Off)
             .replay(Verification::Off)
             .target_version(Some("0.40.0".parse().unwrap())),
@@ -5047,7 +5075,7 @@ fn solidcraft_replays_curved_hole_entries_after_a_vertical_fillet_or_through_hol
         ] {
             let (bytes, report) = written_with(&curved_hole(rounded, placement), &replaying(&cli));
             assert!(
-                history_line(&report).starts_with("4 of 4 features rebuilt"),
+                history_line(&report).starts_with("5 of 5 features rebuilt"),
                 "{rounded}: {}",
                 history_line(&report)
             );
@@ -5079,7 +5107,13 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
             row[key]["z"] = json!(0.0);
         }
     }
-    let mut later = wire["model"]["features"][3].clone();
+    let mut later = wire["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap()
+        .clone();
     later["id"] = json!("f3d:model:feature#5");
     later["ordinal"] = json!(4);
     later["name"] = json!("Third hole");
@@ -5890,10 +5924,7 @@ fn crossed_profile_history(region: bool) -> Model {
 fn a_selected_crossed_loop_maps_to_its_atomic_regions() {
     for region in [false, true] {
         let model = crossed_profile_history(region);
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
         assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
         let selection = &document["features"][1]["profiles"];
         assert_eq!(selection["type"], "curves");
@@ -6520,7 +6551,7 @@ fn tangent_hole_history() -> Model {
 }
 
 fn pinched_region_writer(version: dutchman_solidcraft::SolidCraftVersion) -> SolidCraftWriter {
-    SolidCraftWriter::new()
+    mapping_writer()
         .verification(Verification::Off)
         .target_version(Some(version))
 }
@@ -6770,7 +6801,7 @@ fn tab_taken_history() -> Model {
 fn loops_that_share_part_of_an_edge_are_named_by_points() {
     let (document, report) = convert(
         &tab_taken_history(),
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &mapping_writer().verification(Verification::Off),
     );
     assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
     // Both loops are taken, so their curves stay solid.
@@ -7083,7 +7114,7 @@ fn listed_concentric_profiles_with_a_thin_gap_are_one_annulus() {
         json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}});
     let (document, report) = convert(
         &nested_circles(&[157.675, 154.5], profile),
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &mapping_writer().verification(Verification::Off),
     );
     assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
     assert_eq!(
@@ -7154,7 +7185,7 @@ fn panel_region() -> Model {
 #[test]
 fn explicit_regions_keep_unused_layout_lines_out_of_their_holes() {
     let model = panel_region();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = mapping_writer().verification(Verification::Off);
     let (document, report) = convert(&model, &writer);
     let curves = document["features"][0]["sketch"]["curves"]
         .as_array()
@@ -7246,7 +7277,7 @@ fn an_inventor_shaped_extrude_needs_confirmation_for_several_profiles() {
     let extent = json!({"kind": "symmetric",
         "side": {"termination": {"kind": "blind", "length": 10.0}}});
     let model = cube_with_history(10.0, inventor_profile.clone(), Some(extent.clone()));
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = mapping_writer().verification(Verification::Off);
     let (document, _) = convert(&model, &writer);
     assert_eq!(
         types(&document),
@@ -7695,7 +7726,7 @@ fn body_patterns_resolve_generated_and_input_state_seeds() {
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new()
+            &mapping_writer()
                 .verification(Verification::Off)
                 .target_version(Some("0.44.0".parse().unwrap())),
         );
@@ -10198,7 +10229,7 @@ fn missing_recipes_without_a_stored_result_and_cuts_still_stop() {
 
 #[test]
 fn a_missing_recipe_uses_final_geometry_only_without_later_body_changes() {
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = mapping_writer().verification(Verification::Off);
     let (document, report) =
         convert_absent_profile(&fallback_cube(false, false, "new_body"), &writer);
     assert_eq!(
@@ -10251,7 +10282,7 @@ fn a_sketchless_extrude_whose_body_a_later_fillet_changes_says_why_it_stops() {
         "f3d/feature.extrude-profile-sketch-absent",
         "Profile selection record 220 of Extrude scope record 217 has a chain record that names no Sketch, and the profile stays native.",
     );
-    SolidCraftWriter::new()
+    mapping_writer()
         .verification(Verification::Off)
         .write(&model, &mut Vec::new(), &mut report)
         .unwrap();
@@ -10298,7 +10329,7 @@ fn a_stored_result_reports_an_external_profile_only_for_the_affected_feature() {
             "f3d/feature.extrude-profile-sketch-absent",
             detail,
         );
-        SolidCraftWriter::new()
+        mapping_writer()
             .verification(Verification::Off)
             .write(&model, &mut Vec::new(), &mut report)
             .unwrap();
@@ -10984,7 +11015,7 @@ fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() 
     ] {
         let (document, report) = convert(
             &contour_flange_model(change),
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &mapping_writer().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(reason), "{report:?}");
         assert!(document["features"]
@@ -11251,10 +11282,7 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
             });
         }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (_, report) = convert(&model, &mapping_writer().verification(Verification::Off));
         assert!(
             history_line(&report).contains(reason),
             "{path}: {}",
@@ -11873,10 +11901,7 @@ fn attached_plates_refuse_unproven_nonrectangular_base_picks() {
         row.as_object_mut().unwrap().remove("carrier");
         row[field] = point;
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (_, report) = convert(&model, &mapping_writer().verification(Verification::Off));
         assert!(
             history_line(&report).contains(reason),
             "{}",
@@ -13328,7 +13353,9 @@ fn curved_end_state_and_membership_limits() {
             .unwrap()
             .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(&model, &trim_extent_writer());
+        // This checks inventory bounds, not construction in an installed SolidCraft.
+        let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
+        let (_, report) = convert(&model, &writer);
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
@@ -13618,7 +13645,7 @@ fn plane_ended_extrudes_after_bodies_end_on_a_face_surface() {
     // The plane is the surface of a face: a SolidCraft pick there ends at the same plane.
     let (document, report) = convert(
         &extrude_ending_at_plane(10.0, Some("face_surface")),
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &mapping_writer().verification(Verification::Off),
     );
     assert!(
         history_line(&report).starts_with("3 of 3 features rebuilt"),
@@ -13671,7 +13698,7 @@ fn plane_ended_extrudes_after_bodies_end_at_a_blind_distance() {
         let model = extrude_ending_at_plane(z, source);
         let (document, report) = convert(
             &model,
-            &SolidCraftWriter::new()
+            &mapping_writer()
                 .verification(Verification::Off)
                 .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_46_0)),
         );
@@ -14382,7 +14409,7 @@ fn slanted_face_starts_and_ends_map_only_on_supported_targets() {
         for historical in [false, true] {
             let model = slanted_face_extent(from, historical);
             for target in ["0.43.0", "0.44.0", "0.44.1"] {
-                let writer = SolidCraftWriter::new()
+                let writer = mapping_writer()
                     .verification(Verification::Off)
                     .target_version(Some(target.parse().unwrap()));
                 let (document, report) = convert(&model, &writer);
@@ -14664,10 +14691,7 @@ fn additional_sketch_relations_keep_their_intent_and_cube_volume() {
     let cli = solidcraft();
     for (definition, expected) in cases {
         let model = sketch_relation_history(definition.clone());
-        let (document, report) = convert(
-            &model,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
         assert_eq!(
             document["features"][0]["type"],
             "sketch",
@@ -16642,7 +16666,7 @@ fn closed_blends_distinguish_missing_historical_carriers_from_non_circular_curve
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
     };
-    let writer = SolidCraftWriter::new()
+    let writer = mapping_writer()
         .verification(Verification::Off)
         .target_version(Some("0.45.0".parse().unwrap()));
     let (_, report) = convert(&model, &writer);
@@ -17356,7 +17380,7 @@ fn multibody_blends_keep_unsupported_dimensions_refused() {
     ] {
         let (_, report) = convert(
             &multibody_blend(kind, dimension),
-            &SolidCraftWriter::new().verification(Verification::Off),
+            &mapping_writer().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(reason), "{report:?}");
     }
@@ -17481,6 +17505,7 @@ fn fake_cli_with_faces(bodies: &[(&str, Vec<Value>)], faces: &[Vec<Value>], dela
 /// A writer that finds blend edges with `cli` and checks nothing else.
 fn replaying(cli: &Path) -> SolidCraftWriter {
     SolidCraftWriter::new()
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()))
         .verification(Verification::Off)
         .replay(Verification::With(cli.to_path_buf()))
 }
@@ -19051,7 +19076,7 @@ fn freecad_cc0_negative_distance_replays_without_flattening() {
         &mut Report::default(),
     )
     .unwrap();
-    let (document, _) = convert(&model, &SolidCraftWriter::new());
+    let (document, _) = convert(&model, &mapping_writer());
     let sketch = document["features"]
         .as_array()
         .unwrap()
@@ -19994,7 +20019,7 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let mut report = Report::default();
     let model =
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
-    let writer = SolidCraftWriter::new();
+    let writer = mapping_writer();
     let (document, report) = convert(&model, &writer);
     assert_eq!(
         report.outcome().unwrap().mode,
@@ -20351,10 +20376,7 @@ fn cc0_spreadsheet_formulas_keep_their_decoded_parameter_dependencies() {
         &mut Report::default(),
     )
     .unwrap();
-    let (doc, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (doc, report) = convert(&model, &mapping_writer().verification(Verification::Off));
     let params = doc["params"].as_array().unwrap();
     assert!(params
         .iter()
@@ -21633,10 +21655,7 @@ fn an_inventor_parts_hole_center_alignments_are_carried() {
         &mut Report::default(),
     )
     .unwrap();
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
     // Each hole circle's center alignment holds by construction: the circle is built on the
     // sketch point it names, so nothing is reported as not carried.
     let dropped: Vec<&str> = report
@@ -22231,10 +22250,7 @@ fn an_offset_datum_with_independent_sketch_consumers_does_not_stop_history() {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     };
-    let (document, report) = convert(
-        &changed,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&changed, &mapping_writer().verification(Verification::Off));
     let outcome = report.outcome().unwrap();
     assert_eq!(
         outcome.features[0].status,
@@ -22253,10 +22269,7 @@ fn an_offset_datum_with_independent_sketch_consumers_does_not_stop_history() {
         ir: common::legacy::from_str(&unresolved.to_string()).unwrap(),
         ..changed
     };
-    let (_, report) = convert(
-        &changed,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (_, report) = convert(&changed, &mapping_writer().verification(Verification::Off));
     assert_eq!(
         report.outcome().unwrap().features[0].status,
         dutchman_core::FeatureStatus::Blocked
@@ -22449,10 +22462,8 @@ fn shells_require_their_own_historical_input_faces() {
             ir: common::legacy::from_str(&wire.to_string()).unwrap(),
             ..model.clone()
         };
-        let (document, report) = convert(
-            &changed,
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
+        let (document, report) =
+            convert(&changed, &mapping_writer().verification(Verification::Off));
         assert!(!document["features"]
             .as_array()
             .unwrap()
@@ -22606,7 +22617,7 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
             ir: common::legacy::from_str(&wire.to_string()).unwrap(),
             ..model
         };
-        let writer = SolidCraftWriter::new()
+        let writer = mapping_writer()
             .verification(Verification::Off)
             .target_version(Some(target.parse().unwrap()));
         let (document, report) = convert(&changed, &writer);
@@ -24094,7 +24105,7 @@ fn spatial_044_extrudes_require_a_planar_loop_and_source_proof() {
     );
     let (_, report) = convert(
         &spatial_044_extrude(0.0),
-        &SolidCraftWriter::new()
+        &mapping_writer()
             .target_version(Some("0.43.0".parse().unwrap()))
             .verification(Verification::Off),
     );
@@ -25354,7 +25365,7 @@ fn unproved_consumed_boolean_tools_remain_blocked_on_every_target() {
         for target in ["0.18.2", "0.43.0", "0.44.0"] {
             let (document, report) = convert(
                 &model,
-                &SolidCraftWriter::new()
+                &mapping_writer()
                     .verification(Verification::Off)
                     .target_version(Some(target.parse().unwrap())),
             );
@@ -26967,7 +26978,7 @@ fn body_moves_rebuild_from_a_captured_base_with_two_identity_aliases() {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
     };
-    let writer = SolidCraftWriter::new()
+    let writer = mapping_writer()
         .verification(Verification::Off)
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
     let (document, report) = convert(&model, &writer);
@@ -28688,7 +28699,7 @@ fn split_face_history_maps_a_datum_plane_and_preserves_volume() {
 #[test]
 fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
     let model = datum_split_face();
-    let writer = SolidCraftWriter::new()
+    let writer = mapping_writer()
         .verification(Verification::Off)
         .target_version(Some("0.51.2".parse().unwrap()));
     let (document, report) = convert(&model, &writer);
@@ -28711,7 +28722,7 @@ fn split_face_history_refuses_old_targets_and_missing_input_geometry() {
     };
     let (document, _) = convert(
         &changed,
-        &SolidCraftWriter::new()
+        &mapping_writer()
             .verification(Verification::Off)
             .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
     );
@@ -29210,7 +29221,7 @@ fn through_all_cuts_accept_unique_generated_result_bodies() {
             json!({"kind":"symmetric", "side":{"termination":{"kind":"through_all"}}});
         m["features"].as_array_mut().unwrap().extend([sketch, cut]);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let writer = SolidCraftWriter::new()
+        let writer = mapping_writer()
             .verification(Verification::Off)
             .target_version(Some(target.parse().unwrap()));
         let (doc, report) = convert(&model, &writer);
@@ -30451,10 +30462,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
 #[test]
 fn solidworks_outside_cut_preserves_the_profile_island() {
     let model = solidworks_outside_datum_model(true);
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
         "{}",
@@ -30480,10 +30488,7 @@ fn solidworks_outside_cut_preserves_the_profile_island() {
 #[test]
 fn solidworks_hole_starts_on_the_datum_above_the_block() {
     let model = solidworks_outside_datum_model(false);
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    let (document, report) = convert(&model, &mapping_writer().verification(Verification::Off));
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
         "{}",
@@ -31333,10 +31338,8 @@ fn several_start_faces_require_the_same_stated_oriented_plane() {
                 geometry.as_array_mut().unwrap().push(right);
             }
             model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-            let (document, report) = convert(
-                &model,
-                &SolidCraftWriter::new().verification(Verification::Off),
-            );
+            let (document, report) =
+                convert(&model, &mapping_writer().verification(Verification::Off));
             let name = if hole { "Hole" } else { "Face extent" };
             let mapped = document["features"]
                 .as_array()
