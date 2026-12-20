@@ -225,17 +225,20 @@ impl Mapper<'_, '_> {
                     .collect::<Option<Vec<_>>>()
                 {
                     Some(points) => Some(coincident(&points)),
-                    None => self.center_alignment(loci).or_else(|| {
-                        let entities: Option<Vec<_>> = loci
-                            .iter()
-                            .map(|locus| {
-                                (locus.get("kind")?.as_str()? == "entity")
-                                    .then(|| locus.get("value").cloned())
-                                    .flatten()
-                            })
-                            .collect();
-                        self.entity_coincident(&json!(entities?))
-                    }),
+                    None => self
+                        .center_alignment(loci)
+                        .or_else(|| self.loci_on_curve(loci))
+                        .or_else(|| {
+                            let entities: Option<Vec<_>> = loci
+                                .iter()
+                                .map(|locus| {
+                                    (locus.get("kind")?.as_str()? == "entity")
+                                        .then(|| locus.get("value").cloned())
+                                        .flatten()
+                                })
+                                .collect();
+                            self.entity_coincident(&json!(entities?))
+                        }),
                 }
             }),
             "point_on_object" => {
@@ -1061,6 +1064,9 @@ impl Mapper<'_, '_> {
     }
 
     fn point(&self, locus: &Value) -> Option<usize> {
+        if locus.get("kind").and_then(Value::as_str) == Some("origin") {
+            return Some(0);
+        }
         let shape = self.shape(locus.get("value")?)?;
         match (locus.get("kind")?.as_str()?, shape) {
             ("entity", Shape::Point(p)) => Some(*p),
@@ -1223,6 +1229,30 @@ impl Mapper<'_, '_> {
             _ => return None,
         };
         Some(self.dimension(constraint, definition))
+    }
+
+    /// A point locus can coincide with a whole curve without becoming its endpoint.
+    fn loci_on_curve(&self, loci: &[Value]) -> Option<Vec<Value>> {
+        let [a, b] = loci else { return None };
+        for (point, object) in [(a, b), (b, a)] {
+            // Endpoint and center loci keep their point identity. Only a whole
+            // entity operand can stand for the curve on which that point lies.
+            if object.get("kind").and_then(Value::as_str) != Some("entity") {
+                continue;
+            }
+            match (
+                self.point(point),
+                object.get("value").and_then(|id| self.shape(id)),
+            ) {
+                (Some(p), Some(Shape::Curve(c)))
+                    if !matches!(c.kind, "compound_conic" | "compound_spline") =>
+                {
+                    return Some(vec![json!({"type":"point_on_curve","p":p,"c":c.index})]);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Entity coincidences include point-on-curve relations, not only point pairs.
@@ -1703,15 +1733,44 @@ mod tests {
     }
 
     #[test]
+    fn origin_dimensions_keep_their_signed_direction() {
+        let origin = json!({"kind":"origin"});
+        let point = json!({"kind":"entity","value":"m"});
+        for (first, second, value) in [
+            (origin.clone(), point.clone(), 20.0),
+            (point, origin, -20.0),
+        ] {
+            let (out, report) = run_at_value(
+                vec![json!({
+                    "kind":"horizontal_distance","first":first,"second":second,
+                    "parameter":"f3d:model:parameter#1"
+                })],
+                value,
+            );
+            assert!(report.losses().is_empty(), "{:?}", report.losses());
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0]["type"], "distance_x");
+            let (origin_key, point_key) = if value > 0.0 { ("p", "q") } else { ("q", "p") };
+            assert_eq!(out[0][origin_key], 0);
+            assert!(out[0][point_key].as_u64().unwrap() > 0);
+            assert_eq!(out[0]["value"], 20.0);
+        }
+    }
+
+    #[test]
     fn projected_entity_coincidences_keep_point_on_curve_relations() {
         let (out, report) = run(vec![
             json!({"kind":"coincident_loci","loci":[
                 {"kind":"entity","value":"m"},{"kind":"entity","value":"b"}]}),
             json!({"kind":"coincident_loci","loci":[
                 {"kind":"entity","value":"b"},{"kind":"entity","value":"m"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"end","value":"b"},{"kind":"entity","value":"r"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"r"},{"kind":"end","value":"b"}]}),
         ]);
         assert!(report.losses().is_empty(), "{:?}", report.losses());
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 4);
         assert!(out
             .iter()
             .all(|constraint| constraint["type"] == "point_on_curve"));
