@@ -28311,7 +28311,7 @@ fn checkpoint_backoff_still_rejects_a_prefix_inside_the_final_shape() {
         ..model
     };
     // Checkpoints require complete source B-reps in 0.7. The sampled blend
-    // input is insufficient evidence of the body's centre after either extrude.
+    // input is insufficient evidence of the body's center after either extrude.
     let mut design = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     for (number, offset) in [(2, 0.0), (4, 10.0)] {
         let mut records = wire["geometry"].clone();
