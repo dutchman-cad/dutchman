@@ -873,6 +873,21 @@ impl Sketches<'_> {
         } else {
             selection
         };
+        // Keep the pick unresolved: the writer must prove a single material region,
+        // rather than interpreting the containing sketch as a whole-sketch pick.
+        if selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|pick| {
+                pick.get("target")
+                    .and_then(super::json::native_profile_sketch)
+                    == Some(sketch)
+            })
+        {
+            return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":[]}});
+        }
         let native: Vec<&str> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)

@@ -114,6 +114,17 @@ pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
     }
 }
 
+/// A native profile remains unresolved, but can identify its containing sketch.
+pub(super) fn native_profile_sketch(target: &Value) -> Option<&str> {
+    if kind(target) != Some("native") {
+        return None;
+    }
+    let within = payload(target).get("within")?;
+    (kind(within) == Some("sketch"))
+        .then(|| payload(within).as_str())
+        .flatten()
+}
+
 #[cfg(test)]
 mod reason_tests {
     use super::*;

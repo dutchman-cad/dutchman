@@ -425,6 +425,8 @@ pub(super) fn profile<'a>(
             .ok_or("its whole-sketch profile identity is not stated as text")?,
         Some("sketch_region" | "sketch_loop_region") => text(payload(target), "sketch")
             .ok_or("its profile region does not state its sketch identity")?,
+        Some("native") => super::json::native_profile_sketch(target)
+            .ok_or("its native profile target is not within a sketch")?,
         Some("sketch_entity") => {
             let id = payload(target)
                 .as_str()
@@ -459,12 +461,13 @@ pub(super) fn profile<'a>(
                     == Some(sketch)
             }
             Some("native") => {
-                super::json::native_pick_text(pick).is_some()
-                    && named
-                        .first()
-                        .and_then(|p| p.pointer("/target/kind"))
-                        .and_then(Value::as_str)
-                        == Some("sketch")
+                super::json::native_profile_sketch(target) == Some(sketch)
+                    || (super::json::native_pick_text(pick).is_some()
+                        && named
+                            .first()
+                            .and_then(|p| p.pointer("/target/kind"))
+                            .and_then(Value::as_str)
+                            == Some("sketch"))
             }
             _ => false,
         };
@@ -818,6 +821,13 @@ fn native_profile(selection: &Value) -> Option<Value> {
         .as_object()?
         .keys()
         .any(|key| !matches!(key.as_str(), "target" | "native"))
+    {
+        return None;
+    }
+    if pick
+        .get("target")
+        .and_then(super::json::native_profile_sketch)
+        .is_some()
     {
         return None;
     }
@@ -3037,6 +3047,44 @@ mod face_extent_tests {
         assert_eq!(dependencies, [feature_id(1)]);
         selection["picks"]["value"][1]["target"]["value"]["value"]["kind"] = json!("bytes");
         assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
+    }
+
+    #[test]
+    fn native_within_sketch_keeps_the_legacy_unresolved_profile() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch_id(1)}}},
+             "native":{"codec":"f3d","integers":[3,5]}}]}});
+        let (selected, dependencies) =
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+        assert_eq!(
+            selected,
+            json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":[]}})
+        );
+        assert_eq!(dependencies, [feature_id(1)]);
+        selection["picks"]["value"][0]["target"]["value"]["value"] =
+            json!({"kind":"text","value":"synthetic opaque pick"});
+        assert_eq!(
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches)
+                .unwrap()
+                .0,
+            selected
+        );
+        for field in ["context", "domain", "resolved"] {
+            let mut restricted = selection.clone();
+            restricted["picks"]["value"][0][field] = json!({});
+            assert!(profile(Some(&restricted), &feature_id(2), &plan, &sketches).is_err());
+        }
+        selection["picks"]["value"][0]["target"]["value"] = json!({});
+        assert!(profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
     }
 
     #[test]
