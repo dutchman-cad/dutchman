@@ -372,9 +372,7 @@ pub(super) fn input_bodies(
         if body.is_none() {
             let face_selection =
                 json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-            if let Ok(faces) =
-                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
-            {
+            if let Ok(faces) = super::extent::plan_input_faces(&face_selection, feature, plan) {
                 let face = faces.pointer("/value/faces/0");
                 body = state
                     .get("face_owners")

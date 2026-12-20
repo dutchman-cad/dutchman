@@ -139,7 +139,7 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return input_faces(value, feature, &plan.input_topologies);
+        return plan_input_faces(value, feature, plan);
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -198,7 +198,39 @@ pub(super) fn faces(
 
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
+#[cfg(test)]
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+    // Check the inventory before inspecting selections or walking any state.
+    if states.len() > 10_000 {
+        return Err("its input topology exceeds the face resolution limit".into());
+    }
+    input_faces_in(value, feature, states.iter())
+}
+
+pub(super) fn plan_input_faces(
+    value: &Value,
+    feature: &str,
+    plan: &super::Plan,
+) -> Result<Value, String> {
+    if plan.input_topology_limit_exceeded || plan.input_topologies.len() > 10_000 {
+        return Err("its input topology exceeds the face resolution limit".into());
+    }
+    input_faces_in(
+        value,
+        feature,
+        plan.input_topologies_by_feature
+            .get(feature)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| plan.input_topologies.get(*index)),
+    )
+}
+
+fn input_faces_in<'a>(
+    value: &Value,
+    feature: &str,
+    states: impl Iterator<Item = &'a Value>,
+) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let at = value.get("at").ok_or("its extent faces state no state")?;
     let pinned = match kind(at) {
@@ -215,7 +247,6 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
     let mut inputs = states
-        .iter()
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
         .filter(|s| {
             if pinned {
@@ -233,6 +264,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
         .ok_or("its input faces are missing")?;
+    let members: std::collections::BTreeSet<_> = members.iter().filter_map(Value::as_str).collect();
     let mut ids = Vec::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
@@ -252,9 +284,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
                     .ok_or("its extent pick must resolve to one face")
             })
             .transpose()?;
-        let id = if let Some(id) =
-            resolved.filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
-        {
+        let id = if let Some(id) = resolved.filter(|id| members.contains(id)) {
             id
         } else {
             let witness = pick.get("witness").filter(|v| !v.is_null())
@@ -273,7 +303,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
                 .iter()
                 .filter(|row| row.get("surface") == Some(surface))
                 .filter_map(|row| row.get("face").and_then(Value::as_str))
-                .filter(|id| members.iter().any(|v| v.as_str() == Some(id)));
+                .filter(|id| members.contains(id));
             let id = matches.next().ok_or("its extent face witness does not match the input geometry; this is not supported yet")?;
             if matches.next().is_some() {
                 return Err("its extent face witness matches more than one input face".into());
@@ -500,6 +530,16 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_input_inventory_is_refused_before_selection_or_state_work() {
+        // Malformed entries and selection would give different errors if visited.
+        let states = vec![Value::Null; 10_001];
+        assert_eq!(
+            input_faces(&Value::Null, "f", &states).unwrap_err(),
+            "its input topology exceeds the face resolution limit"
+        );
+    }
 
     #[test]
     fn two_unbounded_ends_keep_a_symmetric_extrude() {
