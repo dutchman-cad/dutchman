@@ -463,6 +463,38 @@ impl<'a> StateIndex<'a> {
             .filter(|body| seen.insert(body.id.clone()));
         tools.collect()
     }
+    /// Complete bodies in the current stored state immediately after a feature.
+    /// Unlike historical outputs, this includes bodies also held by final geometry.
+    pub fn after_bodies(&self, feature: &str) -> Vec<StateBody> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Vec::new();
+        };
+        let Some((evaluation, bodies, records)) = bodies(self, place.scope, &place.after) else {
+            return Vec::new();
+        };
+        bodies
+            .into_iter()
+            .filter_map(|(id, name)| {
+                if faces(&records, &id).is_empty() {
+                    return None;
+                }
+                let state_of = self
+                    .ir
+                    .geometry
+                    .bodies
+                    .iter()
+                    .any(|body| body.id.as_str() == id)
+                    .then(|| id.clone());
+                Some(StateBody {
+                    id,
+                    name,
+                    evaluation: evaluation.clone(),
+                    state_of,
+                })
+            })
+            .collect()
+    }
+
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)

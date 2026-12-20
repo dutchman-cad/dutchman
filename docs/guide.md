@@ -577,6 +577,10 @@ A body kept only earlier in the timeline is imported from the source's history b
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
+When a later feature consumes a Fusion Base Feature's stored result, Dutchman imports
+the bodies from that checkpoint under their source identities so history can continue.
+An unconsumed empty Base Feature stays marked as not needed. If a later feature needs
+it but its stored body is missing, the report explains that gap.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
 A hole on a planar face can retain its history even when that face has a rounded corner or
