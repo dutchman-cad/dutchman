@@ -2463,6 +2463,19 @@ pub(crate) fn profile_bodies_differ(
     stored_bodies_differ(stored, replayed, true)
 }
 
+/// Whether each stored body has a volume or a face count to compare with the replay's. A box
+/// center alone can't tell one profile region from another: four pads and the whole sketch
+/// raised to the same height can share a box, and so its center.
+pub(crate) fn profile_bodies_measured(stored: &[StoredBody], replayed: &[Placed]) -> bool {
+    let volumes = replayed.iter().all(|body| body.volume.is_some());
+    let faces = replayed.iter().all(|body| body.faces.is_some());
+    !stored.is_empty()
+        && !replayed.is_empty()
+        && stored
+            .iter()
+            .all(|body| (volumes && body.volume.is_some()) || (faces && body.faces.is_some()))
+}
+
 fn stored_bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
@@ -4726,6 +4739,48 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn a_profile_with_the_same_box_is_not_confirmed_by_its_center() {
+        // The source raised four pads; the replay raised the whole sketch to the same height.
+        let whole = Placed {
+            lengths: Some([30.0, 30.0, 5.0]),
+            center: Some([0.0, 0.0, 2.5]),
+            size: Some(1825.0_f64.sqrt()),
+            volume: Some(4500.0),
+            faces: Some(6),
+        };
+        let center_only = StoredBody {
+            lengths: None,
+            center: [0.0, 0.0, 2.5],
+            exact: true,
+            volume: None,
+            faces: None,
+        };
+        let differs = |stored: &[StoredBody]| profile_bodies_differ(Some(stored), Some(&[whole]));
+        assert_eq!(differs(&[center_only]), None);
+        assert!(!profile_bodies_measured(&[center_only], &[whole]));
+
+        // Either measure settles it.
+        let mut volume = center_only;
+        volume.volume = Some(2000.0);
+        let mut faces = center_only;
+        faces.faces = Some(26);
+        for measured in [volume, faces] {
+            assert!(profile_bodies_measured(&[measured], &[whole]));
+            assert!(differs(&[measured]).is_some());
+            // One body without a measure leaves the whole comparison unproven.
+            let stored = [measured, center_only];
+            assert!(!profile_bodies_measured(&stored, &[whole, whole]));
+        }
+
+        // A stored measure the replay lacks compares nothing.
+        let mut unmeasured = whole;
+        unmeasured.volume = None;
+        unmeasured.faces = None;
+        assert!(!profile_bodies_measured(&[volume], &[unmeasured]));
+        assert!(!profile_bodies_measured(&[faces], &[unmeasured]));
     }
 
     #[test]

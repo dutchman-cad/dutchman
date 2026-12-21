@@ -23898,7 +23898,9 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
     for (faces, different, mapped, reason) in [
         (Some(6), false, true, ""),
         (Some(7), false, false, "face count"),
-        (None, true, true, ""),
+        // Without a stored measure a matching center confirms neither shape.
+        (None, false, false, "could not be confirmed"),
+        (None, true, false, "could not be confirmed"),
     ] {
         let mut model = unresolved_square_selection(&[]);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -23975,11 +23977,9 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
 #[test]
 fn an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state() {
     let _integration_test = crate::parallel_test();
-    for (center, mapped) in [
-        (Some("cube:5,5,5"), true),
-        (Some("cube:50,50,50"), false),
-        (None, false),
-    ] {
+    // A center is no shape measure, so even the right one leaves the profile unconfirmed.
+    // `an_inferred_partial_profile_checks_stored_shape_measures` has the confirmed case.
+    for center in [Some("cube:5,5,5"), Some("cube:50,50,50"), None] {
         let mut model = unresolved_square_selection(&[]);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         if let Some(center) = center {
@@ -23994,20 +23994,13 @@ fn an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state() {
         );
         assert_eq!(
             report.outcome().unwrap().features[1].status,
-            if mapped {
-                dutchman_core::FeatureStatus::Mapped
-            } else {
-                dutchman_core::FeatureStatus::Blocked
-            },
+            dutchman_core::FeatureStatus::Blocked,
             "{report:?}"
         );
-        assert_eq!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("history/profile-region-inferred")),
-            mapped
-        );
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/profile-region-inferred")));
     }
 }
 

@@ -1156,6 +1156,8 @@ impl SolidCraftWriter {
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
                 match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
+                    // Box centers alone don't show which region was picked.
+                    None if !verify::profile_bodies_measured(stored, &bodies) => Fit::Unknown,
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,

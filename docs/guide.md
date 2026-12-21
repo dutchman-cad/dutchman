@@ -1026,7 +1026,9 @@ side of the square it lies in, is selected the same way when the target is Solid
 newer; older targets pick the hole too, so they keep the refusal. When a
 native profile selection can't be resolved, Dutchman tries the selected curves and then the whole
 sketch, and keeps the feature only when SolidCraft's body check confirms it; the loss
-`history/profile-region-inferred` says so. Otherwise the feature stays blocked with its reason.
+`history/profile-region-inferred` says so. The check needs a volume or a face count the source
+stores at that feature: a matching box center alone confirms nothing. Otherwise the feature stays
+blocked with its reason.
 When neither confirms, Dutchman measures every region of the sketch the selection can name (up to
 24) in SolidCraft against the source, and keeps the feature only when exactly one region matches;
 the loss `history/profile-region-measured` says so. A last fillet or chamfer whose edges can't be
