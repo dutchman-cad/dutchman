@@ -1947,6 +1947,46 @@ as **Developer details (N)**. This group starts collapsed in the desktop app and
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 
+Explicit loft section profile selections retain their named sketch boundaries during
+history conversion. Sections that mix sketches, or regions with holes, are not supported yet.
+
+Inferred partial-history profiles are checked against face counts in the stored design
+evaluation after their feature, when a unique stored body matches the source body id.
+A different face count keeps the original geometry with a named refusal reason.
+
+When cadmpeg's model checks identify failing bodies, Dutchman leaves out those bodies
+and converts the rest only if the retained design passes the checks again. Each omitted
+body is named in a loss with the failed check. Failures without a body attribution, or
+failures affecting every body, still stop conversion. Designs that pass the checks are
+unchanged. A decoder failure before a model is available still stops conversion.
+
+Sweep and loft input paths can resolve whole generated edges against the stored state
+before the consuming feature, including wire edges without adjacent faces. Missing or
+ambiguous edge resolutions retain a named refusal.
+Design history retains whole-loop profile selections, native picks of nested circles, and
+through-next extrusion limits. Through-next still requires stored input face geometry,
+a supported target release, and successful result replay before it is kept editable.
+
+### Design history body and path identities
+
+Design history keeps stored result body identities for later through-all cuts and shells.
+A path pattern keeps its selected sketch curves, and FreeCAD revolve construction settings
+retain the face-maker checks used by the history writer. Unsupported construction options
+keep the original geometry with a named reason.
+
+Sweep sections selected from sketch regions retain their selected boundaries when
+read through the design layer. Resolved coordinate frames remain construction
+helpers; datum construction dependencies remain available to helper checks.
+
+Generated body operands retain their producing feature during design-history projection.
+A pinned selection must refer to an earlier producer; ambiguous result inventories remain
+unsupported. Body patterns can also use the sole body of their stored input state.
+
+Design sketch region fragments on lines, arcs, and circles are reconstructed only
+when intersections prove the stated fragment count and the boundary closes uniquely.
+Unsupported intersection geometry or ambiguous cuts retain a named refusal. Trimmed
+boundaries then use the history writer's existing interior-point checks.
+
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
 In German mode, the desktop also translates plain-language result notes, report actions, help cards, input source headings, completion counts, checker hints, and the footer. Saved reports and logs keep their original wording.
