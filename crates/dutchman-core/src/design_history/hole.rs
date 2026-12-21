@@ -454,11 +454,8 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
-            return Err(
-                "a point pick states more than its target, which is not projected yet".to_owned(),
-            );
-        }
+        super::json::clear_pick(pick)
+            .map_err(|reason| format!("its point selection is not projected: {reason}"))?;
         let target = pick.get("target").unwrap_or(&Value::Null);
         let id = payload(target)
             .as_str()

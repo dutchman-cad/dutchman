@@ -24434,6 +24434,40 @@ fn design_only_revolves_state_a_full_and_a_partial_turn() {
 }
 
 #[test]
+fn design_revolve_labeled_axis_replays_full_and_partial_volumes() {
+    let _integration_test = crate::parallel_test();
+    for angle in [std::f64::consts::TAU, std::f64::consts::FRAC_PI_3] {
+        for sense in [-1.0, 1.0] {
+            for native in [false, true] {
+                let mut turn = design_revolve(1, angle);
+                let mut pick =
+                    json!({"target":{"kind":"sketch_entity","value":"se:design:sketch-entity#13"}});
+                if native {
+                    pick["native"] =
+                        json!({"codec":"f3d","value":{"kind":"integers","value":[42]}});
+                }
+                turn["value"]["axis"]["resolved"]["direction"]["y"] = json!(sense);
+                turn["value"]["axis"]["inputs"] = json!([{
+                    "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}}}]);
+                let model = design_cube(vec![design_feature(1, "Turn", turn)], &[(1, 1)], None);
+                let (document, report) = projected(model.clone());
+                assert_eq!(document["features"][1]["type"], "revolve", "{report:?}");
+                assert!(history_line(&report).starts_with("2 of 2 features"));
+                if let Some(cli) = solidcraft() {
+                    dutchman_core::design_history::project(&model.ir, &mut Report::default())
+                        .unwrap();
+                    let actual = volumes(&cli, &written(&model).0);
+                    let expected = 500.0 * angle;
+                    assert_eq!(actual.len(), 1);
+                    assert!((actual[0] - expected).abs() / expected < 1e-3, "{actual:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_suppressed_design_feature_is_left_out_not_mapped() {
     let _integration_test = crate::parallel_test();
     let mut block = design_feature(
