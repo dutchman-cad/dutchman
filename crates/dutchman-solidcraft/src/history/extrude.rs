@@ -21,6 +21,9 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// How far a face extrude on an imported base joins along the face's outward normal, while the
+/// history is proven: a blind one-sided join in the profile normal's direction.
+pub(super) const BASE_FACE_LENGTH: &str = "_base_face_length";
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -624,6 +627,9 @@ pub(crate) fn map(
     {
         if let Some(fields) = out.as_object_mut() {
             fields.insert(BASE_FACE_RESULT.to_owned(), Value::Bool(true));
+            if let Some(length) = blind_join_length(definition, &extent, operation, forward) {
+                fields.insert(BASE_FACE_LENGTH.to_owned(), json!(length));
+            }
         }
     }
     if let Some(thin) = thin {
@@ -635,6 +641,30 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// The length of a blind one-sided join that runs along the profile normal without a draft.
+fn blind_join_length(
+    definition: &Value,
+    extent: &Map<String, Value>,
+    operation: &str,
+    forward: bool,
+) -> Option<f64> {
+    if operation != "join"
+        || !forward
+        || extent.contains_key("taper")
+        || extent.contains_key("draft")
+    {
+        return None;
+    }
+    let side = definition.pointer("/extent/side")?;
+    if definition.pointer("/extent/kind")?.as_str()? != "one_sided"
+        || side.pointer("/termination/kind")?.as_str()? != "blind"
+        || number(side.get("draft")).is_some_and(|draft| draft != 0.0)
+    {
+        return None;
+    }
+    number(side.pointer("/termination/length")).filter(|length| *length > 0.0)
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
