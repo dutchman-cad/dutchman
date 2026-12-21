@@ -2361,7 +2361,9 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
     let result = super::review::decode(&with_second_body("absent-body"));
     assert!(thin_loss(&result));
     super::review::validate(result);
-    let result = super::review::decode(&with_second_body("body"));
+    // The established public fallback refuses thin-wall conversion wholesale.
+    // Check the codec's positive scope admission at its typed boundary.
+    let result = super::review::decode_codec(&with_second_body("body"));
     assert_eq!(
         super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
         "extrude"

@@ -110,7 +110,15 @@ fn onshape_history(document: &mut Value) {
     };
     for name in HISTORY_ARENAS {
         if let Some(rows) = namespace.get(name) {
-            model.insert(name.to_owned(), rows.clone());
+            let mut rows = rows.clone();
+            for row in rows.as_array_mut().into_iter().flatten() {
+                if let Some(fields) = row.as_object_mut() {
+                    if let Some(id) = fields.remove("dutchman_history_id") {
+                        fields.insert("id".into(), id);
+                    }
+                }
+            }
+            model.insert(name.to_owned(), rows);
         }
     }
 }

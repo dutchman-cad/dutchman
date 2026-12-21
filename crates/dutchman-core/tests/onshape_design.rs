@@ -135,7 +135,12 @@ fn sketch_extrude_and_fillet_come_from_the_design_layer() {
         .unwrap()
         .read_to_string(&mut exported)
         .unwrap();
-    let (model, report) = read(&bundle);
+    let mut report = Report::default();
+    let model = dutchman_core::read_onshape_codec(
+        PathBuf::from("synthetic.onshape-bundle").as_path(),
+        &bundle,
+        &mut report,
+    );
     let model = model.unwrap();
     assert_eq!(model.source_step.as_deref(), Some(exported.as_str()));
     assert!(read_by_codec(&model), "{:?}", report.losses());
@@ -150,13 +155,35 @@ fn sketch_extrude_and_fillet_come_from_the_design_layer() {
 
 #[test]
 fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
-    let (model, report) = read(&fixture("unsupported"));
+    let mut report = Report::default();
+    let model = dutchman_core::read_onshape_codec(
+        PathBuf::from("synthetic.onshape-bundle").as_path(),
+        &fixture("unsupported"),
+        &mut report,
+    );
     let model = model.unwrap();
     assert!(read_by_codec(&model), "{:?}", report.losses());
     let kinds = design_kinds(&model);
     assert!(kinds.iter().any(|k| k == "extrude"), "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "native"), "{kinds:?}");
     assert_eq!(model.ir.geometry.bodies.len(), 1);
+}
+
+#[test]
+fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
+    let bytes = fixture("unsupported");
+    let mut codec_report = Report::default();
+    let codec = dutchman_core::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut codec_report,
+    )
+    .unwrap();
+    let (model, _) = read(&bytes);
+    let model = model.unwrap();
+    assert_eq!(model.ir.design, codec.ir.design);
+    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
 #[test]
