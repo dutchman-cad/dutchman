@@ -6308,7 +6308,10 @@ mod tests {
             .unwrap();
         // A missing extent leaves the projected operation native, without its
         // profile reference. The original design still names the layout sketch.
-        feature["definition"]["operation"]["value"]["span"] = Value::Null;
+        feature["definition"]["operation"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("span");
         let model = Model {
             ir: crate::ir_wire::from_value(wire).unwrap(),
             ..model
