@@ -93,6 +93,8 @@ Other uses keep the history flattened with a specific placement reason.
 A simple binder over a resolved construction plane can likewise be carried in its attached
 sketches. A binder used by a later feature remains a blocker when its source geometry
 reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A linked copy in another modeling root keeps the earlier primary history as a partial
+history; the other root retains its original geometry.
 
 MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
 when a stage patterns or mirrors an earlier stage. Older targets report

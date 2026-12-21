@@ -164,12 +164,18 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                             if features.get(id.as_str()).is_some_and(|feature| {
                                 // Datums and unsupported native recipes in an imported
                                 // secondary root cannot change the primary recipe.
-                                if index == 0
-                                    && feature
+                                if feature
                                         .pointer("/definition/operation/kind")
                                         .and_then(Value::as_str)
                                         .is_some_and(|kind| matches!(kind, "datum" | "native"))
+                                    || feature.pointer("/definition/operation/value/origin/kind").and_then(Value::as_str) == Some("linked")
                                 {
+                                    if index != 0 && ["definition", "inputs", "placement", "driven_by"].iter().any(|key| {
+                                        feature.get(key).is_some_and(|value| references(value, &identities))
+                                    }) {
+                                        flat.refusals.insert(id.clone(),
+                                            "a datum, native recipe, or linked copy reads another root; cross-root modeling order is not supported yet".into());
+                                    }
                                     return false;
                                 }
                                 ["definition", "inputs", "placement", "driven_by"]
