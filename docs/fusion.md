@@ -1273,7 +1273,7 @@ visits retain only the body identities and comparison results.
 Repeated picks of the same stored evaluation reuse its sampled input topology, including
 sampling refusals. Empty output inventories do not require resolving a predecessor solely
 for output binding. Stored-state chain composition remains handled by cadmpeg.
-During a conversion, decode, history projection and writer preparation share stored-state
+During a conversion, decode, history projection, and writer preparation share stored-state
 reads for unchanged documents. Writer preparation can reuse the completed projection and
 its report messages. Count-only queries retain compact counts instead of copying topology.
 Full resolved states and derived projection summaries share a 256 MiB serialized-size budget, with
