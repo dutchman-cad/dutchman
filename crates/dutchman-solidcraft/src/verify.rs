@@ -779,7 +779,7 @@ pub enum VersionGate {
     /// 0.54.0 is the oldest release checked to take both.
     HoleSketchPointSide,
     /// Directed through-all holes that keep their open side with the sketch-point side control.
-    /// New work, so it starts at the oldest release in the support window; older targets keep
+    /// New work, so it starts at the default target, inside the support window; older targets keep
     /// SolidCraft's legacy single placement.
     DirectedThroughHoleSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
@@ -808,7 +808,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
-            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_58_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_60_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -943,10 +943,6 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-    /// Oldest release in the support window for directed through-all hole sides (the window's
-    /// oldest when they were enabled; older releases have since left the window).
-    pub const V0_58_0: Self = Self([0, 58, 0]);
-
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
 
