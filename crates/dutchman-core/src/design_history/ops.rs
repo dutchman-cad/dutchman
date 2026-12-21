@@ -1480,10 +1480,26 @@ fn blend(
                 section.get("size").ok_or("its blend size is missing")?
             } else {
                 refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
-                if set.get("reference").is_some() {
-                    return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
-                }
-                if let Some(value) = set.get("flip") {
+                if let Some(reference) = set.get("reference") {
+                    // The first distance lies on the reference face, or on the other face of
+                    // each edge when the set flips. Keep the faces the input topology proves;
+                    // the writer decides whether SolidCraft's faces and the source's body agree.
+                    const UNPROVEN: &str = "its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face";
+                    let faces = extent::input_faces(reference, feature, topologies)
+                        .map_err(|why| format!("{UNPROVEN}; here, {why}"))?;
+                    let flip = match set.get("flip") {
+                        None => false,
+                        Some(value) => {
+                            literal(value).and_then(Value::as_bool).ok_or_else(|| {
+                                format!("{UNPROVEN}; here, its flip is bound to a parameter")
+                            })?
+                        }
+                    };
+                    if let Some(map) = row.as_object_mut() {
+                        map.insert("reference".to_owned(), faces);
+                        map.insert("reference_flip".to_owned(), json!(flip));
+                    }
+                } else if let Some(value) = set.get("flip") {
                     if flip.as_ref().is_some_and(|previous| previous != value) {
                         return Err("different chamfer directions are not supported yet".into());
                     }
@@ -1558,7 +1574,14 @@ fn blend(
         refuse_blend_stated(
             kind,
             group,
-            &["edges", "radius", "spec", "tangency_weight"],
+            &[
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                "reference",
+                "reference_flip",
+            ],
             &[("setbacks", "vertex setbacks, which are not supported yet")],
         )?;
         let edges = group.get("edges").ok_or("its input edges are not given")?;
@@ -3460,6 +3483,79 @@ mod chamfer_reference_tests {
                 &binder,
             )
             .unwrap_err();
+            assert!(
+                error.contains("no reference-face selector for distance2 or angle"),
+                "{error}"
+            );
+        }
+    }
+
+    fn topology() -> Value {
+        let point = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        json!({"id":"before","input_of":"f","edges":["e"],"faces":["top","front"],
+            "edge_geometry":[{"edge":"e","faces":["top","front"],"start":point(0.,0.,10.),
+                "end":point(10.,0.,10.),"interior":point(5.,0.,10.),"tangent":point(1.,0.,0.)}],
+            "face_geometry":[
+                {"face":"top","surface":{"kind":"plane","origin":point(0.,0.,10.),"normal":point(0.,0.,1.)},"reversed":false},
+                {"face":"front","surface":{"kind":"plane","origin":point(0.,0.,0.),"normal":point(0.,1.,0.)},"reversed":true}]})
+    }
+
+    fn operation(reference: Value, flip: Option<bool>, size: Value) -> Value {
+        let mut set = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"edge","value":"e"},"resolved":[{"kind":"edge","value":"e"}]}]}},
+            "size":size,"reference":reference});
+        if let Some(flip) = flip {
+            set["flip"] = json!({"kind":"literal","value":flip});
+        }
+        json!({"sets":[set]})
+    }
+
+    fn face(id: &str) -> Value {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native"},"resolved":[{"kind":"face","value":id}]}]}})
+    }
+
+    #[test]
+    fn a_reference_face_of_the_input_topology_travels_with_its_flip() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        let distances = json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":3.0}}});
+        let angle = json!({"kind":"distance_angle","value":{"distance":{"kind":"literal","value":1.0},"angle":{"kind":"literal","value":0.6}}});
+        let states = [topology()];
+        for (size, flip) in [
+            (&distances, None),
+            (&distances, Some(true)),
+            (&angle, Some(false)),
+        ] {
+            let operation = operation(face("front"), flip, size.clone());
+            let (row, _) = blend("chamfer", &operation, "f", &states, false, &binder).unwrap();
+            let group = &row["value"]["groups"][0];
+            assert_eq!(group["reference"]["value"]["faces"], json!(["front"]));
+            assert_eq!(group["reference"]["value"]["state"], "before");
+            assert_eq!(group["reference_flip"], json!(flip == Some(true)));
+            assert_eq!(group["edges"]["value"]["edges"], json!(["e"]));
+        }
+    }
+
+    #[test]
+    fn a_reference_face_that_is_not_proven_keeps_the_refusal() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        let size = json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":3.0}}});
+        let states = [topology()];
+        let unknown = operation(face("missing"), None, size.clone());
+        let bound = operation(face("top"), None, size.clone());
+        let mut bound = bound;
+        bound["sets"][0]["flip"] = json!({"kind":"parameter","value":"p"});
+        let mut native = operation(face("top"), None, size.clone());
+        native["sets"][0]["reference"]["native"] = json!(["a source record"]);
+        for (operation, states) in [
+            (&unknown, &states[..]),
+            (&bound, &states[..]),
+            (&native, &states[..]),
+            (&operation(face("top"), None, size), &[][..]),
+        ] {
+            let error = blend("chamfer", operation, "f", states, false, &binder).unwrap_err();
             assert!(
                 error.contains("no reference-face selector for distance2 or angle"),
                 "{error}"
