@@ -3,8 +3,10 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-Malformed containers and resource limits do not trigger that fallback. Unsupported individual
-features remain named native operations; they do not switch the entire bundle to the legacy reader.
+The fallback also applies when the codec reports incomplete rollback boundaries or an
+unsupported history operand: those histories need the established reader’s producer and
+required-control checks. Malformed containers and resource limits do not trigger that fallback.
+Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. **Assembly** links can be fetched,

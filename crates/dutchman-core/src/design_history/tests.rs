@@ -3932,7 +3932,7 @@ fn row_operation_kind(row: &Value) -> String {
 fn placements_it_cannot_map_are_refused_by_name() {
     for (operation, reason) in [
         (
-            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"inputs":[],"after":[]}}}),
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"resolved_in":{},"inputs":[],"after":[]}}}),
             "a placement of its own",
         ),
         (
@@ -3950,19 +3950,19 @@ fn placements_it_cannot_map_are_refused_by_name() {
         ),
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"own_occurrence",
-                "placement":{"inputs":[],"after":[{"kind":"fixed","value":[
+                "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"fixed","value":[
                     [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
             "not relative to the parent",
         ),
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
-                "placement":{"inputs":[{"role":null}],"after":[{"kind":"fixed","value":[
+                "placement":{"resolved_in":{},"inputs":[{"role":null}],"after":[{"kind":"fixed","value":[
                     [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
             "not a stored matrix",
         ),
         (
             json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
-                "placement":{"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+                "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
             "not a stored matrix",
         ),
         (
@@ -3986,9 +3986,23 @@ fn placements_it_cannot_map_are_refused_by_name() {
             "mirroring components across a plane is not supported yet",
         ),
     ] {
-        let mut ir = design_only(vec![feature(1, "Placed", operation)], Vec::new(), None);
+        // These deliberately incomplete operands test the projection's named
+        // refusals, rather than the wire reader's required-field diagnostics.
+        // Start with a current typed document and edit only its projection view.
+        let ir = design_only(
+            vec![feature(
+                1,
+                "Placed",
+                json!({"kind":"place_set","value":{
+                "occurrences":[],"native_options":{},"source_settings":{}}}),
+            )],
+            Vec::new(),
+            None,
+        );
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][0]["definition"]["operation"] = operation;
         let mut report = Report::default();
-        let written = project(&mut ir, &mut report).unwrap();
+        let (_, written) = super::project_design(&ir, &design, &mut report).unwrap();
         assert_eq!(written.unprojected, 1, "{reason}");
         assert!(
             report

@@ -669,6 +669,7 @@ fn decode_onshape(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    let original_report = report.clone();
     let mut refusal = None;
     let routed = decode_native(
         format,
@@ -683,11 +684,33 @@ fn decode_onshape(
         progress,
         &mut refusal,
     );
-    let Err(error) = routed else {
-        return routed;
-    };
-    let Some(reason) = refusal else {
-        return Err(error);
+    let reason = match routed {
+        Ok(model) => {
+            // Partial rollback boundaries cannot establish historical producer identity.
+            // Keep the established reader until the codec can state that evidence.
+            let incomplete = report.losses().iter().any(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some("onshape/history.evaluation-boundary-partial")
+                        | Some("onshape/history.not-supported")
+                )
+            });
+            if !incomplete {
+                return Ok(model);
+            }
+            *report = original_report;
+            report.push_at(
+                Stage::Decode,
+                Severity::Info,
+                "history",
+                "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
+            );
+            return onshape_in_tree(path, bytes, &policy, planning, report, progress);
+        }
+        Err(error) => match refusal {
+            Some(reason) => reason,
+            None => return Err(error),
+        },
     };
     report.push_coded_at(
         Stage::Decode,
