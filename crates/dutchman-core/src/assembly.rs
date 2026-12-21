@@ -2330,12 +2330,19 @@ fn place_by_joints_with(
             placed_in(&fixed, &joint.b, &scope),
         );
         // Never move an occurrence that holds a placed one: check the joint instead.
-        let (a_fixed, b_fixed) =
-            if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
-                (true, true)
-            } else {
-                (a_fixed, b_fixed)
-            };
+        // A stand-in identity is not an anchor. A placed descendant can supply
+        // its missing holder pose, provided that descendant stays in world space.
+        let recover_a = a_holds_b && unstored.contains(&joint.a) && b_fixed;
+        let recover_b = b_holds_a && unstored.contains(&joint.b) && a_fixed;
+        let (a_fixed, b_fixed) = if recover_a {
+            (false, true)
+        } else if recover_b {
+            (true, false)
+        } else if (a_fixed && !b_fixed && b_holds_a) || (b_fixed && !a_fixed && a_holds_b) {
+            (true, true)
+        } else {
+            (a_fixed, b_fixed)
+        };
         // A pending outer joint may place, from something placed already (a part joined to
         // the origin, say), the part this joint would move or a part inside it. That joint
         // places the part where it goes: this joint then only checks a part it would move, and
@@ -2368,7 +2375,14 @@ fn place_by_joints_with(
         } else {
             (a_fixed, b_fixed)
         };
-        let stay: Vec<Vec<usize>> = placed_by_outer.iter().chain(world_posed).cloned().collect();
+        let mut stay: Vec<Vec<usize>> =
+            placed_by_outer.iter().chain(world_posed).cloned().collect();
+        if recover_a {
+            stay.push(joint.b.clone());
+        }
+        if recover_b {
+            stay.push(joint.a.clone());
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -7458,6 +7472,49 @@ mod tests {
             &compose(&block, &joint.frame_b),
             &compose(&compose(&frame, &joint.frame_a), &joint.meeting())
         ));
+    }
+
+    #[test]
+    fn joints_recover_an_unstored_holder_from_a_placed_descendant() {
+        for reverse in [false, true] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 0.0),
+                    placed(1, "block", inside(0), 24.0),
+                ])),
+            );
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            let (a, b) = if reverse {
+                (vec![0, 0], vec![0])
+            } else {
+                (vec![0], vec![0, 0])
+            };
+            assembly.joints = vec![Joint {
+                a,
+                b,
+                frame_a: IDENTITY,
+                frame_b: IDENTITY,
+                motion: Motion::Rigid,
+                flip: true,
+                suppressed: false,
+            }];
+            assembly.remember_placements();
+            let notes = place_by_joints_with(
+                &mut assembly,
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0, 0]]),
+                &BTreeSet::from([vec![0]]),
+            );
+            assert!(notes.is_empty(), "{notes:?}");
+            for path in [vec![0], vec![0, 0]] {
+                assert!(near(
+                    &world_at(&assembly, &path).unwrap(),
+                    &at([24.0, 0.0, 0.0], 0.0)
+                ));
+            }
+            assert!(!assembly.joints[0].suppressed);
+        }
     }
 
     #[test]
