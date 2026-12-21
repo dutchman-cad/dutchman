@@ -242,8 +242,14 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         {
             id
         } else {
-            let witness = pick.get("witness").filter(|v| !v.is_null())
-                .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            let witness = pick
+                .get("witness")
+                .filter(|v| !v.is_null())
+                .ok_or(if resolved.is_some() {
+                    "its extent face is not a unique member of the input topology; this is not supported yet"
+                } else {
+                    "its extent face pick has no resolved input face or witness; this is not supported yet"
+                })?;
             super::ops::refuse_stated(witness, &["surface"], &[])?;
             let surface = witness
                 .get("surface")
@@ -265,6 +271,9 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
             }
             id
         };
+        if members.iter().filter(|v| v.as_str() == Some(id)).count() != 1 {
+            return Err("its extent face is not a unique member of the input topology; this is not supported yet".into());
+        }
         if ids.contains(&id) {
             return Err("its extent repeats a face identity".into());
         }
