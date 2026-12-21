@@ -5650,20 +5650,40 @@ fn symlink_command(args: &[&str]) -> std::io::Result<Output> {
         .stderr(Stdio::piped())
         .test_spawn()
         .unwrap();
+    // Drain both pipes while waiting: progress can fill stderr before the child exits.
+    let drain = |mut pipe: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            return child.wait_with_output();
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         if std::time::Instant::now() >= deadline {
-            child.kill().unwrap();
-            let output = child.wait_with_output().unwrap();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("symlink input did not finish: {output:?}"),
-            ));
+            child.kill()?;
+            timed_out = true;
+            break child.wait()?;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let output = Output {
+        status,
+        stdout: stdout.join().unwrap()?,
+        stderr: stderr.join().unwrap()?,
+    };
+    if timed_out {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("symlink input did not finish: {output:?}"),
+        ))
+    } else {
+        Ok(output)
     }
 }
 

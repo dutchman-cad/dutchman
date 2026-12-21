@@ -179,6 +179,13 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         ArchiveError::Entries => format!("{label} holds more than {} entries; zip a smaller folder", limits.entries),
         ArchiveError::Directory => format!("{label} could not be opened as a zip file within the directory limit of 16 MB; zip the project folder itself"),
     })?;
+    // The ZIP reader collapses identical central-directory names. Never extract that
+    // reduced view: it hides conflicts and can select a later entry's contents.
+    if zip.len() != entries {
+        return Err(format!(
+            "{label} holds a duplicate entry whose path already exists; rename the entries and zip the project folder again"
+        ));
+    }
     limits.entries -= entries;
     let mut names = Vec::with_capacity(zip.len());
     for index in 0..zip.len() {

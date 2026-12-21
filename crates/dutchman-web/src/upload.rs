@@ -235,12 +235,10 @@ mod tests {
         }
         fs::write(&archive, bytes).unwrap();
         let message = unzip(&archive, dir.path(), &mut { LIMITS }).unwrap_err();
-        assert!(message.contains("project/first.ipt"), "{message}");
+        assert!(message.contains("duplicate entry"), "{message}");
         assert!(message.contains("already exists"), "{message}");
-        assert_eq!(
-            fs::read(dir.path().join("project/first.ipt")).unwrap(),
-            b"first"
-        );
+        // Refuse the archive before extracting the reader's deduplicated view.
+        assert!(!dir.path().join("project").exists());
         assert!(archive.is_file());
     }
 
