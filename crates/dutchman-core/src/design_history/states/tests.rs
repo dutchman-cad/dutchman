@@ -52,6 +52,56 @@ fn history(evaluations: impl FnOnce(&Value, &Value) -> Vec<Value>) -> CadIr {
 }
 
 #[test]
+fn feature_records_uses_the_previous_member_or_container_start() {
+    use cadmpeg_ir::design::evaluation::EvaluationStatus;
+    use cadmpeg_ir::design::refs::{Evaluated, Position};
+
+    let mut ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    let input = index.feature_records(&feature_id(2), true).unwrap();
+    assert_eq!(input.bodies[0].id.as_str(), "synthetic:earlier:body#0");
+    assert!(index
+        .feature_records(&feature_id(2), false)
+        .unwrap()
+        .bodies
+        .is_empty());
+    assert!(index.feature_records(&feature_id(1), true).is_none());
+
+    // A first feature reads the stored start of its own container.
+    ir.design.evaluations[0].of =
+        Evaluated::State(Position::Start(ir.design.scopes[0].roots[0].clone()));
+    let index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index.feature_records(&feature_id(1), true).unwrap().bodies[0]
+            .id
+            .as_str(),
+        "synthetic:earlier:body#0"
+    );
+    assert!(index.feature_records(&feature_id(2), true).is_none());
+    assert!(index.feature_records(&feature_id(99), true).is_none());
+
+    // Duplicate current evaluations remain ambiguous at either kind of boundary.
+    for first in [false, true] {
+        let mut ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+        if first {
+            ir.design.evaluations[0].of =
+                Evaluated::State(Position::Start(ir.design.scopes[0].roots[0].clone()));
+        }
+        let feature = feature_id(if first { 1 } else { 2 });
+        let mut duplicate = ir.design.evaluations[0].clone();
+        duplicate.id = serde_json::from_value(json!("test:design:evaluation#duplicate")).unwrap();
+        ir.design.evaluations.push(duplicate);
+        assert!(super::StateIndex::new(&ir)
+            .feature_records(&feature, true)
+            .is_none());
+        ir.design.evaluations[1].status = EvaluationStatus::Stale;
+        assert!(super::StateIndex::new(&ir)
+            .feature_records(&feature, true)
+            .is_some());
+    }
+}
+
+#[test]
 fn captured_tools_supplement_state_outputs_without_duplicating_bodies() {
     for distinct in [false, true] {
         let ir = history(|earlier, nothing| {

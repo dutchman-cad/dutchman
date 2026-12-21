@@ -1292,3 +1292,7 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Current stored states can supply a Base Feature's original bodies before later features
+change them, including a state immediately before the first change. Ambiguous, stale,
+failed, missing, or unresolvable states keep the existing fallback.
