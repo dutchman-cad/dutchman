@@ -985,3 +985,47 @@ fn large_multiscope_blend_samples_the_complete_selected_body() {
         ["picks"]["value"][0]["resolved"][0]["value"] = json!("synthetic:absent:edge#0");
     assert_eq!(projected_blend(wire)["kind"], "native");
 }
+
+#[test]
+fn large_blend_rule_seeds_keep_checkpoint_membership_and_bounds() {
+    let mut wire = cross_stream_blend();
+    let original = wire["design"]["evaluations"][0]["content"]["delta"]["records"].clone();
+    let records = wire["design"]["evaluations"][0]["content"]["delta"]["records"]
+        .as_object_mut()
+        .unwrap();
+    for n in 0..340 {
+        let extra: Value = serde_json::from_str(
+            &original
+                .to_string()
+                .replace("synthetic:earlier:", &format!("synthetic:additional{n}:")),
+        )
+        .unwrap();
+        for (arena, rows) in extra.as_object().unwrap() {
+            records
+                .get_mut(arena)
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    let selection =
+        &mut wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"];
+    let mut seed = selection["picks"]["value"][0].clone();
+    seed["target"] = json!({"kind":"native","value":{}});
+    selection["picks"] = json!({"kind":"rule","value":{"terms":[{
+        "rule":{"kind":"explicit"},"seeds":[seed]
+    }]}});
+    let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let input = input_topology(&ir, &feature_id(3)).unwrap();
+    assert_eq!(input["bodies"].as_array().unwrap().len(), 1);
+    assert_eq!(input["faces"].as_array().unwrap().len(), 6);
+    assert_eq!(input["edges"].as_array().unwrap().len(), 12);
+    assert_eq!(projected_blend(wire.clone())["kind"], "fillet");
+    // A resolved edge absent from this checkpoint must not borrow final geometry.
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["picks"]["value"]["terms"][0]["seeds"][0]["resolved"][0]["value"] =
+        json!("synthetic:missing:edge#0");
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(input_topology(&ir, &feature_id(3)).is_none());
+}
