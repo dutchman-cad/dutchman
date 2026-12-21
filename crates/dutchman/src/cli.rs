@@ -1400,7 +1400,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         .unwrap_or(Path::new("."))
                         .to_path_buf()
                 });
-                if let Err(code) = check_output_folder(&output, json::CONVERT, &input, json) {
+                // DXF accepts either a folder or a file; probe the containing
+                // folder for file outputs, including an existing selected page.
+                let folder = if output.is_dir() {
+                    output.as_path()
+                } else {
+                    output.parent().unwrap_or(Path::new("."))
+                };
+                if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
                     return code;
                 }
                 let report = dutchman::dxf::convert_with_diagnostics(

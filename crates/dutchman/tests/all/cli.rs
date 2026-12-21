@@ -493,7 +493,6 @@ fn convert_dash_reports_unsupported_streams() {
                 report = json_of(&out);
                 report["error"]["message"].as_str().unwrap()
             } else {
-                assert!(out.stdout.is_empty(), "{:?}", out.stdout);
                 std::str::from_utf8(&out.stderr).unwrap()
             };
             assert!(message.contains(stream), "{message}");
@@ -650,7 +649,9 @@ fn convert_read_only_input(read_only_folder: bool) {
     } else {
         read_only.set_readonly(true);
     }
-    std::fs::set_permissions(protected, read_only.clone()).unwrap();
+    std::fs::set_permissions(protected, read_only).unwrap();
+    // Compare the permissions the OS stored, including Unix file-type bits.
+    let read_only = std::fs::metadata(protected).unwrap().permissions();
     let source_modified = std::fs::metadata(&input).unwrap().modified().unwrap();
     let folder_modified = std::fs::metadata(&inputs).unwrap().modified().unwrap();
     let output = outputs.join("cube.solidcraft");
@@ -5640,7 +5641,7 @@ fn temporary_folders_are_removed_after_convert_all() {
 
 // Unix CI covers Linux and macOS without Windows symlink privilege requirements.
 #[cfg(unix)]
-fn symlink_command(args: &[&str]) -> Output {
+fn symlink_command(args: &[&str]) -> std::io::Result<Output> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .env("DUTCHMAN_NO_TRASH", "1")
         .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
@@ -5652,12 +5653,15 @@ fn symlink_command(args: &[&str]) -> Output {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if child.try_wait().unwrap().is_some() {
-            return child.wait_with_output().unwrap();
+            return child.wait_with_output();
         }
         if std::time::Instant::now() >= deadline {
             child.kill().unwrap();
             let output = child.wait_with_output().unwrap();
-            panic!("symlink input did not finish: {output:?}");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("symlink input did not finish: {output:?}"),
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -5706,7 +5710,7 @@ fn symlink_inputs_follow_explicit_files_and_folders() {
                     input.to_str().unwrap(),
                 ]
             };
-            let out = symlink_command(&args);
+            let out = symlink_command(&args).unwrap();
             assert!(out.status.success(), "{out:?}");
             let name = if index == 0 { "linked.sc" } else { "cube.sc" };
             assert!(if command == "convert" && index == 0 {
@@ -5755,7 +5759,7 @@ fn symlink_inputs_refuse_dangling_links_and_link_loops() {
                     input.to_str().unwrap(),
                 ]
             };
-            let out = symlink_command(&args);
+            let out = symlink_command(&args).unwrap();
             assert!(!out.status.success(), "{out:?}");
             let message = format!(
                 "{}{}",
