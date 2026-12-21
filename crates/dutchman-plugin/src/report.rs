@@ -1,3 +1,4 @@
+use super::report_catalog;
 use dutchman_core::{counted_text, Check, FeatureStatus, Loss, Mode, PlainView, Report, Severity};
 use serde_json::{json, Value};
 
@@ -211,9 +212,19 @@ fn truncation(host: &mut Value, total: usize, details_omitted: bool) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn encode(report: &Report, onshape: bool) -> Result<String, dutchman_core::Error> {
+    encode_locale(report, onshape, report_catalog::Locale::English)
+}
+
+pub(crate) fn encode_locale(
+    report: &Report,
+    onshape: bool,
+    locale: report_catalog::Locale,
+) -> Result<String, dutchman_core::Error> {
     let encode = |value: &Value| {
-        serde_json::to_string(value).map_err(|e| dutchman_core::Error::Encode(e.to_string()))
+        serde_json::to_string(&report_catalog::translate(value, locale))
+            .map_err(|e| dutchman_core::Error::Encode(e.to_string()))
     };
     let mut host = host(report, onshape);
     let text = encode(&host)?;
@@ -323,7 +334,7 @@ pub(crate) fn readable(report: &Report) -> Value {
             "result": match f.status { FeatureStatus::Mapped => "Converted", FeatureStatus::NotNeeded => "Not needed", FeatureStatus::LeftOut => "Left out", FeatureStatus::Blocked => "Not supported yet" },
             "reason": f.reason.as_deref().map(crate::notice::plain)
         })).collect::<Vec<_>>()),
-        "assembly": report.completeness().map(|c| json!({"placed_parts": c.placed, "empty_parts": c.placed_empty, "unplaced_parts": c.unplaced.iter().map(|(name, count)| json!({"part": crate::notice::plain(name), "placements": count})).collect::<Vec<_>>(), "placement_summary": c.unplaced_message(), "missing_parts": c.left_out.iter().map(|p| json!({"part": p.file.as_deref().map(crate::notice::plain), "reason": crate::notice::plain(&p.reason), "placements": p.count})).collect::<Vec<_>>()})),
+        "assembly": report.completeness().map(|c| json!({"placed_parts": c.placed, "empty_parts": c.placed_empty, "unplaced_parts": c.unplaced.iter().map(|(name, count)| json!({"part": crate::notice::plain(name), "placements": count})).collect::<Vec<_>>(), "placement_summary": c.unplaced_message(), "summary": dutchman_core::Completeness::summary_headline(c.placed, c.placements(), c.placed_empty), "missing_parts": c.left_out.iter().map(|p| json!({"part": p.file.as_deref().map(crate::notice::plain), "reason": crate::notice::plain(&p.reason), "placements": p.count})).collect::<Vec<_>>()})),
         "parts": report.parts().iter().map(|p| json!({"name": crate::notice::plain(&p.name), "shape_check": verification(&p.check), "converted_features": p.mapped, "source_features": p.total})).collect::<Vec<_>>(),
         "losses": report.losses().iter().map(|l| json!({"level": match l.severity { Severity::Info => "Info", Severity::Degraded => "Degraded", Severity::Dropped => "Dropped" }, "part_or_feature": crate::notice::plain(&l.subject), "reason": crate::notice::plain(&l.detail), "summary": crate::notice::plain(&view(l).summary), "shown_by_default": view(l).shown})).collect::<Vec<_>>()
     })
@@ -342,6 +353,45 @@ fn clip(text: &str, max: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_catalog_preserves_report_bytes_and_german_counts() {
+        use super::report_catalog::{host_locale, Locale};
+        for count in [1, 3] {
+            let mut report = Report::default();
+            let noun = if count == 1 {
+                "instance was"
+            } else {
+                "instances were"
+            };
+            report.push(
+                Severity::Dropped,
+                "assembly",
+                format!("{count} component {noun} omitted"),
+            );
+            let original = serde_json::to_string(&host(&report, false)).unwrap();
+            assert_eq!(
+                encode_locale(&report, false, host_locale(None)).unwrap(),
+                original
+            );
+            assert_eq!(
+                encode_locale(&report, false, Locale::English).unwrap(),
+                original
+            );
+            let german: Value =
+                serde_json::from_str(&encode_locale(&report, false, Locale::German).unwrap())
+                    .unwrap();
+            let expected = if count == 1 {
+                "1 Komponenteninstanz wurde ausgelassen"
+            } else {
+                "3 Komponenteninstanzen wurden ausgelassen"
+            };
+            assert_eq!(german["items"][0]["title"], expected);
+            assert_eq!(german["items"][0]["message"], expected);
+            assert_eq!(german["summary"], "Konvertiert; Verluste: 1 Fehlt");
+            assert_eq!(german["items"][0]["severity"], "dropped");
+        }
+    }
 
     #[test]
     fn geometry_precedes_parameters_and_preserves_source_order_within_groups() {

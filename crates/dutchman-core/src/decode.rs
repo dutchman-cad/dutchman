@@ -2929,7 +2929,6 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The assembly could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
-
     if recovery && format == Format::Step {
         return Error::Decode(format!(
             "{cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"
@@ -2972,7 +2971,7 @@ fn catia_incomplete_error() -> Error {
     )
 }
 
-/// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
+/// Picks the codec for `bytes`: the one cadmpeg recognizes from the contents, or, when the
 /// contents are not conclusive, the one the extension named. Contents that clearly belong to
 /// a different format are refused rather than decoded with the wrong codec.
 fn select_codec<'a>(

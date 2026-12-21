@@ -80,7 +80,7 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
-    /// The centres of the bodies the source stores in the state right after a feature, by the
+    /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
@@ -514,11 +514,11 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
-/// The bodies the source stores in the state right after `feature`: the centres of their
+/// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
-/// read, or when `body_centers_incomplete` names any body whose centre rests on incomplete
-/// edge evidence, even if that body has a centre entry.
+/// read, or when `body_centers_incomplete` names any body whose center rests on incomplete
+/// edge evidence, even if that body has a center entry.
 fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>> {
     let property = |name: &str| {
         feature
@@ -595,8 +595,8 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     {
         return;
     }
-    // A complete captured single-body checkpoint has no legacy centre string.
-    // Its one body supplies the identity corresponding to the one proven centre.
+    // A complete captured single-body checkpoint has no legacy center string.
+    // Its one body supplies the identity corresponding to the one proven center.
     let captured_entry = match (records.bodies.as_slice(), centers.len()) {
         ([body], 1) => Some(format!("{}:", body.id.as_str())),
         _ => None,
@@ -746,7 +746,7 @@ pub(crate) fn imported(
 }
 
 /// Like [`imported`], for a part whose `step` was restated from its geometry (an assembly
-/// part, whatever text it was read from): the model's own bindings and colours describe it.
+/// part, whatever text it was read from): the model's own bindings and colors describe it.
 pub(crate) fn imported_restated(
     model: &Model,
     step: &str,
@@ -805,7 +805,7 @@ enum Mapped {
 
 impl History {
     /// Names inferred from a STEP default select looks, but must not override
-    /// the import's existing naming behaviour or its automatic body numbering.
+    /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
         for feature in &mut self.features {
             if feature
@@ -2200,9 +2200,12 @@ fn map_into(
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
+        let blend_diagnostics = blend::diagnostics(feature, &ctx);
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: blend_diagnostics.clone(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -2285,6 +2288,28 @@ fn map_into(
             continue;
         }
         history.total += 1;
+        // Weld annotations consume no body state. Report unsupported beads independently
+        // of the body-building prefix, even when cadmpeg orders them before that prefix.
+        if operation_kind(feature) == Some("native") {
+            match operation(feature).get("kind").and_then(Value::as_str) {
+                Some("sldprt:Weld Folder" | "sldprt:Weld Sub Folder" | "sldprt:Detail Folder") => {
+                    history.mapped += 1;
+                    history.not_needed += 1;
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("a folder".to_owned()),
+                    ));
+                    continue;
+                }
+                Some("sldprt:Weld Bead") => {
+                    let reason = "SolidWorks weld beads are not supported yet; later features continue because beads change no body state";
+                    refusal::report(feature, reason, report);
+                    out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let structural = matches!(
             operation_kind(feature),
             Some("datum_principal_plane" | "tree_node" | "reference_image")
@@ -3044,7 +3069,11 @@ fn orient_unequal(
                     .get_mut(index)
                     .and_then(Value::as_object_mut)
                 {
-                    fields.insert("flip".to_owned(), Value::Bool(true));
+                    // A two-offset fillet keeps its face order in its style.
+                    match fields.get_mut("style").and_then(Value::as_object_mut) {
+                        Some(style) => style.insert("flip".to_owned(), Value::Bool(true)),
+                        None => fields.insert("flip".to_owned(), Value::Bool(true)),
+                    };
                 }
             }
             match replay(history, &[id], false)?.first() {
@@ -3285,6 +3314,18 @@ pub(crate) fn prove_blends(
             }
             proven => proven,
         };
+        if let Some(unequal) = pending.unequal.as_ref().filter(|u| u.fillet) {
+            if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                outcome.fillet_order_evidence = Some(
+                    if proven.is_ok() {
+                        unequal.evidence
+                    } else {
+                        "none"
+                    }
+                    .to_owned(),
+                );
+            }
+        }
         let admitted = proven.is_ok();
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
@@ -4707,7 +4748,7 @@ fn map_feature(
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
-        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
@@ -5098,6 +5139,8 @@ mod tests {
             .map(|_| FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -5914,7 +5957,7 @@ mod tests {
     }
 
     #[test]
-    fn unordered_modelling_group_keeps_the_built_prefix() {
+    fn unordered_modeling_group_keeps_the_built_prefix() {
         let mut model = design::with_design(
             cube(),
             vec![
@@ -6116,6 +6159,35 @@ mod tests {
         assert_eq!(
             err,
             "feature \"Earlier\": the source states only its own kind (\"test:Mystery\")"
+        );
+    }
+
+    #[test]
+    fn solidworks_weld_rows_keep_their_individual_status() {
+        let model = with(
+            cube(),
+            vec![
+                design::native(1, "Renamed", "sldprt:Weld Folder"),
+                design::native(2, "Bead", "sldprt:Weld Bead"),
+                opaque(3, "Real blocker"),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(mapping.features[0].status, FeatureStatus::NotNeeded);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        assert!(mapping.features[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("weld beads are not supported yet"));
+        assert_eq!(
+            mapping.features[2].reason.as_deref(),
+            Some("the source states only its own kind (\"test:Mystery\")")
         );
     }
 
@@ -6495,6 +6567,8 @@ mod tests {
         let outcome = |final_body: bool| FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
@@ -6583,5 +6657,43 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+
+    /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.
+    #[test]
+    fn two_offset_fillets_keep_their_flip_in_the_style() {
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "fillet", "body": "A",
+                "style": {"type": "two_distance", "distance2": "3 mm"}})],
+            ..History::default()
+        };
+        let cuts = [blend::Cut::testing(
+            "A",
+            [1.0, 0.0, 0.0],
+            [[0.0, 1.0, 10.0], [0.0, 0.0, 7.0]],
+            ([0.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+        )];
+        let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
+            let flipped = history.features.iter().any(|f| f["style"]["flip"] == true);
+            let edges = [[1.0, 10.0], [0.0, 7.0]].map(|[y, z]| crate::verify::ReplayedEdge {
+                start: [0.0, y, z],
+                end: [10.0, y, z],
+                mid: [5.0, y, z],
+                length: 10.0,
+                name: String::new(),
+                index: None,
+                circle: None,
+            });
+            let edges = if flipped { edges.to_vec() } else { Vec::new() };
+            Ok(vec![Ok(crate::verify::Replay {
+                bodies: vec![("A".to_owned(), edges)],
+                faces: Vec::new(),
+            })])
+        };
+        assert_eq!(
+            orient_unequal(&mut history, 0, 0, &cuts, &mut replay),
+            Ok(true)
+        );
+        assert!(history.features[0].get("flip").is_none());
     }
 }
