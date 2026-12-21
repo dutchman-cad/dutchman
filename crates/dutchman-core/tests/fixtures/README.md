@@ -526,6 +526,10 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The Unicode name regressions in `dutchman/tests/unicode_names.rs` and
+`dutchman-solidcraft/tests/history.rs` rename the synthetic cube in memory using
+invented non-Latin, emoji, and combining-mark names. No external designs are used.
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

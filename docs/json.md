@@ -3002,6 +3002,16 @@ roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
 
+Human-readable reports shorten the current home directory to `~`. JSON remains unchanged:
+input and output paths, diagnostic report locations, progress events, and paths embedded
+in error messages retain their original values, including absolute paths when supplied
+or resolved by the command. Tools can continue opening these paths without expanding `~`.
+Treat JSON reports and diagnose's private `local-key.json` as private.
+
+Feature history reasons use sentence case and terminal punctuation. They describe why a
+feature could not be rebuilt; duplicate sketch entities are described without internal
+entity identifiers. Loss codes, feature statuses, and report fields are unchanged.
+
 Stored design input topology edge samples may additionally include `curve_kind`
 (`line` or `circle`) beside their endpoints, interior point, and tangent. Blend
 witness resolution uses this additive field to check a supplied curve category

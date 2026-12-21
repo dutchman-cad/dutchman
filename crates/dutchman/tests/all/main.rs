@@ -38,3 +38,6 @@ mod skills;
 mod text_report;
 
 mod windows_paths;
+
+mod home_paths;
+mod unicode_names;

@@ -1979,6 +1979,18 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+Human-readable conversion reports, logs, progress, and diagnose notices shorten paths
+inside your home directory to `~/…` (or `~\…` on Windows). Relative paths stay relative.
+This reduces home-directory disclosure when pasting text; filenames and other local
+paths can still be private. Review reports before sharing them.
+
+Feature history reasons in conversion reports read as sentences explaining why a feature
+could not be rebuilt. The wording does not change the converted geometry or which features
+are editable.
+
+Design part, body, and feature names retain their Unicode spelling, including emoji
+and combining marks. The `layers` text table aligns columns by display width.
+
 When the disk fills while `convert` or `convert-all` writes a design, report, or
 log, the error names the output path and asks you to free space on that disk.
 A design write failure returns exit code 1. A log write failure prints a warning
@@ -2181,3 +2193,5 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+Text reports with losses end with a short next-step link to the [loss-code documentation](json.md). Reports without losses omit that line; JSON output is unchanged.

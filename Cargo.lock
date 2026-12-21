@@ -1807,6 +1807,7 @@ dependencies = [
  "sha2 0.11.2",
  "sysinfo",
  "tempfile",
+ "unicode-width",
  "ureq",
  "url",
  "zip",

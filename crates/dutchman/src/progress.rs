@@ -49,7 +49,11 @@ impl StderrProgress {
                 let _ = err.flush();
                 *line = Some(width);
             } else {
-                let _ = writeln!(err, "{}: {event}", input.display());
+                let _ = writeln!(
+                    err,
+                    "{}: {event}",
+                    crate::human_paths::text(&input.display().to_string())
+                );
             }
         }
     }

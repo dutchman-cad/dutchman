@@ -1973,7 +1973,7 @@ fn transition_geometry_unchanged_leaves_out_an_unmappable_cut_and_continues() {
     );
     assert_eq!(
         outcome.features[2].reason.as_deref(),
-        Some("changes no geometry in the source")
+        Some("Changes no geometry in the source.")
     );
     assert_eq!(
         document["features"]
@@ -2018,7 +2018,7 @@ fn assert_transition_geometry_blocks(property: Option<&str>) {
     );
     assert_eq!(
         outcome.features[2].reason.as_deref(),
-        Some("it selects a sketch profile that does not exist")
+        Some("It selects a sketch profile that does not exist.")
     );
 }
 
@@ -2274,7 +2274,7 @@ fn a_native_feature_named_as_built_still_stops_history() {
     assert_eq!(features[1].status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         features[1].reason.as_deref(),
-        Some("the source states only its own kind (\"test:Other operation\")")
+        Some("The source states only its own kind (\"test:Other operation\").")
     );
     assert_eq!(features[2].status, dutchman_core::FeatureStatus::NotNeeded);
     assert_eq!(features[3].status, dutchman_core::FeatureStatus::Blocked);
@@ -3151,9 +3151,9 @@ fn helical_sweeps_block_history_for_the_compatibility_floor() {
         .unwrap();
     assert_eq!(
         reason,
-        "needs SolidCraft 0.25 patch 1 or newer (target 0.18)"
+        "Needs SolidCraft 0.25 patch 1 or newer (target 0.18)."
     );
-    assert!(history_line(&report).contains(reason));
+    assert!(history_line(&report).contains("needs SolidCraft 0.25 patch 1 or newer (target 0.18)"));
 }
 
 #[test]
@@ -5116,7 +5116,7 @@ fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refus
         );
         assert_eq!(
             hole_reason(&report),
-            Some("its placement does not drill into its entry face"),
+            Some("Its placement does not drill into its entry face."),
             "{report:?}",
         );
     }
@@ -8214,9 +8214,9 @@ fn compatibility_floor_blocks_composite_chains_but_keeps_single_stages() {
             .unwrap();
         assert_eq!(
             feature.reason.as_deref(),
-            Some("needs SolidCraft 0.25 patch 1 or newer (target 0.18)")
+            Some("Needs SolidCraft 0.25 patch 1 or newer (target 0.18).")
         );
-        assert!(history_line(&report).contains(feature.reason.as_deref().unwrap()));
+        assert!(history_line(&report).contains("needs SolidCraft 0.25 patch 1 or newer (target 0.18)"));
         assert!(!types(&document)
             .iter()
             .any(|(kind, _)| kind == "mirror" || kind == "pattern"));
@@ -9916,7 +9916,9 @@ fn coils_solidcraft_cannot_build_flatten_the_history() {
             "coil"
         };
         assert_eq!(outcome.features[0].kind, kind);
-        assert_eq!(outcome.features[0].reason.as_deref(), Some(reason));
+        let mut chars = reason.chars();
+        let expected: String = chars.next().unwrap().to_uppercase().chain(chars).collect();
+        assert_eq!(outcome.features[0].reason, Some(format!("{expected}.")));
         assert_eq!(
             outcome.features[0].status,
             dutchman_core::FeatureStatus::Blocked
@@ -17809,7 +17811,7 @@ fn arc_angle_chamfers_keep_older_targets() {
     assert_eq!(
         chamfer.reason.as_deref(),
         Some(
-            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)"
+            "This feature could not be converted: 45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)."
         ),
         "{report:?}"
     );
@@ -23471,7 +23473,7 @@ fn an_extrude_whose_region_differs_from_the_source_end_cap_is_blocked() {
     assert_eq!(extrude.status, dutchman_core::FeatureStatus::Blocked);
     let reason = extrude.reason.unwrap();
     assert!(
-        reason.starts_with("its profile region doesn't match the source (swept 12.5 mm²"),
+        reason.starts_with("Its profile region doesn't match the source (swept 12.5 mm²"),
         "{reason}"
     );
     assert!(reason.contains("the source 100.0 mm²)"), "{reason}");
@@ -24596,7 +24598,7 @@ fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         blocked.reason.as_deref(),
-        Some("the source states only its own kind (\"test:vendor\")")
+        Some("The source states only its own kind (\"test:vendor\").")
     );
     assert!(
         report
@@ -24696,7 +24698,7 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .find(|feature| feature.name.as_deref() == Some("Block"))
         .unwrap();
     assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
-    assert_eq!(blocked.reason.as_deref(), Some("it states no extent"));
+    assert_eq!(blocked.reason.as_deref(), Some("It states no extent."));
 }
 
 #[test]
@@ -29616,7 +29618,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
             .find(|f| f.name.as_deref() == Some(name))
             .unwrap();
         assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
-        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"));
+        assert_eq!(row.reason.as_deref(), Some("This native feature construction is not supported yet; the original geometry is kept. Report this feature if you need editable history."));
         assert_eq!(
             outcome
                 .features
@@ -31532,6 +31534,34 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     // Pointing into the part, the same holes still cut through it.
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
+}
+
+#[test]
+fn unicode_feature_names_survive_the_sc_container() {
+    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["name"] = json!(name);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["type"] == "extrude" && row["name"] == name),
+            "{document}"
+        );
+        assert!(report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .any(|row| row.name.as_deref() == Some(name)));
+    }
 }
 
 #[test]

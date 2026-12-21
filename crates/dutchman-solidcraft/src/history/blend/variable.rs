@@ -75,7 +75,7 @@ pub(super) fn radius_law(
                 .and_then(Value::as_str)
                 .unwrap_or(other);
             return Err(format!(
-                "variable fillets with the {named:?} radius interpolation are not supported yet"
+                "variable fillets with the \"{named}\" radius interpolation are not supported yet"
             ));
         }
         None => {

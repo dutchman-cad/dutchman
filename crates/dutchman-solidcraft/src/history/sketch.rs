@@ -967,9 +967,7 @@ impl Builder {
         let source = entity.get("id").and_then(Value::as_str);
         if let Some(id) = source {
             if self.shapes.contains_key(id) {
-                return Err(format!(
-                    "sketch entity \"{id}\" occurs more than once; resolve its duplicate identity before converting"
-                ));
+                return Err("A sketch entity occurs more than once; resolve its duplicate identity before converting".to_owned());
             }
         }
         let geometry = entity.get("geometry").unwrap_or(&Value::Null);

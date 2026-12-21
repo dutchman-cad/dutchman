@@ -347,6 +347,47 @@ fn selecting_a_report_target_keeps_it_local_and_validates_the_number() {
 }
 
 #[test]
+fn report_durations_match_console_and_preserve_json_numbers() {
+    let mut state = state(Path::new("synthetic"));
+    for (ms, expected) in [
+        (200, "0.2 s"),
+        (59_900, "59.9 s"),
+        (61_000, "1 min 1 s"),
+        (10_800_000, "3 h"),
+        (1_000, "1 s"),
+        (60_000, "1 min"),
+    ] {
+        state.read_ms = ms;
+        state.results.insert(1, run(Outcome::Ok, ms));
+        let report = state.report("running");
+        let original = serde_json::to_string(&report).unwrap();
+        let rendered = text(&report);
+        assert!(rendered.contains(&format!("Reading the design: {expected},")));
+        assert!(rendered
+            .lines()
+            .any(|line| line.starts_with("1 ") && line.contains(expected)));
+        assert_eq!(
+            dutchman_core::progress_words::total_elapsed(ms),
+            format!("{expected} elapsed")
+        );
+        let parsed: Value = serde_json::from_str(&original).unwrap();
+        assert_eq!(parsed["read"]["time_ms"], ms);
+        assert_eq!(parsed["parts"][0]["time_ms"], ms);
+        assert_eq!(serde_json::to_string(&report).unwrap(), original);
+    }
+}
+
+#[test]
+fn report_duration_text_hides_float_noise_without_changing_json() {
+    let state = state(Path::new("synthetic"));
+    let mut report = state.report("running");
+    report["limits"]["time_limit_s"] = json!(1.0000001);
+    assert!(text(&report).contains("Limits per part: 1 s,"));
+    let parsed: Value = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+    assert_eq!(parsed["limits"]["time_limit_s"], json!(1.0000001));
+}
+
+#[test]
 fn truncated_resume_state_rechecks_without_restoring_parts() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(

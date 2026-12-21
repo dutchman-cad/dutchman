@@ -15,6 +15,14 @@ use serde_json::Value;
 
 use crate::share_scratch;
 
+// Human output may be pasted into an issue; machine output bypasses these macros.
+macro_rules! human_println {
+    ($($arg:tt)*) => { std::println!("{}", dutchman::human_paths::text(&format!($($arg)*))) };
+}
+macro_rules! human_eprintln {
+    ($($arg:tt)*) => { std::eprintln!("{}", dutchman::human_paths::text(&format!($($arg)*))) };
+}
+
 /// Convert CAD files: dutchman part.f3d writes part.sc.
 #[derive(Parser)]
 #[command(
@@ -596,7 +604,7 @@ pub(crate) fn quiet_when_stdout_closes() {
         if is_closed_stdout(message) {
             share_scratch::exit(i32::from(crate::exit_codes::READER_CLOSED));
         }
-        eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
+        human_eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
     }));
 }
@@ -655,7 +663,7 @@ fn solidcraft_version_alias(args: &mut [OsString]) {
 
 fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     if let Err(error) = share_scratch::install_handler() {
-        eprintln!("{error}");
+        human_eprintln!("{error}");
         return ExitCode::FAILURE;
     }
     if let Some(code) = worker::run_if_worker() {
@@ -738,7 +746,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             if as_json {
                 print_json(&json::version());
             } else {
-                println!(
+                human_println!(
                     "dutchman {} ({})",
                     dutchman::BUILD_VERSION,
                     dutchman::identity::commit()
@@ -763,14 +771,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     match layers_output(&value, json) {
                         Ok(output) => print!("{output}"),
                         Err(error) => {
-                            eprintln!("Could not format the layer listing: {error}");
+                            human_eprintln!("Could not format the layer listing: {error}");
                             return ExitCode::FAILURE;
                         }
                     }
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
-                    eprintln!("{message}");
+                    human_eprintln!("{message}");
                     ExitCode::FAILURE
                 }
             }
@@ -785,7 +793,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 dutchman::macos_desktop(&executable, home.as_deref())
             });
             let Some(program) = program else {
-                eprintln!("Install the Dutchman desktop app, then try again.");
+                human_eprintln!("Install the Dutchman desktop app, then try again.");
                 return ExitCode::FAILURE;
             };
             // visible: Open the app, file, folder or installer requested by the user.
@@ -796,20 +804,20 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             {
                 Ok(_) => ExitCode::SUCCESS,
                 Err(why) => {
-                    eprintln!("Cannot open Dutchman: {why}");
+                    human_eprintln!("Cannot open Dutchman: {why}");
                     ExitCode::FAILURE
                 }
             }
         }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
-                println!(
+                human_println!(
                     "Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv."
                 );
                 ExitCode::SUCCESS
             }
             Err(error) => {
-                eprintln!("dutchman: {error}");
+                human_eprintln!("dutchman: {error}");
                 ExitCode::FAILURE
             }
         },
@@ -850,7 +858,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         Prediction::Refused => "refused",
                         Prediction::Unknown => "unknown",
                     };
-                    println!(
+                    human_println!(
                         "{}: {outcome} ({} of {} features)",
                         prediction.target,
                         prediction
@@ -892,7 +900,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             } else {
                 let calls = report.get("calls").and_then(Value::as_u64).unwrap_or(0);
                 if report.get("ok").and_then(Value::as_bool) == Some(true) {
-                    println!(
+                    human_println!(
                         "Saved {} ({calls} API calls)",
                         report
                             .get("output")
@@ -911,7 +919,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                             .get("estimated_calls")
                             .and_then(Value::as_u64)
                             .and_then(|calls| u32::try_from(calls).ok());
-                        eprintln!(
+                        human_eprintln!(
                             "{}",
                             dutchman::onshape::budget_stop_text(
                                 u32::try_from(calls).unwrap_or(u32::MAX),
@@ -919,9 +927,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                             )
                         );
                     } else if calls == 0 {
-                        eprintln!("{message}");
+                        human_eprintln!("{message}");
                     } else {
-                        eprintln!("{message} ({calls} API calls)");
+                        human_eprintln!("{message} ({calls} API calls)");
                     }
                 }
             }
@@ -982,7 +990,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                             &serde_json::json!({"schema": dutchman::report_send::SCHEMA, "ok": false, "summary": message}),
                         );
                     } else {
-                        eprintln!("dutchman: {message}");
+                        human_eprintln!("dutchman: {message}");
                     }
                     ExitCode::FAILURE
                 }
@@ -1031,7 +1039,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 &input,
                 dutchman::doctor::run(&input, &out, &settings, &|done, total| {
                     if !quiet && !as_json {
-                        eprintln!("dutchman: checked {done} of {total} designs");
+                        human_eprintln!("dutchman: checked {done} of {total} designs");
                     }
                 }),
                 as_json,
@@ -1094,7 +1102,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         } => {
             use dutchman::investigate::{self, Consent};
             if no_send && yes {
-                eprintln!(
+                human_eprintln!(
                     "dutchman: --yes and --no-send answer the same question two ways; give one"
                 );
                 return ExitCode::from(2);
@@ -1118,7 +1126,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             };
             let progress = |text: &str| {
                 if !quiet && !as_json {
-                    eprintln!("dutchman: {text}");
+                    human_eprintln!("dutchman: {text}");
                 }
             };
             match investigate::run(&input, &settings, &investigate::ask_on_terminal, &progress) {
@@ -1129,7 +1137,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         if let Some(path) = result.get("summary_path").and_then(Value::as_str) {
                             println!("The summary to share: {path}");
                         }
-                        println!(
+                        human_println!(
                             "{}",
                             result
                                 .get("summary")
@@ -1147,7 +1155,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                             &error,
                         ));
                     } else {
-                        eprintln!("dutchman: {error}");
+                        human_eprintln!("dutchman: {error}");
                     }
                     ExitCode::FAILURE
                 }
@@ -1163,7 +1171,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 if json {
                     println!("{report}");
                 } else {
-                    println!(
+                    human_println!(
                         "{}",
                         report
                             .get("summary")
@@ -1175,12 +1183,12 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             Err(error) => {
                 if json {
-                    println!(
+                    human_println!(
                         "{}",
                         json::failure(dutchman::repro::SCHEMA, json::input(&input), &error)
                     );
                 } else {
-                    eprintln!("dutchman: {error}");
+                    human_eprintln!("dutchman: {error}");
                 }
                 ExitCode::FAILURE
             }
@@ -1189,7 +1197,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
-                eprintln!("dutchman: {err}");
+                human_eprintln!("dutchman: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -1197,7 +1205,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
-                eprintln!("dutchman: {err}");
+                human_eprintln!("dutchman: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -1205,7 +1213,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
-                eprintln!("dutchman: {err}");
+                human_eprintln!("dutchman: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -1226,7 +1234,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             // built-in command with a similar name (`pilot` is close to `report`).
             let known_tool = matches!(name, "pilot" | "fixtures" | "print" | "printers");
             if known_tool {
-                eprintln!("{}", dutchman_launcher::not_installed_message(name));
+                human_eprintln!("{}", dutchman_launcher::not_installed_message(name));
                 return ExitCode::FAILURE;
             }
             if let Err(error) = suggestion_command.try_get_matches_from(cli_args.clone()) {
@@ -1237,14 +1245,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     error.exit();
                 }
             }
-            eprintln!("{}", dutchman_launcher::not_installed_message(name));
+            human_eprintln!("{}", dutchman_launcher::not_installed_message(name));
             ExitCode::FAILURE
         }
         #[cfg(feature = "pilot")]
         Command::Pilot(cmd) => match dutchman_pilot::cli::run_named(cmd, "dutchman pilot") {
             Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
             Err(err) => {
-                eprintln!("dutchman: {err}");
+                human_eprintln!("dutchman: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -1297,7 +1305,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     if json {
                         print_json(&json::failure(json::CONVERT, json::input(&input), &message));
                     } else {
-                        eprintln!("dutchman: {message}");
+                        human_eprintln!("dutchman: {message}");
                     }
                     return ExitCode::from(2);
                 }
@@ -1309,11 +1317,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 stop_at_feature,
             });
             if part.is_some() && options.to == dutchman::OutputFormat::Dxf {
-                eprintln!("dutchman: --part does not apply to --to dxf");
+                human_eprintln!("dutchman: --part does not apply to --to dxf");
                 return ExitCode::from(2);
             }
             if page.is_some() && options.to != dutchman::OutputFormat::Dxf {
-                eprintln!("dutchman: --page requires --to dxf");
+                human_eprintln!("dutchman: --page requires --to dxf");
                 return ExitCode::from(2);
             }
             let mut anon = match anon_request(
@@ -1327,7 +1335,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Err(code) => return code,
             };
             if input.is_dir() {
-                eprintln!(
+                human_eprintln!(
                     "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
                     input.display()
                 );
@@ -1343,12 +1351,12 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
                     Err(err) => {
-                        eprintln!("dutchman: {err}");
+                        human_eprintln!("dutchman: {err}");
                         return ExitCode::FAILURE;
                     }
                 };
                 if !json && !quiet {
-                    println!(
+                    human_println!(
                         "{}",
                         batch::plan(std::slice::from_ref(&input), &out_dir).description
                     );
@@ -1362,7 +1370,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 ) {
                     Ok(report) => report,
                     Err(err) => {
-                        eprintln!("dutchman: {err}");
+                        human_eprintln!("dutchman: {err}");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -1375,7 +1383,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 if let Err(err) =
                     dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace)
                 {
-                    eprintln!("dutchman: cannot write {}: {err}", log.display());
+                    human_eprintln!("dutchman: cannot write {}: {err}", log.display());
                 }
                 if let Some(request) = anon.take() {
                     let written = anon::write(
@@ -1423,7 +1431,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         json::full_log(&report, &batch::line(&report)).as_bytes(),
                         options.replace,
                     ) {
-                        eprintln!("dutchman: cannot write {}: {err}", log.display());
+                        human_eprintln!("dutchman: cannot write {}: {err}", log.display());
                     }
                 }
                 if let Some(request) = anon.take() {
@@ -1437,11 +1445,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 } else if let Some(message) =
                     report.pointer("/error/message").and_then(Value::as_str)
                 {
-                    eprintln!("dutchman: {message}");
+                    human_eprintln!("dutchman: {message}");
                 } else {
                     if let Some(pages) = report.get("pages").and_then(Value::as_array) {
                         for page in pages {
-                            println!(
+                            human_println!(
                                 "Converted {} → {}",
                                 input.display(),
                                 page.get("path").and_then(Value::as_str).unwrap_or_default()
@@ -1473,12 +1481,12 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             let requested = output.clone();
             if let Err(message) = dutchman::check_output_is_not_input(&input, &output) {
-                eprintln!("dutchman: {message}");
+                human_eprintln!("dutchman: {message}");
                 return ExitCode::from(2);
             }
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
             if !json && output != requested {
-                eprintln!(
+                human_eprintln!(
                     "dutchman: {}. {} was left untouched; to replace it, run again with --force, or write elsewhere with -o PATH",
                     dutchman::mark::numbered_note(&requested, &output),
                     requested
@@ -1544,7 +1552,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             warn_missing_inputs(&inputs);
             let preview = batch::plan(&inputs, &out_dir);
             if !json && !quiet {
-                println!("{}", preview.description);
+                human_println!("{}", preview.description);
             }
             for job in preview.jobs {
                 memory_cli(&job.input, &options, json, quiet);
@@ -1571,7 +1579,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     ..settings
                 },
                 Err(err) => {
-                    eprintln!("dutchman: {err}");
+                    human_eprintln!("dutchman: {err}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -1587,7 +1595,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(report) => report,
                 Err(err) => {
                     progress.finish();
-                    eprintln!("dutchman: {err}");
+                    human_eprintln!("dutchman: {err}");
                     return ExitCode::FAILURE;
                 }
             };
@@ -1596,7 +1604,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 if json {
                     print_json(&report);
                 } else {
-                    eprintln!("dutchman: {message}");
+                    human_eprintln!("dutchman: {message}");
                 }
                 return exit(&report);
             }
@@ -1612,7 +1620,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                             .into_iter()
                             .flatten(),
                     ) {
-                        println!("{pitch}");
+                        human_println!("{pitch}");
                     }
                 }
             }
@@ -1623,7 +1631,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 if let Err(error) = dutchman::batch_report::write_reports(results, &out_dir) {
-                    eprintln!("dutchman: {error}");
+                    human_eprintln!("dutchman: {error}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -1631,7 +1639,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             let written =
                 dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace);
             match written {
-                Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
+                Ok(log) if !json => human_eprintln!("dutchman: every loss, in full: {}", log.display()),
                 Ok(_) => {}
                 Err(err) => log_failure(&log, &err),
             }
@@ -1691,7 +1699,7 @@ fn run_tool(path: &Path, args: &[OsString]) -> ExitCode {
     match dutchman_launcher::exec(path, args) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
-            eprintln!("dutchman: cannot run {}: {err}", path.display());
+            human_eprintln!("dutchman: cannot run {}: {err}", path.display());
             ExitCode::FAILURE
         }
     }
@@ -1745,7 +1753,7 @@ fn narrow_outcome(
             if as_json {
                 print_json(&result);
             } else {
-                println!(
+                human_println!(
                     "{}",
                     result
                         .get("summary")
@@ -1760,7 +1768,7 @@ fn narrow_outcome(
                             .unwrap_or_default()
                             .to_owned()
                     };
-                    println!(
+                    human_println!(
                         "\nThe zip: {}\nOpen a prefilled issue: {link}\n{} {}",
                         line("paths", "zip"),
                         line("private_send", "text"),
@@ -1782,7 +1790,7 @@ fn narrow_outcome(
             if as_json {
                 print_json(&json::failure(schema, json::input(file), &error));
             } else {
-                eprintln!("dutchman: {error}");
+                human_eprintln!("dutchman: {error}");
             }
             ExitCode::FAILURE
         }
@@ -1810,13 +1818,13 @@ fn diagnose(
             settings
         }
         Err(message) => {
-            eprintln!("dutchman: {message}");
+            human_eprintln!("dutchman: {message}");
             return ExitCode::from(2);
         }
     };
     let on_progress = move |progress: narrow::Progress| {
         if !as_json && !quiet {
-            eprintln!("dutchman: {progress}");
+            human_eprintln!("dutchman: {progress}");
         }
     };
     let steps = narrow::NarrowSettings::new(settings.clone(), step_time_limit);
@@ -1875,8 +1883,8 @@ fn diagnose(
             return;
         }
         match event {
-            Event::Reading => eprintln!("dutchman: reading the design..."),
-            Event::Read { parts, ms } => eprintln!(
+            Event::Reading => human_eprintln!("dutchman: reading the design..."),
+            Event::Read { parts, ms } => human_eprintln!(
                 "dutchman: read {parts} part{} in {}",
                 if parts == 1 { "" } else { "s" },
                 dutchman_core::elapsed(ms / 1000)
@@ -1890,16 +1898,16 @@ fn diagnose(
                 ms,
             } => {
                 if outcome != "ok" && outcome != "container" {
-                    eprintln!(
+                    human_eprintln!(
                         "dutchman: part {number}: {} ({} ms)",
                         outcome.replace('_', " "),
                         ms
                     );
                 } else if done % 25 == 0 {
-                    eprintln!("dutchman: {done} of {total} parts done");
+                    human_eprintln!("dutchman: {done} of {total} parts done");
                 }
             }
-            Event::Restarted => eprintln!("dutchman: reading the design again for the next part"),
+            Event::Restarted => human_eprintln!("dutchman: reading the design again for the next part"),
         }
     };
     match diagnose::run(input, out, &settings, &on_event) {
@@ -1914,7 +1922,7 @@ fn diagnose(
                         .unwrap_or_default()
                         .to_owned()
                 };
-                println!(
+                human_println!(
                     "{}\n\nSafe to share: {} and {}\nPrivate, do not share: {}",
                     result
                         .get("summary")
@@ -1935,7 +1943,7 @@ fn diagnose(
             if as_json {
                 print_json(&json::failure(diagnose::SCHEMA, json::input(input), &error));
             } else {
-                eprintln!("dutchman: {error}");
+                human_eprintln!("dutchman: {error}");
             }
             ExitCode::FAILURE
         }
@@ -1953,7 +1961,7 @@ fn memory_cli(input: &Path, options: &ConvertOptions, as_json: bool, quiet: bool
     match check {
         MemoryCheck::Ok(estimate) => {
             if let Some(estimate) = estimate {
-                println!(
+                human_println!(
                     "Estimate: {}",
                     choices::conversion_estimate_text(input, options, estimate)
                 );
@@ -1965,7 +1973,7 @@ fn memory_cli(input: &Path, options: &ConvertOptions, as_json: bool, quiet: bool
                 choices::conversion_estimate_text(input, options, conversion)
             );
             if let Some(message) = check.warning() {
-                eprintln!("dutchman: {message}");
+                human_eprintln!("dutchman: {message}");
             }
         }
     }
@@ -1983,7 +1991,7 @@ fn anon_request(
     let salt = match report_salt.as_deref().map(anon::Salt::parse).transpose() {
         Ok(salt) => salt,
         Err(err) => {
-            eprintln!("dutchman: --report-salt: {err}");
+            human_eprintln!("dutchman: --report-salt: {err}");
             return Err(ExitCode::from(2));
         }
     };
@@ -1993,7 +2001,7 @@ fn anon_request(
     let salt = match salt.map_or_else(anon::Salt::random, Ok) {
         Ok(salt) => salt,
         Err(err) => {
-            eprintln!("dutchman: {err}");
+            human_eprintln!("dutchman: {err}");
             return Err(ExitCode::from(2));
         }
     };
@@ -2014,14 +2022,14 @@ fn anon_notice(
 ) -> Result<(), ExitCode> {
     match written {
         Ok(_) if request.counts => {
-            eprintln!(
+            human_eprintln!(
                 "dutchman: counts report written to {}. Review it before sharing.",
                 request.path.display()
             );
             Ok(())
         }
         Ok(salt) => {
-            eprintln!(
+            human_eprintln!(
                 "dutchman: anonymous report written to {}. Its file ids use the salt {}: \
                  keep the salt to yourself, and give --report-salt {} to get the same ids \
                  next time.",
@@ -2032,7 +2040,7 @@ fn anon_notice(
             Ok(())
         }
         Err(err) => {
-            eprintln!("dutchman: cannot write the anonymous report: {err}");
+            human_eprintln!("dutchman: cannot write the anonymous report: {err}");
             Err(ExitCode::FAILURE)
         }
     }
@@ -2056,7 +2064,7 @@ fn warn_missing_inputs(inputs: &[PathBuf]) {
                 .is_some_and(|parent| parent.as_os_str().is_empty() || parent.is_dir())
                 && dutchman_core::Format::from_path(input).is_none());
         if looks_like_output {
-            eprintln!(
+            human_eprintln!(
                 "dutchman: {} does not exist; every positional argument is an input \u{2014} to choose the output folder use --out-dir",
                 input.display()
             );
@@ -2080,7 +2088,7 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
             message,
         ));
     } else {
-        eprintln!("dutchman: {message}");
+        human_eprintln!("dutchman: {message}");
     }
     ExitCode::FAILURE
 }
@@ -2130,7 +2138,7 @@ fn check_output_folder(
         if as_json {
             print_json(&json::failure(schema, json::input(input), &message));
         } else {
-            eprintln!("dutchman: {message}");
+            human_eprintln!("dutchman: {message}");
         }
         return Err(ExitCode::FAILURE);
     }
@@ -2163,7 +2171,7 @@ fn convert(
                     &message,
                 ));
             } else {
-                eprintln!("dutchman: {message}");
+                human_eprintln!("dutchman: {message}");
             }
             share_scratch::exit(2);
         });
@@ -2203,12 +2211,12 @@ fn convert(
     }
     if !as_json {
         if let Some(line) = json::solidcraft_line(&report) {
-            println!("{line}");
+            human_println!("{line}");
             if let Some(notice) = json::solidcraft_notice(&report) {
                 if report.pointer("/solidcraft/status").and_then(Value::as_str) == Some("too_old") {
-                    println!("{notice} {}", json::SOLIDCRAFT_DOWNLOAD);
+                    human_println!("{notice} {}", json::SOLIDCRAFT_DOWNLOAD);
                 } else {
-                    println!("{notice}");
+                    human_println!("{notice}");
                 }
             }
         }
@@ -2216,18 +2224,18 @@ fn convert(
     if as_json {
         print_json(&report);
     } else if let Some(message) = report.pointer("/error/message").and_then(Value::as_str) {
-        eprintln!("dutchman: {message}");
+        human_eprintln!("dutchman: {message}");
     } else {
         if let Some(headline) = dutchman::present::linked_components_headline(&report) {
-            println!("{headline}");
+            human_println!("{headline}");
         }
         // What was written, then what it could not carry across.
-        println!("{}", batch::line(&report));
+        human_println!("{}", batch::line(&report));
         for line in json::completeness_lines(&report) {
-            println!("{line}");
+            human_println!("{line}");
         }
         if let Some(meaning) = json::unverified_history(&report, true) {
-            println!("{meaning}");
+            human_println!("{meaning}");
         }
         // Notes that change nothing the person sees wait for --verbose.
         let developer_count = json::developer_details(&report).len();
@@ -2236,22 +2244,27 @@ fn convert(
             print_losses(&losses, verbose);
         } else {
             for line in json::grouped_lines(&report) {
-                eprintln!("dutchman: {line}");
+                human_eprintln!("dutchman: {line}");
             }
             match log {
-                Some(log) => eprintln!("dutchman: every loss, in full: {}", log.display()),
-                None => eprintln!(
+                Some(log) => human_eprintln!("dutchman: every loss, in full: {}", log.display()),
+                None => human_eprintln!(
                     "dutchman: (--verbose prints every loss; --log FILE writes them to FILE)"
                 ),
             }
         }
         if !verbose && developer_count > 0 {
-            eprintln!("Developer details ({developer_count})");
+            human_eprintln!("Developer details ({developer_count})");
         }
     }
     if !as_json && !quiet && message.is_none() {
         if let Some(pitch) = json::fixtures_pitch([&report]) {
-            println!("{pitch}");
+            human_println!("{pitch}");
+        }
+    }
+    if !as_json {
+        if let Some(next) = json::loss_next_step(&report) {
+            println!("{next}");
         }
     }
     exit(&report)
@@ -2312,7 +2325,7 @@ fn inspect(
         match (&inspection.conversion, &outcome.mode, &outcome.check) {
             (Err(reason), _, _) => println!("would write: nothing; converting it fails: {reason}"),
             (Ok(()), Mode::PartialHistory, _) => {
-                println!(
+                human_println!(
                     "would write: partial editable history, then the rest as one imported body"
                 )
             }
@@ -2393,7 +2406,7 @@ fn contents(
             if as_json {
                 print_json(&json::error(json::CONTENTS, json::input(input), &err));
             } else {
-                eprintln!("dutchman: {err}");
+                human_eprintln!("dutchman: {err}");
             }
             return ExitCode::FAILURE;
         }
@@ -2460,10 +2473,10 @@ fn print_losses(losses: &[Value], verbose: bool) {
     let mut cut = false;
     for (line, shortened) in json::loss_lines(losses, verbose) {
         cut |= shortened;
-        eprintln!("dutchman: {line}");
+        human_eprintln!("dutchman: {line}");
     }
     if cut {
-        eprintln!("dutchman: ({})", json::CUT_NOTE);
+        human_eprintln!("dutchman: ({})", json::CUT_NOTE);
     }
 }
 
@@ -2481,7 +2494,7 @@ fn onshape_fetch_report(options: &dutchman::onshape::FetchOptions) -> Value {
         Err(error) => return json::onshape_fetch(&Err(error)),
     };
     if !options.json {
-        eprintln!(
+        human_eprintln!(
             "Estimated Onshape API calls: about {} ({} already used to list the document; replies already cached cost none).",
             onshape_api::calls_text(estimate.calls),
             onshape_api::calls_text(estimate.listing_calls)
@@ -2519,11 +2532,11 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
     let _ = err.flush();
     let mut access = String::new();
     if std::io::stdin().lock().read_line(&mut access).is_err() {
-        eprintln!("Could not read the access key.");
+        human_eprintln!("Could not read the access key.");
         return ExitCode::FAILURE;
     }
     let Ok(secret) = rpassword::prompt_password("Secret key (not shown): ") else {
-        eprintln!("Could not read the secret key.");
+        human_eprintln!("Could not read the secret key.");
         return ExitCode::FAILURE;
     };
     let store = dutchman::onshape::Store::system();
@@ -2537,14 +2550,14 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
             if store.environment_overrides() {
-                println!(
+                human_println!(
                     "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys."
                 );
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{} Nothing was saved.", onshape_reason(&error));
+            human_eprintln!("{} Nothing was saved.", onshape_reason(&error));
             ExitCode::FAILURE
         }
     }
@@ -2556,14 +2569,14 @@ fn onshape_logout() -> ExitCode {
         Ok(()) => {
             println!("Saved Onshape keys removed.");
             if store.environment_overrides() {
-                println!(
+                human_println!(
                     "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully."
                 );
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{}", onshape_reason(&error));
+            human_eprintln!("{}", onshape_reason(&error));
             ExitCode::FAILURE
         }
     }
@@ -2600,7 +2613,7 @@ fn onshape_status() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            eprintln!("{}", onshape_reason(&error));
+            human_eprintln!("{}", onshape_reason(&error));
             ExitCode::FAILURE
         }
     }
@@ -3179,7 +3192,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
     let widths: [usize; 5] = std::array::from_fn(|column| {
         rows.iter()
             .filter_map(|row| row.get(column))
-            .map(|cell| cell.chars().count())
+            .map(|cell| unicode_width::UnicodeWidthStr::width(cell.as_str()))
             .max()
             .unwrap_or(0)
     });
@@ -3191,7 +3204,9 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
                 let width = widths.get(column).copied().unwrap_or_default();
                 output.extend(std::iter::repeat_n(
                     ' ',
-                    width.saturating_sub(cell.chars().count()).saturating_add(2),
+                    width
+                        .saturating_sub(unicode_width::UnicodeWidthStr::width(cell.as_str()))
+                        .saturating_add(2),
                 ));
             }
         }
@@ -3250,6 +3265,31 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
 #[cfg(test)]
 mod layers_output_tests {
     use super::*;
+
+    #[test]
+    fn unicode_layers_align_by_display_width() {
+        let names = ["ASCII", "部品", "деталь", "قطعة", "🛠️", "👩‍🔧", "e\u{301}"];
+        let value = serde_json::json!({"layers": names.iter().map(|name| {
+            serde_json::json!({"name": name, "kind": "drill", "side": "top"})
+        }).collect::<Vec<_>>()});
+        let output = layers_output(&value, false).unwrap();
+        let column = names
+            .iter()
+            .map(|name| unicode_width::UnicodeWidthStr::width(*name))
+            .max()
+            .unwrap()
+            .max(5)
+            + 2;
+        for (row, name) in output.lines().skip(1).zip(names) {
+            assert!(row.starts_with(name), "{row}");
+            let prefix = row.split_once("Drill file").unwrap().0;
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(prefix),
+                column,
+                "{row}"
+            );
+        }
+    }
 
     #[test]
     fn layers_table_mechanical_types() {

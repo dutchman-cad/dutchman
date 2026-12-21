@@ -9,7 +9,7 @@ pub fn counts(read: u64, total: Option<u64>) -> String {
 }
 
 pub fn total_elapsed(ms: u64) -> String {
-    format!("{} elapsed", crate::elapsed(ms / 1000))
+    format!("{} elapsed", crate::elapsed_ms(ms))
 }
 
 pub fn summary(event: &ProgressEvent) -> String {
@@ -196,11 +196,11 @@ fn running_text(step: &RunningStep, show_name: bool) -> String {
                 crate::elapsed(step.elapsed_ms / 1000)
             );
         }
-        return format!("{verb}{detail}: {}", crate::elapsed(step.elapsed_ms / 1000));
+        return format!("{verb}{detail}: {}", crate::elapsed_ms(step.elapsed_ms));
     }
     format!(
         "{verb} {target}: {}",
-        crate::elapsed(step.elapsed_ms / 1000)
+        crate::elapsed_ms(step.elapsed_ms)
     )
 }
 

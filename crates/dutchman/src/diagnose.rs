@@ -1109,13 +1109,7 @@ pub struct FailingPart {
 }
 
 fn seconds(ms: u64) -> String {
-    if ms < 1000 {
-        format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{:.1} s", ms as f64 / 1000.0)
-    } else {
-        format!("{} min {} s", ms / 60_000, ms / 1000 % 60)
-    }
+    dutchman_core::elapsed_ms(ms)
 }
 
 fn megabytes(mb: u64) -> String {
@@ -1253,7 +1247,7 @@ pub fn text(report: &Value) -> String {
             ));
         }
     }
-    out
+    crate::human_paths::text(&out)
 }
 
 fn summary_text(report: &Value, failing: Option<usize>) -> String {
