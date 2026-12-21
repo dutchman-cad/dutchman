@@ -425,3 +425,36 @@ fn rigid_group_preserves_explicit_nested_as_built_frames() {
         serde_json::from_value::<[[f64; 4]; 3]>(at(-17.)).unwrap()
     );
 }
+
+#[test]
+fn rigid_group_keeps_the_carrier_before_two_identity_holders() {
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[step("carrier")],[step("left")],[step("right")]],
+        "native_options":{
+            "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"carrier: 1 0 0 7 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.1":{"kind":"text","value":{"kind":"literal","value":"left: 1 0 0 3 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.2":{"kind":"text","value":{"kind":"literal","value":"right: 1 0 0 3 0 1 0 0 0 0 1 0"}}
+        }
+    }});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"carrier","transform":IDENTITY},
+        {"id":"left","transform":IDENTITY},
+        {"id":"right","transform":IDENTITY}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 2);
+    for (row, target) in result.rows.iter().zip(["left", "right"]) {
+        let connectors = &row["operands"]["value"]["connectors"];
+        assert_eq!(
+            connectors[0]["operand"]["container"]["occurrence"],
+            "carrier"
+        );
+        assert_eq!(connectors[1]["operand"]["container"]["occurrence"], target);
+        assert_eq!(connectors[0]["frame"][0][3], 7.0);
+        assert_eq!(connectors[1]["frame"][0][3], 3.0);
+    }
+}
