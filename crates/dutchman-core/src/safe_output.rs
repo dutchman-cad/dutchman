@@ -12,6 +12,32 @@
 
 use std::path::{Path, PathBuf};
 
+// Resolve only the folder: resolving the destination would follow an output symlink.
+// canonicalize supplies Windows' extended-length prefix, also for relative folders.
+#[cfg(any(windows, test))]
+fn resolved_output(path: &Path) -> std::io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let folder = std::fs::canonicalize(parent)?;
+    Ok(folder.join(
+        path.file_name()
+            .ok_or_else(|| std::io::Error::other("Choose an output file name"))?,
+    ))
+}
+
+fn filesystem_path(path: &Path) -> std::io::Result<std::borrow::Cow<'_, Path>> {
+    #[cfg(windows)]
+    {
+        resolved_output(path).map(std::borrow::Cow::Owned)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(std::borrow::Cow::Borrowed(path))
+    }
+}
+
 // Registration and publication share a lock so cancellation cannot race a rename.
 static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -62,6 +88,11 @@ pub fn portable_path_key(path: &Path) -> String {
 /// folder has a name that is `path`'s apart from normalization and case (the same file on
 /// macOS and Windows). A path that cannot be checked counts as taken.
 pub fn present(path: &Path) -> bool {
+    let path = match filesystem_path(path) {
+        Ok(path) => path,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let path = path.as_ref();
     match path.try_exists() {
         Ok(true) | Err(_) => return true,
         Ok(false) => {}
@@ -201,6 +232,8 @@ pub fn set_retire(retire: Retire) {
 /// Keeps `path` beside itself as `<name>.replaced-<time>.<extension>`. The default, and what
 /// the trash falls back to.
 pub fn keep_as_replaced(path: &Path) -> std::io::Result<()> {
+    let path = filesystem_path(path)?;
+    let path = path.as_ref();
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -255,6 +288,7 @@ impl CheckedOutput {
     pub fn capture(path: &Path) -> Option<Self> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
+        let path = filesystem_path(path).ok()?;
         let mut file = std::fs::File::open(path).ok()?;
         let metadata = file.metadata().ok()?;
         #[cfg(unix)]
@@ -312,7 +346,9 @@ fn write_error(path: &Path, error: std::io::Error) -> std::io::Error {
         );
     }
     if error.kind() == std::io::ErrorKind::PermissionDenied
-        && std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
+        && filesystem_path(path)
+            .and_then(std::fs::metadata)
+            .is_ok_and(|metadata| metadata.permissions().readonly())
     {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -347,7 +383,9 @@ fn write_with_mode(
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     // Only looked at while the activity log records, so the usual write is unchanged.
-    let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
+    let filesystem_path = filesystem_path(path)?;
+    let replacing =
+        replace && crate::activity::recording() && filesystem_path.try_exists().unwrap_or(false);
     write_unrecorded(path, replace, retire_old, private, fill)
         .map_err(|error| write_error(path, error))?;
     // Publish first, then record the user's destination exactly once. Never record the
@@ -367,7 +405,8 @@ fn write_unrecorded(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let parent = path
+    let destination = filesystem_path(path)?;
+    let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
@@ -392,7 +431,8 @@ fn write_unrecorded(
         let mode = if let Some(private) = private {
             private
         } else if replace {
-            std::fs::metadata(path).map_or(0o644, |m| m.permissions().mode() & 0o7777)
+            std::fs::metadata(destination.as_ref())
+                .map_or(0o644, |m| m.permissions().mode() & 0o7777)
         } else {
             0o644
         };
@@ -403,7 +443,10 @@ fn write_unrecorded(
     temporary.as_file().sync_all()?;
     let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
     if replace && !retire_old {
-        return temporary.persist(path).map(drop).map_err(|e| e.error);
+        return temporary
+            .persist(destination.as_ref())
+            .map(drop)
+            .map_err(|e| e.error);
     }
     // A name that only matches an existing file apart from case is that file on macOS and
     // Windows, where it exists; on a case-sensitive filesystem there is nothing to move.
@@ -420,14 +463,17 @@ fn write_unrecorded(
             "The output changed while converting. Choose whether to replace it or keep both.",
         ));
     }
-    if replace && path.try_exists().unwrap_or(true) {
-        retire(path)?;
+    if replace && destination.try_exists().unwrap_or(true) {
+        retire(destination.as_ref())?;
     }
     if replace {
-        temporary.persist(path).map(drop).map_err(|e| e.error)
+        temporary
+            .persist(destination.as_ref())
+            .map(drop)
+            .map_err(|e| e.error)
     } else {
         temporary
-            .persist_noclobber(path)
+            .persist_noclobber(destination.as_ref())
             .map(drop)
             .map_err(|e| e.error)
     }
@@ -563,6 +609,36 @@ pub fn write_new(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_output_relative_long_path_resolves_both_names() {
+        // Only the folder exists: resolving the final name must not require a file.
+        let root = tempfile::tempdir_in(".").unwrap();
+        let relative_folder = root
+            .path()
+            .join("folder with spaces")
+            .join("a".repeat(90))
+            .join("b".repeat(90))
+            .join("c".repeat(90));
+        std::fs::create_dir_all(&relative_folder).unwrap();
+        let relative = relative_folder.join("design.sc");
+        assert!(relative.is_relative());
+        assert!(relative.as_os_str().len() > 260);
+        let final_path = resolved_output(&relative).unwrap();
+        let temporary = final_path.parent().unwrap().join(".dutchman-test.tmp");
+        assert!(final_path.is_absolute());
+        assert!(temporary.is_absolute());
+        assert_eq!(
+            final_path.parent(),
+            Some(std::fs::canonicalize(relative_folder).unwrap().as_path())
+        );
+        assert_eq!(temporary.parent(), final_path.parent());
+        assert_eq!(final_path.file_name(), relative.file_name());
+        #[cfg(windows)]
+        for path in [&final_path, &temporary] {
+            assert!(path.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        }
+    }
 
     #[test]
     fn numbers_before_the_extension() {
