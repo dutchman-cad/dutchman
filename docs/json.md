@@ -3099,4 +3099,10 @@ the output design.
 
 When a blend edge pick has several candidates on one proven tangent chain,
 `design-history/blend-edge-assumption` reports that choosing the first candidate
-gives the same blend. Picks that remain ambiguous are refused.
+gives the same blend. A pick can also settle by elimination: modeled line or
+full-circle corners with no supporting new blend face are disproven. Exactly one
+candidate must remain, and all picks must still have distinct edges. An ellipse
+or another unmodeled kind is never disproven by this test. For an elimination
+choice, the same assumption code explains that the other candidates have no
+blend face along them. Picks with zero or multiple survivors are refused.
+Already resolved picks bypass this settlement.
