@@ -578,7 +578,7 @@ fn circle_interval_in_model(
 
 /// Preserve finite line endpoints lost to arithmetic in the normalized quadratic.
 /// This tolerance scales with coordinate magnitude and segment length, not a CAD
-/// modelling tolerance; crossings farther outside the stored segment stay absent.
+/// modeling tolerance; crossings farther outside the stored segment stay absent.
 fn circle_trim_intersections(circle: &Edge, other: &Edge) -> Mapping<Vec<[f64; 2]>> {
     intersections(circle, other)
 }
@@ -1034,7 +1034,7 @@ enum CircleIntervals {
 }
 
 /// Compare circular carriers before asking for a finite set of intersections.
-/// Work in one canonical angular chart and its neighbours to include the seam.
+/// Work in one canonical angular chart and its neighbors to include the seam.
 fn circle_intervals(a: &Edge, b: &Edge) -> Mapping<Option<CircleIntervals>> {
     let (Some(ca), Some(cb)) = (a.conic()?, b.conic()?) else {
         return Ok(None);
