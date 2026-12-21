@@ -33039,3 +33039,61 @@ fn outside_cut_construction_with_verification_off_never_calls_a_supplied_host() 
     assert!(report.outcome().is_some());
     assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[test]
+fn onshape_variable_assignment_keeps_live_extrude_expression() {
+    let _integration_test = crate::parallel_test();
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let assignment = "synthetic:design:feature#variable";
+    let parameter = "synthetic:design:parameter#depth";
+    wire["design"]["features"].as_array_mut().unwrap().push(json!({
+        "id":assignment,"name":"Assignment","definition":{"operation":{
+            "kind":"native","value":{"kind":"onshape:assignVariable","native_options":{},"source_settings":{}}}}}));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let timeline = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap();
+    timeline["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":assignment}));
+    let mut row = design_user_parameter(1, "Depth", "10 mm", 10.0, false);
+    row["id"] = json!(parameter);
+    row["scope"] = scope;
+    row["position"] = json!(0);
+    wire["design"]["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .push(row);
+    let extrude = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["definition"]["operation"]["kind"] == "extrude")
+        .unwrap();
+    extrude["definition"]["operation"]["value"]["span"] = json!({"kind":"between",
+        "start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"parameter","value":parameter}}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(document["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "Depth" && row["expr"] == "10 mm"));
+    assert!(
+        document["features"].to_string().contains("Depth"),
+        "{document}"
+    );
+    assert!(
+        !history_line(&report).contains("states only its own kind"),
+        "{report:?}"
+    );
+}

@@ -238,6 +238,9 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
+        Some("native") if text(payload(operation), "kind") == Some("onshape:assignVariable") => {
+            parameter_step(feature, plan)
+        }
         // Report the typed kind, never the editable feature name.
         Some("native") => Err(super::json::kind_reason(
             "the source states only its own kind",
@@ -291,6 +294,53 @@ pub(super) fn project(
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
+}
+
+/// Variable assignments carry their meaning in the parameter arena, not native options.
+fn parameter_step(feature: &str, plan: &Plan) -> Projection {
+    let scope = plan
+        .order
+        .scopes
+        .iter()
+        .find(|scope| scope.members.iter().any(|id| id == feature))
+        .ok_or("the variable assignment has no ordered design scope")?;
+    let position = scope
+        .members
+        .iter()
+        .position(|id| id == feature)
+        .and_then(|position| u64::try_from(position).ok());
+    let parameters: Vec<_> = super::json::rows(&plan.design, "parameters")
+        .filter(|row| text(row, "scope") == Some(scope.definition.as_str()))
+        .collect();
+    let assigned: Vec<_> = parameters
+        .iter()
+        .copied()
+        .filter(|row| {
+            row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
+                && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature)
+                || row.get("owner").is_none_or(Value::is_null)
+                    && position.is_some()
+                    && row.get("position").and_then(Value::as_u64) == position
+        })
+        .collect();
+    if assigned.is_empty() {
+        return Err("this variable assignment has no decoded design parameter at its history position; keep the original geometry".into());
+    }
+    for row in assigned {
+        let name = text(row, "name").ok_or("this variable assignment has no parameter name")?;
+        if parameters
+            .iter()
+            .filter(|other| text(other, "name") == Some(name))
+            .count()
+            > 1
+        {
+            return Err("position-scoped variable reassignment is not supported yet: SolidCraft's parameter table has one value per name; keep the original geometry".into());
+        }
+        if row.pointer("/definition/kind").and_then(Value::as_str) != Some("expression") {
+            return Err("this variable assignment has no decoded parameter expression; keep the original geometry".into());
+        }
+    }
+    Ok((json!({"kind":"tree_node","value":{}}), Vec::new()))
 }
 
 /// What a placement states beyond the occurrence it names, each refused by name.

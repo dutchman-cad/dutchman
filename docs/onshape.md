@@ -934,3 +934,6 @@ material from that body.
 Older targets can reuse a proved alias of a globally unique existing body name
 for a Derived Boolean. Unnamed or ambiguous results still need the existing
 scoped-body support and identity checks.
+
+Variable assignment steps with decoded design parameters retain their expressions without
+changing geometry. Position-scoped reassignment of the same variable name is not supported yet.
