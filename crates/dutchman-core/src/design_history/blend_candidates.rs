@@ -305,6 +305,19 @@ mod tests {
         assert!(settle(&mut selection(), "blend", &[input], &mut note).is_err());
     }
     #[test]
+    fn blend_candidates_deleted_edges_with_only_input_faces_refuse() {
+        let mut input = state();
+        input["edge_geometry"][1]["ends_vertices"]["start"] = json!("other");
+        // Input adjacency cannot name a face introduced by the blend.
+        for edge in input["edge_geometry"].as_array_mut().unwrap() {
+            edge["faces"] = json!(["old"]);
+        }
+        input["blend_after"] = json!({"edges":[],"faces":["new"]});
+        let mut note = false;
+        assert!(settle(&mut selection(), "blend", &[input], &mut note).is_err());
+        assert!(!note);
+    }
+    #[test]
     fn single_resolution_is_unchanged() {
         let mut pick = selection();
         pick["picks"]["value"][0]
