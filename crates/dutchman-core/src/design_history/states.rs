@@ -370,9 +370,7 @@ impl<'a> StateIndex<'a> {
                         .names()
                         .iter()
                         .filter(|_| {
-                            state.records().bodies.len() <= SAMPLED_EDGES
-                                && state.records().faces.len() <= SAMPLED_EDGES
-                                && state.names().len() <= SAMPLED_EDGES
+                            state.names().len() <= SAMPLED_EDGES
                         })
                         .map(|(entity, entry)| {
                             json!({"entity": entity, "name": entry.name, "native": entry.native})
@@ -942,6 +940,164 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
+/// Limit a large blend checkpoint to complete bodies owning its explicit resolved edges.
+/// Membership is proved against this checkpoint, never against final geometry.
+fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> Option<Topology> {
+    let feature = index
+        .ir
+        .design
+        .features
+        .iter()
+        .find(|f| f.id.as_str() == feature)?;
+    let operation = serde_json::to_value(&feature.definition.operation).ok()?;
+    if !matches!(operation.get("kind")?.as_str()?, "fillet" | "chamfer") {
+        return None;
+    }
+    fn seeds(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(resolved) = fields.get("resolved").and_then(Value::as_array) {
+                    for entity in resolved {
+                        if entity.get("kind").and_then(Value::as_str) == Some("edge") {
+                            if let Some(id) = entity.get("value").and_then(Value::as_str) {
+                                out.insert(id.to_owned());
+                            }
+                        }
+                    }
+                }
+                for child in fields.values() {
+                    seeds(child, out);
+                }
+            }
+            Value::Array(values) => {
+                for child in values {
+                    seeds(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut edges = BTreeSet::new();
+    seeds(&operation, &mut edges);
+    if edges.is_empty() || edges.len() > SAMPLED_EDGES {
+        return None;
+    }
+    // Bound the temporary dependency index independently of the sampling limit.
+    let count = [
+        records.bodies.len(),
+        records.regions.len(),
+        records.shells.len(),
+        records.faces.len(),
+        records.loops.len(),
+        records.coedges.len(),
+        records.edges.len(),
+        records.vertices.len(),
+        records.points.len(),
+        records.surfaces.len(),
+        records.curves.len(),
+        records.subds.len(),
+        records.pcurves.len(),
+        records.procedural_surfaces.len(),
+        records.procedural_curves.len(),
+    ]
+    .into_iter()
+    .try_fold(0usize, usize::checked_add)?;
+    if count > 200_000 {
+        return None;
+    }
+    let rows = serde_json::to_value(records).ok()?;
+    let arenas = rows.as_object()?;
+    let by_id: BTreeMap<&str, &Value> = arenas
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (arena, parent) in [
+        ("regions", "body"),
+        ("shells", "region"),
+        ("faces", "shell"),
+    ] {
+        for row in arenas.get(arena)?.as_array()? {
+            children
+                .entry(row.get(parent)?.as_str()?)
+                .or_default()
+                .push(row.get("id")?.as_str()?);
+        }
+    }
+    fn references<'a>(value: &'a Value, ids: &BTreeMap<&str, &Value>, out: &mut Vec<&'a str>) {
+        match value {
+            Value::String(id) if ids.contains_key(id.as_str()) => out.push(id),
+            Value::Array(values) => {
+                for child in values {
+                    references(child, ids, out);
+                }
+            }
+            Value::Object(fields) => {
+                for child in fields.values() {
+                    references(child, ids, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut bodies = BTreeSet::new();
+    let mut found = BTreeSet::new();
+    for face in &records.faces {
+        let row = by_id.get(face.id.as_str())?;
+        let mut queue = vec![*row];
+        let mut visited = BTreeSet::new();
+        while let Some(row) = queue.pop() {
+            let id = row.get("id")?.as_str()?;
+            if !visited.insert(id) {
+                continue;
+            }
+            if edges.contains(id) {
+                found.insert(id.to_owned());
+                let shell = by_id.get(face.shell.as_str())?;
+                let region = by_id.get(shell.get("region")?.as_str()?)?;
+                bodies.insert(region.get("body")?.as_str()?);
+            }
+            // Only follow the face boundary here, not its shell or surfaces.
+            let mut refs = Vec::new();
+            if let Some(loops) = row.get("loops") {
+                references(loops, &by_id, &mut refs);
+            }
+            if let Some(boundary) = row.get("boundary") {
+                references(boundary, &by_id, &mut refs);
+            }
+            if let Some(edge) = row.get("edge") {
+                references(edge, &by_id, &mut refs);
+            }
+            queue.extend(refs.into_iter().filter_map(|id| by_id.get(id).copied()));
+        }
+    }
+    if found != edges {
+        return None;
+    }
+    let mut queue: Vec<&str> = bodies.into_iter().collect();
+    let mut keep = BTreeSet::new();
+    while let Some(id) = queue.pop() {
+        if !keep.insert(id) {
+            continue;
+        }
+        if let Some(children) = children.get(id) {
+            queue.extend(children);
+        }
+        references(by_id.get(id)?, &by_id, &mut queue);
+    }
+    let mut subset = rows.clone();
+    for arena in subset.as_object_mut()?.values_mut() {
+        arena.as_array_mut()?.retain(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| keep.contains(id))
+        });
+    }
+    serde_json::from_value(subset).ok()
+}
+
 fn input_topology_in(
     index: &StateIndex<'_>,
     feature: &str,
@@ -950,12 +1106,19 @@ fn input_topology_in(
     let place = index.outputs.places.get(feature)?;
     let evaluation = index.input_evaluation(feature, pinned).ok()?;
     let state = index.resolve(evaluation)?;
+    let subset =
+        if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
+            Some(blend_records(index, feature, &state.records)?)
+        } else {
+            None
+        };
+    let records = subset.as_ref().unwrap_or(state.records.as_ref());
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
-    if state.records.bodies.is_empty()
-        || state.records.bodies.len() > SAMPLED_EDGES
-        || state.records.faces.len() > SAMPLED_EDGES
+    if records.bodies.is_empty()
+        || records.bodies.len() > SAMPLED_EDGES
+        || records.faces.len() > SAMPLED_EDGES
     {
         return None;
     }
@@ -963,7 +1126,6 @@ fn input_topology_in(
         return None;
     }
     let entity_names = &state.names;
-    let records = state.records.as_ref();
     let rows = serde_json::to_value(records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)

@@ -953,3 +953,35 @@ fn shared_checkpoint_resolver_requires_current_base() {
         }
     }
 }
+
+#[test]
+fn large_multiscope_blend_samples_the_complete_selected_body() {
+    let mut wire = cross_stream_blend();
+    // Store the checkpoint in the consumer's second scope, after its preceding member.
+    wire["design"]["evaluations"][0]["scope"] = wire["design"]["scopes"][1]["definition"].clone();
+    wire["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(2));
+    let original = wire["design"]["evaluations"][0]["content"]["delta"]["records"].clone();
+    let records = wire["design"]["evaluations"][0]["content"]["delta"]["records"]
+        .as_object_mut()
+        .unwrap();
+    for n in 0..340 {
+        let extra: Value = serde_json::from_str(
+            &original
+                .to_string()
+                .replace("synthetic:earlier:", &format!("synthetic:other{n}:")),
+        )
+        .unwrap();
+        for (arena, rows) in extra.as_object().unwrap() {
+            records
+                .get_mut(arena)
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    assert_eq!(projected_blend(wire.clone())["kind"], "fillet");
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["picks"]["value"][0]["resolved"][0]["value"] = json!("synthetic:absent:edge#0");
+    assert_eq!(projected_blend(wire)["kind"], "native");
+}
