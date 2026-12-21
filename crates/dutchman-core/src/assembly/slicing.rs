@@ -302,3 +302,88 @@ impl<'a> Index<'a> {
         Ok(index)
     }
 }
+
+/// Complete forward geometry references before owner pruning. Owner chains bound the
+/// traversal to this part; following a support face must not import another body.
+pub(super) fn geometry_closure(
+    source: &cadmpeg_ir::CadIr,
+    design: &cadmpeg_ir::document::Design,
+    keep: &BTreeMap<&str, ()>,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    use std::collections::BTreeSet;
+    let geometry = serde_json::to_value(&source.geometry).map_err(|e| e.to_string())?;
+    let mut rows = BTreeMap::new();
+    let mut bodies = BTreeSet::new();
+    for (arena, values) in geometry.as_object().into_iter().flatten() {
+        for row in values.as_array().into_iter().flatten() {
+            if rows.len() >= 1_000_000 {
+                return Err("part geometry retention record limit reached".into());
+            }
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                rows.insert(id, row);
+                if arena == "bodies" && keep.contains_key(id) {
+                    bodies.insert(id);
+                }
+            }
+        }
+    }
+    let allowed = |id: &str| {
+        let mut current = id;
+        let mut visited = BTreeSet::new();
+        while let Some(row) = rows.get(current) {
+            if bodies.contains(current) {
+                return true;
+            }
+            if !visited.insert(current) {
+                return false;
+            }
+            if source
+                .geometry
+                .bodies
+                .iter()
+                .any(|b| b.id.as_str() == current)
+            {
+                return false;
+            }
+            let parent = ["body", "region", "shell", "face", "owner_loop"]
+                .iter()
+                .find_map(|key| row.get(key).and_then(Value::as_str));
+            match parent {
+                Some(parent) => current = parent,
+                // Curves, surfaces and other unowned support records are reached
+                // only by references, never by copying an entire arena.
+                None => return true,
+            }
+        }
+        false
+    };
+    let mut pending: Vec<String> = keep.keys().map(|id| (*id).to_owned()).collect();
+    for evaluation in &design.evaluations {
+        let value = serde_json::to_value(evaluation).map_err(|e| e.to_string())?;
+        let mut refs = Vec::new();
+        super::strings(&value, &mut refs);
+        pending.extend(
+            refs.into_iter()
+                .filter(|id| rows.contains_key(id))
+                .map(str::to_owned),
+        );
+    }
+    let mut selected = BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if selected.contains(&id) || !allowed(&id) {
+            continue;
+        }
+        let Some(row) = rows.get(id.as_str()) else {
+            continue;
+        };
+        let mut refs = Vec::new();
+        super::strings(row, &mut refs);
+        pending.extend(
+            refs.into_iter()
+                .filter(|id| rows.contains_key(id))
+                .map(str::to_owned),
+        );
+        selected.insert(id);
+    }
+    Ok(selected)
+}

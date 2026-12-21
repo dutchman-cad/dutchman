@@ -4653,6 +4653,48 @@ fn typed_part(
         .filter(|sketch| kept(sketch.id.as_str()) || owners.contains(sketch.owner.as_str()))
         .cloned()
         .collect();
+    // Evaluations are design-only records: their ids need not occur in the
+    // projected model closure. Keep those of retained features, then their bases.
+    let mut evaluation_ids: BTreeSet<String> = ir
+        .design
+        .evaluations
+        .iter()
+        .map(|row| row.id.as_str().to_owned())
+        .collect();
+    loop {
+        let before = evaluation_ids.len();
+        for row in &source.design.evaluations {
+            let value = serde_json::to_value(row).map_err(|e| e.to_string())?;
+            let mut refs = Vec::new();
+            strings(&value, &mut refs);
+            if refs.iter().any(|id| owners.contains(id)) {
+                evaluation_ids.insert(row.id.as_str().to_owned());
+            }
+            if evaluation_ids.contains(row.id.as_str()) {
+                evaluation_ids.extend(
+                    refs.into_iter()
+                        .filter(|id| {
+                            source
+                                .design
+                                .evaluations
+                                .iter()
+                                .any(|e| e.id.as_str() == *id)
+                        })
+                        .map(str::to_owned),
+                );
+            }
+        }
+        if before == evaluation_ids.len() {
+            break;
+        }
+    }
+    ir.design.evaluations = source
+        .design
+        .evaluations
+        .iter()
+        .filter(|row| evaluation_ids.contains(row.id.as_str()))
+        .cloned()
+        .collect();
     history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
@@ -4667,7 +4709,8 @@ fn typed_part(
         .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
         .cloned()
         .collect();
-    ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
+    let geometry_ids = slicing::geometry_closure(source, &ir.design, keep)?;
+    ir.geometry = crate::ir_retain::geometry(&source.geometry, &|id| geometry_ids.contains(id));
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
@@ -6868,6 +6911,72 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn assembly_forward_coedge_survives_slicing_and_evaluation() {
+        let mut model = with_history();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let coedge = wire["geometry"]["coedges"][0]["id"].clone();
+        let original_owner = wire["geometry"]["coedges"][0]["owner_loop"].clone();
+        let other_loop = wire["geometry"]["loops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] != original_owner)
+            .unwrap()["id"]
+            .clone();
+        wire["geometry"]["coedges"][0]["owner_loop"] = other_loop;
+        let records = wire["geometry"].clone();
+        let evaluation = "synthetic:test:evaluation#1";
+        wire["design"]["evaluations"] = json!([{
+            "id": evaluation, "scope": crate::design_history::tests::feature_id(1),
+            "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": crate::design_history::tests::feature_id(1)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                "removed": [], "names": [], "owners": {}, "members": {},
+                "instance_bodies": [], "poses": []}}
+        }]);
+        model.ir = crate::test_products::read(&wire);
+        let slices = slicing::Index::value(&wire).unwrap();
+        // Seed owner records but deliberately omit the coedge. Its forward
+        // reference from the original loop must restore its other owner chain.
+        let mut keep = BTreeMap::new();
+        for arena in ["bodies", "regions", "shells", "faces", "loops"] {
+            for row in wire["geometry"][arena].as_array().unwrap() {
+                keep.insert(row["id"].as_str().unwrap(), ());
+            }
+        }
+        let geometry_only =
+            slicing::geometry_closure(&model.ir, &cadmpeg_ir::document::Design::default(), &keep)
+                .unwrap();
+        assert!(geometry_only.contains(coedge.as_str().unwrap()));
+        keep.insert(evaluation, ());
+        let part = typed_part(
+            &model,
+            &slices,
+            &keep,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        )
+        .unwrap();
+        assert!(part
+            .geometry
+            .coedges
+            .iter()
+            .any(|row| row.id.as_str() == coedge.as_str().unwrap()));
+        let state = part
+            .resolved_evaluation_state(
+                &part.design.evaluations[0].id,
+                &cadmpeg_core::decode::ResourceLimits::default(),
+            )
+            .unwrap();
+        assert!(state
+            .records()
+            .coedges
+            .iter()
+            .any(|row| row.id.as_str() == coedge.as_str().unwrap()));
     }
 
     #[test]
