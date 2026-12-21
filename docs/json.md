@@ -66,6 +66,9 @@ rows and `verification` describe CADIR mapping and comparison with the bundle's
 STEP export; see [Onshape](onshape.md). Compressed default-plane and sketch-region
 queries use these existing rows and codes too. Unresolved source boundaries report
 a specific reason under `onshape/history.not-supported`; no report field changes.
+A source boundary that the bundle states only in part reports
+`onshape/history.evaluation-boundary-partial`; the features that depend on it keep their
+refusals, and later records still convert.
 Derived inserts add the history kind `design_reference`. A target below SolidCraft
 0.44 reports the Degraded map-stage loss `design/reference.frozen`: its derived bodies
 remain as a frozen import and following supported booleans stay editable. Unresolved or

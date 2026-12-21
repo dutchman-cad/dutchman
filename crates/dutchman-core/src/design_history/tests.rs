@@ -3340,9 +3340,12 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
         .unwrap()
         .last_mut()
         .unwrap()["definition"]["operation"] = json!({"kind":"extrude","value":{}});
-    let error = super::timeline::order(&design).err().unwrap();
-    assert!(error.contains("cut-list"), "{error}");
-    assert!(error.contains("body-producing"), "{error}");
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "flat-feature", "folder"]);
+    assert_eq!(order.refusals, std::collections::BTreeMap::from([(
+        "folder".to_owned(),
+        "the independent root cut-list is kept as imported geometry; multiple modeling timelines are not supported yet".to_owned(),
+    )]));
 }
 
 #[test]

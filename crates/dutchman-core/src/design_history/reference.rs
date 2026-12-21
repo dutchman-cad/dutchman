@@ -169,13 +169,9 @@ mod tests {
     use super::*;
 
     fn captured() -> (CadIr, String, Value) {
-        let mut report = crate::Report::default();
-        let model = crate::read_bytes(
-            crate::Format::OnshapeBundle,
-            std::path::Path::new("synthetic.onshape-bundle"),
-            include_bytes!("../../tests/fixtures/onshape-derived.onshape-bundle"),
-            &mut report,
-        )
+        let model = crate::decode::onshape_typed_test_input(include_bytes!(
+            "../../tests/fixtures/onshape-derived.onshape-bundle"
+        ))
         .unwrap();
         let feature = model
             .ir
