@@ -1299,10 +1299,25 @@ fn topology_in(
                             .any(|r| r.get("id").and_then(Value::as_str) == Some(id))
                     })
             });
+        let in_geometry = serde_json::to_value(&index.ir.geometry).ok().and_then(|g| {
+            g.get(arena).and_then(Value::as_array).map(|rows| {
+                rows.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
+                    .map(|r| r.to_string().chars().take(200).collect::<String>())
+            })
+        });
+        if let Ok(path) = std::env::var("DUTCHMAN_PROBE_IR") {
+            if !std::path::Path::new(&path).exists() {
+                if let Ok(file) = std::fs::File::create(&path) {
+                    let _ = serde_json::to_writer(std::io::BufWriter::new(file), index.ir);
+                }
+            }
+        }
         format!(
-            "{} fresh={:?} eval={} {}",
+            "{} fresh={:?} geometry={:?} eval={} {}",
             hit.is_some(),
             fresh,
+            in_geometry,
             evaluation.id.as_str(),
             hit.unwrap_or_default()
         )
