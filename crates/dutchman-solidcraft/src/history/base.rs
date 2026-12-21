@@ -1,5 +1,5 @@
 //! Base features and stored geometry: bodies a timeline holds without the steps that made
-//! them (modelled directly, or imported), as SolidCraft Import features at their place in the
+//! them (modeled directly, or imported), as SolidCraft Import features at their place in the
 //! timeline, so the features after them keep their history.
 //!
 //! When the source keeps a base feature's own body (a history body, which cadmpeg gives when a
@@ -661,7 +661,7 @@ fn import_from(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
-    // or colours. A colour correspondence gap must not discard usable history.
+    // or colors. A color correspondence gap must not discard usable history.
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -925,7 +925,7 @@ mod tests {
                 "source",
                 "f3d/feature.extrude-profile-sketch-absent",
                 format!(
-                    "xref Panel: 1 Sketch-profile operand(s) of Extrude scope record {record} \
+                    "xref Panel: 1 Sketch-profile operand of Extrude scope record {record} \
                      name a Sketch that the Design stream does not register; the profile stays native."
                 ),
             );

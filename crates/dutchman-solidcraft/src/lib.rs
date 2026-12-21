@@ -777,6 +777,12 @@ impl SolidCraftWriter {
             self.resolved_version(),
             stand_up,
         );
+        if live == Live::Partial {
+            let folded = history.folded_sketches().len();
+            if folded > 0 {
+                report.push(Severity::Info, HISTORY, document::folded_note(folded));
+            }
+        }
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
             let mut looks = history::imported(model, step, report, false)?;
             // The bodies of a partial history are removed before the import, so the import
@@ -1288,8 +1294,8 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
-                    // The centres the source stores cannot tell a region chosen without proof
-                    // from the right one when both are centred alike. The final shape can,
+                    // The centers the source stores cannot tell a region chosen without proof
+                    // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
                     let conflict = if differs.is_none() {
                         let budget = self.timeout;
