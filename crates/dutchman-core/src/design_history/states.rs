@@ -1285,7 +1285,27 @@ fn topology_in(
                     .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
             })
             .map(|r| r.to_string().chars().take(300).collect::<String>());
-        format!("{} {}", hit.is_some(), hit.unwrap_or_default())
+        let fresh = index
+            .ir
+            .evaluation_resolver()
+            .resolve(&evaluation.id, &ResourceLimits::desktop())
+            .ok()
+            .and_then(|fresh| serde_json::to_value(fresh.records()).ok())
+            .map(|all| {
+                all.get(arena)
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|r| r.get("id").and_then(Value::as_str) == Some(id))
+                    })
+            });
+        format!(
+            "{} fresh={:?} eval={} {}",
+            hit.is_some(),
+            fresh,
+            evaluation.id.as_str(),
+            hit.unwrap_or_default()
+        )
     };
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     // The faces each edge borders.
