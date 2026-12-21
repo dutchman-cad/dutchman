@@ -199,8 +199,14 @@ fn time_limits_read_as_people_type_them() {
     assert_eq!(parse_duration("5m").unwrap(), Duration::from_secs(300));
     assert_eq!(parse_duration("1.5h").unwrap(), Duration::from_secs(5400));
     assert_eq!(parse_duration("0.5").unwrap(), Duration::from_millis(500));
-    for bad in ["", "0", "-3", "abc", "5x", "nan"] {
-        assert!(parse_duration(bad).is_err(), "{bad}");
+    for text in ["1.5m", "1.5M", " 1.5 m "] {
+        assert_eq!(parse_duration(text).unwrap(), Duration::from_secs(90));
+    }
+    assert_eq!(parse_duration("2H").unwrap(), Duration::from_secs(7200));
+    assert_eq!(parse_duration("30S").unwrap(), Duration::from_secs(30));
+    for bad in ["", "0", "0m", "-3", "-1.5m", "abc", "5x", "nan", "1e300h"] {
+        let error = parse_duration(bad).unwrap_err();
+        assert!(error.contains("1.5m"), "{bad}: {error}");
     }
 }
 
@@ -338,4 +344,44 @@ fn selecting_a_report_target_keeps_it_local_and_validates_the_number() {
     assert!(!std::fs::read_to_string(dir.path().join("report.json"))
         .unwrap()
         .contains(PRIVATE_NAME));
+}
+
+#[test]
+fn truncated_resume_state_rechecks_without_restoring_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("report.json"),
+        br#"{"schema":"dutchman.diagnose/1","parts":["#,
+    )
+    .unwrap();
+    let mut resumed = State::new(
+        dir.path().to_path_buf(),
+        Path::new(PRIVATE_PATH),
+        &Settings::default(),
+    );
+    resumed.restore();
+    assert!(resumed.results.is_empty());
+    assert!(resumed.listed.is_empty());
+}
+
+#[test]
+fn older_resume_state_rechecks_instead_of_reusing_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut original = state(dir.path());
+    original.results.insert(1, run(Outcome::Ok, 10));
+    let mut report = original.report("complete");
+    report["versions"]["dutchman"] = json!("0.0.1");
+    std::fs::write(
+        dir.path().join("report.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let mut resumed = State::new(
+        dir.path().to_path_buf(),
+        Path::new(PRIVATE_PATH),
+        &Settings::default(),
+    );
+    resumed.restore();
+    assert!(resumed.results.is_empty());
+    assert!(resumed.listed.is_empty());
 }

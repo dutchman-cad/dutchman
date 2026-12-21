@@ -3,7 +3,7 @@
 //! A loft through sketch profiles maps when SolidCraft builds the same shape from it: open,
 //! with no degree limit, through two to fifty sections (several may be profiles of one
 //! sketch), guided by at most two rails of sketch curves or one-curve whole sketches (not by
-//! a centreline). A ruled loft maps through two sections without rails, where SolidCraft's loft
+//! a centerline). A ruled loft maps through two sections without rails, where SolidCraft's loft
 //! is ruled too. A surface loft becomes a SolidCraft surface loft (walls only, a new surface
 //! body). A first or last section of a solid loft that is a point (a position or a vertex)
 //! becomes a sketch holding that point, written just before the loft, since SolidCraft takes a
@@ -18,6 +18,11 @@ use super::sketch::v3;
 use super::sketch::{Mapped, Shape};
 use super::sweep::curves;
 use super::{name, Context};
+
+/// Why a loft through an open section is refused: SolidCraft lofts closed profiles only.
+const OPEN_SECTION: &str =
+    "its loft section is an open curve chain; lofts through open curves are not \
+    supported yet";
 
 /// Why a loft over a spline written as exact pieces is refused: a loft runs its surface
 /// through each section's edges, so more edges would make another surface (and can stall
@@ -201,6 +206,11 @@ pub(crate) fn map(
         }
         if loops_selected(section, ctx) > 1 {
             return Err(SEVERAL_LOOPS.to_owned());
+        }
+        // A section of open curves (a surface loft through arcs, say) is no profile, and
+        // SolidCraft's loft takes closed profiles only.
+        if super::profile::open_chains(Some(section), ctx)?.is_some() {
+            return Err(OPEN_SECTION.to_owned());
         }
         // A face of the model as it was earlier is a section through the sketch of its
         // boundary; the replay proves that face exists, and which side the sketch faces

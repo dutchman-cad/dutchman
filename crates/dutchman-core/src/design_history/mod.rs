@@ -51,6 +51,7 @@ mod primitive;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
+mod shape_binder;
 mod sheet;
 mod sketch;
 mod spatial;
@@ -1184,6 +1185,19 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    if feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("stored")
+        && feature
+            .pointer("/definition/operation/value/tessellations")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Some("a mesh is not stated by the reader; replay of an incomplete mesh import is not supported yet".into());
+    }
+
     for (key, what) in [
         ("placement", "a placement of its result"),
         ("driven_by", "a driving feature"),
@@ -1311,6 +1325,30 @@ impl Rows {
         built: BuiltOperation,
         report: &mut Report,
     ) {
+        // These SolidWorks rows describe folders or display-only beads, never body state.
+        // Keep their stated kind so the mapper can distinguish them from solid operations.
+        if kind(operation) == Some("native")
+            && matches!(
+                text(payload(operation), "kind"),
+                Some(
+                    "sldprt:Weld Folder"
+                        | "sldprt:Weld Sub Folder"
+                        | "sldprt:Detail Folder"
+                        | "sldprt:Weld Bead"
+                )
+            )
+        {
+            let mut row = self.row(&header);
+            set_operation(
+                &mut row,
+                native_operation(text(payload(operation), "kind").unwrap_or("native")),
+            );
+            if admits(&row) {
+                self.rolled_back += usize::from(header.rolled_back);
+                self.features.push(row);
+                return;
+            }
+        }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
             Ok((definition, dependencies)) => {
@@ -1681,4 +1719,10 @@ fn input_references(value: &Value, id: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Resolve a blend seed against its own input evaluation, with bounded state composition.
+pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
+    states::blend_input(ir, feature)
+        .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }

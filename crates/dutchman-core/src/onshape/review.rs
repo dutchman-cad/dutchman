@@ -542,6 +542,27 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                 _ => panic!("unknown synthetic case"),
             }
         });
+        // Each rollback response states the plate present before drilling.
+        // Final STEP geometry alone cannot witness a hole's historical input.
+        let bytes = members(&bytes, |members| {
+            members.insert(
+                "partstudios/studio/bodydetails/index.json".into(),
+                serde_json::to_vec(&json!([0, 1, 2, 3, 4, 5])).unwrap(),
+            );
+            for index in 0..=5 {
+                let bodies = if index < 2 {
+                    json!([])
+                } else {
+                    let mut body = super::rereview::body();
+                    body["faces"][0]["surface"]["origin"]["z"] = json!(-0.01);
+                    json!([body])
+                };
+                members.insert(
+                    format!("partstudios/studio/bodydetails/{index}.json"),
+                    serde_json::to_vec(&json!({"bodies":bodies})).unwrap(),
+                );
+            }
+        });
         let result = decode(&bytes);
         let wire = wire(&result);
         if matches!(case, "left" | "tip") {
@@ -737,8 +758,8 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
         let consumer = feature_id(if constraint_consumer { 1 } else { 4 });
         assert!(wire["model"]["parameters"]
             .as_array()
-            .unwrap()
-            .iter()
+            .into_iter()
+            .flatten()
             .all(|p| p["owner"].as_str() != Some(consumer.as_str())));
         if constraint_consumer {
             let constraints = wire["model"]["sketch_constraints"].as_array().unwrap();

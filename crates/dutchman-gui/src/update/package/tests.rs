@@ -271,7 +271,7 @@ fn closing_is_refused_except_while_only_downloading() {
 }
 
 #[test]
-fn install_labels_and_reasons_keep_their_english_in_every_locale() {
+fn install_labels_and_reasons_keep_their_english_for_a_pending_locale() {
     use crate::i18n::{self, Locale};
     const PLAIN: &[(Text, &str)] = &[
         (Text::UpdatePackageWithHomebrew, "Update with Homebrew"),
@@ -408,7 +408,7 @@ fn install_labels_and_reasons_keep_their_english_in_every_locale() {
             format!("Could not start the restart worker: {reason}. Open Dutchman from its installed location."),
         ),
     ];
-    for locale in [Locale::En, Locale::De] {
+    for locale in [Locale::En, Locale::Pending] {
         for (text, english) in PLAIN {
             assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
         }
@@ -470,6 +470,58 @@ fn download_heartbeat_explains_both_steps_and_keeps_elapsed_time() {
         download_progress_line(false, 6),
         "Checking the update and getting it ready… (6 seconds elapsed)."
     );
+}
+
+#[test]
+fn installer_hand_off_errors_keep_their_english_and_have_german() {
+    use crate::i18n::{self, Locale};
+    let reason = "Access is denied. (os error 5)";
+    let values = [
+        ("reason", reason),
+        ("arch", "riscv64"),
+        ("folder", "/home/acme/Apps"),
+        ("log", "C:/Users/acme/AppData/Local/Dutchman/msi-update.log"),
+        ("code", "1603"),
+        ("seconds", "4"),
+    ];
+    let retry = "Retry, or download the installer from dutchmancad.xyz.";
+    let powershell = "Copy the command to retry in PowerShell.";
+    let expected: &[(Text, String)] = &[
+        (Text::UpdatePackageAppImageNoVersion, "No stable AppImage version was found. Open the release page.".into()),
+        (Text::UpdatePackageAppImageNoProcessor, "There is no AppImage for riscv64. Open the release page.".into()),
+        (Text::UpdatePackageAppImageNoFolder, "The AppImage has no folder. Open the release page for a manual update.".into()),
+        (Text::UpdatePackageAppImageWriteFailed, format!("Could not write beside the AppImage (/home/acme/Apps): {reason}. Open the release page to download the new AppImage.")),
+        (Text::UpdatePackageAppImagePrepareFailed, format!("Could not prepare the update: {reason}. {retry}")),
+        (Text::UpdatePackageAppImageReplaceFailed, format!("Could not replace the AppImage: {reason}. Your copy is unchanged. Open the release page to download the new AppImage.")),
+        (Text::UpdatePackageAppImageNotAppImage, "This copy is not an AppImage.".into()),
+        (Text::UpdatePackageAppImageRestartFailed, format!("Could not restart Dutchman: {reason}. Close it and open the updated AppImage.")),
+        (Text::UpdatePackageMsiNotInstaller, format!("This copy is not installed with the Windows installer. {retry}")),
+        (Text::UpdatePackageMsiPrepareFailed, format!("Could not prepare the update: {reason}. {retry}")),
+        (Text::UpdatePackageMsiHelperStartFailed, format!("Could not start the installer helper: {reason}. Open the release page.")),
+        (Text::UpdatePackageMsiNotFinished, "The Windows update did not finish. Read C:/Users/acme/AppData/Local/Dutchman/msi-update.log and open the release page to retry.".into()),
+        (Text::UpdatePackageScoopNotScoop, "This copy is not installed with Scoop.".into()),
+        (Text::UpdatePackageScoopLogFolderFailed, format!("Could not create the update log folder: {reason}. {powershell}")),
+        (Text::UpdatePackageScoopHelperWriteFailed, format!("Could not write the Scoop update helper: {reason}. {powershell}")),
+        (Text::UpdatePackageScoopLogCreateFailed, format!("Could not create the Scoop update log: {reason}. {powershell}")),
+        (Text::UpdatePackageScoopHelperStartFailed, format!("Could not start the Scoop update helper: {reason}. {powershell}")),
+        (Text::UpdatePackageScoopExited, format!("Scoop update exited with code 1603. {powershell}")),
+        (Text::UpdatePackageScoopNoResult, format!("Scoop did not report a completed update. {powershell}")),
+        (Text::UpdatePackageScoopLogUnread, format!("Could not read the Scoop update log: {reason}. Copy the command to retry.")),
+        (Text::UpdatePackageDownloadWaiting, "Downloading the update: waiting for the server… (4 seconds elapsed).".into()),
+        (Text::UpdatePackageDownloadChecking, "Checking the update and getting it ready… (4 seconds elapsed).".into()),
+    ];
+    for (text, english) in expected {
+        assert_eq!(say(*text, &values), *english, "{text:?}");
+        for locale in [Locale::En, Locale::Pending] {
+            assert_eq!(i18n::format(locale, *text, &values), *english, "{text:?}");
+        }
+        let german = i18n::format(Locale::De, *text, &values);
+        assert!(
+            !german.is_empty() && german != *english,
+            "{text:?}: {german}"
+        );
+        assert!(!german.contains('{'), "{text:?}: {german}");
+    }
 }
 
 #[test]

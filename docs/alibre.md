@@ -63,3 +63,7 @@ resolved datum and origin axes use their stated line, while named sketch-curve
 axes can retain a sketch-line reference. Projection refusals distinguish missing
 whole-sketch identities, region owners, entity identities, and unresolved entity
 ownership; axis sketch-reference failures are labeled separately.
+
+If the file looks incomplete, open the original in Alibre Design, save it again,
+and convert the new copy. Dutchman keeps cadmpeg's reader details in the message
+so the underlying read failure can be diagnosed.

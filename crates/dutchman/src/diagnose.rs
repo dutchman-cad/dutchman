@@ -524,8 +524,19 @@ impl State {
     /// parts it finished. A part it was on when it stopped runs again.
     fn restore(&mut self) {
         let Ok(report) = report_from(&self.out) else {
+            if self.out.join("report.json").exists() {
+                eprintln!("The saved check could not be read. Rechecking this design; run the same command again if interrupted.");
+            }
             return;
         };
+        if report.pointer("/versions/dutchman").and_then(Value::as_str)
+            != Some(crate::BUILD_VERSION)
+            || report.pointer("/versions/cadmpeg").and_then(Value::as_str)
+                != Some(crate::anon::CADMPEG_VERSION)
+        {
+            eprintln!("The saved check is from another version. Rechecking this design; run the same command again if interrupted.");
+            return;
+        }
         self.geometry_checks = report
             .get("geometry_checks")
             .cloned()
@@ -1523,24 +1534,38 @@ impl Drop for Sampler {
     }
 }
 
-/// A time limit as people type it: seconds (`90`, `0.5`), or with `s`, `m` or `h`.
+/// Accepted examples to show whenever a time limit cannot be read.
+pub const TIME_LIMIT_HELP: &str =
+    "Use a positive time in the range up to 31536000 seconds, such as 30, 30s, 1.5m, or 2h.";
+
+/// The longest time limit accepted: one year of seconds.
+const MAX_TIME_LIMIT_SECONDS: f64 = 31_536_000.0;
+
+/// A time limit in seconds or with a case-insensitive `s`, `m`, or `h` suffix.
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
-    let (number, scale) = match text.chars().last() {
-        Some('s') => (&text[..text.len() - 1], 1.0),
-        Some('m') => (&text[..text.len() - 1], 60.0),
-        Some('h') => (&text[..text.len() - 1], 3600.0),
-        _ => (text, 1.0),
+    let (number, scale) = if let Some(number) = text.strip_suffix(['s', 'S']) {
+        (number, 1.0)
+    } else if let Some(number) = text.strip_suffix(['m', 'M']) {
+        (number, 60.0)
+    } else if let Some(number) = text.strip_suffix(['h', 'H']) {
+        (number, 3600.0)
+    } else {
+        (text, 1.0)
     };
     let value: f64 = number
         .trim()
         .parse()
-        .map_err(|_| format!("`{text}` is not a time: use seconds or a number with s, m, or h"))?;
-    if !value.is_finite() || value <= 0.0 {
-        return Err(format!("`{text}` is not a time above zero"));
+        .map_err(|_| TIME_LIMIT_HELP.to_owned())?;
+    let seconds = value * scale;
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > MAX_TIME_LIMIT_SECONDS {
+        return Err(TIME_LIMIT_HELP.to_owned());
     }
-    Duration::try_from_secs_f64(value * scale)
-        .map_err(|_| "the time limit is too large; use a smaller number of seconds".to_owned())
+    let duration = Duration::try_from_secs_f64(seconds).map_err(|_| TIME_LIMIT_HELP.to_owned())?;
+    if duration.is_zero() {
+        return Err(TIME_LIMIT_HELP.to_owned());
+    }
+    Ok(duration)
 }
 
 #[cfg(test)]

@@ -759,11 +759,11 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-fn input_topology_in(
-    index: &StateIndex<'_>,
+fn input_evaluation<'a>(
+    index: &StateIndex<'a>,
     feature: &str,
     pinned: Option<&Position>,
-) -> Option<Value> {
+) -> Option<&'a Evaluation> {
     let place = index.outputs.places.get(feature)?;
     let rank = index.outputs.positions.get(&place.before)?;
     let evaluation = if let Some(position) = pinned {
@@ -775,6 +775,23 @@ fn input_topology_in(
         let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
         (*evaluation)?
     };
+    Some(evaluation)
+}
+
+/// Full topology from the same input evaluation used by blend selection projection.
+pub(super) fn blend_input(ir: &CadIr, feature: &str) -> Option<Value> {
+    let index = StateIndex::new(ir);
+    let evaluation = input_evaluation(&index, feature, None)?;
+    let state = index.resolve(evaluation)?;
+    serde_json::to_value(state.records.as_ref()).ok()
+}
+
+fn input_topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+) -> Option<Value> {
+    let evaluation = input_evaluation(index, feature, pinned)?;
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
@@ -885,6 +902,11 @@ fn input_topology_in(
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    // Which vertex each sampled end is, for selections that name a vertex.
+                    if let Some(ends) = stored_edges.get(edge.as_str()).and_then(|e| e.get("ends"))
+                    {
+                        fields.insert("ends_vertices".to_owned(), ends.clone());
+                    }
                 }
                 sampled.push(sample);
             }

@@ -154,6 +154,9 @@ impl Selections<'_> {
                 return Err("loft selection contexts are not supported yet".into());
             }
             let target = pick.get("target").ok_or("a loft pick has no target")?;
+            if !path && kind(target) == Some("sketch_loop_region") {
+                return (self.profile)(selection);
+            }
             if !path && kind(target) == Some("sketch_region") {
                 let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
                 self.sketch(owner)?;

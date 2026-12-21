@@ -8,6 +8,348 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.6.2 (2026-12-18)
+
+### Known issues
+
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+
+### History
+
+- Keep a part's rebuilt feature history when only some geometry is missing, instead of replacing the whole design with its same-name STEP export, which has no history. The result is still reported as partial, with what is missing named.
+
+### Desktop app
+
+- Tell you when a dropped file or folder is not a supported design, naming it, and leave it out of the list; the other dropped files are still added.
+- Show the Discord link in the invitation to help as "(https://discord.gg/...)" without spaces inside the parentheses, in English and German.
+- Say what to do next in the empty results area, and in the Fusion export window when a search matches no designs.
+- Copy the selected file's complete text report from the report heading's context menu, with the same text as the command line's `--log` report.
+- Translate plain-language result notes, report actions, and help cards into German.
+- Translate input source headings, completion counts, checker hints, and the footer into German.
+- Translate the loss note, history summary, help intro, result status word, format lines, restored-imports note, invitation to help, and header in the German result row.
+
+### Command line and install
+
+- Use `-q` as well as `--quiet` to hide progress, including on shorthand conversions.
+- Keep command-line help within 100 columns while showing complete option descriptions.
+- Link directly to the SolidCraft setup heading from the web server's configuration error.
+- When Onshape cannot find a document, the error no longer says why it is missing: it lists the three possible causes (a wrong link, a deleted document, or a document not shared with the signed-in account). A 403 says that the account has no access. In the app, the message names the connected Onshape account, and the card for a refused link no longer offers a STEP match or a problem report for a file that was never fetched.
+- A large or slow Onshape download no longer stops after two minutes while data is still arriving, and a download that fails says why and how much had arrived.
+- Explain the allowed range when a numeric resource option is too small, too large, or not a number. Keep existing defaults and documented zero values.
+- Convert for SolidCraft 0.67, keeping the default target at 0.60.
+- Find the newest SolidCraft Flatpak CLI on Linux, with bounded installation probes.
+- Identify the Flatpak app in doctor and the desktop, and explain how to grant access when its sandbox cannot reach a file.
+
+## 0.6.1 (2026-12-17)
+
+### Known issues
+
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Some Fusion assemblies whose parts are linked inside the archive report "N parts couldn't be
+  placed".
+- The Inventor export add-in is an early test and installs on Windows only.
+- If the in-app update stalls, download Dutchman from the site instead:
+  <https://dutchmancad.xyz/download>.
+
+### Formats
+
+- Restore English option labels when switching the SolidCraft plugin dialog from German to English.
+- Keep resolved Fusion Base Mesh Features in the editable timeline so later independent features can replay.
+- docs/fusion.md describes mesh history and the fallback for mesh operands or unavailable geometry.
+- Explain when an Alibre part looks incomplete and ask you to save it again before converting.
+- Explain when a CATPart file looks incomplete and suggest saving it again in CATIA.
+- Check Fusion archive and tool-library ZIP directory limits before allocating member
+  tables, and explain how to proceed when a count or size exceeds the limit.
+- Say that a Fusion .f3d cut off before any design part could be read looks incomplete, and to export it again, in place of a general container error.
+- Refuse oversized ZIP directories before allocating member tables when reading design
+  marks, drawing inventories, bundle manifests, project copies, and downloaded programs.
+- Name omitted FreeCAD sketch references, spreadsheet layout, expression bindings, and assembly workbench behavior in import reports.
+- Name unreadable FreeCAD ZIP containers and missing Document.xml files, and explain how to save a fresh copy.
+- Explain that an unreadable Inventor part looks incomplete and ask you to save it again, while keeping the original decoder diagnostic.
+- Name missing derived Part Studios and unreadable bundle responses, and explain how to download the bundle again with CAD Lifeboat while keeping available parts.
+- Name missing ZIP structure or manifests in incomplete Onshape bundles and explain how to
+  download the bundle again.
+- Explain Onshape fetch conflicts with steps to retry or use a version link, and include the HTTP status in access errors.
+- Explain that an OpenSCAD script cut off inside a brace, string, or module call may be incomplete, name the line, and suggest saving the complete script.
+- Suggest saving the original Rhino file again when its header or contents cannot be read.
+- Keep Solid Edge construction surfaces hidden instead of converting them as part of the visible shape.
+- Explain that unreadable SolidWorks parts look incomplete and ask you to save them again in SolidWorks.
+- Explain that unreadable Solid Edge parts look incomplete and ask you to save them again, while keeping the decoder details.
+- Many more Solid Edge parts and assemblies convert, including files that Dutchman refused before.
+- When a STEP file has no solids or surfaces to read, say how to export usable geometry.
+- Ask for a new STEP export when an incomplete exchange retains support geometry but no usable topology.
+- Explain that incomplete STEP files need to be exported again, keeping the reader’s explanation and any line number.
+
+### History
+
+- Converting the same design twice gives the same result, however fast the computer is.
+- When checking a design reaches its time or memory limit, the converted design is still written; the report lists the features that were not checked.
+- FreeCAD fillets and chamfers convert as editable features again. Since 0.5.0 they kept only their shape.
+- Preserve supported Fusion thin-wall extrusions as editable features.
+- Sketches the source CAD program hides stay hidden in the converted design.
+- When a history stops at a feature SolidCraft cannot rebuild yet, the sketches of the features the imported shape holds go into one timeline folder after the import, hidden, instead of looking like failed features.
+- A Fusion loft through open curves now stops with its own reason instead of a SolidCraft refusal about the sketch.
+- Fusion designs that hold only sketches and reference images convert as sketches instead of being refused for having no bodies.
+- Convert typed thin extrusions whose span agrees with the model history in a different form (one-sided, symmetric, or equal two-sided), and list every disagreeing field when one is refused.
+- Build a thin-wall extrusion from its typed record alone: its curves, start amount, end up to a face and join no longer have to agree with the model-history row. Parts the typed record states that are not supported yet are still named in the report.
+- Thin extrudes that cannot be kept editable now name the field that disagrees between the typed operation and model history.
+- Convert Fusion thin extrusions whose decoder-side native options differ between the typed record and its history projection.
+- Keep decoded thin-wall thickness and inside/outside side when the typed extrusion
+  and model history name the same whole sketch or its curves.
+- Accept an explicit UNEF standard on cosmetic thread features, keeping the designation, class and resolved length while checking metric pitch or TPI.
+- See docs/history.md for supported Unified thread annotations and target versions.
+
+### Assemblies
+
+- Place Fusion components linked inside an archive using their resolved occurrence transforms when the original link record has no pose.
+
+### Desktop app
+
+- Show timestamped process, file, and network activity in the desktop Activity view and saved full log.
+- Save activity for conversions, update checks, and Onshape downloads, and let command-line users choose a file with `--activity-log`.
+- Shorten private file paths to file names in activity logs.
+- Name the translated setting for skipping SolidCraft checks and keep running progress below full.
+- Show estimate ranges and explain that unestimated checks run afterward with elapsed time.
+- Translate Remove, Clear, Save to, and the empty results pane into German.
+- Settings can install the Fusion and Inventor export add-ins: Dutchman downloads the add-in, checks it, and installs it, so a Mac needs no terminal. `dutchman addin` does the same from the command line.
+- Clarify conversion estimates and translate memory and duration phrases into German.
+- Add bilingual screenshots of an active SolidCraft check with elapsed time.
+
+  See docs/guide.md for conversion and check estimates.
+- Preserve design names when translating check estimates into German.
+- Show memory ranges starting at zero as “up to” the upper estimate.
+- Explain whether conversion estimates include SolidCraft checking, and keep showing
+  elapsed checking progress while SolidCraft works.
+- docs/desktop.md describes conversion estimates and elapsed checking progress.
+- Explain how to recover when a design sent from SolidCraft cannot be read, and ask users to update Dutchman for unsupported container formats.
+- Translate German conversion controls, file dialogs, tooltips, update messages, and reporting dialogs.
+- Use explicit translation keys for German controls and check that widget keys have production call sites.
+- Keep German Settings update buttons aligned across rows.
+- Open `.onshape-bundle` downloads directly in SolidCraft 0.55 and newer; provide a separate package for 0.52–0.54 that keeps the `.onshapebundle` name.
+- Estimate Onshape conversion size from expanded bundle contents before reading geometry.
+  Docs: docs/plugin.md, docs/solidcraft-plugin.md.
+
+### Command line and install
+
+- Keep command-line activity recording off unless requested, and document how to choose its log file.
+- Explain how to recover when a link record's SolidCraft version cannot be read.
+- Describe previously undocumented command arguments and options, and use consistent sentence punctuation in help.
+- Explain Onshape JSON config errors with the file, line, key, and expected value, and warn about ignored unknown keys without rejecting the settings.
+- Report renamed batch outputs when input folders, project ZIPs, or case-only file names would share a destination; keep each design under a separate name, including with `--replace`.
+- Include SolidCraft checking in duration estimates when available, and say when its
+  duration cannot be estimated. Checking progress names SolidCraft and the skip option.
+- docs/command-line.md explains conversion estimates and checking progress.
+- Recheck unreadable or older saved doctor checks, and keep completed checks for unchanged designs when another file changes.
+- Explain when an input file is empty or may be incomplete, with advice to re-export or re-copy it.
+- Document exit statuses for an internal error and a closed output pipe.
+- Keep conversions with unplaced parts in corpus, acceptance, and round-trip checks, and report the missing placements.
+- Recognize exit code 3 in placement workflows and document how scripts retain the output and report unplaced parts.
+- Explain that FreeCAD documents need a build with FreeCAD support and link to the release downloads when support is left out.
+- Explain how to retry an input over the 1 GiB cap: split the design into smaller files in the source CAD program. Keep reporting the file size and cap before reading the file.
+- Explain formats not supported yet in plain-text `inspect` errors and point to the supported formats.
+- Stop an MCP conversion when the client cancels it, leave no partial design at the final output name, and keep serving requests.
+- MCP tool errors say what happened and what to do next, without system error numbers or internal type names.
+- Set `DUTCHMAN_MCP_ROOT` to restrict supplied file and folder paths to an existing folder, with clear refusals for parent traversal, outside absolute paths, and escaping symbolic links.
+- Refuse diagnostic memory limits that round to zero or overflow, and name the option to adjust.
+- Retry interrupted Onshape downloads within the call limit, and report the number of calls made when the limit is reached.
+- Explain how to replace a wrong or expired Onshape bearer token without displaying it.
+- Replacing a design is now atomic: a failed conversion keeps the old design.
+- Say in the documentation that a conversion with unplaced parts returns exit code 3.
+- Report observed usage, budget ceilings, and options to raise preflight's byte, time, and feature count budgets.
+- Add `--byte-limit`, `--time-limit`, and `--feature-limit` to preflight and retain decoder resource diagnostics.
+- Convert for SolidCraft 0.66, keeping the default target at 0.60.
+- Show SolidCraft check progress with one elapsed time and a concise skip hint; after a timeout, show only the limit and retained-history outcome.
+- docs/command-line.md describes checking progress and timeout messages.
+- Show the installed SolidCraft version, supported range, and recovery steps when checking designs with an older or newer CLI.
+- Show in the SolidCraft version window which copy of SolidCraft is in use and where it was found.
+- Sync names an edited destination design, confirms neither copy was overwritten, and
+  explains how to choose which copy to keep.
+- Explain how to restore read access when Sync cannot read a source, and detect lost read permission even when its size and modification time are unchanged.
+- Cap explicit assembly worker requests at available CPU cores, in addition to part and memory limits, including very large requests from the command line or MCP.
+- Accept uppercase time units and fractional MCP seconds, and show accepted examples when a time limit is refused.
+- `dutchman watch` exits with code 0 when you stop it, even if an earlier file failed. A conversion the stop interrupted is tried again after a restart. `--once` still exits with code 1 when a file fails.
+- Show a still-working page for long browser conversions and let refreshing return to the same job.
+- Explain when another program uses the web server's port and suggest choosing another with `--port`.
+- Explain the web upload limit and show how to convert large files locally when an upload is too large.
+
+### Reports
+
+- Name missing SolidWorks part references, show where they were searched for, and explain how to supply the parts beside the assembly or in a project ZIP while available parts still convert.
+- Start investigation summaries with the failure and next step, keep technical diagnostics private, and limit summaries to 16 KiB.
+- When SolidCraft can't render a design's library picture, the report now gives SolidCraft's reason, such as too little free memory.
+- Count every missing placement in the assembly summary, and name each missing linked design once, with its number of copies.
+- Report a result with missing faces or bodies as partial (exit code 3), and say how many are missing and from which part. This also holds for a solid that opens as an open surface, or that SolidCraft can't measure a volume for. Some files that we reported as converted before are now reported as partial. An assembly without one of its part files now says in the result line which part is missing.
+- Convert the rest of a design when one solid fails the model checks, or when the voids in one solid of a SolidWorks part can't be written. The report names the solid that is left out, and the result is partial.
+- Use the singular in the import report when a count is 1.
+- Import reports show missing bodies before parameter losses and group technical file-reader notes, with the full list under Details.
+- Use singular and plural words in conversion reports instead of parenthesized endings, including notes received from older readers.
+- Update quoted report messages in docs/ and the German diagnostic occurrence label.
+- Document conversion report fields with their JSON types, meanings, and presence conditions, and check the field inventory against a synthetic serialized report.
+- Reproduction kits include a README identifying the anonymous report as the only file safe
+  to share and reminding you to keep the local key, original design, and whole kit private.
+- Name the requesting line in missing OpenSCAD library messages when it is unambiguous, including the source filename for nested includes.
+- The report now says when a closed STEP shell has edges that are not each shared by two faces, a sign of a gap in the solid. What gets converted does not change.
+
+### Docs
+
+- Add side-by-side English and German CI screenshots for SolidCraft check estimates and elapsed progress.
+- Document the comparison images in docs/translations.md.
+- Keep the documented default and newest SolidCraft versions consistent with the converter.
+- Remove outdated version claims from pending release notes and conversion guides.
+- List the built-in commands and describe missing conversion, diagnostic, reporting, and Onshape options in the command-line reference.
+- Check the reference against the CLI definitions so added commands, missing flags, and removed flags do not go unnoticed.
+- Explain how to export a design from inside Fusion with the preview add-in, for when you want
+  more of its features to stay editable.
+- Explain how to export a design from inside Inventor with the preview add-in, for when you want more of its features to stay editable.
+- The JSON reference now lists every field of a part with missing geometry, such as missing faces and bodies, and whether SolidCraft opened the result.
+- Document missing loss codes for OpenSCAD conversion, editable history, and CAM tool libraries in the JSON reference.
+- List every MCP tool and accepted parameter in the server guide and conversion skill, including diagnostic aliases and board options.
+- Check both inventories against the registered server tools to catch missing and obsolete entries.
+- Add an opt-in live Onshape fetch and conversion check for release testing; normal CI makes no live requests.
+- Clarify Onshape tab links, offline bundles, API key setup, call budgets, and the
+  losses that affect editable history and assembly geometry.
+- Check release highlights for length, bold lead phrases, section order, US spelling, and serial commas before publishing.
+- Describe saved desktop settings, what they control, and their defaults in the user guide.
+- Record that every public SolidWorks part in cadmpeg's corpus imports as closed solids that
+  match its own STEP copy in volume and bounding box.
+
+## 0.6.0 (2026-12-15)
+
+### Formats
+
+- Convert STEP restatements over SolidCraft’s 512 MB import limit as separate whole-body imports, including parts of assemblies.
+- Refuse a single body that is over the limit on its own, with its name, its STEP size, and advice to simplify it.
+- Document large restatements in docs/guide.md.
+- Converted files are now written for SolidCraft 0.60 by default and need SolidCraft 0.60 or newer to open.
+- For an older SolidCraft, select its version with `--solidcraft 0.52` (for a 0.52 installation), or use **Match installed SolidCraft** in the desktop app’s **Target SolidCraft** selector. Targets down to 0.18.2 remain available.
+- docs/: Updated target selection and older-installation guidance for the 0.60 default.
+- Large designs use less memory.
+- Use neutral PRODUCT ids in embedded STEP while preserving product names.
+- Label partial-history imports "Rest of the design"; update the previous label expectations on purpose. Source metadata and parameter names stay unchanged.
+- docs/guide.md and docs/json.md describe the labels and retained metadata.
+- The SolidCraft plugin now converts Solid Edge parts, sheet-metal parts, and assemblies it already offered to open; its file list matches the formats it converts.
+- Explain opening files directly in SolidCraft, including read-only opens and the Dutchman options form.
+- Refuse SolidWorks solid regions with multiple shells when the STEP fallback cannot preserve their solid/void relationship; suggest exporting STEP from the source application.
+- SolidWorks parts whose solids contain closed internal voids convert through the STEP fallback with the voids kept. If a void's shell can't be closed, the part is refused with a message that says so.
+- SolidWorks parts with an unused parameter set to an unbounded value convert again instead of failing to save; the report lists the parameter as left out.
+
+### History
+
+- Keep a Fusion appearance's roughness, metallic, and opacity in SolidCraft when the design states them exactly, and name any appearance field that is still left out in the report.
+- Keep parts-package parts and overlays’ metallic and roughness in their SolidCraft looks alongside Fusion appearance mapping (docs/guide.md).
+- Keep the color of faces that are thin rims around holes, which used to lose it because no point inside them was found.
+- Include the measured source body mismatch when an inferred profile region is refused, taken from the closest candidate when none matches.
+- docs/guide.md explains how to interpret candidate comparison details.
+- Say when a Base Feature cannot be replayed because only its end-of-design body is stored, instead of a vaguer note.
+- Fusion fillets and chamfers that state vertex setbacks, corner options other than the default, overflow options, or a second size value on a one-size radius or distance now stop the history at that feature and say so, instead of coming through with a different shape.
+- Skip native Fusion Canvas operations without stopping later editable features. The report counts them as not needed.
+- Carry bodies and planar sketches across from Fusion designs saved without design history, without a history refusal.
+- Fusion sketches with two curves under one identity, or arcs whose sweep cannot be kept, now stop the history and say which curve; moved sketch endpoints and placement corrections are reported.
+- Keep retained reference and construction dimension anchors out of sketch curve losses; genuinely dropped curves remain reported. See docs/fusion.md.
+- Fusion designs whose first extrude is two-sided keep the editable history they had before 0.5.2 instead of stopping at that extrude.
+- Explain when Fusion history stops because trailing body-state changes have no resolved timeline position, retaining the imported final shape.
+- Holes whose small entry face merged into a larger coplanar face keep their history.
+- A hole that points out of the part now removes nothing, as in the source CAD program, instead of cutting through it.
+- Keep editable history for holes drilled into a flat side wall of an extrusion, or into an earlier cap after another feature.
+- Close sketch gaps of up to 0.0001 mm, which could make SolidCraft refuse an extrusion of the profile.
+- Refuse inferred profile regions when stored B-rep face counts disagree, even when the bounding boxes match; the refusal names the differing measure.
+- Apply the design writer's numeric limits when checking sketch plane origins, including negative and non-finite coordinates.
+- Skip sketch planes with excessive origins and refuse design output with non-finite or
+  excessive measurements, with a named numeric-range reason instead of an unreadable design.
+
+### Desktop app
+
+- Fix independently expandable file summaries in the private batch upload review.
+- Separate batch counts from actions and translate the review into German with readable attachment sizes.
+
+  See docs/translations.md for catalog coverage.
+- Clarify the SolidCraft target choices and select only the active choice.
+- Translate the version panel into German and hide empty search headings. See docs/desktop.md.
+- Clarify which SolidCraft versions can open each target and list the newest target before the default in English and German. See docs/desktop.md and docs/guide.md.
+- Show the translated German batch summary and use wording that works for any file count in English and German.
+
+  See docs/translations.md for batch labels and pending translations.
+- Show the batch private-send consent notice, its buttons, and the sent confirmation in German when selected.
+
+  See docs/translations.md for catalog coverage.
+- Show completed-batch headings and the private-send entry button in German when selected.
+- Add English and German screenshot comparisons for batch groups and the private review, with checks that key controls fit at 1280×800.
+
+  See docs/desktop.md for the language override and batch review.
+- Capture the top and bottom of the private batch review in English and German, scrolling to check that Send and Cancel are visible.
+
+  See docs/desktop.md for the screenshot coverage.
+- Keep the batch summary and private upload review inside the results scrollbar so Send and Cancel stay reachable above the Convert bar.
+- Explain independent column scrolling in docs/desktop.md.
+- Clarify private batch review in English and German with one privacy paragraph and shorter file size labels.
+- Match batch action lines to one or multiple files.
+- docs/desktop.md and docs/guide.md describe the privacy wording.
+- Review completed batches in groups: verified full-history results with Open buttons, files with real problems, and collapsed harmless notes.
+- Review problem files together and send their summaries and original attachments privately to the cloud inbox, with per-file results and size-limit guidance.
+
+  See docs/guide.md and docs/desktop.md for batch review and private upload limits.
+- Set the minimum time between Onshape API calls in the Onshape panel, under your own API keys; it applies across queued links too. German shows and accepts decimal commas.
+- Before fetching queued Onshape links, the app asks once per batch, with the number of links, the approximate API calls and the time.
+- Problem reports for converted designs group by their first recorded stop, so different
+  causes no longer all share one group. Signatures contain only diagnostic categories.
+- Expose the SolidCraft target selector’s displayed label to assistive technology.
+- docs/: Clarify the target and installed-version screenshot expectations in CONTRIBUTING.md.
+- After one file converts to a design, its card offers **Keep it up to date**, which opens
+  Dutchman Sync with the file's folder and the output folder already added.
+- Dutchman Sync's first screen now says what it is for, and the app's
+  **Keep this folder up to date** switch has an **About Dutchman Sync** link beside it.
+  These explanations are also available in German; see [translations](docs/translations.md).
+- Dutchman Sync's launcher and Start menu description now read "Keep converted designs up to
+  date when the CAD file changes".
+- Show the Dutchman Sync folder setup, controls, status lines, and validation messages in German when German is selected.
+- Include English/German Day and Night Sync setup comparisons and German validation screenshots in CI.
+- docs/translations.md describes the translated Sync screen and its screenshot coverage.
+- Add English/German screenshot comparisons for the Dutchman Sync explanation and
+  post-conversion offer; see [desktop app](docs/desktop.md).
+- Bound slow Windows update downloads, report elapsed download and preparation time, and limit Windows installer detection waits.
+- Keep reporting Windows Installer waits in the update log, including permission prompts.
+- Explain update download and preparation steps; show recovery buttons beside concise failure messages and keep instructions in standalone errors.
+
+### Command line and install
+
+- Add an optional combined executable for the command line, desktop app, Sync, MCP, and web server. Existing release packaging stays the same.
+- Document combined and standalone source builds in docs/install.md and CONTRIBUTING.md.
+- Add `version --json` for build, report schema, and input format discovery, and document the stable conversion report contract.
+- Return exit code 3, not 1, for partial conversions with unplaced parts; successful conversions retain code 0.
+- Clean pending atomic output files on handled cancellation, keeping incomplete designs out of the destination path.
+- The SolidCraft plugin now offers its own updates in SolidCraft. Plugins from 0.5.2 and earlier need one manual reinstall first. The package for SolidCraft 0.52–0.54 is updated by hand.
+- Convert for SolidCraft 0.61 through 0.65; 0.65 is the newest supported release.
+- docs/: describe the supported SolidCraft target range.
+- Fix watch and sync watching stopping before their first event because a shutdown handler was already installed. Preserve graceful shutdown and saved watch state.
+
+### Reports
+
+- Report imported geometry whose body count differs from the decoded source, or whose
+  volumes cannot be measured as finite, when checking with SolidCraft.
+- Keep original diagnostic notes beneath Developer details in the full text log.
+- docs/guide.md explains where the full diagnostic wording appears.
+- Show missing and open bodies before other conversion notes, keeping their reasons visible.
+- Fold changes naming internal IDs into Developer details; see docs/guide.md for report controls.
+- Keep raw kernel notes in Developer details, show flattened reasons once, and wrap help titles; translate desktop report labels into German (docs/guide.md).
+- Explain the risk to curved boundaries when SolidWorks curve carriers are approximate,
+  retain the reader's fit evidence, and recommend checking curved faces against the source.
+
+### Docs
+
+- Use the Oxford comma in English desktop text, command-line messages, reports, and documentation.
+- Check English lists in CI to keep future wording consistent.
+- Document CI screenshots comparing the SolidCraft 0.60 target and installation warning in English and German locale settings.
+- docs/: Screenshot artifact guidance is in CONTRIBUTING.md.
+- Explain how to keep SolidWorks source axes when comparing placement with a supplier STEP.
+
+## 0.5.3 (2026-12-13)
+
+### Formats
+
+- Fix Onshape snapshot fetches being refused as account data when they contain feature creation IDs.
+
+  docs/onshape.md describes the snapshot tables.
+
 ## 0.5.2 (2026-12-10)
 
 ### Known issues

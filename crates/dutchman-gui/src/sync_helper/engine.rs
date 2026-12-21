@@ -125,8 +125,9 @@ impl Engine for RealEngine {
             }
             if let Some(parent) = job.output.parent() {
                 if let Err(e) = std::fs::create_dir_all(parent) {
-                    events(Event::Broken(format!(
-                        "cannot create the output folder: {e}"
+                    events(Event::Broken(super::say(
+                        Text::SyncEngineOutputFolder,
+                        &[("reason", &e.to_string())],
                     )));
                     return;
                 }
@@ -147,7 +148,10 @@ impl Engine for RealEngine {
             ) {
                 Ok(child) => child,
                 Err(e) => {
-                    events(Event::Broken(format!("cannot start the converter: {e}")));
+                    events(Event::Broken(super::say(
+                        Text::SyncEngineConverter,
+                        &[("reason", &e.to_string())],
+                    )));
                     return;
                 }
             };
@@ -825,7 +829,7 @@ pub mod tests {
     }
 
     #[test]
-    fn notifications_come_from_the_catalog_and_stay_english_while_german_is_pending() {
+    fn notifications_come_from_the_catalog_and_fall_back_to_english_for_a_pending_locale() {
         let english = |status, message| describe(Locale::En, &observed("a.sc", status, message));
         assert_eq!(
             english(Status::Updated, ""),
@@ -863,10 +867,13 @@ pub mod tests {
             Status::Unchanged,
         ] {
             let note = observed("a.sc", status, "cannot read the source.");
-            assert_eq!(describe(Locale::De, &note), describe(Locale::En, &note));
+            assert_eq!(
+                describe(Locale::Pending, &note),
+                describe(Locale::En, &note)
+            );
         }
         assert_eq!(
-            cannot_watch(Locale::De, Path::new("/out"), "x"),
+            cannot_watch(Locale::Pending, Path::new("/out"), "x"),
             cannot_watch(Locale::En, Path::new("/out"), "x")
         );
     }

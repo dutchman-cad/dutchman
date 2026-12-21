@@ -5,7 +5,7 @@ Dutchman reads Inventor through cadmpeg's Inventor codec (cadmpeg-registry's
 when the pin is bumped. This page says what Dutchman makes of what that codec gives, and which
 upstream gaps keep Inventor history from replaying. It drives what is asked of cadmpeg next.
 
-State as of the cadmpeg commit Dutchman pins (`eeccf299ef`, fork stack dutchman-pin-2026-11-29b; see `Cargo.toml`).
+State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork).
 Fixed-spacing rectangular body patterns and more face operands now decode, and resolved
 split targets retain their earlier body producer for history mapping. Body patterns still
 need earlier mapped body names; feature-local body selections remain unsupported.
@@ -15,7 +15,7 @@ need earlier mapped body names; feature-local body selections remain unsupported
 | What the codec gives | What Dutchman does |
 |---|---|
 | The part B-rep, from one typed ACIS/ASM kernel carrier (verified for ACIS majors 217 and 218). | Converts it: restated as STEP, written as SolidCraft's import container, like Fusion. |
-| No geometry (empty or invalid carrier: blocking `geometry_not_transferred`). | Stops: "no geometry could be read". |
+| No geometry (empty or unreadable carrier: blocking `geometry_not_transferred`). | Stops: "no geometry could be read". |
 | Parameters (closed scalar graphs, including ones whose stored unit type cadmpeg doesn't recognize), with their expression text (`Width / 2 + 5 mm`) and the parameters each one reads. | Mapped to SolidCraft parameters that keep the expression, so editing `Width` in SolidCraft drives every parameter that reads it. User parameters (`Width`) and the `d0`, `d1`, ... parameters Inventor makes for dimensions are both written, the second kind as model parameters. A sketch dimension and a blind extrude distance (one side, or each side of a two-sided extrude) stay driven by their parameter. Unitless numbers in an expression (`ul`) are written plain; an expression with a unit SolidCraft has no name for (`grad`), or with a function SolidCraft lacks, keeps the parameter's value and the report names why. A parameter with no stored expression text (its unit type is only read by record layout) keeps its value. |
 | Planar sketches: points, lines, circles, ellipses, polygons, with typed and native constraints. | Mapped, ellipses as whole ellipses; typed constraints mapped. Of the native ones, a circle center alignment is kept when the circle or arc is built on the point it names (a hole center), and an angle dimension between two lines is kept, driven by its parameter, when that parameter's value matches exactly one of the angles the lines make. A distance dimension measured to an axis line, whose parameter is twice the distance, is kept between a point and a line or between two parallel lines when the parameter's value is exactly twice the distance the sketch shows: it is driven by a model parameter that holds half of the source one (`d7_half` = `(d7) / 2`). The rest are reported as not carried. A right angle (where the angle and its supplement both match) and an angle with no parameter value are reported, because which angle Inventor shows is kept in native flags Dutchman does not read. The report names each constraint it drops by its position in the sketch and, for a dimension, its parameter (`#4 "d3"`). |
 | Periodic (closed) sketch B-splines, with a full knot vector and polynomial or equal-weight poles. | Mapped exactly by endpoint knot insertion into a clamped SolidCraft control spline. Nonuniform spacing and repeated interior knots become chains of exact spline pieces with shared endpoints, up to 200 pieces; uniform splines stay one spline. Unequal weights remain unsupported because SolidCraft control splines have no weights. |
@@ -95,6 +95,41 @@ Through-all holes omit the drill-point angle because no bottom forms, for every 
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
+
+## Export from inside Inventor
+
+A separate add-in, [Dutchman's Inventor exporter](https://github.com/dutchman-cad/dutchman-export-inventor)
+(preview), reads the features of the part or assembly you have open in Inventor and saves it as a
+SolidCraft design with its feature history. Dutchman Convert reads the saved `.ipt` or `.iam` file
+instead. Try the add-in when a converted file keeps the shape but loses features you want to edit.
+
+You need Inventor and SolidCraft 0.61 or newer on the same computer, with Windows 10 or newer. The add-in is
+an early test: it needs more testing with more Inventor versions. It should install on Inventor 2016 to 2024;
+if it can't, it says why and changes nothing.
+Inventor 2025 and newer aren't supported yet.
+
+1. Close Inventor.
+2. In Dutchman, open **Settings** and, under **Export from inside Fusion and Inventor**, choose
+   **Install Inventor add-in**. Dutchman downloads the add-in's newest release, checks it against
+   the release's checksums, and runs its installer for you.
+3. Start Inventor. If the add-in isn't loaded, open **Tools > Add-Ins**, select
+   **Dutchman Export to SolidCraft**, and check **Loaded**.
+4. Open a part or assembly and choose **Export to SolidCraft** on the **Tools** tab.
+5. Open the saved `.sc` file in SolidCraft.
+
+From a script: `dutchman addin install inventor` (`dutchman addin status` shows what is installed).
+
+A feature the add-in can't export exactly is refused by name, with the reason. The release page
+lists what exports and what doesn't yet.
+
+### Without Dutchman
+
+1. Close Inventor.
+2. Download the zip from the
+   [release page](https://github.com/dutchman-cad/dutchman-export-inventor/releases/tag/v0.1.0-preview.2)
+   and unzip it.
+3. Open PowerShell in the unzipped folder and run
+   `powershell -ExecutionPolicy Bypass -File install.ps1`.
 
 ## Upstream gaps, in the order they block history
 

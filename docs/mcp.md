@@ -97,6 +97,39 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
 
+## Complete MCP parameter inventory
+
+This table lists every accepted input parameter, including optional parameters and
+aliases. It is checked against the server's `tools/list` registration. Omission
+from this table means a parameter is not accepted. `layers[].source` and
+`layers[].role` name fields inside each layer mapping, rather than top-level arguments.
+See the descriptions and examples below for required inputs, defaults, and safety rules.
+
+<!-- mcp-parameters:start -->
+| Tool | Accepted parameters |
+| --- | --- |
+| `compare_step` | `input`, `memory_limit_mb`, `memory_mb`, `part`, `step_path`, `time_limit` |
+| `contents` | `input`, `project`, `search` |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` |
+| `convert_part` | `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `diagnose` | `input`, `memory_limit_mb`, `memory_mb`, `narrow`, `out`, `part`, `step_path`, `time_limit` |
+| `diagnose_narrow` | `input`, `memory_limit_mb`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `doctor` | `input`, `jobs`, `memory_mb`, `out`, `part`, `step_path`, `time_limit` |
+| `extract_repro` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `formats` | none |
+| `inspect` | `input`, `project`, `search` |
+| `make_report` | `input`, `out` |
+| `onshape_fetch` | `assembly_step`, `bearer_token_file`, `document_url`, `max_calls`, `min_interval`, `out`, `version` |
+| `read_report` | `input` |
+| `report_preview` | `folder`, `report_id`, `signature`, `source_format` |
+| `report_submit` | `choice`, `explicit_yes`, `folder`, `public_test` |
+| `repro` | `include_local_key`, `input`, `out` |
+| `same_failure` | `input`, `memory_limit_mb`, `out`, `time_limit` |
+| `stop_at_feature` | `feature`, `input`, `memory_limit_mb`, `neighbors`, `neighbours`, `part`, `time_limit` |
+| `verify_repro` | `folder` |
+<!-- mcp-parameters:end -->
+
 ## OpenSCAD scripts
 
 `inspect`, `convert`, and `convert_all` accept `.scad` files. A script's variables become
@@ -231,7 +264,7 @@ The `convert_all` tool accepts project ZIPs in `inputs` as well as files and fol
 4 GiB of extracted data, with traversal paths refused and symbolic links skipped.
 Planning reads Inventor and SolidWorks assembly references, selects assemblies no other
 assembly references, and converts them with their project parts, then unused parts. Adjacent same-name STEP exports
-are used only when native conversion fails. The batch report adds `plan`; a fallback's
+are used only when native conversion fails, and not when the native result kept feature history and lacks only some geometry. The batch report adds `plan`; a fallback's
 conversion result adds `native_failure` with the original native report.
 
 The `dutchman` command also dispatches installed Dutchman CAD tools such as `pilot` and
@@ -331,14 +364,17 @@ mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
 
 Both `convert` and `convert_all` accept `threads`, a whole number at least zero.
 `0` (default) selects at most two workers for assembly parts; `1`
-uses the serial path. Part count and available memory cap the actual worker count.
+uses the serial path. Positive requests are clamped to available CPU cores (one if
+core availability cannot be determined). Part count and available memory further cap
+the actual worker count. Non-integers, strings, negative values, and integers beyond
+the platform’s unsigned pointer-sized integer range are refused.
 Component slices prepare independently and identical empty holders share a model.
 SolidCraft parts also prepare independently, including checks in separate temporary folders,
 and enter the design in their original order. Designs and ordered reports are identical
@@ -376,11 +412,13 @@ Geometry-only conversion also checks the converted shape by default, using a sep
 calibrated check allowance; `verify: false` keeps either kind of checking off.
 A report whose history check ran also carries `verification_tolerances`: the numbers that
 check used, the same as the CLI's `--json` ([json.md](json.md)).
-If it cannot fit, the successful report includes `history_check_skipped` with
-`needed_bytes`, `available_bytes`, and `reason`:
-`History check skipped: needs about N GB, M GB free`. The original shape stays usable
-and retained editable history stays unverified. This applies to `convert` and each
-`convert_all` result, as in the CLI, desktop, and web. `verify: false` always keeps checking
+If it cannot fit, the built file is still written and checking ends with incomplete
+verification and `History check skipped: needs about N GB, M GB free`. A transport timeout
+also ends only checking, with its step and time-limit reason. Written feature IDs and
+geometry stay unchanged; features after the checking cut are `not_checked`, not refused.
+This applies to `convert` and each `convert_all` result, as in the CLI, desktop, and web.
+See the `saved_design_replay` entry in `verification_checks` for completed checkpoint
+batches and remaining features. `verify: false` always keeps checking
 off; `no_memory_check: true` forces requested checks. Automatic part work uses at most two
 workers and budgets each detailed part's temporary peak and the retained preparation queue.
 
@@ -653,7 +691,7 @@ the helix with `needs SolidCraft 0.25 patch 1 or newer` and the target version, 
 original geometry. The CLI equivalent is `--solidcraft-version x.y.z` on `convert`,
 `convert-all`, and `watch` (default: found CLI version, even with `--no-verify`, else
 the default, currently 0.60). The rolling 14-day window
-is currently 0.46–0.65; older targets down to 0.18.2 get simplified features.
+is currently 0.56–0.68; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
 and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
@@ -714,12 +752,12 @@ change replay order: the neutral ordinal controls it.
 
 | Tool | Arguments | Returns | Writes |
 |---|---|---|---|
-| `inspect` | `input`, and optionally `project`, `search` | `dutchman.inspect/1` | nothing |
-| `contents` | `input`, and optionally `project`, `search` | `dutchman.contents/1` | nothing |
-| `convert` | `input`, `output` (optional for `dry_run`), and optionally `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `dry_run`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert/1` | the `output` file and required linked-design companions |
-| `convert_all` | `inputs`, `out_dir`, and optionally `jobs`, `timeout`, `max_memory_mb`, `journal`, `report_anon`, `report_salt`, `report_key`, `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
+| `inspect` | `input`, `project`, `search` | `dutchman.inspect/1` | nothing |
+| `contents` | `input`, `project`, `search` | `dutchman.contents/1` | nothing |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` | `dutchman.convert/1` | the `output` file and required linked-design companions |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
 | `formats` | none | `dutchman.formats/1` | nothing |
-| `read_report` | `input` (saved report or its design) | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
+| `read_report` | `input` | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
 
 The formats report includes each reader's status and cadmpeg's published headline
 `level` (`L0`–`L9`, or `null` when none is published). The level supplements the status.
@@ -794,6 +832,11 @@ with `content` shortened to `…`.
 
 Inspect a file:
 
+The `inspect` report matches `dutchman inspect --json` for the same input and search
+options. MCP adds the JSON-RPC reply and tool-result envelope: `structuredContent`
+holds the report, `content` holds the same report as JSON text, and `isError` is
+true when the report's `ok` is false.
+
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"input":"/home/me/designs/solidworks_cube.sldprt"}}}
 ```
@@ -809,7 +852,7 @@ Inspect a file:
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
     {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/source.dialect-unverified","subject":"sldprt/source.dialect-unverified","message":"the document carries no swSolidWorks swVersion declaration, …"},
-    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state(s) are inferred from geometry partitions without native configuration definitions."}]}}}
+    {"level":"Degraded","stage":"project","upstream":"cadmpeg","code":"sldprt/config.inferred-without-native","subject":"sldprt/config.inferred-without-native","message":"1 configuration state is inferred from geometry partitions without native configuration definitions."}]}}}
 ```
 
 List what a file holds (shortened):
@@ -848,11 +891,139 @@ Convert one file:
   "verification":{"status":"not_applicable","reason":"the design carries no feature history"},
   "history":{"features":[],"mapped":0,"total":0},
   "losses":[
-    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment(s) without record semantics."},
-    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute record(s) were not written to STEP"},
-    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native record(s) were not represented in STEP"},
+    {"level":"Degraded","code":"inventor/rse.segment-pair-untyped","subject":"inventor/rse.segment-pair-untyped","message":"Retained 1 structurally paired RSe segment without record semantics."},
+    {"level":"Info","code":"step/attribute.source-record-not-written","subject":"step/attribute.source-record-not-written","message":"7 source attribute records were not written to STEP"},
+    {"level":"Info","code":"step/native.source-record-omitted","subject":"step/native.source-record-omitted","message":"67 source-native records were not represented in STEP"},
     {"level":"Info","code":null,"subject":"history","message":"flattened: the design carries no feature history"}]}}}
 ```
+
+## Convert result fields
+
+The following paths describe the single-file `convert` report in `structuredContent`
+(and its identical text JSON). `[]` means each array entry. Fields may be absent when
+not applicable; null means unknown or unavailable. A dry run returns only `ok`,
+`estimate`, `choices`, and `fits`. The examples above are shortened, not exhaustive.
+Format-specific and optional verification details follow [JSON reports](json.md).
+
+| Field path | Meaning |
+| --- | --- |
+| `schema` | Report schema (`dutchman.convert/1`). |
+| `ok` | Whether conversion succeeded. |
+| `version` | Dutchman version. |
+| `commit` | Build commit, or `unknown`. |
+| `os` | Host operating system. |
+| `arch` | Host architecture. |
+| `solidcraft_target` | Selected SolidCraft release, or null. |
+| `input` | Source metadata. |
+| `input.path` | Local source path. |
+| `input.format` | Source format identifier. |
+| `input.format_name` | Readable source format. |
+| `input.program` | Source CAD program family. |
+| `input.extension` | Source extension. |
+| `input.words` | Readable source kind. |
+| `output` | Written design metadata. |
+| `output.path` | Local output path. |
+| `output.format` | Output format identifier. |
+| `mode` | `history`, `partial_history`, or `import`. |
+| `verification` | History check outcome. |
+| `verification.status` | Check status. |
+| `verification.reason` | Explanation, or null. |
+| `history` | Feature history outcome. |
+| `history.mapped` | Mapped or unnecessary feature count. |
+| `history.total` | Feature count excluding left-out features. |
+| `history.rebuilt` | Rebuilt feature count. |
+| `history.needing` | Features needing mapping. |
+| `history.reapplied` | Reapplied feature count. |
+| `history.rest_imported_from` | Optional first feature retained as imported geometry. |
+| `history.features` | Source feature outcomes. |
+| `history.features[].selected_face_ids` | Optional selected source face identifiers. |
+| `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
+| `history.features[].reapplied` | Whether this feature was reapplied. |
+| `history.features[].final_body` | Whether this feature represents the final body. |
+| `history.features[].source` | Project that refused the feature. |
+| `history.features[].category` | Refusal category. |
+| `history.features[].upstream` | Project responsible for the refusal. |
+| `history.features[].reason_raw` | Original refusal explanation. |
+| `part_positions` | Assembly placement outcome; present when part positions were read. |
+| `part_positions.mode` | Placement mode used: `smart`, `last-shown`, or `first-placed`. |
+| `part_positions.total` | Occurrences considered, each counted once. |
+| `part_positions.displayed` | Occurrences placed from a displayed pose. |
+| `part_positions.current` | Occurrences placed from a native current pose. |
+| `part_positions.first_placed` | Occurrences placed from a stored first placement. |
+| `part_positions.derived_holders` | Displayed holders whose pose came from agreeing displayed children. |
+| `part_positions.holder_conflicts` | Holders whose displayed children disagree on a pose. |
+| `part_positions.bound_displayed` | Displayed occurrences with a directly bound pose. |
+| `part_positions.fallbacks` | Counts of why placement fell back to a first placement. |
+| `part_positions.fallbacks.no_current_pose` | No current pose was available. |
+| `part_positions.fallbacks.ambiguous` | A carrier did not identify one occurrence. |
+| `part_positions.fallbacks.unsupported` | A pose was not rigid or its frame could not be established. |
+| `part_positions.fallbacks.joints` | A touching joint did not close or could not be checked. |
+| `part_positions.fallbacks.bounds` | Geometry bounds could not be established or were exceeded. |
+| `part_positions.fallbacks.instances` | Copies of an inserted design did not keep their relative placement. |
+| `part_positions.assumed` | Parts placed on an assumption. |
+| `part_positions.assumed[].part` | Part name. |
+| `part_positions.assumed[].reason` | `identity`, `later_pose_unused`, or `only_stored_pose`. |
+| `up_axis` | Source orientation and the policy applied; present when the orientation is worth stating. |
+| `up_axis.mode` | Requested orientation policy. |
+| `up_axis.found` | Source up axis, or `unknown`. |
+| `up_axis.applied` | `stood_up` or `kept_axes`. |
+| `up_axis.origin` | Where the axis evidence came from. |
+| `up_axis.reason` | Why the axis is unknown, when known. |
+| `up_axis.disagreement` | How assembly parts disagree on the axis, when they do. |
+| `up_axis.summary` | Plain explanation of the orientation. |
+| `losses` | Conversion losses and informational notes. |
+| `note` | Result explanation that is neither an error nor a loss; present when the writer supplies one. |
+| `losses[].level` | `Info`, `Degraded`, or `Dropped`. |
+| `losses[].code` | Stable loss code, or null. |
+| `losses[].subject` | Affected subject. |
+| `losses[].message` | Detailed explanation. |
+| `losses[].stage` | Pipeline stage. |
+| `losses[].upstream` | Responsible project. |
+| `losses[].summary` | Short readable summary. |
+| `losses[].shown_by_default` | Whether the ordinary report shows this loss. |
+| `names` | Retained source names. |
+| `source_version` | Optional source application version. |
+| `threads` | Worker counts. |
+| `threads.requested` | Requested thread count. |
+| `threads.used` | Effective thread count. |
+| `estimate` | Pre-read resource estimate, or null. |
+| `estimate.peak_bytes` | Estimated peak memory. |
+| `estimate.seconds` | Rounded duration estimate. |
+| `estimate.seconds_exact` | Unrounded duration estimate. |
+| `estimate.band` | Overall estimate band. |
+| `estimate.memory_band` | Memory estimate band. |
+| `estimate.time_band` | Duration estimate band. |
+| `choices` | Effective conversion choices. |
+| `choices.preset` | Selected preset. |
+| `choices.history` | Whether history is retained. |
+| `choices.sketches` | Whether sketches are retained. |
+| `choices.joints` | Whether joints are retained. |
+| `choices.part_positions` | Effective placement mode. |
+| `choices.stored_placements` | Whether first-placed positions are used. |
+| `verify` | Whether verification was requested. |
+| `fits` | Dry-run memory fit, or null when unknown. |
+| `solidcraft` | Target and detected release. |
+| `solidcraft.target` | Selected target release. |
+| `solidcraft.found` | Detected release, or null. |
+| `solidcraft.known_newest` | Newest known release. |
+| `solidcraft.status` | Release compatibility status. |
+| `solidcraft.target_reason` | Why the target was selected. |
+| `link_record` | Written local link-record path. |
+| `link_record_error` | Why the link record could not be written. |
+| `error` | Failure details. |
+| `error.kind` | Finer step that failed, as `kind` in `dutchman.convert/1` errors; `canceled` when the client canceled the conversion. |
+| `error.message` | What failed and what to do next. |
+| `error.stage` | Failure stage. |
+| `error.upstream` | Responsible project. |
+| `history.features[].name` | Source feature name. |
+| `history.features[].kind` | Feature kind. |
+| `history.features[].status` | Mapping outcome. |
+| `history.features[].reason` | Explanation, or null. |
+| `history.features[].ordinal` | Source feature ordinal, or null. |
+| `history.features[].variant` | Source feature variant, or null. |
+| `history.features[].output_ids` | Written feature identifiers. |
+| `history.features[].output_match` | How output identifiers were matched. |
+| `history.features[].source_id` | Optional source identifier. |
 
 SolidCraft history checks compare each body's position, box, area, and volume. Position
 and box checks allow the larger of 0.01 mm and 0.02% of the larger box diagonal
@@ -889,6 +1060,10 @@ says what is wrong. `input` is described when the call names one, else `null`:
   "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"/home/me/designs/part.f3d"},
   "error":{"message":"output is required"}}}}
 ```
+
+Error messages are in plain words: they say what happened and, where Dutchman can tell, what to
+do next. A system error such as a missing file or a denied permission is described in words, not
+by its error number. A report that `read_report` reads successfully is returned as it was saved.
 
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
 same report as text in `content`) whichever way the call failed.
@@ -929,12 +1104,20 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   and `report_key` are also written at their specified paths. `diagnostics_default` writes
   in the platform diagnostics folder and retains its newest 50 timestamp logs. A failed file creates no design; a mixed batch
   can still write successful designs, logs, and requested reports. A design is written only
-  once it is complete. The server has no list of allowed folders: it can read and write
-  wherever the account running it can. Point `output` and `out_dir` at a folder for converted
+  once it is complete. By default, the server can read and write wherever the account running it can.
+  Set `DUTCHMAN_MCP_ROOT` in the server environment to an existing folder to restrict
+  explicit file and folder arguments to that root. Relative paths still resolve from the
+  server working directory. Parent traversal, absolute paths elsewhere, and symbolic links
+  escaping the root are refused before the tool runs, including new output files.
+  Refusals name the allowed root. This checks supplied paths; it is not an OS sandbox:
+  automatically discovered assembly references, companion files, temporary files, and
+  concurrent filesystem changes still require an appropriately restricted server account. Point `output` and `out_dir` at a folder for converted
   designs, and check what your assistant asks for before you approve it.
-- **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
-  replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
-- **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
+- **Existing files.** `convert` and `convert_all` preserve existing designs by default, choosing a
+  free numbered output name. Set `overwrite: true` only when replacement is intended.
+  Replacing a design is atomic: a failed conversion keeps the old design.
+- **Caps.** Input files over 1 GiB are refused before they are read. The error names the size
+  and cap and asks you to split the design into smaller files in the source CAD program. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each
   SolidCraft check stops after `verify_timeout` seconds. A message over 1 MiB is answered
@@ -994,7 +1177,7 @@ sketches. Use `sketches: false` as well, or `preset: "fast"`, for geometry alone
 SolidCraft assemblies with multiple top-level designs group each design's features in a
 uniquely named timeline folder, keeping feature order and leaving joints outside folders.
 Each folder added is listed in an Info loss with subject `timeline folders` and message
-`"Name": N feature(s) grouped`. Parts and assemblies with one top-level design get no folders.
+`"Name": N features grouped`. Parts and assemblies with one top-level design get no folders.
 
 ### FreeCAD output (experimental)
 
@@ -1073,7 +1256,7 @@ fields require no network check. See [JSON reports](json.md).
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.65 patches are current; 0.66 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.68 patches are current; 0.69 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -1119,6 +1302,8 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 
 | Tool | Required arguments | Behavior |
 |---|---|---|
+| `extract_repro` | `input`, `out` | Cut, prove, and shrink a private bundle locally without narrowing; send nothing. |
+| `verify_repro` | `folder` | Replay a saved bundle locally; return sizes, manifest, and reproduction status only. |
 | `diagnose` | `input`, `out` | Rank parts; return the anonymous report. |
 | `diagnose_narrow` | `input`, `out` | Rank, isolate, and bisect; resume from checkpoints; return signature, known-problem advice, and recipe. |
 | `convert_part` | `input`, `part` | Try a numbered part and discard output geometry. |
@@ -1126,7 +1311,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
+All except `make_report` and `verify_repro` accept `time_limit` (positive seconds, including fractions, or strings such as `30s`, `1.5m`, or `2h`; units are case-insensitive, and surrounding spaces are allowed) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
@@ -1302,7 +1487,7 @@ containment and closed-form line/conic intersections, never area or finite sampl
 
 `onshape_fetch` accepts `document_url` (required), `out` (optional file path),
 `version` (optional immutable Onshape version ID), `bearer_token_file` (optional private
-local OAuth token file path), `min_interval` (optional least seconds between Onshape API calls, and before the next fetch starts, from 0 to 600; default 0 adds no wait and a 429 still waits for `Retry-After`), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
+local OAuth token file path), `min_interval` (optional least seconds between Onshape API calls, and before the next fetch starts, from 0 to 31536000; default 0 adds no wait and a 429 still waits for `Retry-After`), and `max_calls` (optional hard ceiling on real HTTP calls, which also allows the fetch; cached replies cost none). The tool never prompts. Omit `max_calls` and it first lists the document and estimates the calls the fetch needs; at 50 or fewer it fetches (the limit grows with the document up to 2000), and above 50 it stops before fetching with error `onshape/approval` and `estimated_calls` in the result. Onshape's Free plan allows 2,500 calls a year, so the calling agent should ask its user, then call again with `max_calls` set. It advertises input and output JSON schemas and returns
 `dutchman.onshape-fetch/1` in text and structured content, with `isError` on failure.
 API keys remain the default and come from the server's local environment or saved
 connection. Alternatively, use `bearer_token_file` or the server process environment's
@@ -1427,12 +1612,13 @@ source geometry, which is not supported yet`. A numeric feature-local path alone
 does not prove which rebuilt edge to select. The editable prefix and original final
 geometry are retained; a generated reference with missing or blank fields is still refused.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 The CLI also provides `dutchman preflight <file> --json` for budgeted reading and
 history planning without writing a design. The default target gets a forecast;
@@ -1559,3 +1745,24 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+A client can stop an in-progress `convert` call with a `notifications/cancelled`
+notification whose `params.requestId` matches the call's ID (including its string or
+number type). Dutchman stops the conversion worker and returns a tool error with
+`error.kind: "canceled"`. A stopped writer leaves no partial design at the final
+output name; an existing output is preserved. The server continues serving requests.
+Cancellation arriving after a conversion completes does not undo its output.
+
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](command-line.md#calling-dutchman-from-another-application).
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

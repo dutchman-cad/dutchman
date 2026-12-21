@@ -5,6 +5,8 @@
 //! reported as not decoded, with the reason codes of [`dutchman_core::drawing::code`].
 //! The report's `drawing` section is documented in docs/json.md.
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use std::path::Path;
 
 use dutchman_core::drawing::{self, code, Plan};
@@ -193,7 +195,7 @@ pub fn attach(input: &Path, options: &crate::ConvertOptions, report: &mut Value)
 
 fn fusion_section(input: &Path) -> Option<Value> {
     let file = std::fs::File::open(input).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut archive = crate::choices::checked_archive(file, MAX_READER_MEMBERS).ok()?;
     let drawings = (0..archive.len().min(100_000))
         .filter(|index| {
             archive.by_index(*index).ok().is_some_and(|member| {
@@ -229,7 +231,10 @@ fn fusion_section(input: &Path) -> Option<Value> {
 fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value) -> Option<Value> {
     let mut notes = Report::default();
     let model = dutchman_core::read_drawings(input, &mut Report::default()).ok()?;
-    let plan = drawing::plan(&model, &mut notes);
+    let settings = drawing::Options {
+        effective_scale: crate::features::drawing_effective_scale(),
+    };
+    let plan = drawing::plan_with(&model, &mut notes, settings);
     if plan.sheets_read == 0 {
         return None;
     }
@@ -415,5 +420,20 @@ mod tests {
             assert!(!message.contains('\n') && !message.contains('/') && !message.contains('\\'));
             assert!(!message.contains(&separators) && !message.contains("Frame Assembly"));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.f3z");
+        std::fs::write(&input, bytes).unwrap();
+        assert!(fusion_section(&input).is_none());
     }
 }
