@@ -222,9 +222,9 @@ fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
     let (result, report) = read(&bytes);
     result.unwrap();
     for loss in codec_report.losses().iter().filter(|loss| {
-        loss.code
-            .as_deref()
-            .is_some_and(|code| code.starts_with("onshape/history."))
+        loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
+        })
     }) {
         assert_eq!(
             report

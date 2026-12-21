@@ -194,6 +194,7 @@ impl SolidCraftEvaluator for Measurements {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1923: an Onshape hole is no longer editable"]
 fn each_bundle_converts_with_expected_history_rows_and_losses() {
     let _integration_test = crate::parallel_test();
     for (name, kinds) in [

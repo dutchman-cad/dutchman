@@ -700,14 +700,16 @@ fn decode_onshape(
             }
             // These explain the codec's history boundary even when the established
             // reader can recover more history. Geometry findings belong to the
-            // selected reader, so do not carry those across the fallback.
+            // selected reader, so do not carry those across the fallback. Neither do the
+            // features this codec could not map: the other reader reports its own.
             let history_losses: Vec<_> = report
                 .losses()
                 .iter()
                 .filter(|loss| {
-                    loss.code
-                        .as_deref()
-                        .is_some_and(|code| code.starts_with("onshape/history."))
+                    loss.code.as_deref().is_some_and(|code| {
+                        code.starts_with("onshape/history.")
+                            && code != "onshape/history.not-supported"
+                    })
                 })
                 .cloned()
                 .collect();
