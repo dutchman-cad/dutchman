@@ -199,6 +199,17 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
+    // SolidCraft projects sketch-point holes onto the body's entry face. An
+    // absolute end point preserves a datum-referenced flat blind depth across
+    // the air gap between that datum and the material.
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
+        && hole.get("type").and_then(Value::as_str) == Some("simple")
+    {
+        if let Some(length) = depth.take() {
+            to = Some(add(position, direction, length));
+        }
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
@@ -269,6 +280,12 @@ fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
         .ok_or("its hole start datum is not an earlier resolved plane")?;
     if let Some(fields) = out.as_object_mut() {
         fields.remove("face");
+        // Keep the datum marker when the design projection supplied it as a face.
+        // Placement uses this marker to select the gated directed side control.
+        fields.insert(
+            "start".to_owned(),
+            json!({"kind": "datum", "value": target}),
+        );
     }
     let placements = out.get_mut("placements").and_then(Value::as_array_mut)
         .filter(|placements| !placements.is_empty() && placements.len() <= 4096)
@@ -2000,6 +2017,13 @@ mod tests {
         .unwrap();
         assert_eq!(mapped["position"], json!([3.0, 4.0, 13.0]));
         assert_eq!(mapped["direction"], json!([0.0, 0.0, -1.0]));
+        let mut projected = definition.clone();
+        projected["face"] = projected["start"].take();
+        projected.as_object_mut().unwrap().remove("start");
+        let normalized = datum_start(&projected, &ctx).unwrap();
+        assert_eq!(normalized["start"]["kind"], "datum");
+        assert_eq!(normalized["placements"][0]["position"]["z"], 13.0);
+        assert!(normalized.get("face").is_none());
         definition["start"]["feature"] = json!("missing");
         assert!(datum_start(&definition, &ctx)
             .unwrap_err()

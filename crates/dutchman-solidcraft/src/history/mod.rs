@@ -62,6 +62,9 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// Where a history cut short on request stops, read as "history stopped at ...".
+const CUT_STOP: &str = "the feature where its history was cut on request";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -830,6 +833,36 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Keep a multi-root original distinct from the editable prefix's body names.
+    pub(crate) fn namespace_import_bodies(&mut self, document: &str) {
+        let rename = |name: &str| format!("{document} ({name})");
+        for feature in &mut self.features {
+            if let Some(names) = feature.get_mut("body_names").and_then(Value::as_array_mut) {
+                for name in names {
+                    if let Some(old) = name.as_str() {
+                        *name = Value::String(rename(old));
+                    }
+                }
+            }
+        }
+        self.looks = std::mem::take(&mut self.looks)
+            .into_iter()
+            .map(|(name, look)| (rename(&name), look))
+            .collect();
+        for name in &mut self.hidden_bodies {
+            *name = rename(name);
+        }
+        for face in &mut self.face_looks {
+            if let Some(name) = face.get_mut("body") {
+                if let Some(old) = name.as_str() {
+                    *name = Value::String(rename(old));
+                }
+            }
+        }
+        // The new names are explicit; they must not be removed as STEP defaults.
+        self.default_bodies.clear();
     }
 
     pub(crate) fn import_body_names(&self) -> Option<&Value> {
@@ -2140,6 +2173,12 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    // A history cut short on request (`--stop-at-feature`) still carries the finished design's
+    // stored shape. No feature it keeps is the source's last, so none is checked against it:
+    // the kept prefix stops there, and the rest is that stored shape.
+    let cut = source_losses
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
     let rollback = rollback_position(&ctx, &features);
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
@@ -2154,6 +2193,7 @@ fn map_into(
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
+    let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -2776,7 +2816,7 @@ fn map_into(
             }
         }));
     }
-    history.stop = blocked;
+    history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
@@ -6710,5 +6750,35 @@ mod tests {
             Ok(true)
         );
         assert!(history.features[0].get("flip").is_none());
+    }
+}
+
+#[cfg(test)]
+mod original_root_names {
+    use super::*;
+
+    #[test]
+    fn freecad_multi_root_original_names_keep_appearance_bindings() {
+        let mut looks = History {
+            features: vec![serde_json::json!({"body_names":["First", "Second"]})],
+            looks: BTreeMap::from([("First".into(), serde_json::json!({"color":[1,2,3]}))]),
+            face_looks: vec![serde_json::json!({"body":"Second","color":[4,5,6]})],
+            hidden_bodies: vec!["Second".into()],
+            ..History::default()
+        };
+        looks.namespace_import_bodies("Assembly part");
+        assert_eq!(
+            looks.import_body_names(),
+            Some(&serde_json::json!([
+                "Assembly part (First)",
+                "Assembly part (Second)"
+            ]))
+        );
+        assert!(looks.looks.contains_key("Assembly part (First)"));
+        assert_eq!(
+            looks.face_looks.first().unwrap()["body"],
+            "Assembly part (Second)"
+        );
+        assert_eq!(looks.hidden_bodies, ["Assembly part (Second)"]);
     }
 }

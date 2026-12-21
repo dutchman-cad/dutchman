@@ -77,6 +77,10 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     sweeps::resolve_vertices(&mut wire);
     sweeps::spatial_profiles(&mut wire);
     let legacy = wire.clone();
+    // Edited model rows replace the native reader's cached history view.
+    if let Some(native) = wire.get_mut("native").and_then(Value::as_object_mut) {
+        native.remove("onshape");
+    }
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
     sketches::translate(&legacy, &mut wire);

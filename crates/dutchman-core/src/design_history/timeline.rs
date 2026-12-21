@@ -103,6 +103,32 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 let features: BTreeMap<&str, &Value> = rows(design, "features")
                     .filter_map(|feature| Some((text(feature, "id")?, feature)))
                     .collect();
+                // A stored copy of a datum plane carries no solid state. Let its normal
+                // projection and the mapper validate the plane and its sketch consumers.
+                let plane_features = features
+                    .iter()
+                    .map(|(id, row)| ((*id).to_owned(), (*row).clone()))
+                    .collect();
+                let plane_binders: BTreeSet<&str> = features
+                    .iter()
+                    .filter_map(|(id, row)| {
+                        let operation = row.pointer("/definition/operation")?;
+                        (kind(operation) == Some("stored")
+                            && ["bodies", "tessellations"].iter().all(|key| {
+                                payload(operation)
+                                    .get(key)
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                            })
+                            && super::shape_binder::project(
+                                payload(operation),
+                                id,
+                                &plane_features,
+                            )
+                            .is_some())
+                        .then_some(*id)
+                    })
+                    .collect();
                 let mut modelling = Vec::new();
                 for id in &timelines {
                     if !side_root(&containers, &features, id, 0, &mut BTreeSet::new())? {
@@ -131,6 +157,12 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
                         for member in &members {
+                            if features.get(member.as_str()).is_some_and(|feature| {
+                                independent_group_feature(feature)
+                                    || plane_binders.contains(member.as_str())
+                            }) {
+                                continue;
+                            }
                             flat.refusals.insert(member.clone(), format!(
                                 "the independent root {id} is kept as imported geometry; multiple modeling timelines are not supported yet"
                             ));
@@ -164,12 +196,18 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                             if features.get(id.as_str()).is_some_and(|feature| {
                                 // Datums and unsupported native recipes in an imported
                                 // secondary root cannot change the primary recipe.
-                                if index == 0
-                                    && feature
+                                if feature
                                         .pointer("/definition/operation/kind")
                                         .and_then(Value::as_str)
                                         .is_some_and(|kind| matches!(kind, "datum" | "native"))
+                                    || feature.pointer("/definition/operation/value/origin/kind").and_then(Value::as_str) == Some("linked")
                                 {
+                                    if index != 0 && !plane_binders.contains(id.as_str()) && ["definition", "inputs", "placement", "driven_by"].iter().any(|key| {
+                                        feature.get(key).is_some_and(|value| references(value, &identities))
+                                    }) {
+                                        flat.refusals.insert(id.clone(),
+                                            "a datum, native recipe, or linked copy reads another root; cross-root modeling order is not supported yet".into());
+                                    }
                                     return false;
                                 }
                                 ["definition", "inputs", "placement", "driven_by"]

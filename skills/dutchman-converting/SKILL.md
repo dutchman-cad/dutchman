@@ -129,6 +129,8 @@ and JSON reports described here retain their existing schemas.
 The full CLI also accepts `dutchman part.f3d` (or `dutchman convert part.f3d`) and derives
 the output beside the input from `--to`. An existing file is never replaced: the design is
 written to the next free name (`part (2).sc`), and `--replace` (or `--force`) replaces it.
+An output pointing to the input itself is refused, including through symlinks or different
+case on a case-insensitive disk; choose another path with `-o PATH`.
 `--force` conflicts with `--no-clobber`, which does nothing now. MCP output paths remain required.
 
 For public Fusion (`a360.co` or `*.autodesk360.com`) and Google Drive file shares, use
@@ -418,6 +420,10 @@ as `openscad/parameter-expression`). Constructs SolidCraft has no feature for (`
 back as losses with codes starting `openscad/`; read them from the report. `include` and `use`
 read only files inside the script's folder. See [docs/openscad.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/openscad.md).
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 Directory conversion keeps the highest numbered `.prt.N` revision per part, reports older
 saves as skipped, and uses the part's base output name without replacing an existing file.
 After a refused conversion (except IGES and circuit boards) or a history that did not fully
@@ -577,6 +583,8 @@ A bend without its mapped attached plate remains blocked.
 - Many files or a folder: `convert_all` with `inputs` and `out_dir`. One failure does not stop
   the rest; the call is an error when any file failed, and each file has its own report in
   `results`.
+  One batch accepts at most 10,000 files; excess files receive failure reports. Split
+  larger batches into separate folders of at most 10,000 files and run each separately.
   Designs and the default log go inside `out_dir`; optional `journal`, `report_anon`, and
   `report_key` files go to their specified paths, which may be outside it.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
@@ -584,7 +592,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.56–0.68); older targets get simplified features with a named reason.
+  0.58–0.69); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -804,8 +812,18 @@ dutchman convert --json /abs/part.f3d /abs/converted/part.sc
 dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
+
 Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error,
 3 converted but some parts couldn't be placed (the design is written; `ok` is `false` and `reason` says why).
+`convert-all` also exits 0 when no designs are found in an empty folder or a folder
+with only unsupported files. Its text report points to `dutchman formats` for the
+supported file extensions.
 
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain

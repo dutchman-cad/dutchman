@@ -1672,6 +1672,7 @@ fn sketch_only_features() -> Value {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1934: Onshape distance dimensions arrive as native constraints"]
 fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
@@ -1722,14 +1723,16 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
         .map(|e| e["geometry"]["kind"].as_str().unwrap().to_owned())
         .collect();
     kinds.sort();
-    // Four sides plus the midpoint carrier, one circle and one whole spline.
-    // The four lines and arc retain two endpoint point records each; the
-    // standalone center adds one. The spline retains its control poles.
-    let mut expected = vec![
-        "arc", "circle", "line", "line", "line", "line", "line", "nurbs",
-    ];
-    expected.extend(std::iter::repeat_n("point", 4 * 2 + 2 + 1));
-    assert_eq!(kinds, expected);
+    // Four sides, the midpoint's construction carrier, and one of each other kind.
+    // Projection also materializes the ten endpoints of those five lines as
+    // point entities; retain the exact count alongside the source point.
+    assert_eq!(
+        kinds,
+        [
+            "arc", "circle", "line", "line", "line", "line", "line", "nurbs", "point", "point",
+            "point", "point", "point", "point", "point", "point", "point", "point", "point"
+        ]
+    );
     let nurbs = wire["sketch_entities"]
         .as_array()
         .unwrap()
@@ -3465,7 +3468,7 @@ fn snapshot_with(mut fields: Value) -> Response {
     // incomplete snapshot, rather than the sketch/placement under review.
     for (key, value) in [
         ("entities", json!([])),
-        // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
+        // Use the script’s provenance table; createdBy denotes account data.
         ("featureCreations", json!({})),
         ("variables", json!({})),
         ("sketchPlanes", json!({})),

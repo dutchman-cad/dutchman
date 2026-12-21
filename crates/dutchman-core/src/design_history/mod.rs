@@ -401,14 +401,41 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             {
                 outputs_index.input_bodies(id)
             } else {
-                outputs_index.input_topology(id).or_else(|| {
-                    outputs_index.input_bodies(id).filter(|state| {
+                let Some(topology) = outputs_index.input_topology(id) else {
+                    // An empty body state proves that nothing precedes the feature.
+                    return outputs_index.input_bodies(id).filter(|state| {
                         state
                             .get("bodies")
                             .and_then(Value::as_array)
                             .is_some_and(Vec::is_empty)
-                    })
-                })
+                    });
+                };
+                if let Some(operation) = plan
+                    .features
+                    .get(id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .filter(|operation| kind(operation) == Some("thread"))
+                {
+                    // A nearby base snapshot is not the thread's captured input
+                    // face. Keep only states containing the selected identity.
+                    let picks = operation.pointer("/value/face/picks/value")?.as_array()?;
+                    let [pick] = picks.as_slice() else {
+                        return None;
+                    };
+                    let resolved = pick.get("resolved")?.as_array()?;
+                    let [face] = resolved.as_slice() else {
+                        return None;
+                    };
+                    if kind(face) != Some("face")
+                        || !topology
+                            .get("faces")?
+                            .as_array()?
+                            .contains(face.get("value")?)
+                    {
+                        return None;
+                    }
+                }
+                Some(topology)
             }
         })
         .collect();
@@ -858,30 +885,32 @@ impl Plan {
         self.features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
-            .and_then(kind)
-            .is_some_and(|kind| {
+            .is_some_and(|operation| {
                 matches!(
-                    kind,
-                    "datum"
-                        | "extrude"
-                        | "sweep"
-                        | "helical_sweep"
-                        | "loft"
-                        | "revolve"
-                        | "hole"
-                        | "fillet"
-                        | "chamfer"
-                        | "shell"
-                        | "draft"
-                        | "offset"
-                        | "sheet_metal"
-                        | "move_faces"
-                        | "delete_faces"
-                        | "replace_faces"
-                        | "split"
-                        | "pattern"
-                        | "transform_bodies"
-                        | "combine"
+                    kind(operation),
+                    Some(
+                        "datum"
+                            | "extrude"
+                            | "sweep"
+                            | "helical_sweep"
+                            | "loft"
+                            | "revolve"
+                            | "hole"
+                            | "thread"
+                            | "fillet"
+                            | "chamfer"
+                            | "shell"
+                            | "draft"
+                            | "offset"
+                            | "sheet_metal"
+                            | "move_faces"
+                            | "delete_faces"
+                            | "replace_faces"
+                            | "split"
+                            | "pattern"
+                            | "transform_bodies"
+                            | "combine"
+                    )
                 )
             })
     }

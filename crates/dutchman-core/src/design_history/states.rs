@@ -130,13 +130,19 @@ impl<'a> OutputIndex<'a> {
             .features
             .iter()
             .filter(|feature| {
-                matches!(
-                    feature.definition.operation,
-                    FeatureOperation::Sketch(_)
-                        | FeatureOperation::SpatialSketch(_)
-                        | FeatureOperation::Spreadsheet(_)
-                        | FeatureOperation::Datum(_)
-                )
+                let generates_body = ir.design.names.entries().values().any(|entry| {
+                    matches!(&entry.name, Some(TopoName::Generated {
+                        kind: NameKind::Body, feature: producer, ..
+                    }) if producer == &feature.id)
+                });
+                !generates_body
+                    && matches!(
+                        feature.definition.operation,
+                        FeatureOperation::Sketch(_)
+                            | FeatureOperation::SpatialSketch(_)
+                            | FeatureOperation::Spreadsheet(_)
+                            | FeatureOperation::Datum(_)
+                    )
             })
             .map(|feature| feature.id.as_str())
             .collect();

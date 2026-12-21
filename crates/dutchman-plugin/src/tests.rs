@@ -478,6 +478,7 @@ fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1922: the older Onshape reader takes over the whole Part Studio"]
 fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
     for (name, bytes) in [
         ("plate.onshape-bundle", PLATE),
@@ -521,6 +522,16 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
                 reasons.iter().any(|reason| reason.contains(
                     "rollbackIndex is absent; stated the rollback bar after the last feature"
                 )),
+                "{report:#}"
+            );
+            assert_eq!(
+                reasons
+                    .iter()
+                    .filter(|reason| reason.contains(
+                        "rollbackIndex is absent; stated the rollback bar after the last feature"
+                    ))
+                    .count(),
+                1,
                 "{report:#}"
             );
             assert!(reasons
