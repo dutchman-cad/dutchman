@@ -4993,6 +4993,22 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
 fn curved_hole(rounded: bool, placement: Value) -> Model {
     let model = historical_hole(false, placement);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Replacing the location-sketch feature also removes its unused sketch arena.
+    // Otherwise translation inserts that orphan sketch back into the timeline.
+    let replaced_sketch =
+        wire["model"]["features"][2]["definition"]["value"]["value"]["sketch"]["sketch"].clone();
+    if !replaced_sketch.is_null() {
+        wire["model"]["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] != replaced_sketch);
+        for arena in ["sketch_entities", "sketch_constraints"] {
+            wire["model"][arena]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["sketch"] != replaced_sketch);
+        }
+    }
     let earlier = if rounded {
         let blend = blend_on(
             cube_with_history(10.0, first_profile(), None),
@@ -30212,10 +30228,10 @@ fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
         (
             vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
             Some(
-                // The design selection identifies the intended sketch through its first
-                // curve; the second curve belongs to another sketch and must be refused.
+                // Members use canonical identity order; the explicit sketch still owns
+                // only one of the two curves, so the selection must be refused.
                 json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH,
-                "curves": ["f3d:model:sketch-entity#91", "f3d:model:sketch-entity#1"]}}),
+                "curves": ["f3d:model:sketch-entity#1", "f3d:model:sketch-entity#91"]}}),
             ),
             "which is not a curve of its sketch",
         ),
@@ -30366,6 +30382,9 @@ fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
             let x = edge[point]["x"].as_f64().unwrap();
             edge[point]["x"] = json!(x * 0.4);
         }
+        // The old analytic carrier describes the complete edge, not this partition.
+        // Samples and tangent now describe the synthetic partition boundary.
+        edge.as_object_mut().unwrap().remove("carrier");
     }
     topology = serde_json::from_str(&topology.to_string().replace(
         "test:face:historical-face#target",
