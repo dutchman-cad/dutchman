@@ -1061,6 +1061,8 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
         ("regions", "body"),
         ("shells", "region"),
         ("faces", "shell"),
+        ("loops", "face"),
+        ("coedges", "owner_loop"),
     ] {
         for row in arenas.get(arena)?.as_array()? {
             children
@@ -1083,6 +1085,16 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
                 }
             }
             _ => {}
+        }
+    }
+    // Ownership is supplementary: delta checkpoints can reuse a loop or coedge
+    // whose owner names another face. Index every row's forward references so
+    // each included face brings its actual boundary and geometry dependencies.
+    let mut dependencies: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, rows) in &by_id {
+        let refs = dependencies.entry(id).or_default();
+        for row in rows {
+            references(row, &by_id, refs);
         }
     }
     let mut bodies = BTreeSet::new();
@@ -1145,9 +1157,7 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
         if let Some(children) = children.get(id) {
             queue.extend(children);
         }
-        for row in by_id.get(id)? {
-            references(row, &by_id, &mut queue);
-        }
+        queue.extend(dependencies.get(id)?);
     }
     let mut subset = rows.clone();
     for arena in subset.as_object_mut()?.values_mut() {

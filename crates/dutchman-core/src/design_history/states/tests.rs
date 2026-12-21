@@ -1226,3 +1226,72 @@ fn selected_closure_follows_boundary_ids_across_body_ownership() {
             .any(|row| &row["id"] == id));
     }
 }
+
+#[test]
+fn large_selected_closure_keeps_coedge_owned_by_another_faces_loop() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let original = serde_json::to_value(&cube).unwrap();
+    let mut rows = original.clone();
+    let borrowed = rows["coedges"][0]["id"].clone();
+    let owner = rows["loops"][1]["id"].clone();
+    assert_ne!(rows["coedges"][0]["owner_loop"], owner);
+    rows["coedges"][0]["owner_loop"] = owner;
+    for n in 0..340 {
+        let extra: Value = serde_json::from_str(
+            &original
+                .to_string()
+                .replace("synthetic:cube:", &format!("synthetic:filler{n}:")),
+        )
+        .unwrap();
+        for (arena, values) in extra.as_object().unwrap() {
+            rows[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(values.as_array().unwrap().iter().cloned());
+        }
+    }
+    let ir = history(|_, _| vec![state(1, 1, &rows)]);
+    let index = super::StateIndex::new(&ir);
+    let resolved = index.records("test:design:evaluation#1").unwrap();
+    assert!(resolved.faces.len() > super::SAMPLED_EDGES);
+    let selected = super::selected_operation_records(
+        &json!({"kind":"chamfer","resolved":[{"kind":"face","value":cube.faces[0].id.as_str()}]}),
+        &resolved,
+    )
+    .unwrap();
+    let selected = serde_json::to_value(selected).unwrap();
+    assert_eq!(
+        selected["faces"].as_array().unwrap().len(),
+        cube.faces.len()
+    );
+    assert!(selected["coedges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == borrowed));
+    // Every forward boundary reference of every included face must resolve.
+    for face in selected["faces"].as_array().unwrap() {
+        let loops = &face["loops"];
+        let ids: Vec<_> = match loops["kind"].as_str().unwrap() {
+            "classified" => std::iter::once(&loops["outer"])
+                .chain(loops["inner"].as_array().unwrap())
+                .collect(),
+            _ => loops["loops"].as_array().unwrap().iter().collect(),
+        };
+        for id in ids {
+            let boundary = selected["loops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| &r["id"] == id)
+                .unwrap();
+            for coedge in boundary["boundary"]["coedges"].as_array().unwrap() {
+                assert!(selected["coedges"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| &r["id"] == coedge));
+            }
+        }
+    }
+}
