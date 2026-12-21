@@ -691,3 +691,18 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
         );
     }
 }
+
+#[test]
+fn oversized_input_inventory_is_counted_without_resolving_geometry() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut index = super::StateIndex::new(&ir);
+    let consumer = feature_id(2);
+    assert!(!index.input_inventory_exceeds(std::iter::once(consumer.as_str()), 1));
+    assert!(index.input_inventory_exceeds(std::iter::once(consumer.as_str()), 0));
+    assert!(index.resolved.borrow().is_empty());
+    index.disable_resolution();
+    assert!(index.input_topology(&consumer).is_none());
+    assert!(index.made_by(&consumer).is_empty());
+    assert!(!index.unchanged(&consumer));
+    assert!(index.resolved.borrow().is_empty());
+}

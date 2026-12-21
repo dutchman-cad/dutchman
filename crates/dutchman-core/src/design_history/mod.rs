@@ -331,7 +331,25 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
-    let outputs_index = states::StateIndex::new(ir);
+    let mut outputs_index = states::StateIndex::new(ir);
+    // Count positions before resolving joins, inputs or results. Resolution of each
+    // evaluation can inspect the document; doing it for an already oversized
+    // inventory delays the face-resolution refusal by minutes.
+    if outputs_index.input_inventory_exceeds(
+        plan.order
+            .members
+            .iter()
+            .filter(|id| plan.reads_input_topology(id))
+            .map(String::as_str),
+        10_000,
+    ) {
+        outputs_index.disable_resolution();
+        for id in &plan.order.members {
+            plan.order.refusals.entry(id.clone()).or_insert_with(|| {
+                "its input topology exceeds the face resolution limit".to_owned()
+            });
+        }
+    }
     plan.datum_inputs = plan
         .order
         .members
