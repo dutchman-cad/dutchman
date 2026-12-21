@@ -2528,6 +2528,19 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Vec<u8>, Error> {
+        dutchman_core::design_history::resolution_cache::with_document(&model.ir, "writer", || {
+            self.write_bound(model, report, progress)
+        })
+    }
+}
+
+impl SolidCraftWriter {
+    fn write_bound(
+        &self,
+        model: &Model,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<Vec<u8>, Error> {
         let recovered = step::recover_voids(model, report);
         let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {

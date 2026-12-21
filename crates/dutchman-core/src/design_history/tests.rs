@@ -890,6 +890,7 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         ),
         &design,
         &mut report,
+        false,
     )
     .unwrap();
     assert_eq!(projected.features, 4);
@@ -2716,7 +2717,7 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
         design["features"][1]["definition"]["operation"] = json!({"kind":"fillet","value":{"groups":[{
             "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
             "radius":{"kind":"constant","radius":lit(json!(1.0))}}]}});
-        let (rows, _) = super::project_design(ir, &design, &mut Report::default()).unwrap();
+        let (rows, _) = super::project_design(ir, &design, &mut Report::default(), false).unwrap();
         let row = rows["features"]
             .as_array()
             .unwrap()
@@ -2807,7 +2808,8 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 design["features"][0]["definition"]["operation"] =
                     json!({"kind":family,"value":operands});
                 let mut report = Report::default();
-                let (rows, written) = super::project_design(&ir, &design, &mut report).unwrap();
+                let (rows, written) =
+                    super::project_design(&ir, &design, &mut report, false).unwrap();
                 assert_eq!(written.features, 1);
                 let reason =
                     &rows["features"][0]["definition"]["value"]["value"]["projection_reason"];

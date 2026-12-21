@@ -604,10 +604,9 @@ fn unread_through_hole_targets_keep_resolved_parameter_bound_positions_for_repla
 
 #[test]
 fn unread_hole_body_target_requires_one_stored_input_body() {
-    let mut plan =
-        super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::super::Plan::new(&design).unwrap();
     let target = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
     plan.input_topologies
         .push(json!({"input_of":"hole","bodies":["body"]}));

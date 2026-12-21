@@ -1027,14 +1027,19 @@ fn decode_native(
         planning.check_time()?;
     }
     drop_removed_bodies(&mut ir, report);
-    let configuration_geometry = if format == Format::SolidWorksPart {
-        retain_configuration_geometry(&ir)
-    } else {
-        Default::default()
-    };
-    report_left_out_configurations(&ir, report);
-    // The history the mappers read comes from the design layer; say what it holds.
-    crate::design_history::project(&ir, report);
+    let configuration_geometry =
+        crate::design_history::resolution_cache::with_document(&ir, "decode", || {
+            let configuration_geometry = if format == Format::SolidWorksPart {
+                retain_configuration_geometry(&ir)
+            } else {
+                Default::default()
+            };
+            report_left_out_configurations(&ir, report);
+            // The history the mappers read comes from the design layer; say what it holds.
+            crate::design_history::project(&ir, report);
+
+            configuration_geometry
+        });
 
     let source_step = (format == Format::Step)
         .then(|| String::from_utf8(bytes.to_vec()).ok())
@@ -1948,7 +1953,7 @@ pub(crate) fn active_configuration(
 fn stored_state(
     ir: &cadmpeg_ir::CadIr,
     configuration: &cadmpeg_ir::design::ids::ConfigurationId,
-) -> Option<cadmpeg_ir::design::edit::state_view::ResolvedState> {
+) -> Option<std::rc::Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>> {
     let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.configuration.as_ref() == Some(configuration)
             && evaluation.content.is_some()
@@ -1958,8 +1963,12 @@ fn stored_state(
     if stored.next().is_some() {
         return None;
     }
-    ir.resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
-        .ok()
+    crate::design_history::states::resolved_evaluation_state(
+        ir,
+        &evaluation.id,
+        &ResourceLimits::desktop(),
+    )
+    .ok()
 }
 
 /// The configurations of the part by name, each with the document as that configuration holds

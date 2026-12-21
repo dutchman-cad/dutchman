@@ -625,9 +625,8 @@ fn replace_faces_uses_the_previous_recorded_state_and_refuses_two_candidates() {
         let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
         let inputs = rows["feature_input_topologies"].as_array().unwrap();
         assert_eq!(inputs.len(), usize::from(!ambiguous), "{rows}");
-        let mut plan =
-            crate::design_history::Plan::new(&crate::ir_wire::to_value(&ir).unwrap()["design"])
-                .unwrap();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
         plan.input_topologies = inputs.clone();
         let result = crate::design_history::body::historical(Some(&faces), &feature_id(2), &plan);
         if ambiguous {
@@ -690,4 +689,173 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             }
         );
     }
+}
+
+#[test]
+fn body_face_index_matches_scans_at_scale_and_with_duplicate_links() {
+    let ir = history(|_, _| Vec::new());
+    let template = serde_json::to_string(&ir.geometry).unwrap();
+    for n in [1, 16, 64] {
+        let mut combined = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for i in 0..n {
+            let copy: Value = serde_json::from_str(
+                &template.replace("synthetic:cube:", &format!("synthetic:copy{i}:")),
+            )
+            .unwrap();
+            for (arena, rows) in copy.as_object().unwrap() {
+                combined[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().iter().cloned());
+            }
+        }
+        let mut topology: cadmpeg_ir::document::Topology =
+            serde_json::from_value(combined).unwrap();
+        // Duplicate region and shell identities can connect the same face to
+        // several bodies. The index must preserve the old scans' union behavior.
+        if n > 1 {
+            let mut region = topology.regions[0].clone();
+            region.body = topology.bodies[1].id.clone();
+            topology.regions.push(region);
+            let mut shell = topology.shells[0].clone();
+            shell.region = topology.regions[1].id.clone();
+            topology.shells.push(shell);
+        }
+        let index = super::BodyFaces::new(&topology);
+        for body in &topology.bodies {
+            assert_eq!(
+                index.get(body.id.as_str()),
+                &super::faces(&topology, body.id.as_str())
+            );
+        }
+        assert!(index.get("synthetic:missing:body#0").is_empty());
+        let state = super::StoredState {
+            records: &topology,
+            names: Vec::new(),
+            name_count: 0,
+            faces: std::cell::OnceCell::new(),
+            sampled: std::cell::OnceCell::new(),
+        };
+        assert!(state.faces.get().is_none());
+        let first = state.faces();
+        assert!(std::ptr::eq(first, state.faces()));
+        assert_eq!(first.by_body, index.by_body);
+    }
+}
+
+#[test]
+fn sampling_cache_reuses_success_and_failure_without_changing_pick_identity() {
+    for empty in [false, true] {
+        let ir =
+            history(|earlier, nothing| vec![state(1, 1, if empty { nothing } else { earlier })]);
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.resolution_calls.get(),
+            0,
+            "index construction is lazy"
+        );
+        let feature = feature_id(2);
+        let implicit = index.input_topology(&feature);
+        let at = json!({"kind":"pinned","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature_id(1)}}});
+        let pinned = index.pinned_input_topology(&feature, &at);
+        assert_eq!(index.resolution_calls.get(), 1);
+        let stored = index.resolved.borrow();
+        let cached = stored
+            .get("test:design:evaluation#1")
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert!(cached.sampled.get().is_some());
+        assert_eq!(cached.sampled.get().unwrap().is_none(), empty);
+        if empty {
+            assert!(implicit.is_none());
+            assert!(pinned.is_none());
+        } else {
+            let mut expected = implicit.unwrap();
+            expected["id"] = json!(format!("{feature}:test:design:evaluation#1:design-input"));
+            expected["selection_at"] = at;
+            assert_eq!(pinned.unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn empty_output_does_not_resolve_its_predecessor_and_missing_content_is_cached() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.made_by(&feature_id(2)).is_empty());
+    assert_eq!(index.resolution_calls.get(), 1);
+    assert_eq!(index.resolved.borrow().len(), 1);
+    let mut ir = ir;
+    ir.design.evaluations.first_mut().unwrap().content = None;
+    let index = super::StateIndex::new(&ir);
+    for _ in 0..4 {
+        assert!(index.records("test:design:evaluation#1").is_none());
+    }
+    assert_eq!(index.resolution_calls.get(), 0);
+    assert!(index
+        .resolved
+        .borrow()
+        .get("test:design:evaluation#1")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn count_only_reads_cache_counts_and_failures_without_copying_topology() {
+    for missing_base in [false, true] {
+        let mut ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+        if missing_base {
+            ir.design
+                .evaluations
+                .get_mut(1)
+                .unwrap()
+                .content
+                .as_mut()
+                .unwrap()
+                .base = cadmpeg_ir::design::evaluation::StateBase::Evaluation(
+                serde_json::from_value(json!("test:missing:evaluation#1")).unwrap(),
+            );
+        }
+        let index = super::StateIndex::new(&ir);
+        for _ in 0..4 {
+            assert_eq!(
+                index.body_counts(&feature_id(2)),
+                if missing_base { None } else { Some((1, 0)) }
+            );
+        }
+        assert_eq!(index.resolution_calls.get(), 2);
+        assert_eq!(index.body_counts.borrow().len(), 2);
+        assert!(
+            index.resolved.borrow().is_empty(),
+            "counts retain no StoredState topology copies"
+        );
+    }
+}
+
+#[test]
+fn projection_visits_share_derived_states_after_full_snapshot_eviction() {
+    let mut ir = history(|_, nothing| (1..=597).map(|n| state(n, 1, nothing)).collect());
+    // Distinct ids deliberately share the same empty shape. Projection state
+    // extraction is independent of the timeline position used to request it.
+    ir.design.evaluations.sort_by(|a, b| a.id.cmp(&b.id));
+    let _session = super::super::resolution_cache::Session::enter();
+    super::super::resolution_cache::with_document(&ir, "projection", || {
+        let first = super::StateIndex::new(&ir);
+        for evaluation in &ir.design.evaluations {
+            first.resolve(evaluation).unwrap();
+        }
+        assert_eq!(first.resolution_calls.get(), 597);
+        super::super::resolution_cache::clear_full_states_for_test(&ir);
+        let second = super::StateIndex::new(&ir);
+        for evaluation in &ir.design.evaluations {
+            let a = first.resolve(evaluation).unwrap();
+            let b = second.resolve(evaluation).unwrap();
+            assert!(std::rc::Rc::ptr_eq(&a, &b));
+        }
+        assert_eq!(second.resolution_calls.get(), 0);
+        let stats = super::super::resolution_cache::stats_for_test(&ir);
+        assert_eq!(stats, (597, 597, 1, 1, 1)); // calls, derived hits, setups, fingerprints, bindings
+    });
 }
