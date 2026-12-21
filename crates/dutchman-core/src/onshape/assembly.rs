@@ -247,7 +247,7 @@ impl Adapter<'_> {
                     );
                     continue;
                 };
-                // cadmpeg has already converted the source metres to millimetres.
+                // cadmpeg has already converted the source meters to millimeters.
                 let world = compose(&transform, &local.affine_rows());
                 let before = self.assembly.placements.len();
                 self.walk(
