@@ -3753,7 +3753,13 @@ fn placed_occurrences_stand_as_component_markers() {
             vec![
                 feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
                 feature(2, "Placed", operation),
-                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
             vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
@@ -3773,11 +3779,11 @@ fn placed_occurrences_stand_as_component_markers() {
 #[test]
 fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
     let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":[
-        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]});
+        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}],"resolved_in":{}});
     for (name, operation) in [
         (
             "a moved occurrence with its stored pose",
-            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,"constraints":[],
                 "native_options":{
                     "f3d:source_owner":{"kind":"integer","value":{"kind":"literal","value":2}},
                     "f3d:target_owner":{"kind":"integer","value":{"kind":"literal","value":3}},
@@ -3794,21 +3800,27 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
         (
             "a single occurrence of an insert with an unjoined member",
             json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
-                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}}}}),
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}},"source_settings":{}}}),
         ),
     ] {
         let mut ir = design_only(
             vec![
                 feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
                 feature(2, "Placed", operation),
-                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
             vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
         );
         let mut report = Report::default();
         let written = project(&mut ir, &mut report).unwrap();
-        assert_eq!(written.unprojected, 0, "{name}");
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
         let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
         assert_eq!(
             kinds,
