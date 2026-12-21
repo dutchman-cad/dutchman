@@ -9,8 +9,7 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -24134,10 +24133,10 @@ fn solidworks_weld_rows_do_not_stop_design_history() {
                     json!({"kind": "new_body"}),
                 ),
             ));
-            let mut model = design_cube(features, &[(1, 3)], None);
+            let model = design_cube(features, &[(1, 3)], None);
             let mut report = Report::default();
             let projection =
-                dutchman_core::design_history::project(&mut model.ir, &mut report).unwrap();
+                dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
             assert_eq!(projection.1.features, if blocker.is_some() { 5 } else { 4 });
             // Verification::Off still detects the installed CLI's target version.
             // Keep this row-classification regression independent of that installation.
@@ -31013,7 +31012,7 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
 }
 
 #[test]
-fn editing_a_neighbour_preserves_a_typed_feature_definition() {
+fn editing_a_neighbor_preserves_a_typed_feature_definition() {
     let model = holed_cube(4.0, |_| {});
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let before = wire["design"]["features"].clone();
@@ -31237,7 +31236,7 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
 }
 
 /// Synthetic SolidWorks mapper regressions: a 30 by 20 by 10 block, with
-/// either a centred outside cut or a hole starting three millimetres above it.
+/// either a centered outside cut or a hole starting three millimeters above it.
 fn solidworks_outside_datum_model(outside: bool) -> Model {
     let mut model = holed_cube(4.0, directed_hole);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -31519,8 +31518,8 @@ fn targeted_sweep(operation: &str) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     wire["model"]["sketches"] = sweep_wire["model"]["sketches"].clone();
     wire["model"]["sketch_entities"] = sweep_wire["model"]["sketch_entities"].clone();
-    // A five millimetre cut removes half of just the named cube. A fifteen
-    // millimetre join extends just that cube by five millimetres.
+    // A five millimeter cut removes half of just the named cube. A fifteen
+    // millimeter join extends just that cube by five millimeters.
     for entity in wire["model"]["sketch_entities"].as_array_mut().unwrap() {
         if entity["sketch"] == PATH {
             entity["geometry"]["end"]["v"] = json!(if operation == "cut" { 5.0 } else { 15.0 });
@@ -31780,7 +31779,7 @@ fn solidworks_outside_cut_accepts_a_resolved_selected_loop() {
     );
     if let Some(cli) = solidcraft() {
         let got = volumes(&cli, &written(&model).0);
-        // The selected 10*6 island survives within the four-millimetre cut slab.
+        // The selected 10*6 island survives within the four-millimeter cut slab.
         let expected = 30.0 * 20.0 * 10.0 - (30.0 * 20.0 - 10.0 * 6.0) * 4.0;
         assert_eq!(got.len(), 1);
         assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
@@ -31818,7 +31817,7 @@ fn outside_cut_replay_fixture(stock: &str, blind: bool, selected: bool, mismatch
             let base = ring_history(json!({"kind":"one_sided",
                 "termination":{"kind":"angle","angle":std::f64::consts::TAU}}));
             let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
-            // A solid radius-20 cylinder centred on (5,5), from Z=0 to 10.
+            // A solid radius-20 cylinder centered on (5,5), from Z=0 to 10.
             wire["model"]["sketches"][0]["placement"]["frame"]["origin"] =
                 json!({"x":5.0,"y":5.0,"z":0.0});
             wire["model"]["sketch_entities"] = json!([
@@ -32335,7 +32334,7 @@ fn variable_fillet_box(radii: &[(f64, f64)], law: &str, reversed: bool) -> Model
 }
 
 /// The measured volumes of SolidCraft 0.60's own variable fillet on this box; the two
-/// directions of one law have the same volume, so the centre of mass tells them apart: it lies
+/// directions of one law have the same volume, so the center of mass tells them apart: it lies
 /// away from the end with the wider round.
 #[test]
 fn solidcraft_replays_variable_fillets_from_their_stated_start() {

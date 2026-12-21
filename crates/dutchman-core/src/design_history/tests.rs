@@ -864,7 +864,7 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         let error = super::timeline::order(&design).err().unwrap();
         assert!(error.contains(reason), "{error}");
     };
-    // Unknown modelling order blocks at the group, while keeping the ordered prefix.
+    // Unknown modeling order blocks at the group, while keeping the ordered prefix.
     let design = ordered_with(
         json!([{"kind":"feature","value":"base"},
             {"kind":"container","value":"sketches"},
@@ -1769,7 +1769,7 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
 }
 
 #[test]
-fn two_modelling_timelines_in_one_scope_are_declined() {
+fn two_modeling_timelines_in_one_scope_are_declined() {
     let ir = timeline_beside_section_group(Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
@@ -3240,7 +3240,7 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert_eq!(order.members, ["base", "flat-feature", "folder"]);
     assert!(order.refusals.is_empty());
 
-    // A modelling operation hidden beneath an innocuous root name is not skipped.
+    // A modeling operation hidden beneath an innocuous root name is not skipped.
     design["features"]
         .as_array_mut()
         .unwrap()
