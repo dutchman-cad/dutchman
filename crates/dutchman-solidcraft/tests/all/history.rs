@@ -18312,6 +18312,7 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         };
         let (document, report) = convert(&model, &replaying(cli));
         let types = types(&document);
+        eprintln!("blend refusal case: {reason}; report: {report:?}");
         assert_partial(&document, &report, 1);
         assert_eq!(document["features"][1]["type"], "extrude");
         assert!(!types.iter().any(|(kind, _)| kind == "fillet"), "{types:?}");
