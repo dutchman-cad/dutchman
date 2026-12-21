@@ -1112,11 +1112,20 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         .iter()
         .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
         .collect();
-    wire["design"]["features"] = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
+    let thin_feature = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
         "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
         "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
         "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
         "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
+    // Keep the sketch producer and its ordered history entry. The extrusion
+    // consumes that sketch at its input state.
+    let features = wire["design"]["features"].as_array_mut().unwrap();
+    let extrusion = thin_feature[0].clone();
+    let existing = features
+        .iter_mut()
+        .find(|f| f["id"] == extrusion["id"])
+        .unwrap();
+    existing["definition"]["operation"] = extrusion["definition"]["operation"].clone();
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
@@ -1189,7 +1198,7 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             feature["definition"]["value"]["value"]["direction"] =
                 json!({"kind":"reversed_profile_normal"});
         }
-        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["body"]
             ["thickness"]["value"]["side"]["kind"] = json!(side);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic_latest(&model, &mut report);
@@ -1216,7 +1225,7 @@ fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     // allowed to supply output semantics to a different model projection.
     let (model, _) = thin_bundle(false, false, 0.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["profile"]["picks"] =
         json!({"kind":"named","value":[]});
     let model = Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),

@@ -105,7 +105,7 @@ field. Whole-boundary projection recovers traversal from connected geometry and
 hole membership; direction flags belong only to the projected model view.
 
 Synthetic snapshot responses must include the tables emitted by `snapshot.fs`:
-`entityIds`, `entities`, `createdBy`, `variables`, and `sketchPlanes`, along with
+`entityIds`, `entities`, `featureCreations`, `variables`, and `sketchPlanes`, along with
 `schemaVersion`. Empty tables are explicit; missing tables test snapshot refusal.
 Keep these mocks on public offline conversion, including incomplete-plane cases.
 
