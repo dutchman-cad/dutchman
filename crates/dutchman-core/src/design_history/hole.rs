@@ -571,7 +571,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         let states: Vec<_> = plan
             .input_topologies
             .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            .filter(|state| super::implicit_input_of(state, feature))
             .take(2)
             .collect();
         if states.len() > 1 {
@@ -621,7 +621,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;
@@ -1040,7 +1040,7 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let Some(state) = states.next() else {
         return Ok(false);
     };

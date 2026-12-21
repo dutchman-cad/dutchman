@@ -114,6 +114,15 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // Datum frames are resolved entirely from source data. In particular a
+    // principal plane must never enter candidate replay, even at the end of a
+    // long timeline. Leave validation and frame registration to datum::map.
+    if matches!(
+        super::operation_kind(feature),
+        Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
+    ) {
+        return None;
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -1008,6 +1017,92 @@ mod tests {
     use super::{choices, choose_extent_candidate, discover, Fit, Measure, MAX_CANDIDATES};
     use crate::work::Budget;
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct CountingHost(usize);
+
+    impl super::Host for CountingHost {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn extent_fit(&mut self, _: &super::History, _: Duration) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn regions(&mut self, _: &super::History, _: u64, _: Duration) -> Option<usize> {
+            self.0 += 1;
+            None
+        }
+    }
+
+    #[test]
+    fn principal_plane_histories_request_no_evaluator_work() {
+        for count in [1, 10_000] {
+            use crate::testing::design;
+
+            // History view rows are derived on read; build the actual design timeline.
+            let mut features = vec![design::feature(
+                count,
+                "Synthetic block",
+                serde_json::json!({"kind":"primitive","value":{
+                    "shape":{"kind":"box","value":{"size":[
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0}]}},
+                    "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                    "native_options":{},"source_settings":{}}}),
+            )];
+            features.extend((0..count)
+                .map(|i| {
+                    design::feature(
+                        i,
+                        "Synthetic principal plane",
+                        serde_json::json!({"kind":"datum","value":{
+                            "element":{"kind":"plane","value":{
+                                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                                        "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                                            "value":{"entity":"xy_plane"}}}]}}}}],
+                                "after":[],"resolved_in":{}}},
+                            "native_options":{},"source_settings":{}}}),
+                    )
+                })
+            );
+            let model = design::with_design(crate::testing::cube(), features, vec![], vec![]);
+            let mut host = CountingHost::default();
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::V0_52_0,
+                true,
+                &mut host,
+                None,
+            );
+            assert!(
+                mapping.result.is_ok(),
+                "{:?}",
+                mapping.result.as_ref().err()
+            );
+            assert_eq!(mapping.features.len(), count as usize + 1);
+            assert_eq!(
+                mapping.features[0].status,
+                dutchman_core::FeatureStatus::Mapped
+            );
+            assert!(mapping
+                .features
+                .iter()
+                .skip(1)
+                .all(|feature| feature.status == dutchman_core::FeatureStatus::NotNeeded));
+            assert_eq!(host.0, 0);
+        }
+    }
 
     fn extent_match() -> Fit {
         Fit::Matches(Measure {

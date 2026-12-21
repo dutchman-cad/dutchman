@@ -248,7 +248,7 @@ pub(super) fn historical(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -324,7 +324,7 @@ pub(super) fn input_bodies(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -372,9 +372,7 @@ pub(super) fn input_bodies(
         if body.is_none() {
             let face_selection =
                 json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-            if let Ok(faces) =
-                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
-            {
+            if let Ok(faces) = super::extent::plan_input_faces(&face_selection, feature, plan) {
                 let face = faces.pointer("/value/faces/0");
                 body = state
                     .get("face_owners")
@@ -493,13 +491,9 @@ fn named_with_resolved_native(
     let mut seen = BTreeSet::new();
     for pick in picks {
         let target = pick.get("target").ok_or("its body target is missing")?;
-        // A native target's source name sits beside it. It is provenance: the resolved
-        // identity alone binds the body.
-        let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
-        } else {
-            &["target", "resolved"]
-        };
+        // The source's own name for a pick and the geometry it witnesses sit beside the target.
+        // They are provenance: the resolved identity alone binds the body.
+        let known: &[&str] = &["target", "resolved", "native", "witness"];
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
@@ -560,14 +554,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
-    // Keep opaque options refused even when their values look like typed facts.
-    for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(format!("split {key} is not supported yet"));
-        }
+    // Keep opaque options refused even when their values look like typed facts. The source's
+    // own settings have no design effect, so whatever they hold is ignored.
+    if value
+        .get("native_options")
+        .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
+    {
+        return Err("split native_options is not supported yet".to_owned());
     }
     if kind(operation) == Some("combine") {
         if value.get("new_component").is_some() {
@@ -833,7 +826,7 @@ fn combine_selection(
         let state = plan
             .input_topologies
             .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
+            .find(|s| super::implicit_input_of(s, feature))
             .ok_or("its input topology is missing")?;
         return Ok((
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),

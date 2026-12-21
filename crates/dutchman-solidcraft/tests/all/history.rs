@@ -13483,6 +13483,31 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
     assert!(curved_end_import(&report).is_none());
 }
 
+/// A SolidCraft host that never answers, like a machine without SolidCraft.
+#[derive(Debug)]
+struct NoEngine;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
+    fn evaluate(
+        &self,
+        _design: &[u8],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Value, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+
+    fn run(
+        &self,
+        _design: &[u8],
+        _commands: &[Value],
+        _timeout: std::time::Duration,
+        _label: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no SolidCraft in this test".to_owned())
+    }
+}
+
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     let _integration_test = crate::parallel_test();
@@ -13531,7 +13556,10 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
             .unwrap()
             .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let (_, report) = convert(&model, &trim_extent_writer());
+        // This checks the face-resolution limits, not SolidCraft: an installed CLI would
+        // build every extra datum plane in counted construction work with no deadline.
+        let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
+        let (_, report) = convert(&model, &writer);
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,

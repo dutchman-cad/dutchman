@@ -92,22 +92,29 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .is_some_and(|id| id.starts_with("test:input-"))
     });
 
+    // Resolve consumer positions once. Cloning all containers for every snapshot
+    // made the inventory-limit fixture quadratic before conversion even started.
+    let containers = rows(&wire["design"], "containers");
+    let mut positions = BTreeMap::new();
+    for container in &containers {
+        let members = rows(&container["value"], "members");
+        for (at, member) in members.iter().enumerate() {
+            if member["kind"] == "feature" {
+                let position = if at == 0 {
+                    json!({"kind":"start","value":container["value"]["id"]})
+                } else {
+                    json!({"kind":"after","value":members[at-1]})
+                };
+                positions
+                    .entry(member["value"].as_str().unwrap().to_owned())
+                    .or_insert((container, position));
+            }
+        }
+    }
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
-        let containers = rows(&wire["design"], "containers");
-        let Some(container) = containers.iter().find(|c| {
-            rows(&c["value"], "members")
-                .iter()
-                .any(|m| m["kind"] == "feature" && &m["value"] == feature)
-        }) else {
+        let Some((container, position)) = positions.get(feature.as_str().unwrap()) else {
             continue;
-        };
-        let members = rows(&container["value"], "members");
-        let at = members.iter().position(|m| &m["value"] == feature).unwrap();
-        let position = if at == 0 {
-            json!({"kind":"start","value":container["value"]["id"]})
-        } else {
-            json!({"kind":"after","value":members[at-1]})
         };
         let scope = rows(&wire["design"], "scopes")
             .into_iter()
@@ -201,13 +208,18 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 .unwrap()
                 .push(json!({"id":edge,"carrier":{}}));
         }
+        let face_geometry = rows(input, "face_geometry");
+        let mut geometry_by_face = BTreeMap::new();
+        for geometry in &face_geometry {
+            geometry_by_face
+                .entry(geometry["face"].as_str().unwrap())
+                .or_insert(geometry);
+        }
         for face in rows(input, "faces") {
             let name = face.as_str().unwrap();
             let ring = format!("test:input-{index}:loop#{}", name.replace('#', "_"));
             let surface = format!("test:input-{index}:surface#{}", name.replace('#', "_"));
-            let geometry = rows(input, "face_geometry")
-                .into_iter()
-                .find(|f| f["face"] == face);
+            let geometry = geometry_by_face.get(face.as_str().unwrap()).copied();
             let shape = geometry
                 .as_ref()
                 .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())

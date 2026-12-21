@@ -99,7 +99,11 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
 pub(super) fn plane(value: &Value) -> Result<Value, String> {
-    super::ops::refuse_stated(value, &["inputs", "after", "resolved_in", "resolved"], &[])?;
+    super::ops::refuse_stated(
+        value,
+        &["inputs", "after", "resolved_in", "resolved", "native"],
+        &[],
+    )?;
     if ["inputs", "after", "resolved_in"].iter().any(|key| {
         value.get(key).is_some_and(|v| match v {
             Value::Array(a) => !a.is_empty(),
@@ -135,7 +139,7 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return input_faces(value, feature, &plan.input_topologies);
+        return plan_input_faces(value, feature, plan);
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -194,11 +198,47 @@ pub(super) fn faces(
 
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
+#[cfg(test)]
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+    // Check the inventory before inspecting selections or walking any state.
+    if states.len() > 10_000 {
+        return Err("its input topology exceeds the face resolution limit".into());
+    }
+    input_faces_in(value, feature, states.iter())
+}
+
+pub(super) fn plan_input_faces(
+    value: &Value,
+    feature: &str,
+    plan: &super::Plan,
+) -> Result<Value, String> {
+    if plan.input_topology_limit_exceeded || plan.input_topologies.len() > 10_000 {
+        return Err("its input topology exceeds the face resolution limit".into());
+    }
+    input_faces_in(
+        value,
+        feature,
+        plan.input_topologies_by_feature
+            .get(feature)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| plan.input_topologies.get(*index)),
+    )
+}
+
+fn input_faces_in<'a>(
+    value: &Value,
+    feature: &str,
+    states: impl Iterator<Item = &'a Value>,
+) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
-    if value.get("at") != Some(&json!({"kind":"input"}))
-        || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")
-    {
+    let at = value.get("at").ok_or("its extent faces state no state")?;
+    let pinned = match kind(at) {
+        Some("input") if at == &json!({"kind":"input"}) => false,
+        Some("pinned") => true,
+        _ => return Err("its extent faces are read in a state other than its input".into()),
+    };
+    if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
         return Err("its extent faces are not named input picks".into());
     }
     let picks = value
@@ -207,8 +247,14 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
     let mut inputs = states
-        .iter()
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+        .filter(|s| {
+            if pinned {
+                s.get("selection_at") == Some(at)
+            } else {
+                s.get("selection_at").is_none()
+            }
+        });
     let state = inputs.next().ok_or("its input topology is missing")?;
     if inputs.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -218,6 +264,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .and_then(Value::as_array)
         .filter(|rows| rows.len() <= 10_000)
         .ok_or("its input faces are missing")?;
+    let members: std::collections::BTreeSet<_> = members.iter().filter_map(Value::as_str).collect();
     let mut ids = Vec::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
@@ -237,9 +284,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
                     .ok_or("its extent pick must resolve to one face")
             })
             .transpose()?;
-        let id = if let Some(id) =
-            resolved.filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
-        {
+        let id = if let Some(id) = resolved.filter(|id| members.contains(id)) {
             id
         } else {
             let witness = pick.get("witness").filter(|v| !v.is_null())
@@ -258,7 +303,7 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
                 .iter()
                 .filter(|row| row.get("surface") == Some(surface))
                 .filter_map(|row| row.get("face").and_then(Value::as_str))
-                .filter(|id| members.iter().any(|v| v.as_str() == Some(id)));
+                .filter(|id| members.contains(id));
             let id = matches.next().ok_or("its extent face witness does not match the input geometry; this is not supported yet")?;
             if matches.next().is_some() {
                 return Err("its extent face witness matches more than one input face".into());
@@ -306,7 +351,7 @@ fn face_surface_input(
         return Ok(false);
     };
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-    super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
     if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
         || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),
             Some([face]) if kind(face) == Some("face"))
@@ -337,7 +382,7 @@ pub(super) fn extrude_selected(
             let construction = payload(limit);
             super::ops::refuse_stated(
                 construction,
-                &["inputs", "after", "resolved", "resolved_in"],
+                &["inputs", "after", "resolved", "resolved_in", "native"],
                 &[],
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
@@ -353,7 +398,9 @@ pub(super) fn extrude_selected(
                     .and_then(Value::as_array)
                     .is_none_or(|v| !v.is_empty())
                 {
-                    return Err("its limit construction is not supported yet".into());
+                    return Err(format!(
+                        "its limit construction states {field}, which are not projected yet"
+                    ));
                 }
             }
             if construction
@@ -483,6 +530,16 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_input_inventory_is_refused_before_selection_or_state_work() {
+        // Malformed entries and selection would give different errors if visited.
+        let states = vec![Value::Null; 10_001];
+        assert_eq!(
+            input_faces(&Value::Null, "f", &states).unwrap_err(),
+            "its input topology exceeds the face resolution limit"
+        );
+    }
 
     #[test]
     fn two_unbounded_ends_keep_a_symmetric_extrude() {
@@ -773,11 +830,57 @@ mod face_operand_tests {
         construction["after"] = json!(["test:design:feature#1"]);
         assert!(plane(&construction).is_err());
     }
+
+    #[test]
+    fn a_constructed_plane_may_carry_the_sources_own_name() {
+        let construction = json!({"inputs":[],"after":[],"resolved_in":{},
+            "native":{"codec":"test","value":{"kind":"integers","value":[7]}},
+            "resolved":{"origin":{"x":0.0,"y":0.0,"z":12.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+        assert_eq!(plane(&construction).unwrap()["origin"]["z"], 12.0);
+    }
 }
 
 #[cfg(test)]
 mod input_proof_tests {
     use super::*;
+
+    #[test]
+    fn input_faces_name_the_field_that_stops_them() {
+        let states = vec![json!({"id":"input","input_of":"f","faces":["input-face"]})];
+        let other_state = json!({"at":{"kind":"current"},"picks":{"kind":"named","value":[]}});
+        let why = input_faces(&other_state, "f", &states).unwrap_err();
+        assert!(why.contains("state other than its input"), "{why}");
+        let unread = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+        let why = input_faces(&unread, "f", &states).unwrap_err();
+        assert!(why.contains("not named input picks"), "{why}");
+    }
+
+    #[test]
+    fn pinned_extent_faces_read_the_state_their_pin_names() {
+        let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"e"}}});
+        let states = vec![
+            json!({"id":"input","input_of":"f","faces":["input-face"]}),
+            json!({"id":"pinned","input_of":"f","faces":["pinned-face"],"selection_at":pin}),
+        ];
+        let pick = |face: &str| json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":face}]});
+        let pinned = json!({"at":pin,"picks":{"kind":"named","value":[pick("pinned-face")]}});
+        assert_eq!(
+            input_faces(&pinned, "f", &states).unwrap()["value"],
+            json!({"state":"pinned","faces":["pinned-face"],"native":"design input faces"})
+        );
+        let input =
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick("input-face")]}});
+        assert_eq!(
+            input_faces(&input, "f", &states).unwrap()["value"],
+            json!({"state":"input","faces":["input-face"],"native":"design input faces"})
+        );
+        let other = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"g"}}});
+        let unstored = json!({"at":other,"picks":{"kind":"named","value":[pick("pinned-face")]}});
+        assert!(input_faces(&unstored, "f", &states)
+            .unwrap_err()
+            .contains("input topology is missing"));
+    }
 
     #[test]
     fn to_face_proves_input_ids_and_unique_witnesses() {
