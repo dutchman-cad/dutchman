@@ -206,3 +206,22 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         "this document has no input topology"
     );
 }
+
+#[test]
+fn missing_output_and_native_conditions_are_not_guessed() {
+    let mut doc = document();
+    let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    op["output"].as_object_mut().unwrap().remove("body");
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "the loft output form is unresolved"
+    );
+
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["condition"] =
+        json!({"kind":"native","value":"synthetic condition"});
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "the loft condition control is not supported yet"
+    );
+}

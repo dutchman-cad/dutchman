@@ -335,3 +335,10 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+Loft refusals name the unsupported control (for example, `condition` or
+`correspondence`). A native section condition does not establish end continuity.
+An unstated output body form remains unresolved; Dutchman does not infer a solid
+from closed profiles. Sweep targets whose members are unread remain unresolved
+even when the input contains a single body. These cases need typed operands from
+cadmpeg; replay verification remains required for supported histories.

@@ -225,8 +225,8 @@ impl Selections<'_> {
 }
 
 fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
-    if keys.iter().any(|k| value.get(k).is_some()) {
-        return Err("these loft shape or section controls are not supported yet".into());
+    if let Some(key) = keys.iter().find(|k| value.get(**k).is_some()) {
+        return Err(format!("the loft {key} control is not supported yet"));
     }
     Ok(())
 }

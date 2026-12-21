@@ -971,3 +971,10 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Loft refusals name the unsupported control (for example, `condition` or
+`correspondence`). A native section condition does not establish end continuity.
+An unstated output body form remains unresolved; Dutchman does not infer a solid
+from closed profiles. Sweep targets whose members are unread remain unresolved
+even when the input contains a single body. These cases need typed operands from
+cadmpeg; replay verification remains required for supported histories.
