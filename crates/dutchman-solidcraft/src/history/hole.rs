@@ -199,6 +199,17 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
+    // SolidCraft projects sketch-point holes onto the body's entry face. An
+    // absolute end point preserves a datum-referenced flat blind depth across
+    // the air gap between that datum and the material.
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
+        && hole.get("type").and_then(Value::as_str) == Some("simple")
+    {
+        if let Some(length) = depth.take() {
+            to = Some(add(position, direction, length));
+        }
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
