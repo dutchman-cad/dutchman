@@ -516,7 +516,7 @@ pub(super) fn input_bodies(
 }
 
 /// A reused native identity or a snapshot gap cannot establish a created body.
-pub(super) fn body_creation_is_proved(body: &str, plan: &Plan, states: &[Value]) -> bool {
+pub(super) fn body_creation_producer(body: &str, plan: &Plan, states: &[Value]) -> Option<String> {
     let mut absent = None;
     for state in states {
         let Some(position) = text(state, "input_of").and_then(|id| plan.positions.get(id)) else {
@@ -529,13 +529,9 @@ pub(super) fn body_creation_is_proved(body: &str, plan: &Plan, states: &[Value])
             absent = Some(*position);
             continue;
         }
-        let Some(start) = absent else {
-            return false;
-        };
-        let Some(count) = position.checked_sub(start) else {
-            return false;
-        };
-        return plan
+        let start = absent?;
+        let count = position.checked_sub(start)?;
+        let candidates: Vec<_> = plan
             .order
             .members
             .iter()
@@ -550,10 +546,13 @@ pub(super) fn body_creation_is_proved(body: &str, plan: &Plan, states: &[Value])
                             != Some("datum")
                 })
             })
-            .count()
-            == 1;
+            .collect();
+        return match candidates.as_slice() {
+            [producer] => Some((*producer).clone()),
+            _ => None,
+        };
     }
-    false
+    None
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
@@ -966,21 +965,11 @@ fn combine_selection(
     if let Ok(bodies) = selection(Some(value)) {
         return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
     }
-    // Read the neutral resolved identities without replacing a native target with
-    // a topology reference (topology references are not typed selection targets).
-    if let Ok(bodies) = input_bodies(value, feature, plan) {
-        let state = plan
-            .input_topologies
-            .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
-            .ok_or("its input topology is missing")?;
-        return Ok((
-            json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
-            Vec::new(),
-        ));
-    }
-    let bodies = named_with_resolved_native(Some(value), "body", true, None)
-        .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    // Resolve native operands at the input checkpoint, then bind each identity
+    // to its own earlier result. A checkpoint can contain several producers.
+    let bodies = input_bodies(value, feature, plan).or_else(|_| {
+        named_with_resolved_native(Some(value), "body", true, None)
+    }).map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

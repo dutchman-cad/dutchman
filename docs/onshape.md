@@ -914,3 +914,21 @@ If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Derived Boolean operations resolve bodies from the recorded input evaluation.
+Projected history omits input topology for refused opaque operations and blends, preserving
+the decoded evaluation records for inspection.
+
+A point-only hole sketch needs no circle-center filter. When its target is unread,
+a sole earlier new-body extrusion can supply the target only after the writer
+proves a bounded cap and an inward drilling direction. Isolated sketch points
+do not contribute to the extrusion boundary.
+
+Captured design retention follows sketch entity and constraint membership even
+when a sketch has no explicit loop list, so linked companions keep editable profiles.
+Successive holes retain the original extrusion entry proof because they only remove
+material from that body.
+
+Older targets can reuse a proved alias of a globally unique existing body name
+for a Derived Boolean. Unnamed or ambiguous results still need the existing
+scoped-body support and identity checks.

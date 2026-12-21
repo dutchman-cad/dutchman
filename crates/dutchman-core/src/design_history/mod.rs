@@ -355,8 +355,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             .filter_map(Value::as_str)
             .collect();
         for body in bodies {
-            if body::body_creation_is_proved(body, &plan, &axis_states) {
+            if let Some(producer) = body::body_creation_producer(body, &plan, &axis_states) {
                 plan.creation_proofs.insert(body.to_owned());
+                plan.creation_producers.insert(body.to_owned(), producer);
             }
         }
         for id in &plan.order.members {
@@ -466,6 +467,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         // model checkpoint, which may contain unrelated or later sampled bodies.
         let mut bodies = outputs_index.identity_results(id);
         if bodies.is_empty() { bodies = outputs_index.made_by(id).into_iter().map(|body| body.id).collect(); }
+        if bodies.is_empty() {
+            bodies.extend(plan.creation_producers.iter().filter(|(_, producer)| *producer == id).map(|(body, _)| body.clone()));
+        }
+        if bodies.is_empty() && id.starts_with("onshape:") { bodies = outputs_index.final_outputs(id); }
+        if bodies.is_empty() && id.starts_with("onshape:") { bodies = outputs_index.named_outputs(id); }
+        bodies.sort();
+        bodies.dedup();
         if bodies.is_empty() { return None; }
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
@@ -700,6 +708,7 @@ struct Plan {
     proven_joins: BTreeMap<String, String>,
     axis_producers: BTreeMap<String, String>,
     creation_proofs: BTreeSet<String>,
+    creation_producers: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -817,6 +826,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             axis_producers: BTreeMap::new(),
             creation_proofs: BTreeSet::new(),
+            creation_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
@@ -871,6 +881,7 @@ impl Plan {
                         | "split"
                         | "pattern"
                         | "transform_bodies"
+                        | "combine"
                 )
             })
     }
@@ -1653,9 +1664,33 @@ impl Rows {
             unprojected: self.unprojected,
         };
         let constraints = sketch::constraints(&plan.design, &self.sketches);
+        let admitted: BTreeSet<_> = self
+            .features
+            .iter()
+            .filter(|row| {
+                text(row, "id").is_none_or(|id| !id.starts_with("onshape:"))
+                    || row
+                        .pointer("/definition/value/kind")
+                        .and_then(Value::as_str)
+                        != Some("native")
+                    || text(row, "id")
+                        .and_then(|id| plan.features.get(id))
+                        .and_then(|feature| feature.pointer("/definition/operation/kind"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            !matches!(kind, "native" | "unresolved" | "fillet" | "chamfer")
+                        })
+            })
+            .filter_map(|row| text(row, "id"))
+            .collect();
+        let input_topologies: Vec<_> = plan
+            .input_topologies
+            .iter()
+            .filter(|state| text(state, "input_of").is_some_and(|id| admitted.contains(id)))
+            .collect();
         let rows = json!({
             "sketch_constraints": constraints,
-            "feature_input_topologies": plan.input_topologies,
+            "feature_input_topologies": input_topologies,
             "feature_result_topologies": plan.result_topologies,
             "features": self.features,
             "sketches": self.sketches,
