@@ -2930,6 +2930,12 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         ));
     }
     if recovery && format == Format::OnshapeBundle {
+        // The codec uses this diagnosis for both partial headers and missing
+        // directories. Name both recovery checks without inspecting bundle bytes.
+        let cause = cause.replace(
+            "ZIP directory cannot be read",
+            "ZIP directory cannot be read; check whether the ZIP bundle header is missing or incomplete, or the ZIP directory is missing, incomplete, or unreadable",
+        );
         return Error::Decode(format!(
             "{cause}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
         ));
