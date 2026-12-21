@@ -2929,6 +2929,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The assembly could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if recovery && format == Format::OnshapeBundle {
+        return Error::Decode(format!(
+            "{cause}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
+        ));
+    }
     if recovery && format == Format::Step {
         return Error::Decode(format!(
             "{cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"

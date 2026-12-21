@@ -32,6 +32,7 @@ pub(super) fn reference(value: &Value, depth: usize) -> Mapping<Option<(&str, &s
             for (key, value) in object {
                 match key.as_str() {
                     "documentId" | "versionId" | "elementId" | "btType" => {},
+                    "parameterId" if value.as_str().is_some() => {},
                     "configuration" if value.as_str() == Some("") => {},
                     _ => return Err(format!("derived reference field {key} is not supported yet; its configuration and placement must be resolved")),
                 }
@@ -365,4 +366,32 @@ pub(super) fn boolean(
         "combine",
         json!({"operands": {"target": generated(target)?, "tools":generated(tools)?}, "op":op, "keep_tools":keep, "destination":"target_component"}),
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn reference_parameter_metadata_does_not_hide_configuration_or_placement() {
+        let mut value = json!({
+            "parameterId":"reference",
+            "documentId":"111111111111111111111111",
+            "versionId":"222222222222222222222222",
+            "elementId":"333333333333333333333333"
+        });
+        assert!(matches!(reference(&value, 0), Ok(Some(_))));
+        for (key, setting) in [
+            ("configuration", json!("size=large")),
+            ("transform", json!([1, 0, 0])),
+            ("parameterId", json!(false)),
+        ] {
+            let mut changed = value.clone();
+            changed[key] = setting;
+            assert!(reference(&changed, 0).is_err());
+        }
+        value["configuration"] = json!("");
+        assert!(matches!(reference(&value, 0), Ok(Some(_))));
+    }
 }

@@ -3459,8 +3459,8 @@ fn snapshot_with(mut fields: Value) -> Response {
     // incomplete snapshot, rather than the sketch/placement under review.
     for (key, value) in [
         ("entities", json!([])),
-        // snapshot.fs always sends it; cadmpeg reads no table of a snapshot without it.
-        ("createdBy", json!({})),
+        // Use the script’s provenance table; createdBy denotes account data.
+        ("featureCreations", json!({})),
         ("variables", json!({})),
         ("sketchPlanes", json!({})),
     ] {
