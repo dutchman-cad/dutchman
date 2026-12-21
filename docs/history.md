@@ -339,7 +339,12 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+cutting it elsewhere either way round are refused, saying which. Inventor and Solid Edge chamfers
+that state a reference face map when both faces of each picked edge are planes the stored input
+topology proves and the reference face is exactly one of them: the first distance goes on the
+reference face (on the other face when the chamfer is flipped), and the order must still match the
+source's final body. Edges of one chamfer that need different sides, or a reference face that is
+not proven, keep the refusal. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
