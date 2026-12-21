@@ -3,13 +3,16 @@ use dutchman_core::Model;
 use serde_json::{json, Value};
 
 /// Bound combinatorial work and only reconsider one ambiguous historical pick.
-pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::FeatureDefinition)> {
+pub(crate) fn candidates(model: &Model) -> Vec<(usize, Value)> {
+    let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else {
+        return Vec::new();
+    };
+    let features = document
+        .pointer("/model/features")
+        .and_then(Value::as_array);
     let mut selected = None;
-    for (index, feature) in model.ir.model.features.iter().enumerate() {
-        let Ok(row) = serde_json::to_value(feature) else {
-            continue;
-        };
-        let Some(readings) = readings(&row, model) else {
+    for (index, feature) in features.into_iter().flatten().enumerate() {
+        let Some(readings) = readings(feature, &document) else {
             continue;
         };
         if selected.is_some() {
@@ -20,16 +23,14 @@ pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::Fea
     let Some((index, readings)) = selected else {
         return Vec::new();
     };
+    // The design layer has no typed form for these model-layer readings, so they stay JSON.
     readings
         .into_iter()
-        .filter_map(|definition| {
-            let definition = serde_json::from_value(definition).ok()?;
-            Some((index, definition))
-        })
+        .map(|definition| (index, definition))
         .collect()
 }
 
-fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
+fn readings(feature: &Value, document: &Value) -> Option<Vec<Value>> {
     let definition = feature.get("definition")?;
     let operation = definition.pointer("/value/value")?;
     if definition.pointer("/value/kind")?.as_str()? != "extrude"
@@ -50,9 +51,17 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
             raw.strip_prefix("f3d:")
                 .map(|tail| format!("{prefix}@{tail}"))
         });
-    let sketch = model.ir.model.sketches.iter().find(|sketch| {
-        sketch.id.as_str() == raw || qualified.as_deref() == Some(sketch.id.as_str())
-    })?;
+    let sketch = document
+        .pointer("/model/sketches")?
+        .as_array()?
+        .iter()
+        .find(|sketch| {
+            let id = sketch.get("id").and_then(Value::as_str);
+            id == Some(raw)
+                || qualified
+                    .as_deref()
+                    .is_some_and(|qualified| id == Some(qualified))
+        })?;
     let text = properties.get("historical_face_profiles")?.as_str()?;
     if text.len() > 100 {
         return None;
@@ -64,7 +73,7 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
         .ok()?;
     loops.sort_unstable();
     loops.dedup();
-    let sketch_row = serde_json::to_value(sketch).ok()?;
+    let sketch_row = sketch;
     let count = sketch_row.get("profiles")?.as_array()?.len();
     if loops.is_empty() || loops.len() > 3 || loops.iter().any(|i| *i >= count) {
         return None;
@@ -80,7 +89,7 @@ fn readings(feature: &Value, model: &Model) -> Option<Vec<Value>> {
             .collect();
         let mut candidate = definition.clone();
         *candidate.pointer_mut("/value/value/profile/value")? = json!({
-            "kind":"sketch_profiles", "value":{"sketch":sketch.id.as_str(), "profiles":profiles}
+            "kind":"sketch_profiles", "value":{"sketch":sketch.get("id")?.as_str()?, "profiles":profiles}
         });
         out.push(candidate);
     }
