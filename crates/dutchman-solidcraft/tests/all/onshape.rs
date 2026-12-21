@@ -1247,16 +1247,26 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
 fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     let _integration_test = crate::parallel_test();
     let mut report = Report::default();
-    // A mismatched profile in an otherwise well-formed typed record is not
-    // allowed to supply output semantics to a different model projection.
+    // A selectable whole sketch with only construction geometry projects, but
+    // cannot supply the thin writer with any profile curves.
     let (model, _) = thin_bundle(false, false, 0.0);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sketch = wire["design"]["sketch_entities"][0]["sketch"].clone();
     wire["design"]["features"][1]["definition"]["operation"]["value"]["profile"]["picks"] =
-        json!({"kind":"named","value":[]});
+        json!({"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]});
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        entity["construction"] = json!(true);
+    }
     let model = Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
     };
+    let (projected, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
+    assert!(projected["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| { f["definition"]["value"]["kind"] == "extrude" }));
     let doc = write_synthetic_latest(&model, &mut report);
     assert!(!doc["features"]
         .as_array()
