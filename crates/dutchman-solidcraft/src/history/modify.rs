@@ -769,7 +769,10 @@ pub(super) fn split_face(
     };
     let mut names: std::collections::BTreeSet<_> =
         ctx.named_bodies.iter().map(|(_, name)| name).collect();
-    if names.is_empty() {
+    // A split the source states with its pieces stopped the history before; every other one keeps
+    // its outcome.
+    let all = keeps_all(definition);
+    if all && names.is_empty() {
         // The split changes the faces of the body, so the extrude that made it can have named
         // it as its own result only.
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
@@ -822,7 +825,33 @@ pub(super) fn split_face(
         // extended past its ends only, as the source's extended tool surface is.
         fields.insert("loops".to_owned(), json!(true));
     }
+    if let Some(name) = source_name(&body, ctx).filter(|_| all) {
+        ctx.split_names.push(super::SplitName {
+            feature: id,
+            made: body,
+            given: name,
+        });
+    }
     Ok(out)
+}
+
+/// Whether the source states that a split by a plane keeps every piece.
+fn keeps_all(definition: &Value) -> bool {
+    definition.get("pieces").and_then(Value::as_str) == Some("all")
+}
+
+/// The source's name for a body its extrude could only number, from the final model's body of
+/// the same id.
+fn source_name(numbered: &str, ctx: &Context) -> Option<String> {
+    let ((_, local), _) = ctx
+        .generated_bodies
+        .iter()
+        .find(|(_, name)| name == numbered)?;
+    ctx.row("bodies", local)?
+        .get("name")?
+        .as_str()
+        .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned)
 }
 
 /// A Split Face tool of sketch curves, as SolidCraft writes it: the sketch whose solid curves
@@ -1205,9 +1234,11 @@ fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String
 
 fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let all = keeps_all(definition);
     let targets = match consumed_target(source, selection, ctx)? {
         Some(name) => vec![name],
-        None => match body_by_id(source, selection, ctx) {
+        // Only for splits that stopped the history before; every other one keeps its outcome.
+        None => match body_by_id(source, selection, ctx).filter(|_| all) {
             Some(name) => vec![name],
             None => body_names(source, selection, ctx)?,
         },
@@ -1216,6 +1247,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         [target] => target.clone(),
         _ => return Err("splitting several bodies at once is not supported yet".to_owned()),
     };
+    let given_name = source_name(&target, ctx).filter(|_| all);
+    let shown = given_name.clone().unwrap_or_else(|| target.clone());
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
         Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
@@ -1236,7 +1269,6 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .map(str::to_owned)
         .collect();
     // One piece can keep the id of the body that was split, so the split did not make it.
-    let all = definition.get("pieces").and_then(Value::as_str) == Some("all");
     let split = selected_id(selection).filter(|id| all && ctx.row("bodies", id).is_some());
     if let Some(id) = split.filter(|id| outputs.len() < 2 && !outputs.iter().any(|out| out == id)) {
         outputs.push(id.to_owned());
@@ -1267,7 +1299,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
     let behind = match (is_split(kept), is_split(cut)) {
         (true, false) => false,
         (false, true) => true,
-        _ => behind_keeps_name(&target, given(kept), given(cut)),
+        _ => behind_keeps_name(&shown, given(kept), given(cut)),
     };
     let turned = all && behind;
     let (kept, cut, normal) = if turned {
@@ -1280,8 +1312,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
         .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty() && *name != target)
-        .map_or_else(|| format!("{target} (split)"), str::to_owned);
+        .filter(|name| !name.trim().is_empty() && *name != target && *name != shown)
+        .map_or_else(|| format!("{shown} (split)"), str::to_owned);
     let mut piece = base.clone();
     let mut n = 2;
     while ctx.body_name_taken(&piece) {
@@ -1294,12 +1326,20 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         ctx.named_bodies.push((kept.clone(), target.clone()));
         ctx.named_bodies.push((cut.clone(), piece.clone()));
     }
-    Ok(feature(
+    let out = feature(
         source,
         ctx,
         "split",
         json!({"body": target, "plane": plane, "body_names": [piece]}),
-    ))
+    );
+    if let (Some(given), Some(feature)) = (given_name, out.get("id").and_then(Value::as_u64)) {
+        ctx.split_names.push(super::SplitName {
+            feature,
+            made: target,
+            given,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1421,6 +1461,42 @@ mod tests {
         // Names that don't tell the pieces apart, and a source that states no pieces.
         assert_eq!(split_into("Base", "Base", json!("all")).0, 1.0);
         assert_eq!(split_into("Base (1)", "Base", Value::Null).0, 1.0);
+    }
+
+    #[test]
+    fn only_a_split_that_states_its_pieces_names_or_finds_a_body_anew() {
+        // An extrude could only number the body, and the state before the split holds two.
+        let model = json!({"bodies": [{"id": "t", "name": "T"}, {"id": "b", "name": "B"}],
+            "feature_input_topologies": [
+                {"id": "s", "input_of": "split", "bodies": ["t", "b"]},
+                {"id": "one", "input_of": "split", "bodies": ["t"]}]});
+        let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let split_by = |state: &str, pieces: Value, beside: bool| {
+            let mut ctx = Context::testing(&model);
+            let made = ("extrude".to_owned(), "t".to_owned());
+            ctx.generated_bodies.push((made, "Body 1".into()));
+            if beside {
+                ctx.named_bodies.push(("b".into(), "B".into()));
+            }
+            let definition = json!({"pieces": pieces,
+                "targets": {"kind": "historical", "value": {"state": state, "bodies": ["t"]}},
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([0.0; 3]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let out = split(&json!({"id": "split"}), &definition, &mut ctx)?;
+            let names: Vec<_> = ctx
+                .split_names
+                .iter()
+                .map(|name| (name.made.clone(), name.given.clone()))
+                .collect();
+            Ok::<_, String>((out["body"].clone(), out["body_names"][0].clone(), names))
+        };
+        let (body, piece, names) = split_by("s", json!("all"), true).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("T (split)")));
+        assert_eq!(names, [("Body 1".to_owned(), "T".to_owned())]);
+        assert!(split_by("s", Value::Null, true).is_err());
+        let (body, piece, names) = split_by("one", Value::Null, false).unwrap();
+        assert_eq!((body, piece), (json!("Body 1"), json!("Body 1 (split)")));
+        assert!(names.is_empty());
     }
 
     #[test]

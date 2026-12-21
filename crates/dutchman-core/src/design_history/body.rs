@@ -734,10 +734,9 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                     "method".into(),
                     json!({"kind":"surface_intersection","extend":true}),
                 );
-            } else {
-                // Both pieces stay, so the writer may choose which one keeps the name.
-                fields.insert("pieces".into(), json!("all"));
             }
+            // Both pieces stay, so the writer may choose which one keeps the name.
+            fields.insert("pieces".into(), json!("all"));
         }
         return Ok(json!({"kind":label,"value":mapped}));
     }

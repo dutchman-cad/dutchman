@@ -150,6 +150,7 @@ fn fusion_splits_by_a_plane_ignore_the_extension_and_keep_every_piece() {
             assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
             let row = normalize(&operation).unwrap();
             assert_eq!(row["kind"], label);
+            assert_eq!(row["value"]["pieces"], "all");
             assert_eq!(
                 row["value"]["tool"],
                 json!({"kind":"plane","value":{"plane":"test:design:feature#plane"}})
