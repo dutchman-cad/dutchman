@@ -244,9 +244,16 @@ with no WASI adapter:
 
 ```sh
 buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 build --release --target wasm32-unknown-unknown -p dutchman-plugin
-scripts/package-plugin.sh <target>/wasm32-unknown-unknown/release/dutchman_plugin.wasm <folder>
+  cargo +1.98.0 build --profile plugin --target wasm32-unknown-unknown -p dutchman-plugin
+scripts/package-plugin.sh <target>/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm <folder>
 ```
+
+The named `plugin` profile uses size optimization (`z`), fat LTO, one codegen unit,
+abort-on-panic and stripped symbols for the component and its dependencies. Native CLI
+and desktop release builds retain their existing profile. CI's component host tests use
+this same shipping component. These settings previously lived in target-wide rustflags;
+this move is not a measured size reduction. The existing package budget stays in place
+until a fresh measurement supports tightening it.
 
 Install the `wasm32-unknown-unknown` Rust target and the reviewed packager with
 `cargo install --locked wasm-tools --version '=1.263.0'` first (`WASM_TOOLS`
@@ -278,8 +285,9 @@ getrandom's `unsupported` backend instead does not compile with getrandom 0.4.3 
 feature (rust-random/getrandom#875 fixes it); after a release with that fix, the backend
 choice replaces the stubs. Buildq uses a worktree-specific target directory under
 `~/builds/buildq-target/dutchman/` (or `~/.cache/buildq/target/dutchman/` without the build
-drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping, and one codegen unit
-to this target and its dependencies; native release settings stay unchanged.
+drive). The `plugin` profile in `Cargo.toml` applies `opt-level=z`, fat LTO, stripping,
+and one codegen unit to the component and its dependencies; native release settings stay
+unchanged.
 
 On this target `std::time::Instant::now()` panics and threads cannot start. Dutchman reads
 time through `dutchman_core::time::Instant`, which is `std::time::Instant` natively and a
@@ -289,24 +297,27 @@ The plugin uses one worker and no progress heartbeat thread.
 Threads do not exist on this target either: `std::thread::scope`'s `spawn` panics, which is a trap in the host. cadmpeg's Fusion
 decoder runs its scoped tasks through a shim that runs each one when it is spawned on `wasm32-unknown-unknown`. A panic inside the
 plugin is also written to SolidCraft's log by a panic hook before the trap. CI builds the component and runs
-`fusion_designs_do_not_trap` in `tests/component.rs`, which imports every Fusion fixture through it.
+`fusion_designs_do_not_trap` in `tests/all/component.rs`, which imports every Fusion fixture through it.
 
 The host tests are opt-in so the Wasmtime test compiler does not raise the normal
-workspace's Rust 1.88 requirement. `tests/solidcraft_host.rs` runs the package on a real
+workspace's Rust 1.88 requirement. `tests/all/solidcraft_host.rs` runs the package on a real
 SolidCraft instead of this crate's stand-in host: `plugin check` (registration), `plugin test`
 cases (a file handed over directly, an assembly with and without the `input_folder` approval,
 a folder named by a script) and `exec file.import` with a settings folder (settings saved by
 an accepted import only). It needs `SOLIDCRAFT_CLI` (a build from a commit with SolidCraft #20425)
 and `DUTCHMAN_PLUGIN_COMPONENT`, and fails when either is missing. The picked folder itself is granted
-only by the desktop dialog, which no command line can answer, so `tests/component.rs` covers
+only by the desktop dialog, which no command line can answer, so `tests/all/component.rs` covers
 it with its stand-in host: parts read through `folders`, a refusal without the grant, and the
 saved and offered settings. Use a toolchain supported by Wasmtime 50 for them.
+Routing checks run without host features with
+`cargo test -p dutchman-plugin --test all routing::`.
+
 They require an actual component and fail if it is absent:
 
 ```sh
 DUTCHMAN_PLUGIN_COMPONENT=/absolute/path/dutchman.wasm \
   buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
-  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test component -- --nocapture
+  cargo +1.98.0 test --release -p dutchman-plugin --features host-tests --test all component:: -- --nocapture
 ```
 
 The harness uses a fresh instance per file, fuel, a limit per linear memory (2 GiB, which the manifest asks for; set `DUTCHMAN_PLUGIN_OPEN_LIMITS` for the host's 4 GiB with no fuel or time limit, as SolidCraft 0.53 grants), and a
@@ -417,12 +428,12 @@ The return value is UTF-8 JSON under 1 MiB, in the shape SolidCraft shows to the
 | Field | Shape and meaning |
 |---|---|
 | `summary` | One line, at most 240 bytes, such as `Partly converted; Losses: 2 Info, 1 Degraded` |
-| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (source order within each severity). One per retained Dutchman loss: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
+| `items` | At most 4096 rows, with dropped losses first, then degraded losses, then informational losses (geometry/body losses first within each severity, then features/history, then parameters, with source order within each group). One per retained Dutchman loss, except for grouped technical reader notes: `severity` (`info`, `degraded`, `dropped`), `title` (one plain sentence about the change, at most 120 bytes; a note Dutchman has no plain sentence for keeps its own message here), `code` (the stable cadmpeg or Dutchman code, or empty; at most 128 bytes), `subject` (empty when it would only repeat the code; at most 256 bytes), `message` (at most 1024 bytes). Notes that change nothing the person sees (records STEP has no place for, a placement statistic of nothing) are not in `items`; they stay in `details.losses`. Degraded or informational reader codes containing `/` without a plain-language row are grouped into one degraded item after dropped losses: “N technical notes from the file reader,” with counts by code family and a pointer to Details; a count of 1 takes the singular (“1 technical note from the file reader”). Dropped losses are never grouped. Every original loss stays in `details.losses`. SolidCraft shows one line per title with its count and keeps codes and messages under Details. |
 | `details` | The `dutchman.plugin.report/2` report below. When the whole result exceeds 1 MiB, its `losses` array is left out; items are reduced further if needed, retaining the severity priority. |
 
 When losses exceed the item or byte limit, a reserved final item has code
 `dutchman.report.truncated`, title `Conversion report shortened`, severity `info`, and
-subject `report`. Its message says how many losses are omitted from items and whether
+subject `report`. Its message says how many visible rows are omitted from items (the reader-note group counts as one row) and whether
 full loss details were omitted. The notice counts toward the 4096-item limit. A
 `details.truncation` object records `omitted_items` (a nonnegative count) and
 `details_losses_omitted` (a boolean). This additive field is absent in complete reports.
@@ -471,7 +482,7 @@ buildq run dutchman ~/builds/worktrees/dm-dutchman-plugin -- \
 The std-only Cargo launcher runs `scripts/measure-plugin-build.sh` through buildq's
 Cargo-only queue. The script uses a fresh temporary target folder and one compiler job, leaves the component
 and `/usr/bin/time -v` output there, and prints their location. It also saves a ready-to-load
-package in `target/dutchman-plugin/`, outside buildq's disposable target cache. This protects
+package in `.lane/plugin-measure.*/package/`, outside buildq's disposable target cache. This protects
 the component from buildq's current cross-target directory trimming. The single-job setting
 bounds compiler concurrency; the initial six-job build reached buildq's 12 GiB scope cap.
 The scope's `memory.peak` measures concurrent build memory; time's maximum RSS measures
@@ -531,6 +542,13 @@ Circuit board imports are not supported yet by the SolidCraft plugin. Use the de
 The plugin carries English and German text in `crates/dutchman-plugin/locales/`.
 Its dialog hook selects German for an explicit top-level `locale` language tag
 (`de`, including regional tags such as `de-DE` or `de_AT`) in the host context.
+The import-report catalog (`locales/report-de.tsv`) also prepares English and German
+report wording. It accepts an explicit top-level `locale` in import options; the
+single `report_catalog::host_locale` seam defaults to English and never reads the
+environment or saved preferences. This catalog waits on host locale delivery: it
+does not enable German reports in current SolidCraft releases. Reader diagnostics
+without catalog entries retain their original wording.
+
 Missing or unsupported languages keep the English manifest text. Translations do
 not change saved options, option values, folder grants or conversion output.
 

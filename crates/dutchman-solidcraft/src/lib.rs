@@ -20,12 +20,17 @@ pub mod drawing;
 mod evaluator;
 mod linked;
 mod mesh;
+mod missing;
 mod opening;
 mod openscad;
 mod output_links;
+mod work;
+mod written_verification;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
+#[cfg(test)]
+mod historical_profiles;
 mod history;
 mod onshape_rows;
 mod placements;
@@ -101,13 +106,16 @@ const GEOMETRY: &str = "geometry";
 /// What the report says turned history off, unless a front end names its own choice.
 const IMPORT_ONLY_REASON: &str = "--import-only";
 
-/// The least time the final opening check gets: a large assembly takes minutes to open.
+/// Legacy construction-repair allowance. Saved-archive verification now uses
+/// `timeout` or the explicit `opening_timeout`, independently of construction work.
 pub const OPENING_CHECK_FLOOR: Duration = Duration::from_secs(15 * 60);
 
 /// Writes `.sc` designs.
 #[derive(Clone, Debug)]
 pub struct SolidCraftWriter {
     evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
+    construction: bool,
+    construction_failure: std::sync::Arc<OnceLock<String>>,
     threads: usize,
     #[cfg(test)]
     reuse_evaluations: bool,
@@ -140,6 +148,8 @@ impl Default for SolidCraftWriter {
     fn default() -> Self {
         SolidCraftWriter {
             evaluator: None,
+            construction: false,
+            construction_failure: std::sync::Arc::new(OnceLock::new()),
             threads: 0,
             #[cfg(test)]
             reuse_evaluations: true,
@@ -189,19 +199,23 @@ impl SolidCraftWriter {
     ) -> Result<std::sync::Arc<dyn SolidCraftEvaluator>, NoCli> {
         if !matches!(verification, Verification::Off) {
             if let Some(evaluator) = &self.evaluator {
-                return Ok(evaluator.clone());
+                return Ok(self.guard_evaluator(evaluator.clone()));
             }
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let path = verify::usable_cli(verification)?;
+            let path = if self.construction {
+                verify::construction(|| verify::usable_cli(verification))?
+            } else {
+                verify::usable_cli(verification)?
+            };
             if let Some(found) = verify::solidcraft_version(verification) {
                 if let Some(notice) = verify::target_version_notice(self.resolved_version(), &found)
                 {
                     eprintln!("{notice}");
                 }
             }
-            Ok(std::sync::Arc::new(CliEvaluator::new(path)) as _)
+            Ok(self.guard_evaluator(std::sync::Arc::new(CliEvaluator::new(path))))
         }
         #[cfg(target_family = "wasm")]
         {
@@ -213,6 +227,20 @@ impl SolidCraftWriter {
                 }
                 .to_owned(),
             ))
+        }
+    }
+
+    fn guard_evaluator(
+        &self,
+        host: std::sync::Arc<dyn SolidCraftEvaluator>,
+    ) -> std::sync::Arc<dyn SolidCraftEvaluator> {
+        if self.construction {
+            std::sync::Arc::new(evaluator::Proof {
+                evaluator: host,
+                failed: self.construction_failure.clone(),
+            })
+        } else {
+            host
         }
     }
 
@@ -289,7 +317,11 @@ impl SolidCraftWriter {
                 if self.evaluator.is_some() {
                     SolidCraftVersion::default()
                 } else {
-                    SolidCraftVersion::detected(&self.verification)
+                    if self.construction {
+                        verify::construction(|| SolidCraftVersion::detected(&self.verification))
+                    } else {
+                        SolidCraftVersion::detected(&self.verification)
+                    }
                 }
             })
         })
@@ -425,6 +457,9 @@ impl SolidCraftWriter {
     }
 
     fn memory_refusal(&self) -> Option<String> {
+        if self.construction {
+            return None;
+        }
         let needed = self.memory_budget?;
         if self.memory_skip.get().is_none() {
             let available = dutchman_core::available_memory()?;
@@ -434,11 +469,12 @@ impl SolidCraftWriter {
             let _ = self.memory_skip.set((needed, available));
         }
         self.memory_skip.get().map(|(needed, available)| {
-            format!(
+            let why = format!(
                 "History check skipped: needs about {:.1} GB, {:.1} GB free",
                 *needed as f64 / 1_000_000_000.0,
                 *available as f64 / 1_000_000_000.0,
-            )
+            );
+            why
         })
     }
 
@@ -460,14 +496,15 @@ impl SolidCraftWriter {
             || history.native_loft_replay_required
     }
 
-    /// How long each SolidCraft evaluation may run before the check gives up.
+    /// The time available for report-only verification of the completed archive.
+    /// Reaching it keeps the built file and reports incomplete verification.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// The whole time the final opening check of the written design may take. By default it is
-    /// its own budget, at least [`OPENING_CHECK_FLOOR`], never what the replay checks left over.
+    /// Override the saved-archive verification budget (otherwise `timeout`).
+    /// This limits checking only; it never changes the construction work allowance.
     pub fn opening_timeout(mut self, timeout: Duration) -> Self {
         self.opening_timeout = Some(timeout);
         self
@@ -482,6 +519,8 @@ impl SolidCraftWriter {
     /// with, when it has no geometry SolidCraft can import (for an assembly, when none of its
     /// parts has). Plans the STEP restatement without writing anything.
     pub fn convertible(&self, model: &Model) -> Result<(), String> {
+        let recovered = step::recover_voids(model, &mut Report::default());
+        let model = recovered.as_ref().unwrap_or(model);
         if model.openscad.is_some() {
             return Ok(());
         }
@@ -528,6 +567,8 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }
@@ -736,6 +777,12 @@ impl SolidCraftWriter {
             self.resolved_version(),
             stand_up,
         );
+        if live == Live::Partial {
+            let folded = history.folded_sketches().len();
+            if folded > 0 {
+                report.push(Severity::Info, HISTORY, document::folded_note(folded));
+            }
+        }
         if matches!(live, Live::Partial | Live::PartialHidden | Live::Unverified) {
             let mut looks = history::imported(model, step, report, false)?;
             // The bodies of a partial history are removed before the import, so the import
@@ -788,11 +835,12 @@ impl SolidCraftWriter {
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
-        let mut remaining = self.timeout;
+        let remaining = self.timeout;
+        let work = work::Budget::calls(self.timeout, "blend proofs");
         let mut failure = None;
         let mut circles = false;
-        // All containment replays of one design share one timeout.
-        let mut containment = self.timeout;
+        // All containment replays share a fixed evaluator-call allowance.
+        let containment = work::Budget::calls(self.timeout, "outside-cut containment");
         history::prove_blends(
             mapping,
             |history, after, faces| {
@@ -824,14 +872,14 @@ impl SolidCraftWriter {
                         dutchman_core::StepKind::CheckingBlends,
                         Some(&model.name),
                         Some(remaining),
-                        Some(dutchman_core::progress_words::blend_limit()),
+                        Some(work::TRANSPORT_STOP),
                     )
                 });
-                let started = dutchman_core::time::Instant::now();
-                let replayed =
-                    verify::replay_edges(cli.as_ref(), remaining, &design, after, faces, circles);
-                remaining = remaining.saturating_sub(started.elapsed());
-                replayed
+                let counted = evaluator::Counted {
+                    evaluator: cli.as_ref(),
+                    work: &work,
+                };
+                verify::replay_edges(&counted, remaining, &design, after, faces, circles)
             },
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
@@ -843,12 +891,8 @@ impl SolidCraftWriter {
                     .map_err(|_| "result verification is unavailable".to_owned())?;
                 let prefix = through_last(history, &[id]);
                 let prefix = prefix.as_ref().unwrap_or(history);
-                let mut contained = |history: &mut history::History| {
-                    let started = dutchman_core::time::Instant::now();
-                    let proof =
-                        self.outside_contained(model, history, id, step, cli.clone(), containment);
-                    containment = containment.saturating_sub(started.elapsed());
-                    proof
+                let contained = |history: &mut history::History| {
+                    self.outside_contained(model, history, id, step, cli.clone(), &containment)
                 };
                 if !final_state && !history.stored_bodies.contains_key(&id) {
                     if outside {
@@ -941,11 +985,15 @@ impl SolidCraftWriter {
         id: u64,
         step: &str,
         cli: std::sync::Arc<dyn evaluator::SolidCraftEvaluator>,
-        budget: Duration,
+        work: &work::Budget,
     ) -> Result<history::infer::Fit, String> {
         let unprepared = |_| "the result could not be prepared for verification".to_owned();
         let missing = "no recorded result body at this step";
-        let cli = evaluator::Budgeted::new(cli, budget);
+        let budget = self.timeout;
+        let cli = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work,
+        };
         let at = history
             .features
             .iter()
@@ -1001,7 +1049,7 @@ impl SolidCraftWriter {
         }
     }
 
-    /// Share the feature's remaining budget across original, replay and surface measurements.
+    /// Count evaluator calls across original, replay and surface measurements.
     #[allow(clippy::too_many_arguments)]
     fn bounded_profile_check(
         &self,
@@ -1013,16 +1061,17 @@ impl SolidCraftWriter {
         budget: Duration,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> history::infer::Fit {
-        let started = dutchman_core::time::Instant::now();
         let Ok(evaluator) = self.selected_evaluator(&self.verification) else {
             return history::infer::Fit::Unknown;
         };
         let mut writer = self.clone();
-        writer.evaluator = Some(std::sync::Arc::new(evaluator::Budgeted::new(
-            evaluator,
-            budget.saturating_sub(started.elapsed()),
-        )));
-        writer.profile_check(model, prefix, step, stored, final_state, true, progress)
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(evaluator, budget));
+        writer.evaluator = Some(bounded.clone());
+        let fit = writer.profile_check(model, prefix, step, stored, final_state, true, progress);
+        bounded
+            .refusal()
+            .map(history::infer::Fit::Exhausted)
+            .unwrap_or(fit)
     }
 
     /// Measure an inferred profile with the same comparison used for unconfirmed whole-sketch
@@ -1112,12 +1161,11 @@ impl SolidCraftWriter {
         sketch: u64,
         budget: Duration,
     ) -> Option<usize> {
-        let started = dutchman_core::time::Instant::now();
         if self.memory_refusal().is_some() {
             return None;
         }
         let cli = self.selected_evaluator(&self.verification).ok()?;
-        let cli = evaluator::Budgeted::new(cli, budget.saturating_sub(started.elapsed()));
+        let cli = evaluator::Budgeted::new(cli, budget);
         let design = self
             .history_design(model, prefix, step, Live::History, false)
             .ok()?;
@@ -1139,7 +1187,7 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
-        let started = dutchman_core::time::Instant::now();
+        let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
         if let Some(why) = why {
             let error = why
@@ -1160,16 +1208,26 @@ impl SolidCraftWriter {
                     .ok()
                     .and_then(|cli| {
                         mapping.result.as_ref().ok().and_then(|history| {
+                            let counted = evaluator::Counted {
+                                evaluator: cli.as_ref(),
+                                work: &calls,
+                            };
                             self.checkpoint_stop(
                                 model,
                                 history,
                                 step,
-                                cli.as_ref(),
-                                self.timeout.saturating_sub(started.elapsed()),
+                                &counted,
+                                self.timeout,
                                 report,
                             )
                         })
                     });
+                if let Some(why) = calls.refusal() {
+                    mapping.result = Err(why.clone());
+                    return Ok(Check::Flattened(format!(
+                        "no replayable prefix remains: {why}"
+                    )));
+                }
                 if let Some(Some((source, reason))) = stop {
                     history::shorten(mapping, source, reason);
                     checkpoint_verified = true;
@@ -1188,11 +1246,11 @@ impl SolidCraftWriter {
                 dutchman_core::StepKind::CheckingPrefix,
                 Some(&model.name),
                 Some(self.timeout),
-                Some(dutchman_core::progress_words::prefix_limit()),
+                Some(work::TRANSPORT_STOP),
             )
         });
-        for _ in 0..64 {
-            let Ok(history) = &mapping.result else { break };
+        let work = work::Budget::new(64, "partial-prefix verification");
+        while let Ok(history) = &mapping.result {
             let summary = partial_summary(history);
             if let Some(why) = self.memory_refusal() {
                 return Ok(Check::Partial(format!(
@@ -1207,16 +1265,28 @@ impl SolidCraftWriter {
                     )))
                 }
             };
-            let Some(remaining) = self.timeout.checked_sub(started.elapsed()) else {
-                return Ok(Check::Partial(format!(
-                    "{summary}; prefix unverified: replay timed out"
+            if let Err(why) = work.charge() {
+                mapping.result = Err(why.clone());
+                return Ok(Check::Flattened(format!(
+                    "no replayable prefix remains: {why}"
                 )));
-            };
+            }
+            let remaining = self.timeout;
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
-            let (outcome, bodies, names) = verify::replay_named(cli.as_ref(), remaining, &design);
+            let counted = evaluator::Counted {
+                evaluator: cli.as_ref(),
+                work: &calls,
+            };
+            let (outcome, bodies, names) = verify::replay_named(&counted, remaining, &design);
+            if let Some(why) = calls.refusal() {
+                mapping.result = Err(why.clone());
+                return Ok(Check::Flattened(format!(
+                    "no replayable prefix remains: {why}"
+                )));
+            }
             match outcome {
                 verify::Outcome::Matches => {
                     let stored = history.stored_bodies_at_end();
@@ -1224,24 +1294,36 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
-                    // The centres the source stores cannot tell a region chosen without proof
-                    // from the right one when both are centred alike. The final shape can,
+                    // The centers the source stores cannot tell a region chosen without proof
+                    // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
                     let conflict = if differs.is_none() {
-                        let budget = self.timeout.saturating_sub(started.elapsed());
-                        self.prefix_conflict(model, history, step, cli.as_ref(), budget)
+                        let budget = self.timeout;
+                        self.prefix_conflict(model, history, step, &counted, budget)
                     } else {
                         None
                     };
+                    if let Some(why) = calls.refusal() {
+                        mapping.result = Err(why.clone());
+                        return Ok(Check::Flattened(format!(
+                            "no replayable prefix remains: {why}"
+                        )));
+                    }
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
-                        let budget = self.timeout.saturating_sub(started.elapsed());
-                        if let Some(stop) =
-                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget, report)
-                        {
+                        let budget = self.timeout;
+                        let stop =
+                            self.checkpoint_stop(model, history, step, &counted, budget, report);
+                        if let Some(why) = calls.refusal() {
+                            mapping.result = Err(why.clone());
+                            return Ok(Check::Flattened(format!(
+                                "no replayable prefix remains: {why}"
+                            )));
+                        }
+                        if let Some(stop) = stop {
                             checkpoint_verified = true;
                             let Some((source, reason)) = stop else {
                                 continue;
@@ -1330,8 +1412,13 @@ impl SolidCraftWriter {
         if history.stored_bodies.is_empty() {
             return None;
         }
-        let started = dutchman_core::time::Instant::now();
-        let batch = self.checkpoint_batch(model, history, step, cli, budget / 4);
+        let work = work::Budget::calls(budget, "checkpoint localization");
+        let counted = evaluator::Counted {
+            evaluator: cli,
+            work: &work,
+        };
+        let cli = &counted;
+        let batch = self.checkpoint_batch(model, history, step, cli, budget);
         for feature in &history.features {
             if feature.get("type").and_then(Value::as_str) == Some("sketch") {
                 continue;
@@ -1355,9 +1442,7 @@ impl SolidCraftWriter {
             let Some(stored) = history.stored_bodies.get(&id) else {
                 return Some(Some(unverified()));
             };
-            let Some(remaining) = budget.checked_sub(started.elapsed()) else {
-                return Some(Some(unverified()));
-            };
+            let remaining = budget;
             if self.memory_refusal().is_some() {
                 return Some(Some(unverified()));
             }
@@ -1406,6 +1491,9 @@ impl SolidCraftWriter {
                 }
                 (outcome, bodies)
             };
+            if let Some(why) = work.refusal() {
+                return Some(Some((source, format!("{CHECKPOINT_UNVERIFIED}; {why}"))));
+            }
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
@@ -1443,7 +1531,6 @@ impl SolidCraftWriter {
         if !cli.supports_measured_rollbacks() || self.memory_refusal().is_some() {
             return None;
         }
-        let started = dutchman_core::time::Instant::now();
         let budget = budget.min(Duration::from_secs(30));
         let mut ids = Vec::new();
         for feature in &history.features {
@@ -1491,7 +1578,7 @@ impl SolidCraftWriter {
         if self.memory_refusal().is_some() {
             return None;
         }
-        verify::checkpoints::replay(cli, budget.checked_sub(started.elapsed())?, &design, &ids)
+        verify::checkpoints::replay(cli, budget, &design, &ids)
     }
 
     /// Why the replay of the retained `history` cannot be the state before the source features
@@ -1734,10 +1821,7 @@ impl SolidCraftWriter {
             },
             progress,
             model,
-            dutchman_core::progress_words::history_limit(
-                history.pattern_replay_required,
-                self.keep_unverified_hidden(),
-            ),
+            work::TRANSPORT_STOP,
             report,
         );
         Ok(match result {
@@ -1788,10 +1872,7 @@ impl SolidCraftWriter {
             },
             progress,
             &model.name,
-            dutchman_core::progress_words::history_limit(
-                history.pattern_replay_required,
-                self.keep_unverified_history_hidden(history),
-            ),
+            work::TRANSPORT_STOP,
         );
         Ok(match result {
             // New inference must retain Unknown so an unmeasured candidate cannot be
@@ -1817,26 +1898,28 @@ pub(crate) struct Measuring<'a, 'p> {
 impl history::infer::Host for Measuring<'_, '_> {
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
-        let started = dutchman_core::time::Instant::now();
         let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
             return Fit::Unknown;
         };
         let mut writer = self.writer.clone();
         writer.timeout = writer.timeout.min(budget);
-        writer.evaluator = Some(std::sync::Arc::new(evaluator::Budgeted::new(cli, budget)));
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(cli, budget));
+        writer.evaluator = Some(bounded.clone());
         let Ok(design) = writer.history_design(self.model, prefix, self.step, Live::History, false)
         else {
             return Fit::Unknown;
         };
-        match writer.check_measurements(self.model, prefix, self.step, &design, self.progress, true)
-        {
+        let outcome =
+            writer.check_measurements(self.model, prefix, self.step, &design, self.progress, true);
+        if let Some(why) = bounded.refusal() {
+            return Fit::Exhausted(why);
+        }
+        match outcome {
             Ok(verify::Outcome::Matches) => {}
             Ok(verify::Outcome::Differs(why)) => return Fit::Differs(why),
             _ => return Fit::Unknown,
         }
-        let Some(remaining) = budget.checked_sub(started.elapsed()) else {
-            return Fit::Unknown;
-        };
+        let remaining = budget;
         let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
             return Fit::Unknown;
         };
@@ -1845,8 +1928,12 @@ impl history::infer::Host for Measuring<'_, '_> {
                 against: dutchman_core::InferredAgainst::OriginalShape,
                 deviation: Some(deviation),
             }),
+            Some(Err(why)) if why.contains("exhausted its work budget") => Fit::Exhausted(why),
             Some(Err(why)) => Fit::Differs(why),
-            None => Fit::Unknown,
+            None => bounded
+                .refusal()
+                .map(Fit::Exhausted)
+                .unwrap_or(Fit::Unknown),
         }
     }
 
@@ -2009,7 +2096,9 @@ fn sheet_bodies(model: &Model) -> usize {
         .geometry
         .bodies
         .iter()
-        .filter(|body| matches!(body.kind, BodyKind::Sheet | BodyKind::General))
+        .filter(|body| {
+            body.visible != Some(false) && matches!(body.kind, BodyKind::Sheet | BodyKind::General)
+        })
         .count()
 }
 
@@ -2225,6 +2314,14 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// How many of the model's bodies are solids, each of which should have a volume.
+pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
+    verify::Expected {
+        solids: solid_bodies(model).max(single_body_regions(model)),
+        sheets: sheet_bodies(model),
+        single_body_regions: single_body_regions(model),
+    }
+}
+
 fn solid_bodies(model: &Model) -> usize {
     model
         .ir
@@ -2261,12 +2358,91 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) {
-        let expected = verify::Expected {
-            solids: solid_bodies(model).max(single_body_regions(model)),
-            sheets: sheet_bodies(model),
-            single_body_regions: single_body_regions(model),
+        let opened = self.check_geometry(
+            design,
+            expected_bodies(model),
+            report,
+            progress,
+            &model.name,
+            evaluator,
+        );
+        match opened {
+            Some(opened) => missing::opened(model, &opened, report),
+            None => missing::unchecked(model, report),
+        }
+    }
+
+    /// Judges a part's history that SolidCraft verified. It matches the original, and the
+    /// original itself may be incomplete.
+    fn check_verified(
+        &self,
+        model: &Model,
+        design: &[u8],
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        if self.memory_refusal().is_some() {
+            return;
+        }
+        if let Some(opened) =
+            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
+        {
+            missing::opened(model, &opened, report);
+        }
+    }
+
+    /// Judges the parts of an assembly one by one, when the opened design leaves a doubt.
+    /// Each distinct part is opened once, within the time of the opening check.
+    fn check_parts(
+        &self,
+        assembly: &dutchman_core::Assembly,
+        opened: Option<&verify::Opened>,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) {
+        let repeats = repeats::find(assembly);
+        let mut parts = Vec::new();
+        repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
+        parts.retain(|part| !part.ir.geometry.bodies.is_empty());
+        let (Some(opened), Some(cli)) = (opened, evaluator) else {
+            for part in parts {
+                missing::unchecked(part, report);
+            }
+            return;
         };
-        self.check_geometry(design, expected, report, progress, &model.name, evaluator);
+        if !missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report) {
+            return;
+        }
+        let started = dutchman_core::time::Instant::now();
+        let budget = self.opening_budget();
+        for part in parts {
+            // The original of a partly kept history was opened when the part was prepared.
+            let judged = report
+                .parts()
+                .iter()
+                .any(|known| known.name == part.name && matches!(known.check, Check::Partial(_)));
+            if judged {
+                continue;
+            }
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() || self.memory_refusal().is_some() {
+                missing::unchecked(part, report);
+                continue;
+            }
+            let mut notes = Report::default();
+            let design = step::restate_for_imports(part, &mut notes)
+                .and_then(|step| self.import_design(part, &step, None, &mut notes));
+            match design {
+                Ok(design) => {
+                    match verify::opened(cli.as_ref(), self.timeout.min(remaining), &design) {
+                        Some(opened) => missing::opened(part, &opened, report),
+                        None => missing::unchecked(part, report),
+                    }
+                }
+                // It could not be written, so the assembly lacks it.
+                Err(_) => missing::left_out(part, report),
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2278,10 +2454,10 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         name: &str,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
-    ) {
+    ) -> Option<verify::Opened> {
         if let Some(why) = self.memory_refusal() {
             report.push(Severity::Info, HISTORY, why);
-            return;
+            return None;
         }
         let cli = match evaluator
             .cloned()
@@ -2297,23 +2473,23 @@ impl SolidCraftWriter {
                     GEOMETRY,
                     format!("not checked: {why}"),
                 );
-                return;
+                return None;
             }
-            Err(verify::NoCli::NotFound(_)) => return,
+            Err(verify::NoCli::NotFound(_)) => return None,
         };
         if let Some(why) = self.memory_refusal() {
             report.push(Severity::Info, HISTORY, why);
-            return;
+            return None;
         }
         let _checking = progress.map(|p| {
             p.step(
                 dutchman_core::StepKind::CheckingGeometry,
                 Some(name),
                 Some(self.timeout),
-                Some(dutchman_core::progress_words::geometry_limit()),
+                Some(work::TRANSPORT_STOP),
             )
         });
-        let shown = verify::check_import(cli.as_ref(), self.timeout, design, expected);
+        let (shown, opened) = verify::check_import(cli.as_ref(), self.timeout, design, expected);
         if expected.sheets > 0 && !matches!(shown, verify::Shown::Unchecked(_)) {
             report.push_at(
                 Stage::SolidCraft,
@@ -2341,49 +2517,30 @@ impl SolidCraftWriter {
                 );
             }
         }
+        opened
     }
 }
 
-impl Writer for SolidCraftWriter {
-    fn companion_files(&self, encoded: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
-        linked::companions(encoded)
-    }
-
-    fn extension(&self) -> &'static str {
-        self.resolved_version().extension()
-    }
-
-    fn accepts_extension(&self, extension: &str) -> bool {
-        ["sc", "solidcraft", "solvecraft"]
-            .iter()
-            .any(|suffix| extension.eq_ignore_ascii_case(suffix))
-    }
-
-    fn write(
+impl SolidCraftWriter {
+    fn write_design(
         &self,
         model: &Model,
-        out: &mut dyn std::io::Write,
-        report: &mut Report,
-    ) -> Result<(), Error> {
-        self.write_with_progress(model, out, report, None)
-    }
-
-    fn write_with_progress(
-        &self,
-        model: &Model,
-        out: &mut dyn std::io::Write,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<u8>, Error> {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }
         if let Some(document) = &model.openscad {
-            return self.write_openscad(model, document, out, report);
+            let mut bytes = Vec::new();
+            self.write_openscad(model, document, &mut bytes, report)?;
+            return Ok(bytes);
         }
         if self.stands_up.is_none() {
             let writer = self.oriented(report);
-            return writer.write_with_progress(model, out, report, progress);
+            return writer.write_design(model, report, progress);
         }
         document::report_scoped_attributes(model, report);
         let _preparing = progress
@@ -2395,7 +2552,7 @@ impl Writer for SolidCraftWriter {
         }
         if let Some(flat) = flattened_assembly(model) {
             report.push(Severity::Degraded, GEOMETRY, FLATTENED_ASSEMBLY);
-            return self.write_with_progress(&flat, out, report, progress);
+            return self.write_design(&flat, report, progress);
         }
         report.set_threads(self.threads, 1);
         if empty_assembly(model) {
@@ -2408,9 +2565,7 @@ impl Writer for SolidCraftWriter {
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         let final_evaluator = self.final_evaluator();
         if let Some(assembly) = &model.assembly {
@@ -2430,7 +2585,7 @@ impl Writer for SolidCraftWriter {
                 sheets: placed_sheets(assembly, 0),
                 ..verify::Expected::default()
             };
-            self.check_geometry(
+            let opened = self.check_geometry(
                 &bytes,
                 expected,
                 report,
@@ -2438,18 +2593,14 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
-            let result = out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
-                if result.is_ok() {
-                    p.finish_work((model.ir.design.features.len() as u64).max(1));
-                }
+                p.finish_work((model.ir.design.features.len() as u64).max(1));
                 p.end_assembly();
             }
-            return result;
+            return Ok(bytes);
         }
         if mesh::only(model, self.resolved_version()) {
             let bodies = mesh::bodies(model, self.resolved_version());
@@ -2471,9 +2622,7 @@ impl Writer for SolidCraftWriter {
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
@@ -2489,9 +2638,7 @@ impl Writer for SolidCraftWriter {
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         if sketches_only(model) {
             if self.import_only || !self.sketches {
@@ -2535,9 +2682,7 @@ impl Writer for SolidCraftWriter {
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         let step = match &model.source_step {
             // A STEP input goes to SolidCraft as it is: restating it would only lose detail.
@@ -2807,6 +2952,10 @@ impl Writer for SolidCraftWriter {
         drop(step);
         if outcome.mode == Mode::Import {
             self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
+        } else if outcome.check == Check::Verified {
+            self.check_verified(model, &bytes, report, final_evaluator.as_ref());
+        } else if matches!(outcome.check, Check::Unverified(_)) {
+            missing::unchecked(model, report);
         }
         state_tolerances(report, &outcome);
         report.set_outcome(outcome);
@@ -2820,6 +2969,66 @@ impl Writer for SolidCraftWriter {
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
         let bytes = self.with_thumbnail(bytes, report);
+        Ok(bytes)
+    }
+}
+
+impl Writer for SolidCraftWriter {
+    fn companion_files(&self, encoded: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
+        linked::companions(encoded)
+    }
+
+    fn extension(&self) -> &'static str {
+        self.resolved_version().extension()
+    }
+
+    fn accepts_extension(&self, extension: &str) -> bool {
+        ["sc", "solidcraft", "solvecraft"]
+            .iter()
+            .any(|suffix| extension.eq_ignore_ascii_case(suffix))
+    }
+
+    fn write(
+        &self,
+        model: &Model,
+        out: &mut dyn std::io::Write,
+        report: &mut Report,
+    ) -> Result<(), Error> {
+        self.write_with_progress(model, out, report, None)
+    }
+
+    fn write_with_progress(
+        &self,
+        model: &Model,
+        out: &mut dyn std::io::Write,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<(), Error> {
+        let mut builder = self.clone();
+        builder.construction = true;
+        // Verification settings must not change candidate/proof work or archive bytes.
+        // Keep the established construction work limits; finite timeouts belong
+        // only to verify_written after the archive has been completed.
+        builder.timeout = DEFAULT_TIMEOUT;
+        builder.opening_timeout = None;
+        builder.construction_failure = std::sync::Arc::new(OnceLock::new());
+        builder.detected_version = OnceLock::new();
+        builder.memory_skip = std::sync::Arc::new(OnceLock::new());
+        let built = verify::construction(|| builder.write_design(model, report, progress));
+        // A completed fallback archive is still useful even if a construction
+        // proof was unavailable. Fail only when no archive could be built.
+        let bytes = match built {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(builder
+                    .construction_failure
+                    .get()
+                    .map_or(error, |why| Error::Encode(why.clone())))
+            }
+        };
+        if !self.construction {
+            self.verify_written(model, &bytes, report, progress);
+        }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }
@@ -3070,3 +3279,6 @@ mod reuse_tests;
 
 #[cfg(test)]
 mod checkpoint_tests;
+
+#[cfg(test)]
+mod determinism_tests;
