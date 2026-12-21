@@ -4642,6 +4642,17 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    // A kept sketch feature can have no projected model sketch (for example when
+    // its curves are not supported yet). Its design record still belongs to this
+    // component and must survive so the next projection reports the real blocker.
+    let owners: BTreeSet<&str> = ir.design.features.iter().map(|f| f.id.as_str()).collect();
+    ir.design.sketches = source
+        .design
+        .sketches
+        .iter()
+        .filter(|sketch| kept(sketch.id.as_str()) || owners.contains(sketch.owner.as_str()))
+        .cloned()
+        .collect();
     history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
@@ -6857,6 +6868,33 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn sketch_design_record_survives_without_a_projected_model_sketch() {
+        use crate::design_history::tests as design;
+        let model = with_history();
+        let document = crate::ir_wire::to_value(&model.ir).unwrap();
+        let slices = slicing::Index::value(&document).unwrap();
+        let owner = design::feature_id(1);
+        let keep = BTreeMap::from([(owner.as_str(), ())]);
+        let part = typed_part(
+            &model,
+            &slices,
+            &keep,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(part.design.sketches.len(), 1);
+        assert_eq!(part.design.sketches[0].id.as_str(), design::sketch_id(1));
+        assert_eq!(part.design.sketch_entities.len(), 4);
+        assert!(!part
+            .design
+            .sketches
+            .iter()
+            .any(|s| s.id.as_str() == design::sketch_id(2)));
     }
 
     #[test]
