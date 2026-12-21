@@ -240,9 +240,10 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
                 &[(1, json!([])), (2, json!([body()]))],
             ));
             let good = matches!(datum, "empty" | "present");
-            // The design reader keeps a decoded operation when an optional
-            // scope is unread, and reports the missing scope by name.
-            let decoded = good || matches!(target, "extrude" | "revolve");
+            // A scope whose queries are not a list keeps the operation native;
+            // an unresolved scope target leaves the operation decoded.
+            let malformed = matches!(datum, "string" | "null" | "absent-list");
+            let decoded = good || (!malformed && matches!(target, "extrude" | "revolve"));
             assert_eq!(
                 kind(&wire(&result), 2),
                 if decoded { target } else { "native" },
@@ -252,6 +253,9 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
             );
             if !good {
                 assert!(loss(&result, "onshape/history.not-supported"));
+            }
+            if malformed && target != "hole" {
+                assert!(loss(&result, "onshape/history.scope-malformed"));
             }
             validate(result);
         }
