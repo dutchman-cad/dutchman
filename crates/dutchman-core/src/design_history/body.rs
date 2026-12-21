@@ -50,7 +50,7 @@ pub(super) fn project(
                     json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
-                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                    if let Some(state) = plan.inputs(feature).find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
                                 state
@@ -301,7 +301,7 @@ pub(super) fn historical(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -309,7 +309,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -340,13 +340,14 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
-        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            && pick.get("resolved").is_none()
+        {
             return Err("a native body reference is not supported yet".into());
         }
-        if pick.get("context").is_some()
-            || pick.get("domain").is_some()
-            || pick.get("native").is_some()
-        {
+        // Native integers are provenance, not occurrence context. The typed
+        // resolution below establishes which input bodies the move acts on.
+        if pick.get("context").is_some() || pick.get("domain").is_some() {
             return Err("moved body instances are not supported yet".into());
         }
         let resolved = pick
@@ -379,7 +380,7 @@ pub(super) fn input_bodies(
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -433,9 +434,7 @@ pub(super) fn input_bodies(
         if body.is_none() {
             let face_selection =
                 json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-            if let Ok(faces) =
-                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
-            {
+            if let Ok(faces) = super::extent::plan_input_faces(&face_selection, feature, plan) {
                 let face = faces.pointer("/value/faces/0");
                 body = state
                     .get("face_owners")
@@ -476,9 +475,9 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        // Different picks can resolve to the same input body. Membership above
+        // proves the identity before treating the operands as a set.
+        bodies.insert(body.to_owned());
     }
     Ok(bodies.into_iter().collect())
 }
@@ -510,35 +509,6 @@ fn named_with_resolved_native(
     {
         return Err("its body selection is not at its input state".into());
     }
-    // Preserve a plain-language duplicate reason even when the typed selection
-    // reader rejects repeated resolved identities before projection can inspect them.
-    if let Some(picks) = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
-    {
-        let mut seen = BTreeSet::new();
-        for pick in picks {
-            if let Some(resolved) = pick
-                .get("resolved")
-                .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
-            {
-                for target in resolved
-                    .iter()
-                    .filter(|target| kind(target) == Some(expected))
-                {
-                    if let Some(id) = payload(target).as_str() {
-                        if !seen.insert(id) {
-                            return Err("its body selection repeats a body".into());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -556,19 +526,31 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        // Validate each pick without letting duplicate resolved identities across
+        // picks obscure their otherwise identical meaning.
+        let single = json!({"at":value.get("at"),"picks":{"kind":"named","value":[pick]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(single)
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
         let target = pick.get("target").ok_or("its body target is missing")?;
-        // A native target's source name sits beside it. It is provenance: the resolved
-        // identity alone binds the body.
-        let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
-        } else {
-            &["target", "resolved"]
-        };
+        // The source's own name for a pick and the geometry it witnesses sit beside the target.
+        // They are provenance: the resolved identity alone binds the body.
+        let known: &[&str] = &["target", "resolved", "native", "witness"];
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
                 "a native {expected} reference is not supported yet"
             ));
+        }
+        if allow_native && expected == "face" && kind(target) == Some("native") {
+            match pick.get("resolved").and_then(Value::as_array) {
+                Some(rows) if rows.is_empty() => {
+                    return Err("a native face reference is not supported yet: it resolves to no input face".into());
+                }
+                Some(rows) if rows.len() > 1 => {
+                    return Err("a native face reference is not supported yet: its resolved faces are ambiguous".into());
+                }
+                _ => {}
+            }
         }
         let id = if let Some(resolved) = pick.get("resolved") {
             let [resolved] = resolved
@@ -590,10 +572,11 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if seen.insert(id) {
+            out.push(id.to_owned());
+        } else if expected != "body" {
             return Err("its body selection repeats a body".into());
         }
-        out.push(id.to_owned());
     }
     Ok(out)
 }
@@ -624,14 +607,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
-    // Keep opaque options refused even when their values look like typed facts.
-    for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
-        {
-            return Err(format!("split {key} is not supported yet"));
-        }
+    // Keep opaque options refused even when their values look like typed facts. The source's
+    // own settings have no design effect, so whatever they hold is ignored.
+    if value
+        .get("native_options")
+        .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
+    {
+        return Err("split native_options is not supported yet".to_owned());
     }
     if kind(operation) == Some("combine") {
         if value.get("new_component").is_some() {
@@ -749,15 +731,15 @@ fn point(value: &Value) -> Result<[f64; 3], String> {
         .ok_or_else(|| "its body transform has no finite coordinates".into())
 }
 fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
-    if value.get("resolved").is_some() {
-        return Err("composed body transform caches are not supported yet".into());
-    }
     let steps = value
         .get("steps")
         .and_then(Value::as_array)
         .ok_or("its transform steps are absent")?;
     if steps.is_empty() {
         return Err("its body transform is not resolved".into());
+    }
+    if steps.iter().any(|step| kind(step) == Some("fixed")) {
+        return fixed_motion(value, steps);
     }
     let mut translation = [0.0; 3];
     let mut rotation = None;
@@ -850,7 +832,184 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
     if translation.iter().any(|n| !n.is_finite()) {
         return Err("its body transform exceeds finite coordinates".into());
     }
+    if let Some(cache) = value.get("resolved") {
+        validate_motion_cache(cache, translation, rotation.as_ref())?;
+    }
     Ok((translation, rotation))
+}
+
+// Compose in step order: each next map acts on the preceding result.
+fn fixed_motion(value: &Value, steps: &[Value]) -> Result<([f64; 3], Option<Value>), String> {
+    let mut matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut offset = [0.0; 3];
+    for step in steps {
+        let (next, delta) = if kind(step) == Some("fixed") {
+            rigid_matrix(payload(step))?
+        } else {
+            let (t, r) = motion(&json!({"steps":[step]}))?;
+            motion_affine(t, r.as_ref())?
+        };
+        let columns = transpose(matrix);
+        matrix = next.map(|row| columns.map(|column| dot3(row, column)));
+        offset = next.map(|row| dot3(row, offset));
+        for (t, d) in offset.iter_mut().zip(delta) {
+            *t += d;
+        }
+    }
+    if offset.iter().any(|n| !n.is_finite()) {
+        return Err("its body transform exceeds finite coordinates".into());
+    }
+    if let Some(cache) = value.get("resolved") {
+        compare_affine(
+            cache,
+            matrix,
+            offset,
+            "its stored transform does not match its steps",
+        )?;
+    }
+    let rotation = matrix_rotation(matrix);
+    Ok((offset, rotation))
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn transpose([[a, b, c], [d, e, f], [g, h, i]]: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [[a, d, g], [b, e, h], [c, f, i]]
+}
+
+fn rigid_matrix(value: &Value) -> Result<([[f64; 3]; 3], [f64; 3]), String> {
+    let reason = "its transform is not a rigid move";
+    let rows = value
+        .as_array()
+        .filter(|rows| rows.len() == 3)
+        .ok_or(reason)?;
+    let mut matrix = [[0.0; 3]; 3];
+    let mut offset = [0.0; 3];
+    for ((row, basis), t) in rows.iter().zip(matrix.iter_mut()).zip(offset.iter_mut()) {
+        let entries = row.as_array().ok_or(reason)?;
+        let [a, b, c, d] = entries.as_slice() else {
+            return Err(reason.into());
+        };
+        let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite()).ok_or(reason);
+        *basis = [finite(a)?, finite(b)?, finite(c)?];
+        *t = d.as_f64().filter(|v| v.is_finite()).ok_or(reason)?;
+    }
+    for (row, expected) in
+        matrix
+            .into_iter()
+            .zip([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    {
+        for (other, expected) in matrix.into_iter().zip(expected) {
+            if (dot3(row, other) - expected).abs() > 1e-9 {
+                return Err(reason.into());
+            }
+        }
+    }
+    let [[a, b, c], [d, e, f], [g, h, i]] = matrix;
+    if (a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) - 1.0).abs() > 1e-9 {
+        return Err(reason.into());
+    }
+    Ok((matrix, offset))
+}
+
+// Largest quaternion component avoids division by a small sine near pi.
+fn matrix_rotation([[a, b, c], [d, e, f], [g, h, i]]: [[f64; 3]; 3]) -> Option<Value> {
+    let (w, x, y, z) = if a + e + i > 0.0 {
+        let s = (1.0 + a + e + i).sqrt() * 2.0;
+        (s / 4.0, (h - f) / s, (c - g) / s, (d - b) / s)
+    } else if a > e && a > i {
+        let s = (1.0 + a - e - i).sqrt() * 2.0;
+        ((h - f) / s, s / 4.0, (b + d) / s, (c + g) / s)
+    } else if e > i {
+        let s = (1.0 + e - a - i).sqrt() * 2.0;
+        ((c - g) / s, (b + d) / s, s / 4.0, (f + h) / s)
+    } else {
+        let s = (1.0 + i - a - e).sqrt() * 2.0;
+        ((d - b) / s, (c + g) / s, (f + h) / s, s / 4.0)
+    };
+    let norm = x.hypot(y).hypot(z);
+    if norm == 0.0 {
+        return None;
+    }
+    Some(
+        json!({"origin":xyz([0.0;3]), "direction":xyz([x/norm,y/norm,z/norm]), "angle":2.0*norm.atan2(w)}),
+    )
+}
+
+// The cache describes this feature's delta, not a second transform to apply.
+// Compare the affine map, including the translation induced by a rotation pivot.
+fn validate_motion_cache(
+    cache: &Value,
+    translation: [f64; 3],
+    rotation: Option<&Value>,
+) -> Result<(), String> {
+    let mismatch = "its stored transform does not match its steps";
+    let (matrix, offset) = motion_affine(translation, rotation)?;
+    compare_affine(cache, matrix, offset, mismatch)
+}
+
+fn motion_affine(
+    translation: [f64; 3],
+    rotation: Option<&Value>,
+) -> Result<([[f64; 3]; 3], [f64; 3]), String> {
+    let mismatch = "its stored transform does not match its steps";
+    let mut matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let mut offset = translation;
+    if let Some(rotation) = rotation {
+        let axis = point(rotation.get("direction").unwrap_or(&Value::Null))?;
+        let [x, y, z] = axis;
+        let norm = x.hypot(y).hypot(z);
+        if norm == 0.0 || !norm.is_finite() {
+            return Err("its rotation axis has no finite direction".into());
+        }
+        let [x, y, z] = axis.map(|v| v / norm);
+        let angle = rotation
+            .get("angle")
+            .and_then(Value::as_f64)
+            .filter(|angle| angle.is_finite())
+            .ok_or(mismatch)?;
+        let (s, c) = angle.sin_cos();
+        let k = 1.0 - c;
+        matrix = [
+            [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+            [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+            [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+        ];
+        let pivot = point(rotation.get("origin").unwrap_or(&Value::Null))?;
+        for ((offset, row), p) in offset.iter_mut().zip(matrix).zip(pivot) {
+            *offset += p - row.iter().zip(pivot).map(|(a, b)| a * b).sum::<f64>();
+        }
+    }
+    Ok((matrix, offset))
+}
+
+fn compare_affine(
+    cache: &Value,
+    matrix: [[f64; 3]; 3],
+    offset: [f64; 3],
+    mismatch: &str,
+) -> Result<(), String> {
+    let rows = cache
+        .as_array()
+        .filter(|rows| rows.len() == 3)
+        .ok_or(mismatch)?;
+    for ((row, basis), t) in rows.iter().zip(matrix).zip(offset) {
+        let entries = row
+            .as_array()
+            .filter(|row| row.len() == 4)
+            .ok_or(mismatch)?;
+        for (stored, computed) in entries.iter().zip(basis.into_iter().chain([t])) {
+            let stored = stored.as_f64().ok_or(mismatch)?;
+            // Absolute tolerance in CADIR units; never let a large translation
+            // hide a materially different delta behind a relative tolerance.
+            if !stored.is_finite() || !computed.is_finite() || (stored - computed).abs() > 1e-9 {
+                return Err(mismatch.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -904,7 +1063,7 @@ fn combine_selection(
         let state = plan
             .input_topologies
             .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
+            .find(|s| super::implicit_input_of(s, feature))
             .ok_or("its input topology is missing")?;
         return Ok((
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),

@@ -246,7 +246,26 @@ fn rigid_group(
     let origin = match (holders.next(), holders.next()) {
         (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
         (None, _) => Some(json!({"kind":"root"})),
-        _ => None,
+        _ => {
+            // A path through an owner occurrence disambiguates repeated holders.
+            let named: BTreeSet<&str> = members
+                .iter()
+                .filter_map(|member| member.as_array()?.first())
+                .filter_map(|step| step.pointer("/occurrence/value")?.as_str())
+                .filter(|id| {
+                    occurrences.get(id).is_some_and(|row| {
+                        row.get("prototype").and_then(Value::as_str) == Some(owner)
+                    })
+                })
+                .collect();
+            if named.len() == 1 {
+                named
+                    .first()
+                    .map(|holder| json!({"kind":"occurrence","occurrence":holder}))
+            } else {
+                None
+            }
+        }
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
@@ -424,7 +443,17 @@ fn member_connector(
         let id = step.pointer("/occurrence/value")?.as_str()?;
         let transform = occurrences.get(id)?.get("transform")?;
         let transform: [[f64; 4]; 3] = serde_json::from_value(transform.clone()).ok()?;
-        placed = crate::placement::compose(&placed, &transform);
+        // Nested frames are rebased from the leaf to the outer container by the
+        // assembly mapper. Cancel the complete member path in that leaf frame.
+        // The owning occurrence itself establishes the group's origin.
+        let owner_step = ids.is_empty()
+            && origin
+                .and_then(|origin| origin.get("occurrence"))
+                .and_then(Value::as_str)
+                == Some(id);
+        if !owner_step {
+            placed = crate::placement::compose(&placed, &transform);
+        }
         ids.push(id);
     }
     let Some((top, below)) = ids.split_first() else {

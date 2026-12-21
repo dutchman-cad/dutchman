@@ -70,7 +70,7 @@ fn unread_options(sheet: &Value, plan: &Plan) -> bool {
         || sheet.pointer("/kind/value/rule").is_some_and(|rule| {
             nonempty(rule)
                 || rule.as_str().is_some_and(|id| {
-                    super::json::rows(&plan.design, "sheet_metal_rules")
+                    super::json::rows(plan.design, "sheet_metal_rules")
                         .any(|rule| text(rule, "id") == Some(id) && nonempty(rule))
                 })
         })
@@ -87,7 +87,7 @@ fn unread_source_settings(sheet: &Value, plan: &Plan) -> usize {
     };
     let rule_count = sheet.pointer("/kind/value/rule").map_or(0, |rule| {
         if let Some(id) = rule.as_str() {
-            super::json::rows(&plan.design, "sheet_metal_rules")
+            super::json::rows(plan.design, "sheet_metal_rules")
                 .find(|rule| text(rule, "id") == Some(id))
                 .map_or(0, count)
         } else {
@@ -582,7 +582,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states
         .next()
         .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;

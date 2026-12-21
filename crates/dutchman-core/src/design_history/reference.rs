@@ -196,6 +196,26 @@ mod tests {
     }
 
     #[test]
+    fn captured_studio_features_are_replayed_only_in_the_companion() {
+        let (ir, _, _) = captured();
+        let (host, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+        let features = host["features"].as_array().unwrap();
+        assert_eq!(features.len(), 4);
+        assert!(features
+            .iter()
+            .all(|feature| !feature["id"].as_str().unwrap().contains('@')));
+        let (_, id, op) = captured();
+        let reference: Value = serde_json::from_str(&payload(&ir, &id, &op).unwrap()).unwrap();
+        assert_eq!(
+            reference["ir"]["model"]["features"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn captured_link_can_be_projected_twice_without_consuming_its_design() {
         let (ir, id, op) = captured();
         let first = payload(&ir, &id, &op).unwrap();

@@ -114,6 +114,15 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    // Datum frames are resolved entirely from source data. In particular a
+    // principal plane must never enter candidate replay, even at the end of a
+    // long timeline. Leave validation and frame registration to datum::map.
+    if matches!(
+        super::operation_kind(feature),
+        Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
+    ) {
+        return None;
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -145,6 +154,17 @@ pub(super) fn map(
                 return Some(Ok(Mapped::Feature(trial.mapped)));
             }
         }
+    }
+    // Stored local topology proves this boundary even when later features exist.
+    // Enumerate all candidates before admitting any opaque profile reading.
+    if super::operation_kind(feature) == Some("extrude")
+        && unresolved(feature, ctx).is_some()
+        && (final_state || super::captured_centers(feature, ctx).is_some())
+    {
+        return Some(
+            measured(feature, ctx, report, history, params, final_state, check)
+                .unwrap_or_else(|| Err(UNCONFIRMED.to_owned())),
+        );
     }
     let scope = body_scope(feature, ctx).filter(|_| final_state);
     let first = if spatial {
@@ -488,15 +508,28 @@ fn measured(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
-    let stored = stored_body_centers(feature);
-    // Stored body centers cannot prove an unrecorded region's shape. New measured
-    // selections require the source's final solid; the earlier two readings stay unchanged.
-    if !final_state {
+    let mut stored = super::captured_centers(feature, ctx);
+    let checkpoint =
+        !final_state && stored.is_some() && super::operation_kind(feature) == Some("extrude");
+    if !final_state && !checkpoint {
         return None;
+    }
+    if let Some(bodies) = stored.as_mut() {
+        super::stored_body_faces(feature, ctx, bodies);
+    }
+    if !checkpoint {
+        stored = stored_body_centers(feature);
     }
     let discovery = Budget::new(1, "profile region discovery");
     let features = match discover(&discovery, MEASURE_BUDGET, |_| {
-        regions(feature, ctx, history, params, check)
+        regions(
+            feature,
+            ctx,
+            history,
+            params,
+            check,
+            checkpoint || super::operation_kind(feature) == Some("extrude"),
+        )
     })? {
         Ok(features) => features,
         Err(why) => return Some(Err(why)),
@@ -520,11 +553,19 @@ fn measured(
         }
         let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
         else {
+            if checkpoint {
+                unknown = true;
+            }
             continue;
         };
         let remaining = MEASURE_BUDGET;
         measured += 1;
-        let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
+        let fit = check.fit_bounded(
+            &trial.prefix,
+            stored.as_deref(),
+            final_state && !checkpoint,
+            remaining,
+        );
         match fit {
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
@@ -557,6 +598,13 @@ fn measured(
         ));
     }
     let matches = found.len();
+    if super::operation_kind(feature) == Some("extrude") && matches != 1 {
+        return Some(Err(if matches == 0 {
+            "no region of its sketch reproduces its stored result".to_owned()
+        } else {
+            format!("{matches} regions match its stored result")
+        }));
+    }
     if matches > 1 {
         // Several candidates with the same body measures: only a face count that alone
         // agrees with the source's solid tells them apart.
@@ -628,6 +676,7 @@ fn regions(
     history: &History,
     params: &[Value],
     check: &mut Check<'_>,
+    checkpoint: bool,
 ) -> Option<Result<Vec<Value>, String>> {
     let refs = unresolved(feature, ctx)?;
     let [(path, selection)] = refs.as_slice() else {
@@ -635,11 +684,30 @@ fn regions(
     };
     let sketch = selection.pointer("/value/sketch")?.as_str()?;
     let picks = selection.pointer("/value/selections")?.as_array()?.len();
-    if !(1..=2).contains(&picks) {
+    if !checkpoint && !(1..=2).contains(&picks) {
         return None;
     }
     let row = ctx.row("sketches", sketch)?;
     let entities = profile::sketch_entities(ctx, sketch);
+    if super::operation_kind(feature) == Some("extrude") {
+        if let Some(points) = super::crossing::arrangement(&entities) {
+            let choices = match checkpoint_choices(points.len()) {
+                Ok(choices) => choices,
+                Err(why) => return Some(Err(why)),
+            };
+            let mut candidates = Vec::new();
+            for choice in choices {
+                let selected: Option<Vec<_>> =
+                    choice.iter().map(|i| points.get(*i).copied()).collect();
+                let mut candidate = feature.clone();
+                *candidate.pointer_mut(path)? = json!({"kind":"inferred_arrangement_points",
+                    "value":{"sketch":sketch,"points":selected?}});
+                candidates.push(candidate);
+            }
+            return Some(Ok(candidates));
+        }
+    }
+
     // A native design pick can retain solved lines without the old reader's
     // profile table. Recover candidate rings locally; never add source evidence
     // to the sketch or bypass the later uniqueness and body-measure checks.
@@ -655,10 +723,14 @@ fn regions(
         return solidcraft_regions(sketch, ctx, history, params, check);
     };
     let count = loops.len();
-    if count <= picks {
+    if !checkpoint && count <= picks {
         return None;
     }
-    let choices = match choices(count, picks) {
+    let choices = match if checkpoint {
+        checkpoint_choices(count)
+    } else {
+        choices(count, picks)
+    } {
         Ok(choices) => choices,
         Err(why) => return Some(Err(why)),
     };
@@ -677,7 +749,7 @@ fn regions(
             }
         }
         taken.sort_unstable();
-        if taken.is_empty() || taken.len() == count || seen.contains(&taken) {
+        if taken.is_empty() || (!checkpoint && taken.len() == count) || seen.contains(&taken) {
             continue;
         }
         let mut candidate = feature.clone();
@@ -700,6 +772,20 @@ fn regions(
         features.push(candidate);
     }
     (!features.is_empty()).then_some(Ok(features))
+}
+
+/// Single regions followed by unions of two. Refuse the entire search when
+/// completeness would exceed the deterministic candidate allowance.
+fn checkpoint_choices(count: usize) -> Result<Vec<Vec<usize>>, String> {
+    let mut singles = choices(count, 1)?;
+    let pairs = choices(count, 2)?;
+    if singles.len().saturating_add(pairs.len()) > MAX_CANDIDATES {
+        return Err(format!(
+            "its sketch exceeds the {MAX_CANDIDATES} stored-result region candidates"
+        ));
+    }
+    singles.extend(pairs);
+    Ok(singles)
 }
 
 /// Every choice of `picks` (one or two) of `count` regions, or the reason when there are more
@@ -1009,6 +1095,72 @@ mod tests {
     use crate::work::Budget;
     use std::time::Duration;
 
+    #[derive(Default)]
+    struct CountingHost(usize);
+
+    impl super::Host for CountingHost {
+        fn fit(
+            &mut self,
+            _: &super::History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn extent_fit(&mut self, _: &super::History, _: Duration) -> Fit {
+            self.0 += 1;
+            Fit::Unknown
+        }
+        fn regions(&mut self, _: &super::History, _: u64, _: Duration) -> Option<usize> {
+            self.0 += 1;
+            None
+        }
+    }
+
+    #[test]
+    fn principal_plane_histories_request_no_evaluator_work() {
+        for count in [1, 10_000] {
+            let mut model = crate::testing::cube();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["features"] = serde_json::Value::Array(
+                (0..count)
+                    .map(|i| {
+                        serde_json::json!({
+                            "id": format!("test:datum:feature#{i}"),
+                            "ordinal": i, "name": "Synthetic principal plane", "outputs": [],
+                            "definition": {"kind": "operation", "value": {
+                                "kind": "datum_principal_plane", "value": {"plane": "top"}
+                            }}
+                        })
+                    })
+                    .collect(),
+            );
+            wire["model"]["sketches"] = serde_json::json!([]);
+            model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+            let mut host = CountingHost::default();
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::V0_52_0,
+                true,
+                &mut host,
+                None,
+            );
+            assert_eq!(
+                mapping.result.unwrap_err(),
+                "no feature in the history builds geometry"
+            );
+            assert_eq!(mapping.features.len(), count);
+            assert!(mapping
+                .features
+                .iter()
+                .all(|feature| feature.status == dutchman_core::FeatureStatus::NotNeeded));
+            assert_eq!(host.0, 0);
+        }
+    }
+
     fn extent_match() -> Fit {
         Fit::Matches(Measure {
             against: dutchman_core::InferredAgainst::OriginalShape,
@@ -1068,6 +1220,141 @@ mod tests {
         }
     }
 
+    struct StoredRegionHost {
+        matches: usize,
+        calls: usize,
+        geometry: Option<serde_json::Value>,
+        final_target: bool,
+    }
+    impl super::Host for StoredRegionHost {
+        fn fit(
+            &mut self,
+            prefix: &super::History,
+            stored: Option<&[crate::verify::StoredBody]>,
+            final_state: bool,
+            _: bool,
+        ) -> Fit {
+            assert_eq!(final_state, self.final_target);
+            if !final_state {
+                assert!(stored.is_some());
+            }
+            self.calls += 1;
+            if self.calls <= self.matches {
+                self.geometry = prefix.features.last().cloned();
+                Fit::Matches(Measure {
+                    against: dutchman_core::InferredAgainst::StoredBodies,
+                    deviation: None,
+                })
+            } else {
+                Fit::Differs("synthetic different result".into())
+            }
+        }
+    }
+
+    #[test]
+    fn stored_result_regions_require_exactly_one_match() {
+        use serde_json::json;
+        for (matches, final_target) in [
+            (0, false),
+            (1, false),
+            (2, false),
+            (0, true),
+            (1, true),
+            (2, true),
+        ] {
+            let mut model = crate::historical_profiles::tests::model();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = json!({
+                "kind":"sketch_selection", "value":{"sketch":"synthetic:model:sketch#rings",
+                "selections":[]}});
+            if final_target {
+                // Two bounded faces require splitting the bottom carrier at T-junctions;
+                // its extensions are dangling edges. No after-state is stored.
+                wire["model"]["sketches"][0]["profiles"] = json!([]);
+                wire["model"]["sketch_entities"] = json!([]);
+                for (i, (a, b)) in [
+                    ([-1.0, 0.0], [4.0, 0.0]),
+                    ([0.0, 0.0], [0.0, 3.0]),
+                    ([0.0, 3.0], [3.0, 3.0]),
+                    ([3.0, 3.0], [3.0, 0.0]),
+                    ([1.5, 0.0], [1.5, 3.0]),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    wire["model"]["sketch_entities"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                        "id":format!("synthetic:model:sketch-entity#junction{i}"),
+                        "sketch":"synthetic:model:sketch#rings","construction":false,
+                        "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},
+                            "end":{"u":b[0],"v":b[1]}},"endpoint_refs":[]}));
+                }
+            } else {
+                // The small circle crosses the large one; neither nesting nor a
+                // whole-curve selection can name all of their arrangement faces.
+                wire["model"]["sketch_entities"][1]["geometry"]["center"]["u"] = json!(8.0);
+            }
+            model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+            if !final_target {
+                let mut wire = serde_json::to_value(&model.ir).unwrap();
+                let scope = wire["design"]["scopes"][0]["definition"].clone();
+                let records = wire["geometry"].clone();
+                wire["design"]["evaluations"].as_array_mut().unwrap().push(json!({
+                "id":"synthetic:region:evaluation#after", "scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#3"}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,
+                "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            }));
+                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+                // A later active operation makes this a nonfinal checkpoint search.
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                let mut later = wire["model"]["features"][2].clone();
+                later["id"] = json!("synthetic:model:feature#later");
+                later["ordinal"] = json!(3);
+                later["definition"]["value"]["value"]["profile"]["value"] = json!({
+                "kind":"sketch_profiles", "value":{"sketch":"synthetic:model:sketch#rings","profiles":[0]}});
+                // Keep the design evaluation while adding the later operation through the adapter.
+                wire["model"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(later);
+                model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+            }
+            let mut host = StoredRegionHost {
+                final_target,
+                matches,
+                calls: 0,
+                geometry: None,
+            };
+            let mapping = crate::history::map_with_profile_check(
+                &model,
+                &mut dutchman_core::Report::default(),
+                crate::SolidCraftVersion::default(),
+                true,
+                &mut host,
+                None,
+            );
+            let feature = &mapping.features[2];
+            if matches == 1 {
+                assert!(feature.reason.is_none(), "{:?}", feature.reason);
+                assert!(host.geometry.is_some());
+            } else {
+                let reason = feature.reason.as_deref().unwrap();
+                assert!(
+                    reason.contains(if matches == 0 {
+                        "no region of its sketch reproduces its stored result"
+                    } else {
+                        "2 regions match its stored result"
+                    }),
+                    "{reason}"
+                );
+            }
+            assert!(host.calls >= if final_target { 3 } else { 6 });
+        }
+    }
+
     struct RegionHost(Duration);
     impl super::Host for RegionHost {
         fn fit(
@@ -1097,9 +1384,14 @@ mod tests {
 
     #[test]
     fn region_candidate_work_exhaustion_is_independent_of_host_speed() {
-        let model = crate::historical_profiles::tests::model();
-        // The model's sweep selects faces of a stored input state, so its candidate regions are
-        // the retained loops of the sketch: the inference the budget bounds.
+        let mut model = crate::historical_profiles::tests::model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        // Region inference handles opaque sketch picks. Historical face picks now
+        // use stored-state evidence and do not enter this candidate search.
+        wire["model"]["features"][2]["definition"]["value"]["value"]["profile"]["value"] = serde_json::json!({"kind":"sketch_selection", "value":{
+                "sketch":"synthetic:model:sketch#rings",
+                "selections":["synthetic:native:selection#ring"]}});
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         for delay in [Duration::ZERO, Duration::from_millis(2)] {
             for _ in 0..4 {
                 let mapping = crate::work::with_limit("profile region inference", 0, || {

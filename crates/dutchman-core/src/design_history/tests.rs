@@ -708,6 +708,12 @@ fn an_operand_outside_the_allowlist_is_refused_naming_the_key() {
     // Unstated extras (null or empty) and the known keys do not refuse.
     let operation = json!({"profile": {}, "axis": {}, "twist": null, "tags": [], "note": ""});
     assert!(refuse_stated(&operation, REVOLVE_KEYS, &[]).is_ok());
+    // The source's own record name for the feature has no design effect.
+    let native = json!({"codec": "test", "value": {"kind": "integers", "value": [320]}});
+    for keys in [EXTRUDE_KEYS, REVOLVE_KEYS] {
+        let operation = json!({"profile": {}, "native": native});
+        assert!(refuse_stated(&operation, keys, &[]).is_ok());
+    }
     // A named operand keeps its own description.
     let operation = json!({"profile": {}, "draft": {"angle": 1.0}});
     let refusal = refuse_stated(&operation, EXTRUDE_KEYS, &[("draft", "a draft")]).unwrap_err();
@@ -2010,6 +2016,34 @@ fn assembly_operations_do_not_become_part_history_blockers() {
 }
 
 #[test]
+fn unresolved_assembly_families_do_not_stop_part_history() {
+    for family in ["joint", "rigid_group"] {
+        let ir = design_only(
+            vec![
+                feature(1, "Body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(
+                    2,
+                    "Renamed assembly row",
+                    json!({"kind":"unresolved", "value":{"family":family}}),
+                ),
+                feature(3, "Later body", extrude(1, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = Report::default();
+        let (projected, summary) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(summary.unprojected, 0, "{family}");
+        let rows = projected["features"].as_array().unwrap();
+        let assembly = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+        assert_eq!(operation(assembly)["kind"], "assembly_joint");
+        assert_eq!(operation(assembly)["value"]["joint"], feature_id(2));
+        let later = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+        assert_eq!(operation(later)["kind"], "extrude");
+    }
+}
+
+#[test]
 fn fusion_component_markers_and_positions_preserve_body_history() {
     let mut ir = design_only(
         vec![
@@ -2546,6 +2580,29 @@ fn opaque_fusion_without_result_leaves_later_extrude_projectable() {
 }
 
 #[test]
+fn several_unidentified_fusion_operations_leave_independent_features_projectable() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "", native("f3d:opaque")),
+            feature(2, "", native("f3d:opaque")),
+            feature(
+                3,
+                "Independent solid",
+                extrude(1, Some(blind(7.0)), new_body()),
+            ),
+        ],
+        vec![square_sketch(1, 3)],
+        None,
+    );
+    project(&mut ir, &mut Report::default()).unwrap();
+    let rows = rows(&ir);
+    for row in rows.iter().take(2) {
+        assert_eq!(row["source_properties"]["skipped_opaque_fusion"], "true");
+    }
+    assert_eq!(operation(rows.last().unwrap())["kind"], "extrude");
+}
+
+#[test]
 fn opaque_fusion_with_after_evaluation_stays_a_blocker() {
     let mut ir = with_final_cube(design_only(
         vec![feature(1, "", native("f3d:opaque"))],
@@ -2893,6 +2950,30 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 (
                     json!({"kind":"native","value":"synthetic"}),
                     "its corner style is not supported yet",
+                ),
+                (
+                    json!({"kind":"native","value":"f3d:chamfer"}),
+                    if family == "chamfer" {
+                        "its resolved historical input topology is missing"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
+                ),
+                (
+                    json!({"kind":"native","value":"f3d:miter"}),
+                    if family == "chamfer" {
+                        "mitered chamfer corners are not supported yet"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
+                ),
+                (
+                    json!({"kind":"native","value":"f3d:blend"}),
+                    if family == "chamfer" {
+                        "blended chamfer corners are not supported yet"
+                    } else {
+                        "its corner style is not supported yet"
+                    },
                 ),
             ] {
                 let mut operands = operands.clone();
@@ -3572,6 +3653,19 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
 
+    // The source's own settings have no design effect, so stating some does not stop the split.
+    let mut settled = split.clone();
+    settled["value"]["source_settings"] =
+        json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
+    let mut ir = design_only(
+        vec![plane.clone(), feature(2, "Split", settled)],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
+
     // A matching flag and an opposite flag are equally opaque. Neither may
     // bypass the refusal, even when the typed kept side is also supplied.
     for native_side in [false, true] {
@@ -4034,4 +4128,53 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     assert!(super::resolve_blend_input(&ir, "missing").is_err());
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
+}
+
+#[test]
+fn indexed_input_topologies_ignore_unrelated_states_and_keep_ambiguity() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::Plan::new(&design).unwrap();
+    let state = json!({"id":"input","input_of":"consumer","bodies":["body"],"faces":["face"]});
+    plan.input_topologies.push(state.clone());
+    plan.index_input_topologies();
+    let expected = super::body::input_bodies(
+        &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"body","value":"body"}}
+        ]}}),
+        "consumer",
+        &plan,
+    );
+    for i in 0..10_000 {
+        plan.input_topologies
+            .push(json!({"input_of":format!("other-{i}")}));
+    }
+    plan.index_input_topologies();
+    assert_eq!(plan.input_topologies_by_feature["consumer"].len(), 1);
+    // A scan would now see a second candidate. The immutable production plan
+    // uses the index, so it must never inspect this unrelated position.
+    plan.input_topologies[10_000]["input_of"] = json!("consumer");
+    assert_eq!(plan.inputs("consumer").count(), 1);
+    plan.input_topologies[10_000]["input_of"] = json!("other-9999");
+    assert_eq!(plan.inputs("consumer").collect::<Vec<_>>(), vec![&state]);
+    assert_eq!(
+        super::body::input_bodies(
+            &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"body","value":"body"}}
+            ]}}),
+            "consumer",
+            &plan
+        ),
+        expected
+    );
+    plan.input_topologies.push(state);
+    plan.index_input_topologies();
+    assert_eq!(plan.inputs("consumer").count(), 2);
+    assert!(super::body::input_bodies(
+        &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),
+        "consumer",
+        &plan
+    )
+    .unwrap_err()
+    .contains("ambiguous"));
 }

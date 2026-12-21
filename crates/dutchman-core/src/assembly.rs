@@ -4553,6 +4553,28 @@ fn slice(
                     .map(str::to_owned),
             );
         }
+        // A projected native row can omit the profile that its design operation
+        // still names (for example, an extrude with an unsupported extent). Keep
+        // those dependencies too, so slicing does not introduce a missing sketch.
+        for feature in &model.ir.design.features {
+            if !keep.contains_key(feature.id.as_str()) {
+                continue;
+            }
+            let Some(entry) = rows.get(feature.id.as_str()) else {
+                continue;
+            };
+            if !owned(entry.row.value()?.as_ref()) {
+                continue;
+            }
+            let value = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            let mut refs = Vec::new();
+            strings(&value, &mut refs);
+            used.extend(
+                refs.into_iter()
+                    .filter(|id| rows.get(*id).is_some_and(|entry| entry.arena == "sketches"))
+                    .map(str::to_owned),
+            );
+        }
         for sketch in used.iter().map(String::as_str) {
             let Some(builders) = binders.get(sketch) else {
                 continue;
@@ -6306,6 +6328,58 @@ mod tests {
         assert!(!feature_ids(block).contains(&builder));
     }
 
+    #[test]
+    fn native_extrude_keeps_its_foreign_profile_sketch() {
+        use crate::design_history::tests as design;
+        let (model, builder) = with_layout_sketch(0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        // A missing extent leaves the projected operation native, without its
+        // profile reference. The original design still names the layout sketch.
+        feature["definition"]["operation"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("span");
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        assert!(feature_ids(block).contains(&builder));
+        // Once the extent is supplied, projection must reach the extrude with
+        // the foreign sketch already present in the sliced history.
+        let mut wire = crate::ir_wire::to_value(&block.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        feature["definition"]["operation"]["value"]["span"] = design::blind(4.0);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = crate::design_history::project(&ir, &mut Report::default()).unwrap();
+        let extrude = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["kind"], "extrude",
+            "{extrude}"
+        );
+    }
+
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
     /// A second, unused profile lies far away, so checking the whole sketch would fail.
     fn repeated_sketch_part(instances: [f64; 2], selection: Value) -> Model {
@@ -6893,6 +6967,93 @@ mod tests {
     }
 
     #[test]
+    fn component_slices_keep_stored_input_evaluations() {
+        use crate::design_history::tests as design;
+        let features = (1..=4)
+            .map(|n| {
+                design::feature(
+                    n,
+                    "Step",
+                    design::extrude(
+                        if n % 2 == 1 { 1 } else { 2 },
+                        Some(design::blind(2.0)),
+                        design::new_body(),
+                    ),
+                )
+            })
+            .collect();
+        let mut model = component_histories(
+            design::two_scopes(
+                features,
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2, 4],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let mut evaluations = Vec::new();
+        for (scope_index, first, second) in [(0, 1, 3), (1, 2, 4)] {
+            let scope = wire["design"]["scopes"][scope_index]["definition"].clone();
+            let at = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(second)}});
+            wire["design"]["scopes"][scope_index]["current"] = json!([
+                {"at":at,"bodies":[],"poses":[],"status":"current"}]);
+            let later = format!("test:design:evaluation#later-{first}");
+            for (id, feature, base, records) in [
+                (
+                    format!("test:design:evaluation#input-{first}"),
+                    first,
+                    json!({"kind":"evaluation","value":later}),
+                    records.clone(),
+                ),
+                (
+                    later,
+                    second,
+                    json!({"kind":"current","value":at}),
+                    json!({}),
+                ),
+            ] {
+                evaluations.push(json!({"id":id,"scope":scope,"status":"current",
+                    "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(feature)}}},
+                    "content":{"base":base,"delta":{"records":records,"removed":[],"names":[],
+                        "owners":{},"members":{},"instance_bodies":[],"poses":[]}}}));
+            }
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = crate::test_products::read(&wire);
+        assert_eq!(model.ir.design.evaluations.len(), 4);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, second) in [("Block", 3), ("Other", 4)] {
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap();
+            assert_eq!(part.ir.design.evaluations.len(), 2);
+            assert_eq!(part.ir.design.scopes.len(), 1);
+            assert!(part
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .all(|evaluation| evaluation.scope == part.ir.design.scopes[0].definition));
+            let index = crate::design_history::states::StateIndex::new(&part.ir);
+            assert!(index.input_topology(&design::feature_id(second)).is_some());
+        }
+    }
+
+    #[test]
     fn each_components_own_history_comes_with_the_component() {
         use crate::design_history::tests as design;
         let model = with_history();
@@ -7433,6 +7594,48 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[test]
+    fn rigid_group_root_keeps_nested_members_at_stored_poses() {
+        let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 41.0),
+                placed(1, "block", inside(0), 23.0),
+                placed(2, "block", inside(0), 37.0),
+            ])),
+        );
+        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let holder = wire["model"]["occurrences"][0]["id"].as_str().unwrap();
+        let a = wire["model"]["occurrences"][1]["id"].as_str().unwrap();
+        let b = wire["model"]["occurrences"][2]["id"].as_str().unwrap();
+        let document = json!({"model":{"occurrences":[
+            {"id":holder,"transform":at([41.,0.,0.],0.)},
+            {"id":a,"transform":at([23.,0.,0.],0.)},
+            {"id":b,"transform":at([37.,0.,0.],0.)}
+        ]},"design":{
+            "scopes":[{"definition":"assembly","roots":["timeline"]}],
+            "containers":[{"kind":"ordered","value":{"id":"timeline",
+                "kind":"timeline","members":[{"kind":"feature","value":"group"}]}}],
+            "features":[{"id":"group","definition":{"operation":{
+                "kind":"rigid_group","value":{"members":[[],
+                    [step(holder),step(a)],[step(holder),step(b)]]}}}}]
+        }});
+        let view = crate::ir_read::ReadView::from_test_document(document);
+        let projected = crate::joints::read_for_export(&view, "assembly");
+        assert_eq!(projected.source, crate::ir_read::Source::Design);
+        assert_eq!(projected.rows.len(), 2);
+        let model = with_joints(model, json!(projected.rows));
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        for (path, x) in [(vec![0], 41.), (vec![0, 0], 64.), (vec![0, 1], 78.)] {
+            assert!(near(
+                &world_at(&assembly, &path).unwrap(),
+                &at([x, 0., 0.], 0.)
+            ));
+        }
     }
 
     #[test]

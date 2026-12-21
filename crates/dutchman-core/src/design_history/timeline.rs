@@ -451,3 +451,26 @@ fn timeline(
         _ => Err(format!("the rollback of {id} is malformed")),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_member_kinds_refuse_order() {
+        for index in [0, 1] {
+            let mut members = vec![
+                json!({"kind":"feature","value":"extrude1"}),
+                json!({"kind":"feature","value":"extrude2"}),
+            ];
+            members.insert(index, json!({"kind":"timeline_item","value":"placement"}));
+            let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":members}}]});
+            assert!(order(&design).is_err());
+            design["containers"][0]["value"]["members"][index]["kind"] = json!("future_member");
+            assert!(order(&design).is_err());
+        }
+    }
+}

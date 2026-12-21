@@ -322,11 +322,13 @@ fn checkpoint_measurements_fall_back_for_incomplete_answers_and_body_free_design
         json!({"bodies":[],"timeline":[]}),
         json!({"bodies":[],"timeline":[{"error":{"message":"Synthetic unknown error shape"}}]}),
     ] {
+        assert!(!verify::measured_evaluation(&measured), "{measured}");
         let (_dir, cli, full) = measurement_cli("0.53.0", &measured);
         assert_eq!(
             cli.measure(b"synthetic", Duration::from_secs(5), "original")
                 .unwrap(),
-            full
+            full,
+            "measured answer: {measured}"
         );
     }
 }
