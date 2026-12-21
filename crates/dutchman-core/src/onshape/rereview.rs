@@ -240,10 +240,10 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
                 &[(1, json!([])), (2, json!([body()]))],
             ));
             let good = matches!(datum, "empty" | "present");
-            // A scope whose queries are not a list keeps the operation native;
-            // an unresolved scope target leaves the operation decoded.
+            // A scope whose queries are not a list, or that names a body absent
+            // from the rollback state, keeps the operation native.
             let malformed = matches!(datum, "string" | "null" | "absent-list");
-            let decoded = good || (!malformed && matches!(target, "extrude" | "revolve"));
+            let decoded = good;
             assert_eq!(
                 kind(&wire(&result), 2),
                 if decoded { target } else { "native" },
