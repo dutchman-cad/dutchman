@@ -705,7 +705,11 @@ fn decode_onshape(
                 "history",
                 "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
             );
-            return onshape_in_tree(path, bytes, &policy, planning, report, progress);
+            let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+            // Keep typed source history for inspection and diagnosis. The native
+            // Onshape namespace remains authoritative for conversion's history view.
+            fallback.ir.design = model.ir.design;
+            return Ok(fallback);
         }
         Err(error) => match refusal {
             Some(reason) => reason,
@@ -819,24 +823,41 @@ fn decode_unguarded(
 
 // Projection tests need the codec's typed design even when public reads use the
 // established reader for incomplete rollback evidence.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_codec(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_native(
+            Format::OnshapeBundle,
+            Format::OnshapeBundle
+                .codec_id()
+                .ok_or(Error::NotSupportedYet {
+                    format: Format::OnshapeBundle,
+                })?,
+            path,
+            bytes,
+            DecodeDepth::Design,
+            policy(),
+            None,
+            false,
+            report,
+            None,
+            &mut None,
+        )
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape decoder failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
 #[cfg(all(test, feature = "onshape"))]
 pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
-    decode_native(
-        Format::OnshapeBundle,
-        Format::OnshapeBundle
-            .codec_id()
-            .ok_or(Error::NotSupportedYet {
-                format: Format::OnshapeBundle,
-            })?,
+    read_onshape_codec(
         Path::new("synthetic.onshape-bundle"),
         bytes,
-        DecodeDepth::Design,
-        policy(),
-        None,
-        false,
         &mut Report::default(),
-        None,
-        &mut None,
     )
 }
 
