@@ -58,10 +58,6 @@ fn model(name: &str) -> (Model, Report) {
 
 /// The plate fixture with its sketch length and extrude depth written as Part Studio
 /// variables (`#span`, and `#thick` defined from it), evaluating to the fixture's own values.
-fn variable_model() -> (Model, Report) {
-    variable_model_with_reader(false)
-}
-
 fn variable_model_with_reader(established: bool) -> (Model, Report) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
