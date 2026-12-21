@@ -37,7 +37,7 @@ pub(crate) struct Measure {
 }
 
 /// The measurement the writer supplies: the existing body comparison (body count, box,
-/// volume and area against the source's final shape, or the centres of the bodies the source
+/// volume and area against the source's final shape, or the centers of the bodies the source
 /// stores after the feature). `final_state` means no later active feature builds geometry, so
 /// the final source is also this feature's state; `compare` also loads the source's solid
 /// beside the replay, when it has one body, for the distance between their surfaces.
@@ -166,7 +166,7 @@ pub(super) fn map(
     } else {
         first
     };
-    // Design history stores checkpoint topology, not the legacy body's centre
+    // Design history stores checkpoint topology, not the legacy body's center
     // strings. Use the same complete, current, local-state proof used when
     // retaining a checkpoint; do not infer from final-geometry alias caches.
     let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
@@ -489,7 +489,7 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
-    // Stored body centres cannot prove an unrecorded region's shape. New measured
+    // Stored body centers cannot prove an unrecorded region's shape. New measured
     // selections require the source's final solid; the earlier two readings stay unchanged.
     if !final_state {
         return None;

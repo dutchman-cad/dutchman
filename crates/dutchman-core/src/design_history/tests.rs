@@ -864,7 +864,7 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         let error = super::timeline::order(&design).err().unwrap();
         assert!(error.contains(reason), "{error}");
     };
-    // Unknown modelling order blocks at the group, while keeping the ordered prefix.
+    // Unknown modeling order blocks at the group, while keeping the ordered prefix.
     let design = ordered_with(
         json!([{"kind":"feature","value":"base"},
             {"kind":"container","value":"sketches"},
@@ -1769,7 +1769,7 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
 }
 
 #[test]
-fn two_modelling_timelines_in_one_scope_are_declined() {
+fn two_modeling_timelines_in_one_scope_are_declined() {
     let ir = timeline_beside_section_group(Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
@@ -3240,7 +3240,7 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert_eq!(order.members, ["base", "flat-feature", "folder"]);
     assert!(order.refusals.is_empty());
 
-    // A modelling operation hidden beneath an innocuous root name is not skipped.
+    // A modeling operation hidden beneath an innocuous root name is not skipped.
     design["features"]
         .as_array_mut()
         .unwrap()
@@ -3753,14 +3753,20 @@ fn placed_occurrences_stand_as_component_markers() {
             vec![
                 feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
                 feature(2, "Placed", operation),
-                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
-            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
         );
         let mut report = Report::default();
         let written = project(&mut ir, &mut report).unwrap();
-        assert_eq!(written.unprojected, 0, "{name}");
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
         let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
         assert_eq!(
             kinds,
@@ -3773,11 +3779,11 @@ fn placed_occurrences_stand_as_component_markers() {
 #[test]
 fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
     let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":[
-        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]});
+        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}],"resolved_in":{}});
     for (name, operation) in [
         (
             "a moved occurrence with its stored pose",
-            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,"constraints":[],
                 "native_options":{
                     "f3d:source_owner":{"kind":"integer","value":{"kind":"literal","value":2}},
                     "f3d:target_owner":{"kind":"integer","value":{"kind":"literal","value":3}},
@@ -3794,21 +3800,27 @@ fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers(
         (
             "a single occurrence of an insert with an unjoined member",
             json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
-                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}}}}),
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}},"source_settings":{}}}),
         ),
     ] {
         let mut ir = design_only(
             vec![
                 feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
                 feature(2, "Placed", operation),
-                feature(3, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
             ],
-            vec![square_sketch(1, 1), square_sketch(2, 4)],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
             None,
         );
         let mut report = Report::default();
         let written = project(&mut ir, &mut report).unwrap();
-        assert_eq!(written.unprojected, 0, "{name}");
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
         let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
         assert_eq!(
             kinds,
@@ -3892,4 +3904,26 @@ fn placements_it_cannot_map_are_refused_by_name() {
             "{reason}"
         );
     }
+}
+
+#[test]
+fn blend_order_uses_the_design_input_instead_of_final_geometry() {
+    let ir = block(Some(blind(10.0)));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let records = wire["geometry"].clone();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#blend-input", "scope":SCOPE, "status":"current",
+        "of":{"kind":"state","value":{"kind":"start","value":TIMELINE}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":records,
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+    }]);
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    ir.geometry = Default::default();
+    let resolved = super::resolve_blend_input(&ir, &feature_id(1)).unwrap();
+    assert_eq!(resolved["edges"], records["edges"]);
+    assert_eq!(resolved["coedges"], records["coedges"]);
+    assert_eq!(resolved["surfaces"], records["surfaces"]);
+    assert!(super::resolve_blend_input(&ir, "missing").is_err());
+    ir.design.evaluations.clear();
+    assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }

@@ -4,7 +4,7 @@
 //!
 //! TODO: nothing hands this a seam yet. The pinned cadmpeg does not type an Inventor Corner
 //! Seam, so such a feature still stops history as "native is not mapped yet". When cadmpeg
-//! types it, build a [`CornerSeam`] from the sheet-metal operation labelled
+//! types it, build a [`CornerSeam`] from the sheet-metal operation labeled
 //! `inventor:SheetMetalCornerSeam`, and set `assumed` whenever the conversion reports
 //! `feature.corner-seam-controls-assumed` or `feature.corner-seam-gap-measure-assumed`. Inventor's
 //! plain overlap/no-overlap choice also has no partial or full overlap length to say which

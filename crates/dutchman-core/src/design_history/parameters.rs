@@ -552,7 +552,7 @@ fn expression_units(text: &str) -> String {
 pub(super) struct Bound {
     /// The parameter's name in the source.
     pub name: String,
-    /// The resolved value in design units (millimetres, radians), negated for a negated binding.
+    /// The resolved value in design units (millimeters, radians), negated for a negated binding.
     pub value: f64,
 }
 
