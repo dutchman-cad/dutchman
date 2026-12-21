@@ -26,14 +26,14 @@ Face partitions made by one datum plane, or by flat faces of the input that lie 
 can retain editable history on SolidCraft 0.52 or newer for surface intersection with an
 extended tool, when the historical input faces have resolved boundaries and lie on one
 uniquely named earlier body. A flat tool face extended is its plane, so the partition is
-written as a split by that plane. A tool of sketch curves on an earlier planar sketch is
-written as a split by those curves swept along the sketch normal, joined end to end: a
+written as a split by that plane. A datum or origin plane is taken whole, whether or not the
+source extends it. A tool of sketch curves on an earlier planar sketch is written as a split by those curves swept along the sketch normal, joined end to end: a
 closed loop cuts along itself and an open chain is extended straight past its ends. Lines,
 arcs, circles, and ellipses are mapped when no three curve ends meet at one point and every
 open end is on a line; when the tool picks some of a sketch's curves, a copy of the sketch
 keeps only those curves solid. A sketch tool that is not extended is mapped too when its
 curves close into loops with no open end, since a closed loop has nothing to extend; an
-unextended tool with an open end, plane, or face is left out. Branching curves, open chains that end on an arc, splines,
+unextended tool with an open end or a face is left out. Branching curves, open chains that end on an arc, splines,
 3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
 left out with a named reason; a Split Face changes no shape, so the features after it keep
 their editable history on the unpartitioned faces.
@@ -512,9 +512,12 @@ targets keep the original geometry with a named version reason.
 
 ### Split Body history
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane or
-input faces whose boundaries prove they lie on one plane. The faces' plane extends through
-the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
+Fusion Split Body keeps editable history when its tool is a resolved datum plane, an origin
+plane, or input faces whose boundaries prove they lie on one plane. The plane has to belong to
+the component whose body is split. "Extend Splitting Tool" is ignored for a plane, which has no
+end: Fusion splits alike with it on and off. A Fusion Split Body by a face or a surface stops
+with a named reason for now: such a tool cuts only as far as it reaches or is extended. The
+faces' plane extends through the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
 face selections receive specific refusal reasons; conversion keeps the original geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, or the history already names the
