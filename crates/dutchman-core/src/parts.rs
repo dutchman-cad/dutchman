@@ -296,6 +296,48 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
         };
         doomed.push(Member::Feature(feature.id.clone()));
     }
+    // Evaluations pin timeline boundaries (and may inherit another evaluation).
+    // Remove the suffix's cached states before asking the strict editor to remove
+    // their producers. Names and membership records can name those producers too.
+    let mut removed: std::collections::BTreeSet<String> =
+        order.iter().skip(last.saturating_add(1)).cloned().collect();
+    removed.extend(
+        ir.design
+            .sketches
+            .iter()
+            .filter(|sketch| removed.contains(sketch.owner.as_str()))
+            .map(|sketch| sketch.id.as_str().to_owned())
+            .collect::<Vec<_>>(),
+    );
+    let mut design = serde_json::to_value(&ir.design).map_err(|why| refuse(why.to_string()))?;
+    if let Some(evaluations) = design.get_mut("evaluations").and_then(Value::as_array_mut) {
+        loop {
+            let before = evaluations.len();
+            evaluations.retain(|evaluation| {
+                if references_removed(evaluation, &removed) {
+                    if let Some(id) = evaluation.get("id").and_then(Value::as_str) {
+                        removed.insert(id.to_owned());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if evaluations.len() == before {
+                break;
+            }
+        }
+    }
+    for table in ["names", "members"] {
+        match design.get_mut(table) {
+            Some(Value::Array(rows)) => rows.retain(|row| !references_removed(row, &removed)),
+            Some(Value::Object(rows)) => {
+                rows.retain(|id, row| !removed.contains(id) && !references_removed(row, &removed))
+            }
+            _ => {}
+        }
+    }
+    ir.design = serde_json::from_value(design).map_err(|why| refuse(why.to_string()))?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
@@ -306,6 +348,20 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     }
     model.ir = ir;
     Ok(())
+}
+
+/// Match opaque design identities, including evaluation bases and generated names.
+fn references_removed(value: &Value, removed: &std::collections::BTreeSet<String>) -> bool {
+    match value {
+        Value::String(id) => removed.contains(id),
+        Value::Array(values) => values
+            .iter()
+            .any(|value| references_removed(value, removed)),
+        Value::Object(values) => values
+            .iter()
+            .any(|(id, value)| removed.contains(id) || references_removed(value, removed)),
+        _ => false,
+    }
 }
 
 /// The features of `model`'s history in order, when its design layer states one timeline for
@@ -561,6 +617,47 @@ mod tests {
             .unwrap()
             .1;
         assert_eq!((rows.features, rows.sketches), (2, 1));
+    }
+
+    #[test]
+    fn stop_at_feature_validates_every_prefix_with_evaluations_and_names() {
+        let mut model = with_history();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        // Four active features, each with a cached boundary and a generated name.
+        wire["design"]["features"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("suppressed");
+        let geometry = serde_json::to_value(&model.ir.geometry).unwrap();
+        wire["design"]["evaluations"] = json!((1..=4)
+            .map(|n| json!({
+                "id": format!("test:design:evaluation#{n}"),
+                "scope": "test:design:product-definition#1", "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": feature_id(n)}}},
+                "content": {"base": {"kind": "empty"}, "delta": {
+                    "records": geometry, "removed": [], "names": [], "owners": {},
+                    "members": {}, "instance_bodies": [], "poses": []}}
+            }))
+            .collect::<Vec<_>>());
+        wire["design"]["names"] = json!([[{"kind": "body", "value": "synthetic:cube:body#0"},
+            {"name": {"kind": "generated", "value": {"kind": "body",
+                "feature": feature_id(4), "role": {"kind": "body"}}}}]]);
+        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        model.ir.edit(&Strictness::default()).unwrap();
+        let original = serde_json::to_value(&model.ir).unwrap();
+        for count in 0..=4 {
+            let mut cut = stop_at_feature(&model, count).unwrap();
+            cut.ir.edit(&Strictness::default()).unwrap();
+            assert_eq!(history_length(&cut), count);
+            assert_eq!(cut.ir.design.features.len(), count);
+            assert_eq!(cut.ir.design.sketches.len(), count);
+            assert_eq!(cut.ir.design.evaluations.len(), count);
+            assert_eq!(names(&cut), names(&model)[..count]);
+            assert_eq!(serde_json::to_value(&cut.ir.geometry).unwrap(), geometry);
+            assert_eq!(cut.ir.design.names.entries().len(), usize::from(count == 4));
+        }
+        assert_eq!(serde_json::to_value(&model.ir).unwrap(), original);
     }
 
     #[test]
