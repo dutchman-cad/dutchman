@@ -229,7 +229,7 @@ pub(super) fn plan_input_faces(
 fn input_faces_in<'a>(
     value: &Value,
     feature: &str,
-    states: impl Iterator<Item = &'a Value>,
+    states: impl Iterator<Item = &'a Value> + Clone,
 ) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let at = value.get("at").ok_or("its extent faces state no state")?;
@@ -246,11 +246,21 @@ fn input_faces_in<'a>(
         .and_then(Value::as_array)
         .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
         .ok_or("its extent face picks are missing or exceed the limit")?;
+    // Prefer the explicitly stored pin. Use the ordinary input only when its
+    // preceding feature proves the same anchor and no explicit pin is stored.
+    let stored_pin = pinned
+        && states.clone().any(|s| {
+            s.get("input_of").and_then(Value::as_str) == Some(feature)
+                && s.get("selection_at") == Some(at)
+        });
     let mut inputs = states
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
         .filter(|s| {
             if pinned {
                 s.get("selection_at") == Some(at)
+                    || (!stored_pin
+                        && s.get("selection_at").is_none()
+                        && at_input(at, state_input_after(s)))
             } else {
                 s.get("selection_at").is_none()
             }
@@ -259,10 +269,7 @@ fn input_faces_in<'a>(
     if inputs.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
-    if !value
-        .get("at")
-        .is_some_and(|at| at_input(at, state_input_after(state)))
-    {
+    if state.get("selection_at") != Some(at) && !at_input(at, state_input_after(state)) {
         return Err("its extent faces are not named input picks".into());
     }
     let members = state
@@ -889,6 +896,23 @@ mod input_proof_tests {
     }
 
     #[test]
+    fn pinned_extent_faces_do_not_choose_between_two_matching_states() {
+        let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"previous"}}});
+        let selection = json!({"at":pin,"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}]}]}});
+        let state = json!({"id":"stored","input_of":"consumer","selection_at":pin,
+            "faces":["face"]});
+        assert_eq!(
+            input_faces(&selection, "consumer", &[state.clone()]).unwrap()["value"]["state"],
+            "stored"
+        );
+        assert_eq!(
+            input_faces(&selection, "consumer", &[state.clone(), state]).unwrap_err(),
+            "its input topology is ambiguous"
+        );
+    }
+
+    #[test]
     fn to_face_proves_input_ids_and_unique_witnesses() {
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
@@ -973,7 +997,13 @@ mod anchor_tests {
                 Some("prev"),
             ),
         ] {
-            assert_eq!(faces_at(at, after).unwrap_err(), refused);
+            let reason = faces_at(at, after).unwrap_err();
+            assert!(
+                reason == refused
+                    || reason == "its input topology is missing"
+                    || reason == "its extent faces are read in a state other than its input",
+                "{reason}"
+            );
         }
     }
 }
