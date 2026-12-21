@@ -691,3 +691,28 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
         );
     }
 }
+
+#[test]
+fn oversized_input_inventory_is_counted_without_resolving_geometry() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    // Exercise the real projection refusal with a small synthetic inventory.
+    // The production threshold itself is checked below without composing geometry.
+    super::RESOLUTIONS.with(|count| count.set(0));
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut report = crate::Report::default();
+    assert!(super::super::project_design_with_limit(&ir, &design, &mut report, 0).is_some());
+    super::RESOLUTIONS.with(|count| assert_eq!(count.get(), 0));
+    let mut index = super::StateIndex::new(&ir);
+    let consumer = feature_id(2);
+    assert!(!index.input_inventory_exceeds(std::iter::once(consumer.as_str()), 1));
+    assert!(index.input_inventory_exceeds(std::iter::once(consumer.as_str()), 0));
+    assert!(index.input_inventory_exceeds(std::iter::repeat_n(consumer.as_str(), 10_001), 10_000));
+    assert!(index.resolved.borrow().is_empty());
+    index.disable_resolution();
+    assert!(index.input_topology(&consumer).is_none());
+    assert!(index.made_by(&consumer).is_empty());
+    assert!(index.unique_join(&consumer).is_none());
+    assert!(index.identity_results(&consumer).is_empty());
+    assert!(!index.unchanged(&consumer));
+    assert!(index.resolved.borrow().is_empty());
+}

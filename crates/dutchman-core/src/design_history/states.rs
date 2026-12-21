@@ -222,6 +222,7 @@ impl<'a> Evaluations<'a> {
 /// Failed resolutions are cached too; no cache survives the caller's conversion.
 pub struct StateIndex<'a> {
     ir: &'a CadIr,
+    resolution_enabled: bool,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
@@ -233,6 +234,11 @@ struct StoredState {
     records: Rc<Topology>,
     names: Vec<Value>,
     name_count: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl<'a> StateIndex<'a> {
@@ -271,6 +277,7 @@ impl<'a> StateIndex<'a> {
         }
         Self {
             ir,
+            resolution_enabled: true,
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -279,11 +286,34 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Count eligible input positions without composing their stored geometry.
+    pub(super) fn input_inventory_exceeds<'b>(
+        &self,
+        features: impl Iterator<Item = &'b str>,
+        limit: usize,
+    ) -> bool {
+        features
+            .filter(|feature| input_evaluation(self, feature, None).is_some())
+            .take(limit.saturating_add(1))
+            .count()
+            > limit
+    }
+
+    /// An oversized projection must refuse before any document-level state resolution.
+    pub(super) fn disable_resolution(&mut self) {
+        self.resolution_enabled = false;
+    }
+
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        if !self.resolution_enabled {
+            return None;
+        }
         let mut resolved = self.resolved.borrow_mut();
         resolved
             .entry(evaluation.id.as_str().to_owned())
             .or_insert_with(|| {
+                #[cfg(test)]
+                RESOLUTIONS.with(|count| count.set(count.get() + 1));
                 let state = self
                     .ir
                     .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
@@ -469,6 +499,9 @@ impl<'a> StateIndex<'a> {
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
+        if !self.resolution_enabled {
+            return false;
+        }
         let Some(place) = self.outputs.places.get(feature) else {
             return false;
         };

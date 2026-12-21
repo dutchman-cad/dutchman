@@ -204,7 +204,11 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
+    let Ok(design) = serde_json::to_value(cadmpeg_ir::document::Design {
+        containers: ir.design.containers.clone(),
+        features: ir.design.features.clone(),
+        ..Default::default()
+    }) else {
         return false;
     };
     let containers: Vec<_> = json::rows(&design, "containers").collect();
@@ -301,12 +305,27 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
+    // Projection reads evaluation identity/position only. Geometry is read lazily
+    // through StateIndex, after the input inventory limit has been checked.
+    let mut metadata = ir.design.clone();
+    for evaluation in &mut metadata.evaluations {
+        evaluation.content = None;
+    }
+    let design = serde_json::to_value(&metadata).ok()?;
     project_design(ir, &design, report)
 }
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    project_design_with_limit(ir, design, report, 10_000)
+}
+
+fn project_design_with_limit(
+    ir: &CadIr,
+    design: &Value,
+    report: &mut Report,
+    input_limit: usize,
+) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -331,7 +350,29 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
-    let outputs_index = states::StateIndex::new(ir);
+    let mut outputs_index = states::StateIndex::new(ir);
+    // Count positions before resolving joins, inputs or results. Resolution of each
+    // evaluation can inspect the document; doing it for an already oversized
+    // inventory delays the face-resolution refusal by minutes.
+    if outputs_index.input_inventory_exceeds(
+        plan.order
+            .members
+            .iter()
+            .filter(|id| plan.reads_input_topology(id))
+            .map(String::as_str),
+        input_limit,
+    ) {
+        outputs_index.disable_resolution();
+        for id in &plan.order.members {
+            // Keep earlier sketches and geometry-independent operations projectable:
+            // refusing them would hide the input-topology limit behind their refusal.
+            if plan.reads_input_topology(id) {
+                plan.order.refusals.entry(id.clone()).or_insert_with(|| {
+                    "its input topology exceeds the face resolution limit".to_owned()
+                });
+            }
+        }
+    }
     plan.datum_inputs = plan
         .order
         .members

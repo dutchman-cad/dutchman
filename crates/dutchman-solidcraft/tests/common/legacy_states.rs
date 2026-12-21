@@ -1,9 +1,13 @@
 //! Synthetic stored states for the sampled input topology used by history fixtures.
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn rows(v: &Value, key: &str) -> Vec<Value> {
     v[key].as_array().cloned().unwrap_or_default()
+}
+/// The array under `key` without copying it.
+fn arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map(Vec::as_slice).unwrap_or_default()
 }
 fn point(v: &Value) -> [f64; 3] {
     ["x", "y", "z"].map(|k| v[k].as_f64().unwrap())
@@ -92,26 +96,43 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .is_some_and(|id| id.starts_with("test:input-"))
     });
 
+    // Index each feature's container and position once: fixtures with thousands of
+    // positions made a per-input search over every container member quadratic.
+    let design = &wire["design"];
+    let mut placed: HashMap<&str, (&Value, usize)> = HashMap::new();
+    for container in arr(design, "containers") {
+        let members = arr(&container["value"], "members");
+        let mut first: HashMap<&str, usize> = HashMap::new();
+        for (at, member) in members.iter().enumerate() {
+            if let Some(value) = member["value"].as_str() {
+                first.entry(value).or_insert(at);
+            }
+        }
+        for member in members.iter().filter(|m| m["kind"] == "feature") {
+            if let Some(value) = member["value"].as_str() {
+                placed.entry(value).or_insert((container, first[value]));
+            }
+        }
+    }
+    // The newest evaluation per (scope, position): replacing in a list scanned per
+    // input was quadratic too.
+    let mut fresh: Vec<Option<Value>> = Vec::new();
+    let mut fresh_at: HashMap<String, usize> = HashMap::new();
+
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
-        let containers = rows(&wire["design"], "containers");
-        let Some(container) = containers.iter().find(|c| {
-            rows(&c["value"], "members")
-                .iter()
-                .any(|m| m["kind"] == "feature" && &m["value"] == feature)
-        }) else {
+        let Some(&(container, at)) = feature.as_str().and_then(|f| placed.get(f)) else {
             continue;
         };
-        let members = rows(&container["value"], "members");
-        let at = members.iter().position(|m| &m["value"] == feature).unwrap();
+        let members = arr(&container["value"], "members");
         let position = if at == 0 {
             json!({"kind":"start","value":container["value"]["id"]})
         } else {
             json!({"kind":"after","value":members[at-1]})
         };
-        let scope = rows(&wire["design"], "scopes")
-            .into_iter()
-            .find(|s| rows(s, "roots").contains(&container["value"]["id"]))
+        let scope = arr(design, "scopes")
+            .iter()
+            .find(|s| arr(s, "roots").contains(&container["value"]["id"]))
             .unwrap();
         let id = |kind: &str, n: usize| format!("test:input-{index}:{kind}#{n}");
         let mut bodies = rows(input, "bodies");
@@ -262,11 +283,14 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         {
             arena.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
-        evaluations.retain(|e| {
-            e["scope"] != scope["definition"] || e["of"] != json!({"kind":"state","value":position})
-        });
-        evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
+        let key = json!([scope["definition"], {"kind":"state","value":position}]).to_string();
+        if let Some(old) = fresh_at.insert(key, fresh.len()) {
+            fresh[old] = None;
+        }
+        fresh.push(Some(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}})));
     }
+    evaluations.retain(|e| !fresh_at.contains_key(&json!([e["scope"], e["of"]]).to_string()));
+    evaluations.extend(fresh.into_iter().flatten());
     super::store_evaluations(wire, evaluations);
 }
 
