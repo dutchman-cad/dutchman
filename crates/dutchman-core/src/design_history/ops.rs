@@ -1460,6 +1460,21 @@ fn blend(
     unevaluated: bool,
     binder: &Binder<'_>,
 ) -> Projection {
+    let mut settled = operation.clone();
+    let mut assumed = false;
+    if super::blend_candidates::settle(&mut settled, feature, topologies, &mut assumed)? {
+        let (mut row, dependencies) =
+            blend(kind, &settled, feature, topologies, unevaluated, binder)?;
+        if assumed {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert(
+                    "blend_assumption".into(),
+                    json!(super::blend_candidates::NOTE),
+                );
+            }
+        }
+        return Ok((row, dependencies));
+    }
     if let Some(propagation) = operation.pointer("/source_settings/dutchman:tangent_propagation") {
         if !matches!(
             propagation.pointer("/value/value").and_then(Value::as_str),

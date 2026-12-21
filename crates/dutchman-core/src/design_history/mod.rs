@@ -32,6 +32,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod blend_candidates;
 mod body;
 mod coil;
 pub(crate) mod configuration;
@@ -1511,7 +1512,20 @@ impl Rows {
     ) {
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
-            Ok((definition, dependencies)) => {
+            Ok((mut definition, dependencies)) => {
+                if let Some(note) = definition
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("blend_assumption"))
+                {
+                    if let Some(note) = note.as_str() {
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            "design-history/blend-edge-assumption",
+                            note,
+                        );
+                    }
+                }
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {

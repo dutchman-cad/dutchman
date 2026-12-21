@@ -739,7 +739,21 @@ impl<'a> StateIndex<'a> {
 
     /// The exact stored input evaluation projected to selection topology.
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
-        input_topology_in(self, feature, None)
+        let mut input = input_topology_in(self, feature, None)?;
+        if self
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|f| f.id.as_str() == feature)
+            .and_then(|f| serde_json::to_value(&f.definition.operation).ok())
+            .is_some_and(|v| super::blend_candidates::contains(&v))
+        {
+            if let Some(after) = topology_in(self, feature, None, true) {
+                input.as_object_mut()?.insert("blend_after".into(), after);
+            }
+        }
+        Some(input)
     }
     /// A pinned selection names an exact position, never a nearest-state fallback.
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
@@ -947,8 +961,24 @@ fn input_topology_in(
     feature: &str,
     pinned: Option<&Position>,
 ) -> Option<Value> {
+    topology_in(index, feature, pinned, false)
+}
+
+fn topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+    after: bool,
+) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
-    let evaluation = index.input_evaluation(feature, pinned).ok()?;
+    let evaluation = if after {
+        let scope = place.scope.definition.as_str().to_owned();
+        (*index
+            .pinned_evaluations
+            .get(&(scope, place.after.clone()))?)?
+    } else {
+        index.input_evaluation(feature, pinned).ok()?
+    };
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a

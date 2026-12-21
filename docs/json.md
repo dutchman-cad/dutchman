@@ -3096,3 +3096,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+When a blend edge pick has several candidates on one proven tangent chain,
+`design-history/blend-edge-assumption` reports that choosing the first candidate
+gives the same blend. Picks that remain ambiguous are refused.
