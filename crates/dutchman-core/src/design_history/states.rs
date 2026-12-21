@@ -1126,19 +1126,45 @@ fn topology_in(
     pinned: Option<&Position>,
     after: bool,
 ) -> Option<Value> {
-    let place = index.outputs.places.get(feature)?;
+    let pr = |m: &str| eprintln!("PROBE topology_in {feature} after={after}: {m}");
+    let Some(place) = index.outputs.places.get(feature) else {
+        pr("no place");
+        return None;
+    };
     let evaluation = if after {
         let scope = place.scope.definition.as_str().to_owned();
         (*index
             .pinned_evaluations
             .get(&(scope, place.after.clone()))?)?
     } else {
-        index.input_evaluation(feature, pinned).ok()?
+        match index.input_evaluation(feature, pinned) {
+            Ok(e) => e,
+            Err(e) => {
+                pr(&format!("input_evaluation err {e:?}"));
+                return None;
+            }
+        }
     };
-    let state = index.resolve(evaluation)?;
+    let Some(state) = index.resolve(evaluation) else {
+        pr("resolve none");
+        return None;
+    };
+    pr(&format!(
+        "state bodies={} faces={} edges={} names={}",
+        state.records.bodies.len(),
+        state.records.faces.len(),
+        state.records.edges.len(),
+        state.name_count
+    ));
     let subset =
         if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
-            Some(blend_records(index, feature, &state.records)?)
+            Some(match blend_records(index, feature, &state.records) {
+                Some(r) => r,
+                None => {
+                    pr("blend_records none");
+                    return None;
+                }
+            })
         } else {
             None
         };
@@ -1150,11 +1176,18 @@ fn topology_in(
         || records.bodies.len() > SAMPLED_EDGES
         || records.faces.len() > SAMPLED_EDGES
     {
+        pr(&format!(
+            "bound: bodies={} faces={}",
+            records.bodies.len(),
+            records.faces.len()
+        ));
         return None;
     }
     if state.name_count > SAMPLED_EDGES {
+        pr("name bound");
         return None;
     }
+    pr("passed bounds");
     let entity_names = &state.names;
     let rows = serde_json::to_value(records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
