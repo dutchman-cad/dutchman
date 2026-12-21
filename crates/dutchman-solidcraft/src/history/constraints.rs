@@ -1041,7 +1041,6 @@ impl Mapper<'_, '_> {
         }
     }
 
-    /// The point a CADIR locus names: a point entity, or a curve's start, end or centre.
     /// A circle or arc and the sketch point that is its own center: the circle is built on that
     /// point, so the relation holds by construction and adds no constraint.
     fn center_alignment(&self, loci: &[Value]) -> Option<Vec<Value>> {
@@ -1063,6 +1062,7 @@ impl Mapper<'_, '_> {
         }
     }
 
+    /// The point a CADIR locus names: a point entity, or a curve's start, end or center.
     fn point(&self, locus: &Value) -> Option<usize> {
         if locus.get("kind").and_then(Value::as_str) == Some("origin") {
             return Some(0);
