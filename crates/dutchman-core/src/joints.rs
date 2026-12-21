@@ -221,8 +221,9 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
     })
 }
 
-/// A rigid group states its members and no frames: each member is held where its occurrence
-/// places it. So the group is written as fixed joints from its first member to each other one,
+/// Native locators order as-built connectors; the member set may be sorted independently.
+/// Without locators, each member is held where its occurrence places it.
+/// The group is written as fixed joints from its first connector to each other one,
 /// whose two frames are the definition's own frame as each member sees it where it is stored.
 /// Such a joint closes only while both members keep their places relative to each other.
 fn rigid_group(
@@ -249,7 +250,8 @@ fn rigid_group(
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
-    for member in members {
+    let ordered = rigid_members_in_locator_order(members, definition)?;
+    for member in ordered {
         match member_connector(member, origin.as_ref(), occurrences) {
             Some(mut connector) => {
                 if let Some(frame) = rigid_member_frame(member, definition)? {
@@ -281,6 +283,72 @@ fn rigid_group(
         );
     }
     Ok(())
+}
+
+/// Match native locator paths to typed members without treating the sorted set as order.
+/// Unmatched native paths are not typed occurrence references and cannot be projected here.
+fn rigid_members_in_locator_order<'a>(
+    members: &'a [Value],
+    definition: &Value,
+) -> Result<Vec<&'a Value>, String> {
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok(members.iter().collect());
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    let mut locators = BTreeMap::new();
+    for (key, option) in options {
+        let Some(number) = key.strip_prefix("f3d:locator.") else {
+            continue;
+        };
+        let number = number
+            .parse::<usize>()
+            .map_err(|_| "a rigid group locator number is not supported yet")?;
+        let text = option
+            .pointer("/value/value")
+            .and_then(Value::as_str)
+            .ok_or("a rigid group locator is not text")?;
+        let (path, _) = text
+            .rsplit_once(": ")
+            .ok_or("a rigid group locator frame is not stated")?;
+        locators.insert(number, path);
+    }
+    if locators.is_empty() {
+        return Ok(members.iter().collect());
+    }
+    let mut by_path = BTreeMap::new();
+    for member in members {
+        let path = member
+            .as_array()
+            .filter(|path| path.len() <= MAX_PATH)
+            .ok_or("a rigid group member path is not supported yet")?;
+        let ids = path
+            .iter()
+            .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("a rigid group occurrence is not stated")?;
+        by_path.insert(ids.join("/"), member);
+    }
+    if !locators
+        .get(&0)
+        .is_some_and(|path| by_path.contains_key(*path))
+    {
+        return Err("a rigid group anchor has no placed member".into());
+    }
+    let mut ordered = Vec::new();
+    for path in locators.values() {
+        if let Some(member) = by_path.remove(*path) {
+            ordered.push(member);
+        }
+    }
+    if !by_path.is_empty() || ordered.is_empty() {
+        return Err("a rigid group member has no native locator".into());
+    }
+    Ok(ordered)
 }
 
 /// Prefer the explicit as-built connector over a frame inferred from today's pose.

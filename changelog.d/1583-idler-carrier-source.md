@@ -1,2 +1,2 @@
 ### History
-- Add synthetic coverage for as-built groups connecting a carrier to two identity holders.
+- Preserve native locator order and connector frames when projecting as-built rigid groups.

@@ -427,20 +427,20 @@ fn rigid_group_preserves_explicit_nested_as_built_frames() {
 }
 
 #[test]
-fn rigid_group_keeps_the_carrier_before_two_identity_holders() {
+fn rigid_group_uses_locator_order_instead_of_sorted_members() {
     let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
     let mut group = feature("group", joint(json!({"kind":"rigid"})));
     group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
-        "members":[[step("carrier")],[step("left")],[step("right")]],
+        "members":[[step("left")],[step("right")],[step("z-carrier")]],
         "native_options":{
-            "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"carrier: 1 0 0 7 0 1 0 0 0 0 1 0"}},
-            "f3d:locator.1":{"kind":"text","value":{"kind":"literal","value":"left: 1 0 0 3 0 1 0 0 0 0 1 0"}},
-            "f3d:locator.2":{"kind":"text","value":{"kind":"literal","value":"right: 1 0 0 3 0 1 0 0 0 0 1 0"}}
+            "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"z-carrier: 1 0 0 7 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.2":{"kind":"text","value":{"kind":"literal","value":"left: 1 0 0 3 0 1 0 0 0 0 1 0"}},
+            "f3d:locator.10":{"kind":"text","value":{"kind":"literal","value":"right: 1 0 0 3 0 1 0 0 0 0 1 0"}}
         }
     }});
     let mut wire = document(vec![group]);
     wire["model"]["occurrences"] = json!([
-        {"id":"carrier","transform":IDENTITY},
+        {"id":"z-carrier","transform":IDENTITY},
         {"id":"left","transform":IDENTITY},
         {"id":"right","transform":IDENTITY}
     ]);
@@ -451,10 +451,14 @@ fn rigid_group_keeps_the_carrier_before_two_identity_holders() {
         let connectors = &row["operands"]["value"]["connectors"];
         assert_eq!(
             connectors[0]["operand"]["container"]["occurrence"],
-            "carrier"
+            "z-carrier"
         );
         assert_eq!(connectors[1]["operand"]["container"]["occurrence"], target);
         assert_eq!(connectors[0]["frame"][0][3], 7.0);
         assert_eq!(connectors[1]["frame"][0][3], 3.0);
+        let anchor: [[f64; 4]; 3] = serde_json::from_value(connectors[0]["frame"].clone()).unwrap();
+        let target: [[f64; 4]; 3] = serde_json::from_value(connectors[1]["frame"].clone()).unwrap();
+        let resolved = crate::placement::compose(&anchor, &crate::placement::inverse(&target));
+        assert_eq!(resolved[0][3], 4.0);
     }
 }
