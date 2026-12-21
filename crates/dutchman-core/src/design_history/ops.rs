@@ -1461,7 +1461,7 @@ fn blend(
     binder: &Binder<'_>,
 ) -> Projection {
     let mut settled = operation.clone();
-    let mut assumed = false;
+    let mut assumed = [false; 2];
     if super::blend_candidates::settle_bound(
         &mut settled,
         feature,
@@ -1471,11 +1471,19 @@ fn blend(
     )? {
         let (mut row, dependencies) =
             blend(kind, &settled, feature, topologies, unevaluated, binder)?;
-        if assumed {
+        if assumed.into_iter().any(|note| note) {
             if let Some(fields) = row.as_object_mut() {
                 fields.insert(
                     "blend_assumption".into(),
-                    json!(super::blend_candidates::NOTE),
+                    json!(assumed
+                        .into_iter()
+                        .zip([
+                            super::blend_candidates::NOTE,
+                            super::blend_candidates::ELIMINATION_NOTE
+                        ])
+                        .filter_map(|(enabled, note)| enabled.then_some(note))
+                        .collect::<Vec<_>>()
+                        .join("; ")),
                 );
             }
         }

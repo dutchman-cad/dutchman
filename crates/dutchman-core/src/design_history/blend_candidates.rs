@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 
 pub(super) const NOTE: &str =
     "the edge was chosen from several candidates on one tangent chain, which give the same blend";
+pub(super) const ELIMINATION_NOTE: &str =
+    "the edge was chosen because the other candidates have no blend face along them";
 const REFUSAL: &str = "one of its edge picks did not resolve to a single edge in its input state: several candidate edges remained, which is not supported yet";
 
 pub(super) fn contains(value: &Value) -> bool {
@@ -19,7 +21,7 @@ pub(super) fn settle_bound(
     operation: &mut Value,
     feature: &str,
     states: &[Value],
-    assumed: &mut bool,
+    assumed: &mut [bool; 2],
     binder: Option<&super::parameters::Binder<'_>>,
 ) -> Result<bool, String> {
     if !contains(operation) {
@@ -41,14 +43,17 @@ fn settle(
     states: &[Value],
     assumed: &mut bool,
 ) -> Result<bool, String> {
-    settle_bound(operation, feature, states, assumed, None)
+    let mut notes = [false; 2];
+    let result = settle_bound(operation, feature, states, &mut notes, None);
+    *assumed = notes.into_iter().any(|note| note);
+    result
 }
 
 fn walk(
     value: &mut Value,
     feature: &str,
     states: &[Value],
-    assumed: &mut bool,
+    assumed: &mut [bool; 2],
     used: &mut std::collections::HashSet<String>,
     radius: Option<f64>,
     binder: Option<&super::parameters::Binder<'_>>,
@@ -124,13 +129,30 @@ fn walk(
             }
             let chain = one_chain(state, &ids);
             let survivors = if chain {
-                *assumed = true;
+                if let Some(note) = assumed.first_mut() {
+                    *note = true;
+                }
                 vec![ids.first().copied().ok_or(REFUSAL)?.to_owned()]
             } else {
-                ids.iter()
-                    .filter(|id| seed(state, id, radius).unwrap_or(false))
-                    .map(|id| (*id).to_owned())
-                    .collect()
+                // None is an unmodeled kind or incomplete evidence, never disproof.
+                let evidence: Vec<_> = ids
+                    .iter()
+                    .map(|id| (*id, seed(state, id, radius)))
+                    .collect();
+                let remaining: Vec<_> = evidence
+                    .iter()
+                    .filter(|(_, proof)| *proof != Some(false))
+                    .map(|(id, _)| (*id).to_owned())
+                    .collect();
+                if remaining.len() != 1 {
+                    return Err(REFUSAL.into());
+                }
+                if evidence.iter().any(|(_, proof)| proof.is_none()) {
+                    if let Some(note) = assumed.get_mut(1) {
+                        *note = true;
+                    }
+                }
+                remaining
             };
             if survivors.is_empty() {
                 return Err(REFUSAL.into());
@@ -618,6 +640,38 @@ mod tests {
         input["blend_after"]["edge_geometry"][0]["end"] = json!([2., 1., 0.]);
         input["blend_after"]["edge_geometry"][0]["interior"] = json!([1., 1., 0.]);
         assert_eq!(seed(&input, "a", Some(1.)), Some(false));
+        let mut pick = selection();
+        pick["radius"] = json!({"kind":"constant","radius":1.});
+        assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
+    }
+    #[test]
+    fn blend_candidates_eliminate_line_choose_ellipse_with_note() {
+        let mut input = block();
+        input["edge_geometry"][0]["curve_kind"] = json!("ellipse");
+        input["blend_after"]["face_geometry"] = json!([]);
+        let mut pick = selection();
+        pick["radius"] = json!({"kind":"constant","radius":1.});
+        let mut notes = [false; 2];
+        assert!(settle_bound(&mut pick, "blend", &[input], &mut notes, None).unwrap());
+        assert_eq!(pick["picks"]["value"][0]["resolved"][0]["value"], "a");
+        assert_eq!(notes, [false, true]);
+        assert!(ELIMINATION_NOTE.contains("other candidates have no blend face"));
+    }
+    #[test]
+    fn blend_candidates_two_undisproven_refuse() {
+        let mut input = block();
+        input["edge_geometry"][1]["curve_kind"] = json!("ellipse");
+        let mut pick = selection();
+        pick["radius"] = json!({"kind":"constant","radius":1.});
+        assert_eq!(seed(&input, "a", Some(1.)), Some(true));
+        assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
+    }
+    #[test]
+    fn blend_candidates_all_disproven_refuse() {
+        let mut input = block();
+        input["blend_after"]["face_geometry"] = json!([]);
+        assert_eq!(seed(&input, "a", Some(1.)), Some(false));
+        assert_eq!(seed(&input, "b", Some(1.)), Some(false));
         let mut pick = selection();
         pick["radius"] = json!({"kind":"constant","radius":1.});
         assert!(settle(&mut pick, "blend", &[input], &mut false).is_err());
