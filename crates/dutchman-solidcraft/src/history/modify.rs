@@ -775,19 +775,7 @@ pub(super) fn split_face(
     };
     let mut by_sketch = None;
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
-        Some("plane") => {
-            let datum = tool
-                .pointer("/value/plane")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.planes.get(id))
-                .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
-            let frame = super::datum::value(datum);
-            let origin =
-                v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
-            let normal =
-                v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
-            (origin, normal)
-        }
+        Some("plane") => plane_tool(tool, ctx, "face splitting plane")?,
         // The tool surface, extended, is the plane its flat faces lie on.
         Some("faces") => face_tool(
             source,
@@ -1076,6 +1064,23 @@ pub(super) fn split(
     mapped
 }
 
+/// The plane of a splitting tool given as a plane, as a point on it and its unit normal: an
+/// earlier datum feature, or an origin plane by its own frame. `what` names it in reasons.
+fn plane_tool(tool: &Value, ctx: &Context, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
+    let frame = match tool.pointer("/value/frame") {
+        Some(frame) => frame.clone(),
+        None => tool
+            .pointer("/value/plane")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.planes.get(id))
+            .map(super::datum::value)
+            .ok_or_else(|| format!("its {what} is not an earlier resolved datum plane"))?,
+    };
+    v3(frame.get("origin"))
+        .zip(v3(frame.get("normal")).and_then(unit))
+        .ok_or_else(|| format!("its {what} is not placed"))
+}
+
 /// The plane of a splitting tool given as faces, as a point on it and its unit normal. SolidCraft
 /// splits by a plane, or by a face of a body it names; the source says which faces split the
 /// body but not which body holds them, so only a planar face, whose surface extended is the
@@ -1145,19 +1150,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
     };
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
-        Some("plane") => {
-            let datum = tool
-                .pointer("/value/plane")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.planes.get(id))
-                .ok_or("its splitting plane is not an earlier resolved datum plane")?;
-            let frame = super::datum::value(datum);
-            let origin = v3(frame.get("origin")).ok_or("its splitting plane is not placed")?;
-            let normal = v3(frame.get("normal"))
-                .and_then(unit)
-                .ok_or("its splitting plane is not placed")?;
-            (origin, normal)
-        }
+        Some("plane") => plane_tool(tool, ctx, "splitting plane")?,
         Some("faces") => face_tool(
             source,
             tool.get("value").unwrap_or(&Value::Null),
@@ -1216,6 +1209,51 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_takes_a_datum_or_an_origin_plane() {
+        let model = json!({});
+        let source = json!({"id": "split", "name": "Split1", "outputs": []});
+        let split_by = |tool: Value, planes: &[(&str, [f64; 3])]| {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("body".into(), "Block".into()));
+            for (id, origin) in planes {
+                ctx.planes.insert(
+                    (*id).to_owned(),
+                    super::super::datum::Frame {
+                        origin: *origin,
+                        normal: [1.0, 0.0, 0.0],
+                        x: [0.0, 1.0, 0.0],
+                    },
+                );
+            }
+            let definition = json!({"targets": {"kind": "bodies", "value": ["body"]},
+                "tool": {"kind": "plane", "value": tool}});
+            split(&source, &definition, &mut ctx)
+        };
+        let datum = json!({"plane": "p"});
+        let out = split_by(datum.clone(), &[("p", [15.0, 0.0, 0.0])]).unwrap();
+        assert_eq!(out["body"], "Block");
+        assert_eq!(out["plane"]["plane"]["origin"], json!([15.0, 0.0, 0.0]));
+        assert!(split_by(datum, &[])
+            .unwrap_err()
+            .contains("not an earlier resolved datum plane"));
+        // XZ through the origin: its normal is Y, so the written axes span X and Z.
+        let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let frame = json!({"frame": {"origin": point([0.0; 3]),
+            "normal": point([0.0, 1.0, 0.0]), "u_axis": point([1.0, 0.0, 0.0])}});
+        let out = split_by(frame, &[]).unwrap();
+        let written = &out["plane"]["plane"];
+        let axis = |key: &str| {
+            let v = written[key].as_array().unwrap();
+            [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+        };
+        assert_eq!(axis("origin"), [0.0; 3]);
+        assert_eq!(cross(axis("x_dir"), axis("y_dir")), [0.0, 1.0, 0.0]);
+        assert!(split_by(json!({"frame": {}}), &[])
+            .unwrap_err()
+            .contains("not placed"));
+    }
 
     #[test]
     fn a_several_body_state_resolves_a_body_by_its_history_slot() {
