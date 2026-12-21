@@ -4,6 +4,8 @@
 //! [`WORKER_ARG`]; it prints the file's convert report on stdout and, on stderr, a line as
 //! each stage of the conversion begins, so a stopped file's report says where it stopped.
 
+const MAX_READER_MEMBERS: usize = crate::choices::MAX_ARCHIVE_MEMBERS;
+
 use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
@@ -262,6 +264,15 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests can stall one synthetic input without slowing other conversions or
+    // depending on the decoder's speed. Release builds never consult this hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_STALL_INPUT")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        eprintln!("{STAGE_MARK}decode");
+        std::thread::sleep(Duration::from_secs(120));
+    }
     let callback = |event| eprintln!("{}", json::progress(&parsed.input, event));
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")
@@ -649,7 +660,8 @@ fn archive_without(input: &Path, design: &str) -> Option<(tempfile::TempDir, Pat
 /// Writes the zip `input` to `out` without its entry `name`, copying every other entry as it
 /// is stored (nothing is decompressed). Whether `name` was there.
 pub(crate) fn without_entry(input: &Path, name: &str, out: &Path) -> zip::result::ZipResult<bool> {
-    let mut source = zip::ZipArchive::new(std::fs::File::open(input)?)?;
+    let mut source =
+        crate::choices::checked_archive(std::fs::File::open(input)?, MAX_READER_MEMBERS)?;
     let mut writer = zip::ZipWriter::new(std::fs::File::create(out)?);
     let mut found = false;
     for index in 0..source.len() {
@@ -745,7 +757,9 @@ pub(crate) fn mark_left_out(
 /// their paths in the archive; empty when it has none or it cannot be read.
 fn users_of(input: &Path, design: &str) -> Vec<String> {
     let read = || -> Option<Value> {
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(input).ok()?).ok()?;
+        let mut archive =
+            crate::choices::checked_archive(std::fs::File::open(input).ok()?, MAX_READER_MEMBERS)
+                .ok()?;
         let entry = archive.by_name("DesignDescription.json").ok()?;
         let mut text = String::new();
         entry.take(16 << 20).read_to_string(&mut text).ok()?;
@@ -1846,15 +1860,15 @@ mod left_out_tests {
         let none = Duration::ZERO;
         assert_eq!(reading.stuck(none), None);
         reading.stage(Stage::Decode);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(None));
         reading.start("Part.f3d");
         assert_eq!(reading.stuck(Duration::from_secs(60)), None);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(Some("Part.f3d".into())));
         // Memory that moves is work, not a stuck design; a small wobble is not.
         reading.memory(1 << 30);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         reading.memory((1 << 30) + (1 << 20));
         assert!(reading.stuck(Duration::from_millis(2)).is_some());
         reading.memory(2 << 30);
@@ -1865,58 +1879,33 @@ mod left_out_tests {
 
     #[test]
     fn a_design_that_keeps_moving_memory_still_stops_at_three_times_the_limit() {
-        // Long against the loop's 5 ms sleeps: a busy CI runner can stretch one sleep past a few
-        // tens of ms, which would read as "no progress" and stop an archive that is still moving.
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(false);
         reading.stage(Stage::Decode);
         reading.start("Runaway.f3d");
-        let began = Instant::now();
-        let mut bytes = 1u64 << 30;
-        // Memory grows past the progress mark every few ms, as a runaway allocation would.
-        let stopped = loop {
-            bytes += PROGRESS_BYTES;
-            reading.memory(bytes);
-            if let Some(design) = reading.stuck(limit) {
-                break (design, began.elapsed());
-            }
-            assert!(began.elapsed() < Duration::from_secs(5), "never stopped");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(stopped.0.as_deref(), Some("Runaway.f3d"));
-        assert!(stopped.1 >= limit * 3, "{:?}", stopped.1);
-        // A new design starts its own allowance.
+        reading.memory(1 << 30);
+        // Move only the stored clock: scheduling cannot masquerade as stalled memory.
+        reading.designs[0].1 = Instant::now() - limit * 2;
+        reading.memory((1 << 30) + PROGRESS_BYTES);
+        assert_eq!(reading.stuck(limit), None);
+        reading.designs[0].1 = Instant::now() - limit * 4;
+        reading.memory((1 << 30) + PROGRESS_BYTES * 2);
+        assert_eq!(reading.stuck(limit), Some(Some("Runaway.f3d".into())));
         reading.end("Runaway.f3d");
         reading.start("Next.f3d");
         assert_eq!(reading.stuck(limit), None);
 
-        // An archive's preparation before its first design, memory moving all the while, runs
-        // past the ceiling without being stopped (a 396 MB archive took 54 minutes); a single
-        // file's decode does not get that pass.
         for archive in [true, false] {
             let mut reading = Reading::new(archive);
             reading.stage(Stage::Decode);
-            let began = Instant::now();
-            let mut bytes = 1u64 << 30;
-            while began.elapsed() < limit * 4 {
-                bytes += PROGRESS_BYTES;
-                reading.memory(bytes);
-                if !archive && reading.stuck(limit).is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(
-                reading.stuck(limit).is_some(),
-                !archive,
-                "archive={archive}: {:?}",
-                began.elapsed()
-            );
+            reading.began = Instant::now() - limit * 4;
+            reading.memory(1 << 30);
+            reading.memory((1 << 30) + PROGRESS_BYTES);
+            assert_eq!(reading.stuck(limit).is_some(), !archive);
             if archive {
-                // Its first design gets the ceiling from the moment it starts.
                 reading.start("Heavy.f3d");
-                std::thread::sleep(limit * 3 + Duration::from_millis(10));
-                reading.memory(bytes + PROGRESS_BYTES);
+                reading.designs[0].1 = Instant::now() - limit * 4;
+                reading.memory((1 << 30) + PROGRESS_BYTES * 2);
                 assert_eq!(reading.stuck(limit), Some(Some("Heavy.f3d".into())));
             }
         }
@@ -1924,18 +1913,15 @@ mod left_out_tests {
 
     #[test]
     fn designs_read_at_once_keep_their_own_allowance() {
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(true);
         reading.stage(Stage::Decode);
         reading.start("Slow.f3d");
-        std::thread::sleep(limit * 2);
-        // A design read alongside finishes: the slow one keeps its start and its name.
+        reading.designs[0].1 = Instant::now() - limit * 4;
         reading.start("Quick.f3d");
         reading.end("Quick.f3d");
-        std::thread::sleep(limit + Duration::from_millis(10));
         reading.progress();
         assert_eq!(reading.stuck(limit), Some(Some("Slow.f3d".into())));
-        // With every design finished, the archive is between designs again: no ceiling.
         reading.end("Slow.f3d");
         assert_eq!(reading.stuck(limit), None);
     }
@@ -2205,5 +2191,23 @@ mod model_folder_tests {
                 std::ffi::OsString::from("/tmp/demo/My models")
             ]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod directory_limit_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_huge_directory_count() {
+        let bytes = crate::choices::huge_directory_count();
+        let folder = tempfile::tempdir().unwrap();
+        let input = folder.path().join("project.zip");
+        let output = folder.path().join("out.zip");
+        std::fs::write(&input, bytes).unwrap();
+        let error = without_entry(&input, "part", &output).unwrap_err();
+        assert!(error.to_string().contains("limit"));
+        assert!(!output.exists());
     }
 }
