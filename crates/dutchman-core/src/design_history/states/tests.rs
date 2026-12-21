@@ -816,3 +816,18 @@ fn datums_do_not_claim_bodies_or_resolve_output_snapshots() {
     assert!(index.unique_join(&id).is_none());
     assert!(index.resolved.borrow().is_empty());
 }
+
+#[test]
+fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
+    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]);
+    let index = super::StateIndex::new(&ir);
+    let result = index.result_bodies(&feature_id(2)).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].evaluation, "test:design:evaluation#2");
+    assert_eq!(result[0].id, "synthetic:earlier:body#0");
+    assert!(index.made_by(&feature_id(2)).is_empty());
+    let missing = history(|earlier, _| vec![state(1, 1, earlier)]);
+    assert!(super::StateIndex::new(&missing)
+        .result_bodies(&feature_id(2))
+        .is_none());
+}
