@@ -37,6 +37,8 @@ unextended tool with an open end or a face is left out. Branching curves, open c
 3D sketch, edge, and curved-face tools, several planes, and incomplete face selections are
 left out with a named reason; a Split Face changes no shape, so the features after it keep
 their editable history on the unpartitioned faces.
+For now the design reader passes on only Fusion's splits by one whole construction or origin
+plane. A Fusion Split Face by any other tool stops the history with a named reason.
 
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
@@ -512,18 +514,21 @@ targets keep the original geometry with a named version reason.
 
 ### Split Body history
 
-Fusion Split Body keeps editable history when its tool is a resolved datum plane, an origin
-plane, or input faces whose boundaries prove they lie on one plane. The plane has to belong to
-the component whose body is split. "Extend Splitting Tool" is ignored for a plane, which has no
-end: Fusion splits alike with it on and off. A Fusion Split Body by a face or a surface stops
-with a named reason for now: such a tool cuts only as far as it reaches or is extended. The
-faces' plane extends through the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
-face selections receive specific refusal reasons; conversion keeps the original geometry.
+Fusion Split Body keeps editable history when its tool is one whole construction or origin
+plane, of the same component as the Split. "Extend Splitting Tool" is ignored there: a plane has
+no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
+source keeps it in SolidCraft too. A Fusion split by a face, a surface or a sketch stops with a
+named reason for now, and so does a trim, or a split whose kept pieces the source doesn't state.
+In other formats, input faces whose boundaries prove they lie on one plane split too: their
+plane extends through the target body. Curved or noncoplanar tools, incomplete input selections,
+and final-body face selections receive specific refusal reasons; conversion keeps the original
+geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, or the history already names the
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
-Each piece keeps its name by which side of the plane its vertices lie on. A piece whose body
+Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
+facing the piece that keeps the body's name in the source. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.

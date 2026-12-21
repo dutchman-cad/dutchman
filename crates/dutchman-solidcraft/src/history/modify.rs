@@ -1045,7 +1045,8 @@ fn sketch_tool(
 }
 
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
-/// on the side the plane's normal points to and names the piece on the other side; the
+/// on the side the plane's normal points to and names the piece on the other side, so a plane
+/// is turned round when the source keeps every piece and the name on that other side. The
 /// source's two result bodies are matched to them by the side their vertices lie on. When they
 /// cannot be, neither piece keeps a source identity, so a later feature selecting one is
 /// refused rather than given the wrong piece.
@@ -1138,6 +1139,13 @@ fn face_tool(
     Ok((origin, normal))
 }
 
+/// Whether the source leaves the split body's name `target` to the piece behind the plane and
+/// not to the one in front, which is the one SolidCraft leaves it to. Two pieces of that name,
+/// or none, say nothing.
+fn behind_keeps_name(target: &str, front: Option<&str>, behind: Option<&str>) -> bool {
+    behind == Some(target) && front != Some(target)
+}
+
 fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let targets = match consumed_target(source, selection, ctx)? {
@@ -1159,7 +1167,6 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
-    let plane = plane(origin, normal)?;
     let outputs: Vec<String> = source
         .get("outputs")
         .and_then(Value::as_array)
@@ -1180,6 +1187,21 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .iter()
         .zip(&sides)
         .find(|(_, side)| **side == Some(false));
+    let given = |piece: Option<(&String, &Option<bool>)>| {
+        piece
+            .and_then(|(body, _)| ctx.row("bodies", body))
+            .and_then(|row| row.get("name"))
+            .and_then(Value::as_str)
+    };
+    // Turn the plane round when the source left the body's name on the piece behind it.
+    let turned = definition.get("pieces").and_then(Value::as_str) == Some("all")
+        && behind_keeps_name(&target, given(kept), given(cut));
+    let (kept, cut, normal) = if turned {
+        (cut, kept, normal.map(|v| 0.0 - v))
+    } else {
+        (kept, cut, normal)
+    };
+    let plane = plane(origin, normal)?;
     let base = cut
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
@@ -1253,6 +1275,60 @@ mod tests {
         assert!(split_by(json!({"frame": {}}), &[])
             .unwrap_err()
             .contains("not placed"));
+    }
+
+    #[test]
+    fn the_piece_that_keeps_the_name_lies_in_front_of_the_plane() {
+        let row = |id: &str, name: &str| json!({"id": id, "name": name});
+        let point = |x: f64| json!({"position": {"x": x, "y": 0.0, "z": 0.0}});
+        let split_into = |front: &str, behind: &str, pieces: Value| {
+            // One vertex stands for each piece: 5 mm in front of the plane, 5 mm behind it.
+            let mut model = json!({"bodies": [row("front", front), row("behind", behind)],
+                "regions": [], "faces": [], "vertices": [], "points": []});
+            for (id, x) in [("front", 20.0), ("behind", 10.0)] {
+                for (n, dx) in [(0, 0.0), (1, if x > 15.0 { -5.0 } else { 5.0 })] {
+                    let mut at = point(x + dx);
+                    at["id"] = json!(format!("{id}-p{n}"));
+                    model["points"].as_array_mut().unwrap().push(at);
+                    model["vertices"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id": format!("{id}-v{n}"), "point": format!("{id}-p{n}")}));
+                }
+            }
+            for (at, id) in ["front", "behind"].into_iter().enumerate() {
+                model["bodies"][at]["regions"] = json!([format!("{id}-v0"), format!("{id}-v1")]);
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("before".into(), "Base".into()));
+            let source = json!({"id": "split", "outputs": ["front", "behind"]});
+            let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+            let definition = json!({"targets": {"kind": "bodies", "value": ["before"]},
+                "pieces": pieces,
+                "tool": {"kind": "plane", "value": {"frame": {"origin": point([15.0, 0.0, 0.0]),
+                    "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            let axis = |key: &str| {
+                let v = out["plane"]["plane"][key].as_array().unwrap();
+                [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+            };
+            (
+                cross(axis("x_dir"), axis("y_dir"))[0],
+                out["body_names"][0].as_str().unwrap().to_owned(),
+                ctx.named_bodies,
+            )
+        };
+        let names = |rows: [(&str, &str); 2]| rows.map(|(a, b)| (a.to_owned(), b.to_owned()));
+        // Fusion keeps "Base" behind the plane here, so the written plane faces that way.
+        let (normal, piece, named) = split_into("Base (1)", "Base", json!("all"));
+        assert_eq!((normal, piece.as_str()), (-1.0, "Base (1)"));
+        assert_eq!(named, names([("behind", "Base"), ("front", "Base (1)")]));
+        let (normal, piece, named) = split_into("Base", "Base (1)", json!("all"));
+        assert_eq!((normal, piece.as_str()), (1.0, "Base (1)"));
+        assert_eq!(named, names([("front", "Base"), ("behind", "Base (1)")]));
+        // Names that don't tell the pieces apart, and a source that states no pieces.
+        assert_eq!(split_into("Base", "Base", json!("all")).0, 1.0);
+        assert_eq!(split_into("Base (1)", "Base", Value::Null).0, 1.0);
     }
 
     #[test]

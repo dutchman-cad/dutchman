@@ -68,6 +68,15 @@ pub(super) fn project(
                     .get("tool")
                     .ok_or("its splitting tool is not resolved")?;
                 let tool = match kind(tool) {
+                    Some("plane")
+                        // cadmpeg marks a feature of which it states only a part.
+                        if plan
+                            .features
+                            .get(feature)
+                            .is_some_and(|split| split.get("unstated").is_some()) =>
+                    {
+                        return Err("part of its split is not read".into());
+                    }
                     // An origin plane is no feature: its frame is all there is to it.
                     Some("plane") if tool.pointer("/value/frame").is_some() => tool.clone(),
                     Some("plane") => {
@@ -697,18 +706,38 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     };
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
     let intersects = mode.get("method") == Some(&json!({"kind":"intersect"}));
+    if let Some(pieces) = pieces.filter(|_| !by_plane) {
+        // Such a tool cuts only as far as it reaches or is extended, which is not proven yet.
+        let what = if pieces == "split_body" {
+            "a body"
+        } else {
+            "faces"
+        };
+        return Err(format!(
+            "splitting {what} by a tool other than a plane is not supported yet"
+        ));
+    }
     if by_plane {
+        // A trim by a plane is stated like a split whose kept side was not read.
+        if pieces.is_none() {
+            return Err("which pieces its split keeps is not read".into());
+        }
         // Fusion states no method for a body split: a plane can only cross the body.
         if !intersects && (label == "split_face" || mode.get("method").is_some()) {
             return Err("its split method is not supported yet".into());
         }
         let mut mapped = json!({"targets":targets,"tool":split_plane(tools)?});
-        if let (true, Some(fields)) = (label == "split_face", mapped.as_object_mut()) {
-            // A plane has no end, so it always cuts as an extended tool does.
-            fields.insert(
-                "method".into(),
-                json!({"kind":"surface_intersection","extend":true}),
-            );
+        if let Some(fields) = mapped.as_object_mut() {
+            if label == "split_face" {
+                // A plane has no end, so it always cuts as an extended tool does.
+                fields.insert(
+                    "method".into(),
+                    json!({"kind":"surface_intersection","extend":true}),
+                );
+            } else {
+                // Both pieces stay, so the writer may choose which one keeps the name.
+                fields.insert("pieces".into(), json!("all"));
+            }
         }
         return Ok(json!({"kind":label,"value":mapped}));
     }
@@ -759,12 +788,6 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         Some(v) if v == &json!({"kind":"off"}) => false,
         _ => return Err("its splitting tool extension is not supported yet".into()),
     };
-    if label == "split_body" && extend {
-        return Err("body split extension is not supported yet".into());
-    }
-    if label == "split_body" && pieces.is_some() && mode.get("method").is_none() {
-        return Err("splitting a body by a tool other than a plane is not supported yet: the tool cuts only as far as it reaches".into());
-    }
     if !intersects {
         return Err("its split method is not supported yet".into());
     }
@@ -776,6 +799,8 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 json!({"kind":"surface_intersection","extend":extend}),
             );
         }
+    } else if extend {
+        return Err("body split extension is not supported yet".into());
     }
     Ok(json!({"kind":label,"value":mapped}))
 }
