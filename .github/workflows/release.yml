@@ -29,6 +29,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
     outputs:
       run_id: ${{ steps.find.outputs.run_id }}
       version: ${{ steps.version.outputs.version }}
@@ -70,10 +71,15 @@ jobs:
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Check release blocker tests
+      - name: Check release blockers
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
-        run: python3 .release-tools/scripts/check-release-blockers.py --tag "v$RELEASE_VERSION" --allow-file scripts/release-blockers-allowed.txt
+        run: |
+          gh issue list --repo "$REPO" --label "${RELEASE_VERSION%.*}-blocker" --state open --limit 500 \
+            --json number,title > "$RUNNER_TEMP/blockers.json"
+          python3 .release-tools/scripts/check-release-blockers.py --tag "v$RELEASE_VERSION" \
+            --allow-file scripts/release-blockers-allowed.txt --open-issues "$RUNNER_TEMP/blockers.json"
       - name: Require full CI on the release commit
         run: python3 .release-tools/scripts/require-green-ci.py "$REPO" "$(git rev-parse HEAD)" "$TAG"
       - id: find

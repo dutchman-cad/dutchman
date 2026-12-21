@@ -49,7 +49,7 @@ const TEXT: &str = r##"#[ignore = "0.7-blocker"]"##;
         self.assertEqual(len(found), 1)
 
     def test_tags_allowlist_and_tracked_only(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / '.lane') as folder:
+        with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'Cargo.toml').write_text('[workspace.package]\nversion = "0.7.2"\n')
             (root / 'a.rs').write_text('''#[test] #[ignore = "0.7-blocker #1234: Fix it."] fn a() {}
@@ -69,6 +69,18 @@ const TEXT: &str = r##"#[ignore = "0.7-blocker"]"##;
                 self.assertTrue(GUARD.check(root, allow_file=allow)[1])
                 with self.assertRaises(ValueError):
                     GUARD.check(root, 'v0.7')
+
+    def test_open_issues_block_unless_allowed(self):
+        issues = [{'number': 77, 'title': 'A regression without a test'}]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            allow = root / 'allowed.txt'
+            allow.write_text('// none\n')
+            with patch.object(GUARD.subprocess, 'check_output', return_value=b''):
+                errors = GUARD.check(root, 'v0.7.0', allow, issues)[1]
+                self.assertEqual(errors, ['open blocker issue #77: A regression without a test'])
+                allow.write_text('#77: Ship as a known issue.\n')
+                self.assertFalse(GUARD.check(root, 'v0.7.0', allow, issues)[1])
 
     def test_json_cli(self):
         output = io.StringIO()

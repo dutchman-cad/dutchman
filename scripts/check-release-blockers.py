@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check tracked Rust ignore markers before promoting a release."""
+"""Check known release blockers before promoting a release: ignored tests and open issues."""
 import argparse
 import json
 from pathlib import Path
@@ -89,7 +89,7 @@ def version_key(version):
     return parts + (0,) * (3 - len(parts))
 
 
-def check(root, tag=None, allow_file=None):
+def check(root, tag=None, allow_file=None, open_issues=()):
     tracked = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.rs'], cwd=root).decode().split('\0')
     blockers, errors = [], []
     for name in sorted(filter(None, tracked)):
@@ -108,7 +108,8 @@ def check(root, tag=None, allow_file=None):
                 errors.append(f'{allow_file}:{line}: duplicate issue {match[1]}')
             else:
                 allowed.add(match[1])
-        for issue in sorted(allowed - {b['issue'] for b in blockers}):
+        known = {b['issue'] for b in blockers} | {f"#{i['number']}" for i in open_issues}
+        for issue in sorted(allowed - known):
             errors.append(f'{allow_file}: {issue} matches no blocker')
     if tag:
         if re.fullmatch(r'v0\.0\.0-dryrun[\w.-]*', tag):
@@ -120,6 +121,10 @@ def check(root, tag=None, allow_file=None):
         for b in blockers:
             if version_key(b['version']) <= version_key(version) and b['issue'] not in allowed:
                 errors.append(f"{b['file']}:{b['line']}: {b['test']} {b['issue']}: {b['reason']} (blocks {b['version']})")
+    for issue in open_issues:
+        number = f"#{issue['number']}"
+        if number not in allowed:
+            errors.append(f"open blocker issue {number}: {issue['title']}")
     return blockers, errors
 
 
@@ -127,11 +132,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tag')
     parser.add_argument('--allow-file', type=Path)
+    parser.add_argument('--open-issues', type=Path,
+                        help='JSON from gh issue list --json number,title')
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
     try:
-        blockers, errors = check(Path.cwd(), args.tag, args.allow_file)
+        issues = json.loads(args.open_issues.read_text()) if args.open_issues else ()
+        blockers, errors = check(Path.cwd(), args.tag, args.allow_file, issues)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         return 1

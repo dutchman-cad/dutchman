@@ -346,7 +346,8 @@ conditions. Run the ignored test explicitly with
 `python3 scripts/check-release-blockers.py --tag v0.7.0` refuses blockers for that
 version or any earlier version (a minor version means patch zero). Without `--tag`,
 it checks marker syntax only. `--list --json` prints the inventory for a PR body.
-Release promotion checks the tagged sources before selecting artifacts, including
+Release promotion also stops on every open issue labeled `0.7-blocker` (the label of the
+version being released). It checks the tagged sources before selecting artifacts, including
 on dry runs, which use the workspace version and never publish. An approved known
 issue can ship using `--allow-file scripts/release-blockers-allowed.txt`; each line
 must be `#1234: Reason to ship`, with `//` for comments. Stale entries fail the check.
