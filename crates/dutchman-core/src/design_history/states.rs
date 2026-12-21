@@ -600,6 +600,32 @@ impl<'a> StateIndex<'a> {
                 .clone(),
         )
     }
+    /// Resolve a unique current, unconfigured state at a feature boundary.
+    /// `before` selects the input boundary; otherwise select the feature's result.
+    pub fn feature_records(&self, feature: &str, before: bool) -> Option<Rc<Topology>> {
+        use cadmpeg_ir::design::evaluation::EvaluationStatus;
+        let input = if before {
+            Some(&self.outputs.places.get(feature)?.before)
+        } else {
+            None
+        };
+        let mut candidates = self.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.status == EvaluationStatus::Current
+                && evaluation.configuration.is_none()
+                && match &evaluation.of {
+                    Evaluated::State(position) if before => Some(position) == input,
+                    Evaluated::State(Position::After(Member::Feature(id))) if !before => {
+                        id.as_str() == feature
+                    }
+                    _ => false,
+                }
+        });
+        let evaluation = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        Some(self.resolve(evaluation)?.records.clone())
+    }
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;
