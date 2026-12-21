@@ -805,6 +805,19 @@ impl SolidCraftWriter {
             if live != Live::Partial {
                 taken.add_defaults(history.default_bodies.keys().cloned());
             }
+            if live == Live::Partial
+                && history.stop.as_deref().is_some_and(|reason| {
+                    reason.contains("cross-root") || reason.contains("multiple modeling timelines")
+                })
+                && model
+                    .ir
+                    .design
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.roots.len() > 1)
+            {
+                looks.namespace_import_bodies(&model.name);
+            }
             looks.rename_bodies("Original geometry", &mut taken);
             document::original_looks(&mut doc, &looks);
         }

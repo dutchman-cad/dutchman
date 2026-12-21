@@ -1830,6 +1830,26 @@ fn independent_modeling_roots_keep_the_primary_prefix() {
 }
 
 #[test]
+fn freecad_imported_roots_keep_independent_sketch_owners() {
+    let mut wire = independent_modeling_roots();
+    let sketch = feature_id(3);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":sketch,"definition":{"operation":{"kind":"sketch","value":{}}}
+        }));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":sketch}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.members.contains(&sketch));
+    assert!(!order.refusals.contains_key(&sketch));
+    assert!(order.refusals.contains_key(&feature_id(2)));
+}
+
+#[test]
 fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
     let mut wire = independent_modeling_roots();
     wire["design"]["features"][1]["definition"]["operation"] =
