@@ -3767,7 +3767,9 @@ mod tests {
 
     #[test]
     fn a_color_with_a_blank_owner_does_not_refuse_the_design() {
+        use crate::design_history::tests::{design_only, square_sketch};
         use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
+        use serde_json::json;
         for (owner, kept) in [("", 0), (" ", 0), ("Boss", 1)] {
             let mut ir = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
             let appearance: Appearance = serde_json::from_value(json!({
