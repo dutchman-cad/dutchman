@@ -527,6 +527,10 @@ fn constraint(row: &Value) -> Value {
         "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature" => {
             (kind, pair())
         }
+        "polygon" => (
+            "native",
+            json!({"kind":"polygon", "operands": d["polygon"]["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values":[]}),
+        ),
         "equal" => (
             kind,
             json!({"members": [operand(&d["first"]), operand(&d["second"])]}),

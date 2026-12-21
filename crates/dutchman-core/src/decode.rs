@@ -2961,6 +2961,10 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         }
         other => other.to_string(),
     };
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle && recovery {
+        return crate::onshape::bundle_failure(cause);
+    }
     if format == Format::Rhino && recovery {
         return Error::Decode(format!(
             "This Rhino file looks incomplete; open the original in Rhino and save it again. Reader detail: {cause}"

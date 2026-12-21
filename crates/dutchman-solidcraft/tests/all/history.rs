@@ -4992,6 +4992,27 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
 fn curved_hole(rounded: bool, placement: Value) -> Model {
     let model = historical_hole(false, placement);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Replacing the location-sketch feature also removes its unused sketch arena.
+    // Otherwise translation inserts that orphan sketch back into the timeline.
+    let replaced_sketch = wire["model"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] != SKETCH)
+        .map(|sketch| sketch["id"].clone())
+        .unwrap_or(Value::Null);
+    if !replaced_sketch.is_null() {
+        wire["model"]["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["id"] != replaced_sketch);
+        for arena in ["sketch_entities", "sketch_constraints"] {
+            wire["model"][arena]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["sketch"] != replaced_sketch);
+        }
+    }
     let earlier = if rounded {
         let blend = blend_on(
             cube_with_history(10.0, first_profile(), None),
@@ -8403,14 +8424,23 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                 );
                 assert!(history_line(&report).contains("volume"));
             }
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
+            // The writer reads design history first. Editing the projected legacy
+            // angles leaves the design run authoritative and repeats the endpoint.
+            let mut corrected = 0;
+            for feature in wire["design"]["features"].as_array_mut().unwrap() {
                 if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["angles"] =
-                        json!((0..8)
-                            .map(|i| i as f64 * std::f64::consts::TAU / 8.0)
-                            .collect::<Vec<_>>());
+                    let layout = &mut feature["definition"]["operation"]["value"]["layout"];
+                    assert_eq!(layout["kind"], "circular");
+                    layout["value"]["angular"]["spacing"] = json!({
+                        "kind": "pitch", "value": {
+                            "count": {"kind": "literal", "value": 8.0},
+                            "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
+                        }
+                    });
+                    corrected += 1;
                 }
             }
+            assert_eq!(corrected, 1);
             Model {
                 ir: common::legacy::from_str(&wire.to_string()).unwrap(),
                 ..model
@@ -22483,6 +22513,19 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         &mut Report::default(),
     )
     .unwrap();
+    for feature in dutchman_core::ir_wire::to_value(&model.ir).unwrap()["design"]["features"]
+        .as_array()
+        .unwrap()
+    {
+        if let Some(value) =
+            feature.pointer("/definition/operation/value/native_options/inventor:origin_folder")
+        {
+            eprintln!(
+                "Inventor origin folder typed provenance: {value}; datum: {}",
+                feature["definition"]
+            );
+        }
+    }
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -30040,7 +30083,7 @@ fn sketch_split_face(curves: Vec<Value>, tool: Option<Value>) -> Model {
         .find(|f| f["definition"]["value"]["kind"] == "split_face")
         .unwrap()["definition"]["value"]["value"]["tool"] = json!({"kind": "path", "value": tool});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -30151,7 +30194,7 @@ fn unextended(model: Model) -> Model {
         .unwrap()["definition"]["value"]["value"]["method"] =
         json!({"kind": "surface_intersection", "extend": false});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -30240,8 +30283,10 @@ fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
         (
             vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
             Some(
+                // Members use canonical identity order; the explicit sketch still owns
+                // only one of the two curves, so the selection must be refused.
                 json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH,
-                "curves": ["f3d:model:sketch-entity#1"]}}),
+                "curves": ["f3d:model:sketch-entity#1", "f3d:model:sketch-entity#91"]}}),
             ),
             "which is not a curve of its sketch",
         ),
@@ -30392,6 +30437,9 @@ fn split_face_partition_dependent_feature_is_refused_after_split_is_left_out() {
             let x = edge[point]["x"].as_f64().unwrap();
             edge[point]["x"] = json!(x * 0.4);
         }
+        // The old analytic carrier describes the complete edge, not this partition.
+        // Samples and tangent now describe the synthetic partition boundary.
+        edge.as_object_mut().unwrap().remove("carrier");
     }
     topology = serde_json::from_str(&topology.to_string().replace(
         "test:face:historical-face#target",
@@ -31010,7 +31058,7 @@ fn thread_base_cylinder(with_input: bool) -> Model {
     .unwrap();
     let m = &mut wire["model"];
     m["history_bodies"] = json!([{"id":"synthetic:thread:history#0","produced_by":"f3d:model:feature#1",
-        "state":{"ordinal":1,"identifier":7},"topology":topology}]);
+        "state_of": "synthetic:cube:body#0", "state":{"ordinal":1,"identifier":7},"topology":topology}]);
     m["features"]
         .as_array_mut()
         .unwrap()

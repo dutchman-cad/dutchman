@@ -553,3 +553,25 @@ fn integer_occurrences_bind_as_numbers_but_boolean_flags_do_not() {
     row["value"] = json!({"kind":"boolean","value":true});
     assert!(bound(&json!({"parameters":[row]}), &dimension).is_err());
 }
+
+// Keep the transactional reader's first refusal visible in the round-trip gate.
+#[test]
+fn round_trip_parameter_diagnostics() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-solidcraft/tests/fixtures/P09a.FCStd");
+    let model = crate::read(
+        crate::Format::FreeCadDocument,
+        &path,
+        &mut crate::Report::default(),
+    )
+    .unwrap();
+    let view = ReadView::new(&model.ir).unwrap();
+    for scope in view.design().rows("scopes") {
+        let definition = text(scope, "definition").unwrap();
+        let result = read(&view, definition);
+        eprintln!(
+            "parameter read: {:?}; fallback: {:?}",
+            result.source, result.fallback
+        );
+    }
+}
