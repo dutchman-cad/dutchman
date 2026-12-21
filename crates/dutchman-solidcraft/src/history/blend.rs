@@ -84,6 +84,8 @@ const INPUT_LENGTH: &str = "its input edge midpoint cannot be proven to select e
 const INPUT_KIND: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it is not the same kind of curve";
 const INPUT_TANGENT: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edge through it does not run along its tangent";
 const INPUT_SOURCE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: its own source geometry is inconsistent";
+const WITNESS_TREATMENT: &str =
+    "witness-carrier edge picks for this blend treatment are not supported yet";
 const DIMENSION: &str = "its blend dimension is not a positive finite length";
 /// How far, in millimeters, an unequal chamfer's edges may be from a source face's plane or from
 /// SolidCraft's edges.
@@ -940,18 +942,22 @@ fn group(
     } else {
         Vec::new()
     };
+    // These treatments are proven from the whole edge, so its line alone is not enough.
+    let whole = angle_chamfer || setbacks.is_some();
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || angle_chamfer || setbacks.is_some() {
-            return Err(
-                "witness-carrier edge picks for this blend treatment are not supported yet"
-                    .to_owned(),
-            );
+        if curvature {
+            return Err(WITNESS_TREATMENT.to_owned());
         }
-        carrier_edges(selection, ctx)?
+        if whole {
+            Vec::new()
+        } else {
+            carrier_edges(selection, ctx)?
+        }
     } else {
         Vec::new()
     };
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
+        Some("carrier_edge") if whole => witness_edges(selection, ctx)?,
         Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx).map_err(|why| if two_offsets { format!("{}: {why}", order::UNRESOLVED) } else { why })?,
         Some("generated") => generated(selection, ctx)?,
@@ -1741,6 +1747,46 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
             }
         })
         .collect()
+}
+
+/// The straight edges of a witness-carrier selection, from the two ends each one states.
+fn witness_edges(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), String> {
+    const ENDS: &str = "its edge witness ends do not bound its line";
+    let carriers = carrier_edges(selection, ctx)?;
+    let rows = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .ok_or(WITNESS_TREATMENT)?;
+    let mut inputs = Vec::new();
+    let mut points = Vec::new();
+    for (row, carrier) in rows.iter().zip(&carriers) {
+        let Carrier::Line { origin, direction } = *carrier else {
+            return Err(WITNESS_TREATMENT.to_owned());
+        };
+        let Some([start, end]) = row.get("ends").and_then(Value::as_array).map(Vec::as_slice)
+        else {
+            return Err(WITNESS_TREATMENT.to_owned());
+        };
+        let ends = (v3(Some(start)).ok_or(ENDS)?, v3(Some(end)).ok_or(ENDS)?);
+        let on_line = |point: V3| {
+            let along = scale(direction, dot(sub(point, origin), direction));
+            near(point, add(origin, along))
+        };
+        if near(ends.0, ends.1) || !on_line(ends.0) || !on_line(ends.1) {
+            return Err(ENDS.to_owned());
+        }
+        let point = scale(add(ends.0, ends.1), 0.5);
+        inputs.push(Input {
+            point,
+            ends,
+            tangent: unit(sub(ends.1, ends.0)).ok_or(ENDS)?,
+            length: distance(ends.0, ends.1),
+            straight: true,
+            circle: None,
+        });
+        points.push(point);
+    }
+    Ok((inputs, points))
 }
 
 /// Each witness carrier must hold exactly one edge of the rebuilt input body.
@@ -4749,6 +4795,45 @@ mod tests {
         ctx.feature_ids.clear();
         let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
         assert!(reason.contains("not replayed"), "{reason}");
+    }
+
+    #[test]
+    fn witness_ends_give_the_whole_straight_edge() {
+        let document = blend_edges();
+        let ctx = Context::testing(&document);
+        let select = |curve: Value, ends: Value| {
+            let mut edge = json!({ "curve": curve });
+            if !ends.is_null() {
+                edge["ends"] = ends;
+            }
+            json!({"kind": "carrier_edge", "value": {"edges": [edge]}})
+        };
+        let line = json!({"kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let ends = json!([{"x": 10.0, "y": 0.0, "z": 5.0}, {"x": 0.0, "y": 0.0, "z": 5.0}]);
+        let (inputs, points) =
+            super::witness_edges(&select(line.clone(), ends.clone()), &ctx).unwrap();
+        assert_eq!(points, vec![[5.0, 0.0, 5.0]]);
+        assert_eq!(inputs[0].ends, ([10.0, 0.0, 5.0], [0.0, 0.0, 5.0]));
+        assert_eq!(inputs[0].tangent, [-1.0, 0.0, 0.0]);
+        assert_eq!(inputs[0].length, 10.0);
+        assert!(inputs[0].straight && inputs[0].circle.is_none());
+
+        let circle = json!({"kind": "circle", "center": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "radius": 2.0});
+        let beside = json!([{"x": 10.0, "y": 1.0, "z": 5.0}, {"x": 0.0, "y": 0.0, "z": 5.0}]);
+        let closed = json!([{"x": 1.0, "y": 0.0, "z": 5.0}, {"x": 1.0, "y": 0.0, "z": 5.0}]);
+        for (curve, ends, reason) in [
+            (line.clone(), Value::Null, "this blend treatment"),
+            (circle, ends, "this blend treatment"),
+            (line.clone(), beside, "do not bound its line"),
+            (line, closed, "do not bound its line"),
+        ] {
+            let error = super::witness_edges(&select(curve, ends), &ctx)
+                .err()
+                .unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]

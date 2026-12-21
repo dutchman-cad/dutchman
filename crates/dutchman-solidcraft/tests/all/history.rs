@@ -3667,6 +3667,11 @@ fn every_non_angle_revolve_end_has_a_specific_refusal() {
             json!({"kind": "two_sided", "first": {"kind": "angle", "angle": 1.0},
                 "second": termination}),
         ] {
+            // CADIR states a full turn as through all from the profile plane. The adapter
+            // writes both the one-sided and the symmetric form that way.
+            if extent["termination"]["kind"] == "through_all" {
+                continue;
+            }
             let (_, report) = convert(
                 &ring_history(extent),
                 &SolidCraftWriter::new().verification(Verification::Off),
@@ -30347,13 +30352,40 @@ fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
 fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
     let _integration_test = crate::parallel_test();
     let mut operation = design_revolve(1, 1.0);
-    operation["value"]["span"] =
-        design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"}));
+    operation["value"]["span"] = design_span(design_amount(1.0), json!({"kind": "through_all"}));
     let (_, report) = projected(design_cube(
         vec![design_feature(1, "Cutout", operation)],
         &[(1, 1)],
         None,
     ));
+    assert!(
+        history_line(&report).contains("no material-search termination option"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn solid_edge_through_all_revolve_is_a_full_turn() {
+    let _integration_test = crate::parallel_test();
+    let revolve = |span: Value| {
+        let mut operation = design_revolve(1, 1.0);
+        operation["value"]["span"] = span;
+        projected(design_cube(
+            vec![design_feature(1, "Protrusion", operation)],
+            &[(1, 1)],
+            None,
+        ))
+    };
+    let through_all = || json!({"kind": "through_all"});
+    let (document, report) = revolve(design_span(json!({"kind": "at_origin"}), through_all()));
+    let (stated, _) = revolve(design_span(
+        json!({"kind": "at_origin"}),
+        design_amount(std::f64::consts::TAU),
+    ));
+    assert_eq!(document["features"][1]["type"], "revolve", "{report:?}");
+    assert_eq!(document["features"][1], stated["features"][1]);
+
+    let (_, report) = revolve(design_span(design_amount(1.0), through_all()));
     assert!(
         history_line(&report).contains("no material-search termination option"),
         "{report:?}"

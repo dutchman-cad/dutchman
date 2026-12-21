@@ -406,8 +406,15 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
     }
     let spacing = run.get("spacing").ok_or("its run states no spacing")?;
     let body = payload(spacing);
+    let read = |value: &Value| {
+        if what == "angular" {
+            binder.angle(value)
+        } else {
+            binder.number(value)
+        }
+    };
     let number = |key: &str, what: &str| -> Result<f64, String> {
-        binder.number(
+        read(
             body.get(key)
                 .ok_or_else(|| format!("its {what} is not stated"))?,
         )
@@ -453,7 +460,7 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
                 if gap.is_null() {
                     return Err("one of its neighbor spacings is not stated".to_owned());
                 }
-                at += binder.number(gap)?;
+                at += read(gap)?;
                 offsets.push(at);
             }
             if offsets.len() as u64 > MAX_INSTANCES {

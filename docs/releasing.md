@@ -389,7 +389,7 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins cadmpeg at `dff3e1bcd79704881b7c6ce7dba216fca3323ab9`, cadmpeg 0.7.8 with fixes from our fork. Dutchman reads every
+Dutchman pins cadmpeg at `6aa1b040e03cfd33fd88aa28b3ca9f43b415bc57`, cadmpeg 0.7.8 with fixes from our fork. Dutchman reads every
 design's history through cadmpeg's design layer, which replaced the history-body, spreadsheet and
 drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
 (https://github.com/dutchman-cad/dutchman/issues/1271).

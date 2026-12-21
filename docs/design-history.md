@@ -42,7 +42,9 @@ require all remaining document fields to agree.
 Parameter-binding regressions build typed design parameters with resolved quantity
 caches and explicit expression-reference tokens. They check the consumer's projected
 extent, parameter ownership, retained expression and dependency identities, and
-`bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
+`bound_parameter` source property. Source expression evaluation belongs to cadmpeg, except
+for a neutral expression whose value the source does not store: a decoder never computes it,
+so the projection evaluates it and names the parameter in `evaluated_parameter`.
 
 Onshape regression bundles distinguish final geometry exports from historical
 body-detail snapshots. A snapshot used as a feature-input witness does not replace
@@ -322,6 +324,22 @@ vertices. The stricter proof against SolidCraft's rebuilt edge still follows.
 Missing vertices, unsupported placements, and unproven curve data retain the
 existing refusal. Sampling does not enable curved flange attachments or relax
 shell, draft, pattern, or blend replay checks.
+
+Explicit all-body Boolean targets retain join, cut, and intersection operations.
+Chamfer sets measured by face offsets retain their stated distances; other
+measurement conventions remain reported as not supported yet.
+A revolve that runs through all from its profile plane is a full turn and stays editable.
+An assigned Onshape variable keeps its value as a parameter; its own history row builds
+no geometry and does not stop the features after it.
+A fillet or chamfer that lists its edges explicitly, with propagation off, keeps those edges.
+A straight edge that states only its ends and an interior point must match exactly one
+rebuilt edge, or the blend keeps its final geometry with a named reason.
+A chamfer with two different setbacks also needs those ends: each setback's face is the one
+that puts the chamfer where the source's final body has it.
+A dimension whose source states only an expression takes the value of that expression. It
+stays unresolved, and the feature keeps its final geometry, when the expression reads an
+unresolved parameter or when a configuration overrides a parameter. The value must also have
+the unit the field takes: a length for a length field, and an angle for an angle field.
 
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside

@@ -30,16 +30,22 @@ pub(super) struct ScopeOrder {
     pub rolled_back: BTreeSet<String>,
 }
 
+/// Whether a native operation is a tree node or an assigned variable. The design states
+/// the variable's value as a parameter, so its row has no geometry recipe.
+pub(super) fn builds_nothing(operation: &Value) -> bool {
+    kind(operation) == Some("native")
+        && text(payload(operation), "kind").is_some_and(|name| {
+            name == "onshape:assignVariable" || name.rsplit(':').next() == Some("tree_node")
+        })
+}
+
 // Sketch owners and explicit structural nodes build no body geometry. Their
 // relative order beside the body timeline does not imply a modeling recipe.
 pub(super) fn independent_group_feature(feature: &Value) -> bool {
     let Some(operation) = feature.pointer("/definition/operation") else {
         return false;
     };
-    matches!(kind(operation), Some("sketch" | "spatial_sketch"))
-        || (kind(operation) == Some("native")
-            && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
-                == Some("tree_node"))
+    matches!(kind(operation), Some("sketch" | "spatial_sketch")) || builds_nothing(operation)
 }
 
 /// The order of every scope's history. A design of several scopes, one per product

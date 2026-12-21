@@ -365,8 +365,8 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
         .unwrap();
     assert!(loss.detail.contains("the source states only its own kind"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
-    // With no proven input edge the reader keeps the fillet as a native step.
-    assert_eq!(outcome.features[3].kind, "native");
+    // The fillet lists its edge explicitly, so it keeps its kind behind the blocking feature.
+    assert_eq!(outcome.features[3].kind, "fillet");
     assert_eq!(outcome.features[3].status, FeatureStatus::Blocked);
     assert!(outcome.features[3]
         .reason
