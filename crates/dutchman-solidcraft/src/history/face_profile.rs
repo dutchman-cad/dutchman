@@ -2261,7 +2261,7 @@ pub(crate) fn caps(proof: &Proof, replay: &Replay) -> Vec<Cap> {
     offsets
         .into_iter()
         .filter_map(|shift| {
-            let mirrored = prove(&proof.shifted(shift)?, replay).ok()?;
+            let mirrored = prove_for_outcome(&proof.shifted(shift)?, replay, None).ok()?;
             Some(Cap { shift, mirrored })
         })
         .collect()
