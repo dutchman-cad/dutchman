@@ -247,6 +247,9 @@ fn native_body_face_witness_uses_the_extent_resolver() {
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
         "bodies":["body"],"faces":["face"],"face_owners":[{"face":"face","body":"body"}],
         "face_geometry":[{"face":"face","surface":surface,"reversed":false}]})];
+    // Match the index built alongside stored topologies by project_design.
+    plan.input_topologies_by_feature
+        .insert("consumer".to_owned(), vec![0]);
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"surface":surface}}]}});
     assert_eq!(

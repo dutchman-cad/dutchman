@@ -1045,23 +1045,37 @@ mod tests {
     #[test]
     fn principal_plane_histories_request_no_evaluator_work() {
         for count in [1, 10_000] {
-            let mut model = crate::testing::cube();
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["features"] = serde_json::Value::Array(
-                (0..count)
-                    .map(|i| {
-                        serde_json::json!({
-                            "id": format!("test:datum:feature#{i}"),
-                            "ordinal": i, "name": "Synthetic principal plane", "outputs": [],
-                            "definition": {"kind": "operation", "value": {
-                                "kind": "datum_principal_plane", "value": {"plane": "top"}
-                            }}
-                        })
-                    })
-                    .collect(),
+            use crate::testing::design;
+
+            // History view rows are derived on read; build the actual design timeline.
+            let mut features = vec![design::feature(
+                count,
+                "Synthetic block",
+                serde_json::json!({"kind":"primitive","value":{
+                    "shape":{"kind":"box","value":{"size":[
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0},
+                        {"kind":"literal","value":1.0}]}},
+                    "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                    "native_options":{},"source_settings":{}}}),
+            )];
+            features.extend((0..count)
+                .map(|i| {
+                    design::feature(
+                        i,
+                        "Synthetic principal plane",
+                        serde_json::json!({"kind":"datum","value":{
+                            "element":{"kind":"plane","value":{
+                                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                                        "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                                            "value":{"entity":"xy_plane"}}}]}}}}],
+                                "after":[],"resolved_in":{}}},
+                            "native_options":{},"source_settings":{}}}),
+                    )
+                })
             );
-            wire["model"]["sketches"] = serde_json::json!([]);
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            let model = design::with_design(crate::testing::cube(), features, vec![], vec![]);
             let mut host = CountingHost::default();
             let mapping = crate::history::map_with_profile_check(
                 &model,
@@ -1071,11 +1085,20 @@ mod tests {
                 &mut host,
                 None,
             );
-            assert!(mapping.result.is_ok());
-            assert_eq!(mapping.features.len(), count);
+            assert!(
+                mapping.result.is_ok(),
+                "{:?}",
+                mapping.result.as_ref().err()
+            );
+            assert_eq!(mapping.features.len(), count as usize + 1);
+            assert_eq!(
+                mapping.features[0].status,
+                dutchman_core::FeatureStatus::Mapped
+            );
             assert!(mapping
                 .features
                 .iter()
+                .skip(1)
                 .all(|feature| feature.status == dutchman_core::FeatureStatus::NotNeeded));
             assert_eq!(host.0, 0);
         }

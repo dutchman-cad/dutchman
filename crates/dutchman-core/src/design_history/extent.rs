@@ -867,13 +867,13 @@ mod input_proof_tests {
         let pinned = json!({"at":pin,"picks":{"kind":"named","value":[pick("pinned-face")]}});
         assert_eq!(
             input_faces(&pinned, "f", &states).unwrap()["value"],
-            json!(["pinned-face"])
+            json!({"state":"pinned","faces":["pinned-face"],"native":"design input faces"})
         );
         let input =
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick("input-face")]}});
         assert_eq!(
             input_faces(&input, "f", &states).unwrap()["value"],
-            json!(["input-face"])
+            json!({"state":"input","faces":["input-face"],"native":"design input faces"})
         );
         let other = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"g"}}});
         let unstored = json!({"at":other,"picks":{"kind":"named","value":[pick("pinned-face")]}});

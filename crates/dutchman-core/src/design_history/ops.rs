@@ -2700,6 +2700,8 @@ mod face_extent_tests {
         let mut plan = Plan::new(&d).unwrap();
         plan.input_topologies =
             vec![json!({"id":"input","input_of":feature_id(2),"faces":["test:brep:face#1"]})];
+        plan.input_topologies_by_feature
+            .insert(feature_id(2), vec![0]);
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":feature_id(1),"index":0}}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
         let operation = json!({"profile":super::super::tests::whole_sketch(1),
             "direction":{"kind":"profile_normal"},
