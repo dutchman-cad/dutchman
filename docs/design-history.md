@@ -331,3 +331,6 @@ Linked design source scopes stay in their companion document. Their features do
 not replay in the host before the insert, where their body names would collide
 with the inserted bodies. This does not establish captured Boolean results:
 those still require evidence from the decoded history.
+
+Chamfer sets measured by face offsets retain their stated distances; other
+measurement conventions remain reported as not supported yet.
