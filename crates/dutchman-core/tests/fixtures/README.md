@@ -1,7 +1,8 @@
 # Test fixtures
 
 Every file here is a synthetic test input from cadmpeg (<https://github.com/cadmpeg/cadmpeg>,
-Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
+Apache-2.0; its donated FreeCAD corpus is CC0-1.0), a CC0 CAD Fixture Recipes model, or a CC0
+model made for these tests, as its row says.
 None is a real design.
 
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
@@ -21,6 +22,9 @@ geometry. It uses no external design or fixture file.
 | `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
 | `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
 | `joint_revolute_angle_offset_limits.f3d` | A Fusion design (CC0-1.0) of a 40 x 30 x 10 mm box and a 10 mm cube, joined by a revolute joint about Z with the angle offset 20 degrees and the limits -30 to 60 degrees, driven to 25 degrees. Its joint frames are aligned. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` in cadmpeg PR #5006 (SHA-256 `fa671e24…4e32d63`). |
+| `fusion_split_body_plane.f3d` | A Fusion design of a 40 x 30 x 10 mm box split into two bodies (4500 and 7500 mm³) by a construction plane 15 mm from YZ, with "Extend Splitting Tool" on. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `9d6da1a8…958de025`). |
+| `fusion_split_face_plane.f3d` | The same box with its top face split by the same plane: one body of 12000 mm³ and seven faces. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitface_plane_on.f3d`, and dedicated CC0-1.0 (SHA-256 `483f3379…5e454825`). |
+| `fusion_split_body_origin.f3d` | A Fusion design of two boxes, one of them split by the YZ origin plane: three bodies of 8000 mm³. | Built from a new empty design through the Fusion API in Fusion 2706.1.17 for the cadmpeg project's Fusion control suite (cadmpeg issue #4149), as `splitbody_origin.f3d`, and dedicated CC0-1.0 (SHA-256 `5e2672f4…5d9190e4`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
 | `synthetic_cube.eprt` | A synthetic eDrawings part holding one solid 10 mm cube (one body, six faces) as a display mesh. | Copied unchanged from cadmpeg, `crates/cadmpeg-codec-edrawings/tests/golden/fixtures/`, written by that crate's synthetic test writer (`UPDATE_GOLDEN_FIXTURES=1`). |
 | `synthetic_assembly.easm` | A synthetic eDrawings assembly holding two bodies, three leaf instances, a group nested in a group, a turned shell instance and a display state hiding one instance, all in the one file. | Same folder and writer as `synthetic_cube.eprt`. |
