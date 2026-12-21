@@ -3049,7 +3049,8 @@ zero profile fit. The report fields are unchanged.
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
 Those rebuilt features require a successful geometry comparison with the original;
-an unavailable or differing replay keeps the original geometry visible.
+an unavailable or differing replay keeps the original geometry visible. For the bend of an
+attached plate, the detail says its relief, remnant, gap, and transition lengths were not written.
 
 Loft native-option maps also emit `design-history/native-options-unread` at info severity.
 The subject names the loft, and the detail lists the option keys and states that rebuilt
