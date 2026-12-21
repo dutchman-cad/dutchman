@@ -30012,7 +30012,7 @@ fn sketch_split_face(curves: Vec<Value>, tool: Option<Value>) -> Model {
         .find(|f| f["definition"]["value"]["kind"] == "split_face")
         .unwrap()["definition"]["value"]["value"]["tool"] = json!({"kind": "path", "value": tool});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -30123,7 +30123,7 @@ fn unextended(model: Model) -> Model {
         .unwrap()["definition"]["value"]["value"]["method"] =
         json!({"kind": "surface_intersection", "extend": false});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -30212,8 +30212,10 @@ fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
         (
             vec![tool_line(91, [4.0, 2.0], [4.0, 8.0])],
             Some(
+                // The design selection identifies the intended sketch through its first
+                // curve; the second curve belongs to another sketch and must be refused.
                 json!({"kind": "sketch_curves", "value": {"sketch": TOOL_SKETCH,
-                "curves": ["f3d:model:sketch-entity#1"]}}),
+                "curves": ["f3d:model:sketch-entity#91", "f3d:model:sketch-entity#1"]}}),
             ),
             "which is not a curve of its sketch",
         ),

@@ -2,7 +2,7 @@
 use super::{lit, output, profile, resolved, whole_sketch};
 use serde_json::{json, Value};
 
-fn pick(value: &Value) -> Option<Value> {
+pub(super) fn pick(value: &Value) -> Option<Value> {
     let value = if value["kind"] == "planar" {
         &value["value"]
     } else {
