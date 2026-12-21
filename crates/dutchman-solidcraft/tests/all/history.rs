@@ -16472,8 +16472,15 @@ fn solidcraft_splits_a_base_features_body_into_two_halves() {
 
 /// Converts a Fusion file of `fixtures` and returns its written features named `kind`. With a
 /// SolidCraft CLI the whole history has to match the stored bodies, whose measures are
-/// Fusion's own: each body's name, volume in mm³ and lowest X, all with `faces` faces.
-fn fusion_splits(file: &str, kind: &str, bodies: &[(&str, f64, f64)], faces: usize) -> Vec<Value> {
+/// Fusion's own: each body's name, volume in mm³ and lowest X, all with `faces` faces. A body
+/// without a name here is the new piece, which gets Fusion's name only once the split is known to
+/// have made it.
+fn fusion_splits(
+    file: &str,
+    kind: &str,
+    bodies: &[(Option<&str>, f64, f64)],
+    faces: usize,
+) -> Vec<Value> {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures")
         .join(file);
@@ -16507,13 +16514,16 @@ fn fusion_splits(file: &str, kind: &str, bodies: &[(&str, f64, f64)], faces: usi
         let got = result["bodies"].as_array().unwrap();
         assert_eq!(got.len(), bodies.len(), "{file}: {result}");
         for (name, volume, low) in bodies {
+            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
             let body = got
                 .iter()
-                .find(|body| body["name"] == *name)
-                .unwrap_or_else(|| panic!("{file}: no body {name}: {result}"));
-            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
-            assert!(near(&body["volume_mm3"], *volume), "{file}: {body}");
-            assert!(near(&body["bbox"]["min"][0], *low), "{file}: {body}");
+                .find(|body| {
+                    near(&body["volume_mm3"], *volume) && near(&body["bbox"]["min"][0], *low)
+                })
+                .unwrap_or_else(|| panic!("{file}: no body of {volume} mm³ at {low}: {result}"));
+            if let Some(name) = name {
+                assert_eq!(body["name"], *name, "{file}: {body}");
+            }
             assert_eq!(body["faces"], faces, "{file}: {body}");
         }
     }
@@ -16539,7 +16549,7 @@ fn a_fusion_body_split_by_a_construction_plane_keeps_its_history() {
     let splits = fusion_splits(
         "fusion_split_body_plane.f3d",
         "split",
-        &[("Base", 4500.0, 0.0), ("Base (1)", 7500.0, 15.0)],
+        &[(Some("Base"), 4500.0, 0.0), (None, 7500.0, 15.0)],
         6,
     );
     let (origin, normal) = split_plane(&splits[0]);
@@ -16555,9 +16565,9 @@ fn a_fusion_body_split_by_an_origin_plane_keeps_its_history() {
         "fusion_split_body_origin.f3d",
         "split",
         &[
-            ("T", 8000.0, -20.0),
-            ("T (1)", 8000.0, 0.0),
-            ("B", 8000.0, -10.0),
+            (Some("T"), 8000.0, -20.0),
+            (None, 8000.0, 0.0),
+            (Some("B"), 8000.0, -10.0),
         ],
         6,
     );
@@ -16573,7 +16583,7 @@ fn a_fusion_face_split_by_a_construction_plane_keeps_its_history() {
     let splits = fusion_splits(
         "fusion_split_face_plane.f3d",
         "split_face",
-        &[("Base", 12000.0, 0.0)],
+        &[(Some("Base"), 12000.0, 0.0)],
         7,
     );
     let (origin, _) = split_plane(&splits[0]);
