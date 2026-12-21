@@ -11867,7 +11867,9 @@ const PLATE: &str = "f3d:model:sketch#41";
 
 /// A 1 mm base sheet, then a plate sketched square to its front edge from `near` to 20 mm
 /// up, attached to that edge, then the plate's bend of `radius`. `extra` adds a line to the
-/// plate sketch, which makes it more than one rectangle.
+/// plate sketch, which makes it more than one rectangle. The sketch lies in the end face with
+/// its normal out of the sheet, so the plate is thick against that normal: its outer face is
+/// flush with the end face, as an Inventor 90 degree flange's is.
 fn attached_plate(near: f64, radius: f64, extra: bool) -> Model {
     attached_plate_on(near, radius, extra, 1)
 }
@@ -11930,7 +11932,7 @@ fn attached_plate_on(near: f64, radius: f64, extra: bool, attached: usize) -> Mo
     }
     let features = m["features"].as_array_mut().unwrap();
     features.push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Plate sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": PLATE}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Plate", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_attached_plate", "value": {"profile": {"kind": "sketch", "value": PLATE}, "thickness": 1.0, "side": "forward", "attachment": attachment("plate")}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Plate", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_attached_plate", "value": {"profile": {"kind": "sketch", "value": PLATE}, "thickness": 1.0, "side": "reverse", "attachment": attachment("plate")}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     features.push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Bend", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sheet_metal_bend", "value": {"plate": "f3d:model:feature#4", "attachment": attachment("bend"), "inside_radius": radius, "relief": {"form": "style_default", "width": 1.0, "depth": 0.5,
                        "minimum_remnant": 0.0, "seam_gap": 0.0}, "transition": {"form": "style_default", "radius": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -12035,6 +12037,7 @@ fn an_attached_plate_that_is_not_a_plain_edge_flange_is_refused() {
 
 /// Synthetic polygonal base and a square plate spanning its selected actual edge. The
 /// source B-rep remains the test cube; these tests inspect/replay the unverified history.
+/// The plate is thick into the sheet, whichever way its sketch normal and the winding run.
 fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model {
     let mut model = attached_plate(3.0, 2.0, false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -12062,6 +12065,15 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
         "normal": point(sign * uy, -sign * ux, 0.0),
         "u_axis": point(ux, uy, 0.0),
     });
+    let [x0, y0] = points[0];
+    let area: f64 = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| (a[0] - x0) * (b[1] - y0) - (b[0] - x0) * (a[1] - y0))
+        .sum();
+    // Counterclockwise, (uy, -ux) points out of the sheet; clockwise, into it.
+    let outward = (area >= 0.0) == top;
+    set_plate_side(m, if outward { "reverse" } else { "forward" });
     for row in m["sketch_entities"].as_array_mut().unwrap() {
         if row["sketch"] == PLATE {
             for endpoint in ["start", "end"] {
@@ -12107,6 +12119,34 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
+}
+
+/// The definition of the plate feature in the model rows `m`.
+fn plate_definition(m: &mut Value) -> &mut Value {
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#4")
+        .unwrap()
+        .pointer_mut("/definition/value/value")
+        .unwrap()
+}
+
+fn set_plate_side(m: &mut Value, side: &str) {
+    plate_definition(m)["side"] = json!(side);
+}
+
+/// The same plate from a sketch one thickness further in: its thickness runs the other way.
+fn flip_plate_side(m: &mut Value) {
+    let plate = plate_definition(m);
+    let side = if plate["side"] == "forward" {
+        "reverse"
+    } else {
+        assert_eq!(plate["side"], "reverse");
+        "forward"
+    };
+    plate["side"] = json!(side);
 }
 
 /// Where the plate feature's input topology is in the arena, which cadmpeg writes in id order.
@@ -12163,6 +12203,7 @@ fn translated_attached_plates_keep_rectangular_and_concave_base_edges() {
                         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
                         wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] =
                             json!(translated[edge][0] - 1.0);
+                        flip_plate_side(&mut wire["model"]);
                         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
                     }
                     let (document, report) = convert(
@@ -12213,6 +12254,7 @@ fn attached_plates_use_the_actual_concave_base_edge_on_either_face_and_winding()
             let mut model = polygon_attached_plate(&points, edge, top);
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["sketches"][1]["placement"]["frame"]["origin"]["x"] = json!(9.0);
+            flip_plate_side(&mut wire["model"]);
             model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(
                 &model,

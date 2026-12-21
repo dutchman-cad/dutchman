@@ -76,6 +76,13 @@ uses the existing `sheet_flange` feature with `edges`, `height`, `angle: "90 deg
 and `position: "inside"`; a plate attached along several equal, parallel edges on one face lists
 all of them in `edges`; no new version gate or command inputs are needed.
 
+The plate's thickness must lie where SolidCraft's `inside` flange builds it: outer face flush
+with the sheet's end face, one thickness inward. Its sketch plane, thickness side, and sketch
+normal together decide that; `along` is the way the sketch normal points. Inventor's own 90
+degree flanges lie there: the CC0 fixture parts S02a and S02b rebuilt with this flange and matched
+their source in Dutchman 0.3. A plate anywhere else is refused, because SolidCraft would build the
+flange in a different place.
+
 The attachment proof refuses curved, open, crossing, disconnected, or collinear base edges,
 base profiles with holes or partial regions, and bases changed by earlier solid features.
 The report names the base-profile or selection limitation, and conversion keeps the geometry.
