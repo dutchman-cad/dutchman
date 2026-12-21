@@ -52,6 +52,10 @@ fall back with a named reason.
 
 ## Parts (`.sldprt`)
 
+If a part ends early or its storage header cannot be read, Dutchman says the file
+looks incomplete. Open the original in SolidWorks, save it again, and convert the
+saved copy. The reader detail comes from cadmpeg and is kept for diagnosis.
+
 A solid region with closed internal voids goes through the STEP fallback as one solid with
 its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
 region is refused with a named solid/void relationship reason, because separate shell imports
@@ -113,6 +117,11 @@ Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts,
 NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
 with the same body count as its own STEP copy where the corpus has one, and the same volume and
 bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+
+SolidWorks Weld Folder, Weld Sub Folder, and Detail Folder rows are folders marked
+`not_needed`. Weld Bead rows remain blocked with their own reason, but do not stop later
+features: display-only weld beads change no body state. These rules use the stated feature
+kind, never the editable name; other blockers still stop body-building history.
 
 ## What still stops history
 
@@ -177,6 +186,12 @@ up to three distinct part file names it looked for, followed by `...` when more 
 Repeated placements of one missing file use one name in that summary. "Beside the assembly"
 also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
+
+Missing external part diagnostics name each referenced file and the assembly folder searched,
+along with the project search locations. Copy the parts beside the assembly with their
+referenced names, or zip the project with its parts and convert the ZIP. Available parts
+still convert when other references are missing.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores

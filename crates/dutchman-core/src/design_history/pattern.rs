@@ -1,7 +1,7 @@
 //! Patterns and mirrors: the design's repetition of seeds along a layout, written as the
 //! model-history pattern row the SolidCraft mapper reads (`seeds` plus a `pattern` layout).
 //!
-//! A mirror is a pattern whose layout is one reflection. Lengths are millimetres and angles
+//! A mirror is a pattern whose layout is one reflection. Lengths are millimeters and angles
 //! radians. What the design states and the row cannot carry is refused by name, so a pattern
 //! never keeps instances the source did not have.
 

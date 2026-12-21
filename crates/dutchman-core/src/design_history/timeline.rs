@@ -40,7 +40,7 @@ pub(super) fn builds_nothing(operation: &Value) -> bool {
 }
 
 // Sketch owners and explicit structural nodes build no body geometry. Their
-// relative order beside the body timeline does not imply a modelling recipe.
+// relative order beside the body timeline does not imply a modeling recipe.
 pub(super) fn independent_group_feature(feature: &Value) -> bool {
     let Some(operation) = feature.pointer("/definition/operation") else {
         return false;
@@ -155,7 +155,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 }
 
 /// Prove that a second ordered root cannot change the folded model. Unknown operations
-/// remain modelling candidates; display names never establish that a root is harmless.
+/// remain modeling candidates; display names never establish that a root is harmless.
 fn side_root(
     containers: &BTreeMap<&str, &Value>,
     features: &BTreeMap<&str, &Value>,
