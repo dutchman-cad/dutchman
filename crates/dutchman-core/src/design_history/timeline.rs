@@ -131,6 +131,12 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
                         for member in &members {
+                            if features
+                                .get(member.as_str())
+                                .is_some_and(|feature| independent_group_feature(feature))
+                            {
+                                continue;
+                            }
                             flat.refusals.insert(member.clone(), format!(
                                 "the independent root {id} is kept as imported geometry; multiple modeling timelines are not supported yet"
                             ));

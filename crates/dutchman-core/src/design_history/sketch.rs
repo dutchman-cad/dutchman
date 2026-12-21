@@ -1238,6 +1238,43 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 if operands.len() > 10_000 || !v.get("values")?.as_array()?.is_empty() { return None; }
                 json!({"kind":"polygon","polygon":{"entities":operands}})
             }
+            "native" if matches!(text(v, "kind"), Some("arc_angle" | "polar_distance" | "equal_distance" | "midpoint_coordinate" | "parallel_line_set_distance")) => {
+                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?;
+                let values = v.get("values")?.as_array()?;
+                let point = |index: usize| {
+                    let operand = operands.get(index)?;
+                    (kind(operand) == Some("entity")).then_some(())?;
+                    roles.locus(sketch, payload(operand).as_str()?)
+                };
+                let number = |index: usize| {
+                    let value = super::json::literal(payload(values.get(index)?))?.as_f64()?;
+                    value.is_finite().then_some(value)
+                };
+                let parameter = |index: usize| {
+                    let value = payload(values.get(index)?);
+                    (kind(value) == Some("parameter")).then_some(())?;
+                    payload(value).as_str()
+                };
+                match text(v, "kind")? {
+                    "arc_angle" if operands.len() == 1 && values.len() == 1 => json!({"kind":"arc_angle","entity":payload(operands.first()?),"angle":number(0)?}),
+                    "polar_distance" if operands.len() == 2 && values.len() == 3 => json!({"kind":"polar_distance","first":point(0)?,"second":point(1)?,"distance":number(0)?,"angle":number(1)?,"distance_parameter":parameter(2)?}),
+                    "equal_distance" if operands.len() == 4 && values.is_empty() => json!({"kind":"equal_distance","first":{"first":point(0)?,"second":point(1)?},"second":{"first":point(2)?,"second":point(3)?}}),
+                    "midpoint_coordinate" if operands.len() == 2 && values.len() == 2 => {
+                        let axis = match number(0)? { 0.0 => "u", 1.0 => "v", _ => return None };
+                        json!({"kind":"midpoint_coordinate","first":point(0)?,"second":point(1)?,"axis":axis,"value":number(1)?})
+                    }
+                    "parallel_line_set_distance" if values.len() == 2 => {
+                        let split = number(0)?;
+                        if split < 1.0 || split.fract() != 0.0 || split >= operands.len() as f64 { return None; }
+                        let ids = operands.iter().map(|operand| {
+                            (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                        }).collect::<Option<Vec<_>>>()?;
+                        let (first, second) = ids.split_at(split as usize);
+                        json!({"kind":"parallel_line_set_distance","first":first,"second":second,"parameter":parameter(1)?})
+                    }
+                    _ => return None,
+                }
+            }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping
