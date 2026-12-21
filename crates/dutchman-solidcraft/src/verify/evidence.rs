@@ -244,6 +244,8 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
                 let rank = |slot: usize| {
                     written.bodies.get(slot).map(|got| {
                         (
+                            // As in `match_bodies`: unmeasured bodies pair with each other.
+                            want.unmeasured != got.unmeasured,
                             want.center
                                 .zip(got.center)
                                 .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
@@ -252,7 +254,11 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
                     })
                 };
                 match (rank(**a), rank(**b)) {
-                    (Some(a), Some(b)) => a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)),
+                    (Some(a), Some(b)) => {
+                        a.0.cmp(&b.0)
+                            .then(a.1.total_cmp(&b.1))
+                            .then(a.2.total_cmp(&b.2))
+                    }
                     _ => std::cmp::Ordering::Equal,
                 }
             })
@@ -1148,32 +1154,28 @@ mod tests {
         assert!(failed(&geometry));
     }
 
+    /// Fixed evaluations of the original and the rebuild, with no parameters.
+    #[derive(Debug)]
+    struct Regions {
+        source: Value,
+        written: Value,
+    }
+    impl SolidCraftEvaluator for Regions {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                &self.source
+            } else {
+                &self.written
+            }
+            .clone())
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("This comparison has no parameters".to_owned())
+        }
+    }
+
     #[test]
     fn multi_region_final_comparison_rejects_a_small_missing_hole() {
-        #[derive(Debug)]
-        struct Regions {
-            source: Value,
-            written: Value,
-        }
-        impl SolidCraftEvaluator for Regions {
-            fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
-                Ok(if label == "original" {
-                    &self.source
-                } else {
-                    &self.written
-                }
-                .clone())
-            }
-            fn run(
-                &self,
-                _: &[u8],
-                _: &[Value],
-                _: Duration,
-                _: &str,
-            ) -> Result<Vec<Value>, String> {
-                Err("This comparison has no parameters".to_owned())
-            }
-        }
         let mut first = cube()["bodies"][0].clone();
         first["faces"] = json!(6);
         first["edges"] = json!(12);
@@ -1236,6 +1238,46 @@ mod tests {
                     status(geometry, check),
                     if missing_hole { "fail" } else { "pass" }
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn unmeasured_bodies_pair_with_each_other_in_the_final_comparison() {
+        let mut model = model();
+        model.ir.model.parameters.clear();
+        let first = cube()["bodies"][0].clone();
+        let mut second = first.clone();
+        second["bbox"] = json!({"min":[100,0,0],"max":[110,10,10]});
+        second["center_of_mass"] = json!([105, 5, 5]);
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        for (written, verified) in [
+            (json!([first, second, lost]), true),
+            (json!([first, second, first]), false),
+        ] {
+            let host = Regions {
+                source: json!({"bodies":[lost, first, second]}),
+                written: json!({"bodies":written}),
+            };
+            let outcome = compare_report(
+                &host,
+                DEFAULT_TIMEOUT,
+                b"written",
+                b"source",
+                Expected {
+                    solids: 2,
+                    sheets: 1,
+                    ..Expected::default()
+                },
+                None,
+                &model,
+                "check",
+                &mut Report::default(),
+            );
+            if verified {
+                assert_eq!(outcome, Outcome::Matches);
+            } else {
+                assert!(matches!(outcome, Outcome::Unverified(_)), "{outcome:?}");
             }
         }
     }

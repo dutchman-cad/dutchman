@@ -2694,7 +2694,11 @@ along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Ex
 The final opening check has its own time, at least 15 minutes, not what earlier checks left.
 Opening and geometry checks share a successful evaluation only for identical written bytes with the same SolidCraft evaluator; repaired designs are evaluated again.
 When SolidCraft 0.55 or newer can't measure a body of the written design, the design is still
-checked against the source, as with 0.54, rather than marked unverified.
+checked against the source, as with 0.54, rather than marked unverified. Such a body is paired
+only with a source body SolidCraft also can't measure, and the measured bodies decide. When one
+side has more of them, a measured difference is still a difference; otherwise verification is
+`unverified` with the reason "SolidCraft could not measure every body of the rebuild" (or "of the
+original").
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
 SolidCraft didn't finish checking the written design in N min".
 An Info loss `geometry/sheet-edges-split` names a refused STEP import whose edge uses beyond
