@@ -374,6 +374,41 @@ mod merge_tests {
     use super::*;
 
     #[test]
+    fn derived_part_studio_parameter_keeps_both_reference_shapes() {
+        let identity = json!({
+            "documentId":"111111111111111111111111",
+            "versionId":"222222222222222222222222",
+            "elementId":"444444444444444444444444"
+        });
+        let nested = json!({
+            "btType":"BTMParameterReferencePartStudio",
+            "parameterId":"partStudio",
+            "value":identity
+        });
+        let mut flat = identity.clone();
+        flat["btType"] = json!("BTMParameterReferencePartStudio");
+        flat["parameterId"] = json!("partStudio");
+        let expected = Some((
+            "111111111111111111111111",
+            "222222222222222222222222",
+            "444444444444444444444444",
+        ));
+        for parameter in [nested, flat] {
+            let feature = json!({"featureType":"importDerived", "parameters":[parameter]});
+            assert_eq!(reference(&feature, 0).unwrap(), expected);
+            // Metadata admission must not bypass checks within either payload shape.
+            let mut configured = feature.clone();
+            let parameter = &mut configured["parameters"][0];
+            if parameter.get("value").is_some() {
+                parameter["value"]["configuration"] = json!("size=large");
+            } else {
+                parameter["configuration"] = json!("size=large");
+            }
+            assert!(reference(&configured, 0).is_err());
+        }
+    }
+
+    #[test]
     fn reference_parameter_metadata_does_not_hide_configuration_or_placement() {
         let mut value = json!({
             "parameterId":"reference",
