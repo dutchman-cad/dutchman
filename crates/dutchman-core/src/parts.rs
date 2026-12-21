@@ -18,7 +18,7 @@
 //! Part names are private. [`PartInfo::name`] is for the key that stays on the user's
 //! machine, never for anything shared.
 
-use cadmpeg_ir::design::refs::Member;
+use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
 use cadmpeg_ir::report::strictness::Strictness;
 use serde_json::Value;
 
@@ -296,6 +296,20 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
         };
         doomed.push(Member::Feature(feature.id.clone()));
     }
+    let validation_before =
+        cadmpeg_ir::validate_neutral(&ir).map_err(|why| refuse(why.to_string()))?;
+    // Each reverse deletion makes its predecessor the current end. Its old
+    // after-feature snapshot would then repeat the active configuration's state,
+    // even though this diagnostic cut deliberately preserves the final geometry.
+    // Remove those disappearing boundaries, including the kept prefix's end;
+    // earlier historical states and tool captures keep their original meaning.
+    let disappearing_boundaries: std::collections::BTreeSet<&str> =
+        order.iter().skip(last).map(String::as_str).collect();
+    ir.design.evaluations.retain(|evaluation| {
+        !matches!(&evaluation.of,
+            Evaluated::State(Position::After(Member::Feature(feature)))
+                if disappearing_boundaries.contains(feature.as_str()))
+    });
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
@@ -303,6 +317,21 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
         editor
             .remove_member(member)
             .map_err(|why| refuse(why.to_string()))?;
+    }
+    let validation_after =
+        cadmpeg_ir::validate_neutral(&ir).map_err(|why| refuse(why.to_string()))?;
+    if validation_after.findings.iter().any(|finding| {
+        finding.severity == cadmpeg_ir::report::Severity::Error
+            && !validation_before.findings.iter().any(|original| {
+                original.severity == cadmpeg_ir::report::Severity::Error
+                    && original.rule == finding.rule
+                    && original.entity == finding.entity
+                    && original.message == finding.message
+            })
+    }) {
+        return Err(refuse(
+            "the cut would leave a design record without its required input".into(),
+        ));
     }
     model.ir = ir;
     Ok(())

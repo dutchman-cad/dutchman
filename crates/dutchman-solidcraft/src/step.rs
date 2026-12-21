@@ -361,13 +361,25 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         .filter(|feature| outputs(feature).iter().any(|id| omitted.contains(id)))
         .filter_map(|feature| feature.get("id").and_then(serde_json::Value::as_str))
         .collect();
+    // Direct imported solids name their complete operands in the operation. Their
+    // checkpoints are redundant captures, rather than evidence needed to replay a pick.
+    let direct_stored = features.is_some_and(|features| {
+        !features.is_empty()
+            && features.iter().all(|feature| {
+                feature
+                    .pointer("/definition/value/kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("stored_geometry")
+            })
+    });
     let independent = model.ir.design.features.len() <= 10_000
-        && !model
-            .ir
-            .design
-            .evaluations
-            .iter()
-            .any(|state| state.content.is_some())
+        && (direct_stored
+            || !model
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .any(|state| state.content.is_some()))
         && features.is_some_and(|features| {
             features.iter().all(|feature| {
                 let outputs = outputs(feature);
@@ -395,6 +407,10 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
             })
         });
     if independent {
+        if direct_stored {
+            // A redundant capture must not bring the omitted solid back.
+            reduced.ir.design.evaluations.clear();
+        }
         for id in omitted_features {
             report.push_coded(
                 Severity::Dropped,
@@ -1050,6 +1066,16 @@ mod tests {
             {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
             {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
         ]);
+        // This fixture describes two independent stored solids, with no sketch recipe.
+        // Do not retain the source cube's unrelated parametric sketch as a third feature.
+        for arena in [
+            "sketches",
+            "sketch_entities",
+            "sketch_constraints",
+            "parameters",
+        ] {
+            wire["model"][arena] = serde_json::json!([]);
+        }
         model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         let mut report = Report::default();
         let reduced = recover_voids(&model, &mut report).unwrap();

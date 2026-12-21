@@ -107,7 +107,14 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     match path.get("kind")?.as_str()? {
                         "sketch" => pick("sketch", &[path.get("value")?.clone()]),
                         "sketch_curves" => {
-                            pick("sketch_entity", path.pointer("/value/curves")?.as_array()?)
+                            let mut selected =
+                                pick("sketch", &[path.pointer("/value/sketch")?.clone()]);
+                            let curves =
+                                pick("sketch_entity", path.pointer("/value/curves")?.as_array()?);
+                            selected["picks"]["value"]
+                                .as_array_mut()?
+                                .extend(curves["picks"]["value"].as_array()?.iter().cloned());
+                            selected
                         }
                         "native" => selection(path, "edge")?,
                         _ => pick("edge", &[json!("test:model:edge#tool")]),

@@ -107,6 +107,29 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                         modelling.push(*id);
                     }
                 }
+                if modelling.len() > 1 {
+                    if let Some(ordered) =
+                        independent_body_roots(design, &containers, &features, &timelines)
+                    {
+                        for id in ordered {
+                            let start = flat.members.len();
+                            if let Some(rollback) = timeline(&containers, id, 0, &mut flat)? {
+                                rolled_back
+                                    .extend(flat.members.iter().skip(start + rollback).cloned());
+                            }
+                        }
+                        for id in groups {
+                            group(&containers, id, &mut flat)?;
+                        }
+                        order.rolled_back.extend(rolled_back.iter().cloned());
+                        order.scopes.push(ScopeOrder {
+                            definition,
+                            members: flat.members.get(first..).unwrap_or_default().to_vec(),
+                            rolled_back,
+                        });
+                        continue;
+                    }
+                }
                 let only = match modelling.as_slice() {
                     [only] => *only,
                     [] => *timelines.first().ok_or_else(|| format!(
@@ -146,6 +169,121 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     order.members = flat.members;
     order.refusals = flat.refusals;
     Ok(order)
+}
+
+/// Separate roots may be combined when they only create new bodies. Every
+/// cross-root reference orders its producer first; modifications still need one
+/// source timeline, since arbitrary interleaving could change their result.
+fn independent_body_roots<'a>(
+    design: &Value,
+    containers: &BTreeMap<&str, &Value>,
+    features: &BTreeMap<&str, &Value>,
+    roots: &[&'a str],
+) -> Option<Vec<&'a str>> {
+    if roots.len() > 1_000 || features.len() > 10_000 {
+        return None;
+    }
+    let mut members = Vec::new();
+    let mut owners = BTreeMap::new();
+    for (index, root) in roots.iter().enumerate() {
+        let mut flat = Flat {
+            sketches: features
+                .iter()
+                .filter(|(_, feature)| independent_group_feature(feature))
+                .map(|(id, _)| (*id).to_owned())
+                .collect(),
+            ..Flat::default()
+        };
+        timeline(containers, root, 0, &mut flat).ok()?;
+        if !flat.refusals.is_empty() {
+            return None;
+        }
+        for id in &flat.members {
+            if owners.insert(id.clone(), index).is_some() {
+                return None;
+            }
+            let operation = features
+                .get(id.as_str())?
+                .pointer("/definition/operation")?;
+            let supported = match kind(operation)? {
+                "sketch" | "datum" => true,
+                "extrude" | "primitive" => {
+                    operation.pointer("/value/output/boolean/kind")?.as_str()? == "new_body"
+                }
+                "stored" => {
+                    let value = payload(operation);
+                    // A linked construction plane carries no body or mesh.
+                    value.pointer("/origin/kind")?.as_str()? == "linked"
+                        && ["bodies", "tessellations"].iter().all(|key| {
+                            value
+                                .get(*key)
+                                .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+                        })
+                }
+                _ => independent_group_feature(features.get(id.as_str())?),
+            };
+            if !supported {
+                return None;
+            }
+        }
+        members.push(flat.members);
+    }
+    // Sketch references name their sketch/entity, rather than its owner feature.
+    for arena in ["sketches", "sketch_entities"] {
+        for row in rows(design, arena) {
+            let id = text(row, "id")?;
+            let owner = text(
+                row,
+                if arena == "sketches" {
+                    "owner"
+                } else {
+                    "sketch"
+                },
+            )?;
+            if let Some(index) = owners.get(owner).copied() {
+                owners.insert(id.to_owned(), index);
+            }
+        }
+    }
+    let mut dependencies = vec![BTreeSet::new(); roots.len()];
+    for (index, ids) in members.iter().enumerate() {
+        for id in ids {
+            let mut references = Vec::new();
+            crate::assembly::strings(features.get(id.as_str())?, &mut references);
+            for reference in references {
+                if let Some(producer) = owners.get(reference).filter(|producer| **producer != index)
+                {
+                    dependencies.get_mut(index)?.insert(*producer);
+                }
+            }
+        }
+    }
+    for arena in ["sketches", "sketch_entities"] {
+        for row in rows(design, arena) {
+            let Some(index) = text(row, "id").and_then(|id| owners.get(id)).copied() else {
+                continue;
+            };
+            let mut references = Vec::new();
+            crate::assembly::strings(row, &mut references);
+            for reference in references {
+                if let Some(producer) = owners.get(reference).filter(|producer| **producer != index)
+                {
+                    dependencies.get_mut(index)?.insert(*producer);
+                }
+            }
+        }
+    }
+    let mut done = BTreeSet::new();
+    let mut ordered = Vec::new();
+    while done.len() < roots.len() {
+        let next = dependencies
+            .iter()
+            .enumerate()
+            .position(|(index, needed)| !done.contains(&index) && needed.is_subset(&done))?;
+        done.insert(next);
+        ordered.push(*roots.get(next)?);
+    }
+    Some(ordered)
 }
 
 /// Prove that a second ordered root cannot change the folded model. Unknown operations
@@ -340,5 +478,33 @@ fn timeline(
             }
         }
         _ => Err(format!("the rollback of {id} is malformed")),
+    }
+}
+
+#[cfg(test)]
+mod independent_roots_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn independent_body_roots_keep_dependencies_and_refuse_modifications() {
+        let mut design = json!({
+            "scopes":[{"definition":"part","roots":["later","earlier"]}],
+            "containers":[
+                {"kind":"ordered","value":{"id":"later","kind":"timeline","members":[{"kind":"feature","value":"consumer"}],"rollback":{"kind":"end"}}},
+                {"kind":"ordered","value":{"id":"earlier","kind":"timeline","members":[{"kind":"feature","value":"producer"}],"rollback":{"kind":"end"}}}],
+            "features":[
+                {"id":"producer","definition":{"operation":{"kind":"primitive","value":{"output":{"boolean":{"kind":"new_body"}}}}}},
+                {"id":"consumer","definition":{"operation":{"kind":"extrude","value":{"profile":{"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"producer"}}]}},"output":{"boolean":{"kind":"new_body"}}}}}}]
+        });
+        assert_eq!(order(&design).unwrap().members, ["producer", "consumer"]);
+        design["features"][1]["definition"]["operation"]["value"]["output"]["boolean"]["kind"] =
+            json!("apply");
+        assert!(order(&design).is_err());
+        design["features"][1]["definition"]["operation"]["value"]["output"]["boolean"]["kind"] =
+            json!("new_body");
+        design["features"][0]["definition"]["operation"]["value"]["placement"] =
+            json!({"inputs":["consumer"]});
+        assert!(order(&design).is_err());
     }
 }

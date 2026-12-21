@@ -1,4 +1,4 @@
 ### History
-- Keep the source operation name in history reports when its design operands cannot be projected.
-- Preserve whole-sketch and selected-curve split-face tools through design history projection.
-- Keep suppressed unsupported features out of projection history blockers.
+- Keep source operation names and named suppressed-feature omissions in history reports.
+- Preserve split-face sketch tools and their selected curves, and report unproved tools without stopping independent history.
+- Replay captured designs in their companions and retain independent stored solids when an unsupported solid is omitted.

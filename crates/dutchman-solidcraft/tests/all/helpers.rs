@@ -154,9 +154,13 @@ fn used_point_is_carried_by_the_primitive_it_places() {
     // The design layer states the attached primitive's resolved frame, so the point is not
     // needed to place it.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("its resolved placement is carried by the features that use it")));
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("its resolved placement is carried by the features that use it")),
+        "{:?}",
+        report.losses()
+    );
 }
 
 #[test]
@@ -253,7 +257,11 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     // This two-Body recipe has a separate replay body-count mismatch. Verify the helper's
     // source-plane mapping independently of that unrelated body grouping.
-    assert!(mapping.features.is_ok());
+    assert!(
+        mapping.features.is_ok(),
+        "{:?}; {report:?}",
+        mapping.features.as_ref().err()
+    );
     let attached = mapping
         .features
         .as_ref()

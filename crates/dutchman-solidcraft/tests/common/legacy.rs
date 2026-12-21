@@ -919,6 +919,12 @@ impl Ctx {
         ) {
             out["definition"]["operation"]["value"]["bodies"] = row["outputs"].clone();
         }
+        for key in ["historical_face_sketch", "historical_face_profiles"] {
+            if let Some(text) = row["source_properties"].get(key) {
+                out["definition"]["operation"]["value"]["source_settings"]
+                    [format!("dutchman:{key}")] = json!({"kind":"text","value":lit(text.clone())});
+            }
+        }
         if let Some(propagation) = row.pointer("/source_properties/tangent_propagation") {
             out["definition"]["operation"]["value"]["source_settings"]
                 ["dutchman:tangent_propagation"] =
@@ -1237,6 +1243,14 @@ fn swept_profile(value: &Value) -> Option<Value> {
     } else {
         value
     };
+    if value["kind"] == "historical_faces" && value["value"]["state"].is_string() {
+        return Some(
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"test","value":{"kind":"text","value":value.to_string()}}
+            }]}}),
+        );
+    }
     if matches!(
         value["kind"].as_str(),
         Some("historical_faces" | "historical" | "faces")

@@ -672,6 +672,18 @@ fn diagnostic_tools_use_guarded_workers_and_do_not_return_local_paths() {
 fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
+    // Narrowing must be able to construct each prefix before injecting the failure.
+    let model = dutchman_core::read(
+        dutchman_core::Format::FreeCadDocument,
+        &fixture("design_history.FCStd"),
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
+    let part = dutchman_core::parts::select(&model, 1, false).unwrap();
+    for prefix in 1..dutchman_core::parts::history_length(&part) {
+        let cut = dutchman_core::parts::stop_at_feature(&part, prefix);
+        assert!(cut.is_ok(), "prefix {prefix}: {:?}", cut.err());
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"))
         .env("DUTCHMAN_DIAGNOSE_TEST_FAULT", "1:feature:2:fail")
         .stdin(Stdio::piped())
@@ -691,8 +703,8 @@ fn mcp_narrows_checks_and_builds_a_report_with_anonymous_results() {
     );
     assert_eq!(result["isError"], false, "{result}");
     assert_eq!(
-        result["structuredContent"]["result"]["first_failing_feature"],
-        2
+        result["structuredContent"]["result"]["first_failing_feature"], 2,
+        "{result}"
     );
     let recipe = result["structuredContent"]["result"]["recipe"]
         .as_str()

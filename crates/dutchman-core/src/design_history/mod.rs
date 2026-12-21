@@ -313,6 +313,33 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    #[cfg(feature = "onshape")]
+    let (local_design, references) = {
+        let features = json::rows(design, "features")
+            .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
+            .collect();
+        let references = reference::references(ir, &features);
+        let captured: BTreeSet<_> = references
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .filter_map(|(id, _)| {
+                features
+                    .get(id)?
+                    .pointer("/definition/operation/value/origin/document/definition")?
+                    .as_str()
+            })
+            .collect();
+        let mut local = design.clone();
+        if let Some(scopes) = local.get_mut("scopes").and_then(Value::as_array_mut) {
+            // A captured document is replayed in its companion, not a second time
+            // as body-producing history in the inserting document.
+            scopes
+                .retain(|scope| !text(scope, "definition").is_some_and(|id| captured.contains(id)));
+        }
+        (local, references)
+    };
+    #[cfg(feature = "onshape")]
+    let design = &local_design;
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -329,7 +356,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     };
     #[cfg(feature = "onshape")]
     {
-        plan.references = reference::references(ir, &plan.features);
+        plan.references = references;
     }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan

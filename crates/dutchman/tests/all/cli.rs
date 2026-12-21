@@ -1420,7 +1420,7 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
                             .starts_with("derived-")
                     })
                     .collect();
-                assert!(!companions.is_empty(), "{folder}");
+                assert!(!companions.is_empty(), "{folder}: {report}");
                 for companion in companions {
                     assert!(zip::ZipArchive::new(std::fs::File::open(companion).unwrap()).is_ok());
                 }
@@ -5334,18 +5334,15 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
             ample.to_str().unwrap(),
             "--solidcraft-version",
             "0.53.2",
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", "64000000000,64000000000")],
     );
     assert!(
         checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stderr)
+        "{}\n{}",
+        String::from_utf8_lossy(&checked.stderr),
+        String::from_utf8_lossy(&checked.stdout)
     );
     assert_eq!(
         std::fs::read(&output).unwrap(),

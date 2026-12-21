@@ -29816,11 +29816,14 @@ fn split_face_history_refuses_sketch_tools_it_cannot_prove() {
         ),
     ] {
         let (document, report) = convert(&sketch_split_face(curves, tool), &split_face_writer());
-        assert!(!document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["type"] == "split_face"));
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "split_face"),
+            "expected refusal: {expected}; {report:?}"
+        );
         let reason = split_face_line(&report);
         assert!(reason.contains(expected), "{expected}: {reason}");
     }

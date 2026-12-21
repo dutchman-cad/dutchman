@@ -147,7 +147,14 @@ pub(super) fn project(
                                 json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}),
                             )
                         };
-                        let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
+                        let carrier = super::ops::carrier(sketch, feature, plan, sketches);
+                        // Split Face is omitted independently when its sketch cannot be
+                        // proved. Keep its operand so the mapper can name that refusal.
+                        let dependencies = if label == "split_face" {
+                            carrier.ok().map(str::to_owned).into_iter().collect()
+                        } else {
+                            vec![carrier?.to_owned()]
+                        };
                         let mapped_tool = if label == "split_face" {
                             json!({"kind":"path","value":path})
                         } else {
@@ -155,7 +162,7 @@ pub(super) fn project(
                         };
                         return Ok((
                             json!({"kind":label,"value":{"targets":targets,"tool":mapped_tool,"method":row.get("method")}}),
-                            vec![carrier.to_owned()],
+                            dependencies,
                         ));
                     }
                     Some("path") if label == "split_face" => tool.clone(),
@@ -645,7 +652,8 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     let tool_picks = selection
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .ok_or("its splitting tools are not named")?;
+        .filter(|picks| picks.len() <= 10_000)
+        .ok_or("its splitting tools are not named or exceed the selection limit")?;
     let tool_kind = tool_picks
         .first()
         .and_then(selection_kind)
@@ -660,6 +668,22 @@ fn normalize(operation: &Value) -> Result<Value, String> {
                 return Err("multiple splitting datum planes are not supported yet".into());
             }
             json!({"kind":"plane","value":{"plane":planes.first()}})
+        }
+        "sketch" if label == "split_face" && tool_picks.len() > 1 => {
+            // A carrier sketch followed by selected curves retains both operands.
+            // Do not silently replace the stated carrier with the curves' owner.
+            let first = tool_picks
+                .first()
+                .ok_or("its splitting sketch is missing")?;
+            let carrier =
+                json!({"at":selection.get("at"),"picks":{"kind":"named","value":[first]}});
+            let sketches = named(Some(&carrier), "sketch")?;
+            let remaining: Vec<_> = tool_picks.iter().skip(1).cloned().collect();
+            let selected =
+                json!({"at":selection.get("at"),"picks":{"kind":"named","value":remaining}});
+            let curves = named(Some(&selected), "sketch_entity")?;
+            json!({"kind":"path","value":{"kind":"sketch_curves","value":{
+                "sketch":sketches.first(),"curves":curves}}})
         }
         "sketch" => {
             let sketches = named(Some(selection), "sketch")?;
