@@ -1208,19 +1208,21 @@ fn topology_in(
     ));
     let subset =
         if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
-            Some(match (if after {
-                let input = index.resolve(index.input_evaluation(feature, pinned).ok()?)?;
-                selected_records(index, feature, &input.records)
-                    .and_then(|selected| selected_after_records(&selected, &state.records))
-            } else {
-                selected_records(index, feature, &state.records)
-            }) {
-                Some(r) => r,
-                None => {
-                    pr("selected_records none");
-                    return None;
-                }
-            })
+            Some(
+                match (if after {
+                    let input = index.resolve(index.input_evaluation(feature, pinned).ok()?)?;
+                    selected_records(index, feature, &input.records)
+                        .and_then(|selected| selected_after_records(&selected, &state.records))
+                } else {
+                    selected_records(index, feature, &state.records)
+                }) {
+                    Some(r) => r,
+                    None => {
+                        pr("selected_records none");
+                        return None;
+                    }
+                },
+            )
         } else {
             None
         };
@@ -1288,7 +1290,13 @@ fn topology_in(
         };
         for id in loop_ids {
             let Some(ring) = id.as_str().and_then(|i| loops.get(i)) else {
-                pr(&format!("face {face} loop {id} missing"));
+                pr(&format!(
+                    "face {face} loop {id} missing; loops={} faces={} bodies={} face_row={}",
+                    loops.len(),
+                    faces.len(),
+                    bodies.len(),
+                    row.to_string().chars().take(400).collect::<String>()
+                ));
                 return None;
             };
             for coedge in ring.pointer("/boundary/coedges")?.as_array()? {
@@ -1297,7 +1305,16 @@ fn topology_in(
                     .and_then(|c| coedges.get(c))
                     .and_then(|r| text(r, "edge"))
                 else {
-                    pr(&format!("face {face} coedge {coedge} missing"));
+                    pr(&format!(
+                        "face {face} coedge {coedge} missing; present={} row={} coedges={}",
+                        coedge.as_str().is_some_and(|c| coedges.contains_key(c)),
+                        coedge
+                            .as_str()
+                            .and_then(|c| coedges.get(c))
+                            .map(|r| r.to_string().chars().take(400).collect::<String>())
+                            .unwrap_or_default(),
+                        coedges.len()
+                    ));
                     return None;
                 };
                 edge_faces.entry(edge).or_default().push(face);
