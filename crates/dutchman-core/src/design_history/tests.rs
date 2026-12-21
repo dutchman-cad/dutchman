@@ -864,7 +864,7 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         let error = super::timeline::order(&design).err().unwrap();
         assert!(error.contains(reason), "{error}");
     };
-    // Unknown modelling order blocks at the group, while keeping the ordered prefix.
+    // Unknown modeling order blocks at the group, while keeping the ordered prefix.
     let design = ordered_with(
         json!([{"kind":"feature","value":"base"},
             {"kind":"container","value":"sketches"},
@@ -1769,7 +1769,7 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
 }
 
 #[test]
-fn two_modelling_timelines_in_one_scope_are_declined() {
+fn two_modeling_timelines_in_one_scope_are_declined() {
     let ir = timeline_beside_section_group(Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
@@ -3274,7 +3274,7 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert_eq!(order.members, ["base", "flat-feature", "folder"]);
     assert!(order.refusals.is_empty());
 
-    // A modelling operation hidden beneath an innocuous root name is not skipped.
+    // A modeling operation hidden beneath an innocuous root name is not skipped.
     design["features"]
         .as_array_mut()
         .unwrap()
@@ -3758,4 +3758,26 @@ fn an_incomplete_base_mesh_stops_by_name() {
         .pointer("/definition/value/kind")
         .and_then(Value::as_str)
         == Some("mesh_import")));
+}
+
+#[test]
+fn blend_order_uses_the_design_input_instead_of_final_geometry() {
+    let ir = block(Some(blind(10.0)));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let records = wire["geometry"].clone();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#blend-input", "scope":SCOPE, "status":"current",
+        "of":{"kind":"state","value":{"kind":"start","value":TIMELINE}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":records,
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+    }]);
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    ir.geometry = Default::default();
+    let resolved = super::resolve_blend_input(&ir, &feature_id(1)).unwrap();
+    assert_eq!(resolved["edges"], records["edges"]);
+    assert_eq!(resolved["coedges"], records["coedges"]);
+    assert_eq!(resolved["surfaces"], records["surfaces"]);
+    assert!(super::resolve_blend_input(&ir, "missing").is_err());
+    ir.design.evaluations.clear();
+    assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }

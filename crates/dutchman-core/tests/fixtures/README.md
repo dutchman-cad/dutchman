@@ -114,11 +114,16 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
-The Rhino incomplete-input regression in `tests/decode.rs` uses that same encoder-generated
+`dutchman/tests/all/mcp.rs::inspect_matches_cli_json_for_a_generated_step` also builds
+`cadmpeg_ir::examples::unit_cube()` with the pinned cadmpeg STEP encoder in a temporary
+folder. It compares the complete CLI inspection report with both MCP report representations;
+no external design or stored STEP fixture is used.
+
+The Rhino incomplete-input regression in `tests/all/decode.rs` uses that same encoder-generated
 synthetic cube, truncates it at several lengths in memory, and overwrites its header in
 memory. It stores no damaged files and copies no external design data.
 
-The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
+The circular extrude-extent tests in `dutchman-solidcraft/tests/all/history.rs` build
 CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
 rigid placements. Their engine replay cases construct disc and half-disc sketches.
 Dimensions and placements are synthetic and chosen in the test helpers.
@@ -151,7 +156,7 @@ resolved editable text, projected curves, dimensions, and text height.
 
 ### Diagnostic log archive tests
 
-`crates/dutchman/tests/diagnostics.rs` builds temporary `.f3z` archives from the repository's
+`crates/dutchman/tests/all/diagnostics.rs` builds temporary `.f3z` archives from the repository's
 `generated_unit_cube.f3d`, with a synthetic `Manifest.json` naming its root and an empty
 `DesignDescription.json` graph, following cadmpeg's public `test_support::assembly_test`
 recipe at `43fbc10c4910f2c549d7ca79001acb11429aea3f`. These temporary files exercise
@@ -177,7 +182,7 @@ repository. The archive link placement regression reuses this synthetic archive 
 check that resolved member occurrences remain placed when their original link records
 do not repeat a pose; separate placement tests retain explicit decoder refusals.
 
-The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
+The on-demand measurement in `crates/dutchman-core/tests/all/archive_parallel.rs` builds larger
 archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic
 `RedirectionsStream.dat` places 16 to 255 unchanged leaf copies of the cube, with a
 synthetic `Manifest.json` and an empty `DesignDescription.json`, deflated. It writes them
@@ -309,18 +314,18 @@ The older revolve bundle's deterministic axis has no earlier body-producing feat
 It now intentionally retains a named Native history record; the new code-built tests
 supply a separate producer to prove the supported historical-axis case.
 
-The curved hole-entry tests in `dutchman-solidcraft/tests/history.rs` build neutral CADIR
+The curved hole-entry tests in `dutchman-solidcraft/tests/all/history.rs` build neutral CADIR
 in code from `cadmpeg_ir::examples::unit_cube`: a 10 mm box with a 2 mm vertical-edge
 fillet and a top-face hole, and a 10 mm plate with two separate 2 mm through holes. Their
 feature input samples are authored from those lines, quarter-circle arcs, and circles.
 No native design file or external model is used or stored for these tests.
 
-The `spatial_044_*` history tests in `dutchman-solidcraft/tests/history.rs` build
+The `spatial_044_*` history tests in `dutchman-solidcraft/tests/all/history.rs` build
 neutral CADIR in code on cadmpeg's public synthetic unit cube. They use a square,
 a skew quadrilateral, independent spatial lines, points and an arc; no native
 CAD file or third-party geometry was added for them.
 
-Closed-circle blend regressions in `dutchman-solidcraft/tests/history.rs` use authored
+Closed-circle blend regressions in `dutchman-solidcraft/tests/all/history.rs` use authored
 CADIR only, including a hidden synthetic historical wire with exact circular or elliptical
 carrier geometry. Writer unit tests cover coincident rims on two bodies and an ellipse
 whose source samples coincide with a circle while its replay seam moves independently.
@@ -355,8 +360,8 @@ These tests add no fixture files.
 
 `electronics-smoke.kicad_pcb` is a synthetic rectangular board written for the release packaging smoke check, with generic dimensions and no third-party design data. It declares the KiCad 9 format version supported by the bundled electronics module.
 
-Send to App tests (`crates/dutchman/tests/from_solidcraft.rs` and
-`crates/dutchman-gui/tests/send_to_app.rs`) build their own generic source bytes,
+Send to App tests (`crates/dutchman/tests/all/from_solidcraft.rs` and
+`crates/dutchman-gui/tests/all/send_to_app.rs`) build their own generic source bytes,
 minimal design ZIP, provenance mark and link records in temporary folders. Window
 screenshots use synthetic English and German bracket names. No external CAD files
 or private design dimensions are used.
@@ -379,12 +384,12 @@ The GUI's Onshape STEP-save tests build temporary ZIP bundles in Rust
 opaque synthetic STEP attachment bytes, with and without the attachment. No CAD
 file from another source is used or stored for these tests.
 
-The through-next extrusion regressions in `dutchman-solidcraft/tests/history.rs`
+The through-next extrusion regressions in `dutchman-solidcraft/tests/all/history.rs`
 use generic box input faces built in code. A refusal regression uses
 `generated_unit_cube.f3d` as its stored final geometry; its generation is recorded
 above. No member geometry or member file bytes are used.
 
-The Fusion mesh placement writer cases in `dutchman-solidcraft/tests/assembly.rs`
+The Fusion mesh placement writer cases in `dutchman-solidcraft/tests/all/assembly.rs`
 build synthetic CADIR triangles in code alongside the existing synthetic Inventor
 cube. Their generic translations and rotations model the decoded document-coordinate
 contract; they contain no native Fusion file or third-party geometry. Native Fusion
@@ -398,7 +403,7 @@ exercise named conversion losses. This is a regression contract, not schema evid
 
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
-are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 
 | File | What it is |
 |---|---|
@@ -423,7 +428,7 @@ exercise named conversion losses. This is a regression contract, not schema evid
 
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
-are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 
 | File | What it is |
 |---|---|
@@ -448,7 +453,7 @@ exercise named conversion losses. This is a regression contract, not schema evid
 
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
-are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 
 | File | What it is |
 |---|---|
@@ -489,7 +494,7 @@ exercise named conversion losses. This is a regression contract, not schema evid
 
 `openscad/` holds OpenSCAD scripts written for these tests, each dedicated to the public
 domain (CC0-1.0) in its first line. None uses a library or another file; their expected volumes
-are worked out by hand in `crates/dutchman-solidcraft/tests/openscad.rs`.
+are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 
 | File | What it is |
 |---|---|
@@ -625,7 +630,7 @@ Outside-cut bounds regressions also construct selected-loop profiles and two-sid
 in code using the same generic block fixture; no CAD files are added.
 
 
-The incomplete STEP tests in `tests/decode.rs` generate
+The incomplete STEP tests in `tests/all/decode.rs` generate
 `cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
 in memory. They cut the resulting text halfway through DATA or immediately
 before `END-ISO-10303-21;` and check that main's permissive reader retains
@@ -637,7 +642,7 @@ in memory: prefixes of the compound-file signature and a 512-byte version-3
 compound-file header with independently damaged signature, byte order, or sector
 size. They contain no native design and use no external fixture.
 
-The SolidWorks incomplete-file tests in `tests/decode.rs` cut
+The SolidWorks incomplete-file tests in `tests/all/decode.rs` cut
 `solidworks_cube.sldprt` at several byte counts. Storage-header damage tests use
 an authored 512-byte compound header with damaged signature, byte order, or sector
 size; the cube now uses a native envelope rather than compound storage. No native
@@ -647,7 +652,7 @@ The Onshape bundle recovery tests in `src/onshape/tests.rs` build ZIP containers
 memory with an empty JSON manifest or a text attachment, then cut off the archive
 or omit the manifest. They use no downloaded documents or CAD geometry.
 
-The incomplete Inventor input regressions in `tests/decode.rs` cut
+The incomplete Inventor input regressions in `tests/all/decode.rs` cut
 `synthetic_cube.ipt` at several lengths and damage its compound-file byte-order
 marker in memory. They use only the generated synthetic fixture listed above;
 no additional native files are stored.

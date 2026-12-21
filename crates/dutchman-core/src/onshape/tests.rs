@@ -1437,7 +1437,7 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
         ("(2 + 1) / 4 mm", 0.75),
     ] {
         // The codec resolves source units and expression precedence. Core consumes
-        // the canonical millimetre cache; the old REST numeric default has no role
+        // the canonical millimeter cache; the old REST numeric default has no role
         // in the typed design dimension.
         // Keep the numeric-default regression on the retained quantity adapter too.
         let resolved = super::features::quantity(

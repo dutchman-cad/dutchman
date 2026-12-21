@@ -584,7 +584,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.54–0.66); older targets get simplified features with a named reason.
+  0.56–0.68); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1340,7 +1340,7 @@ selection or omit the file option and use the process environment variable inste
 Fetch only the user's own documents.
 Requests go directly to Onshape; nothing is sent to Dutchman. Keep bundles and caches
 private. Version cache hits cost no calls; cached workspace URLs require two head checks.
-Use `min_interval` (CLI `--min-interval`) from 0 to 600 seconds to pace calls; 0 is the default.
+Use `min_interval` (CLI `--min-interval`) from 0 to 31536000 seconds to pace calls; 0 is the default.
 402 means the yearly allowance is exhausted; 429 honors Retry-After with bounded
 retries. Budget failures stop before the next request and retain cached responses.
 Part Studios include their raw features, input topology, optional variables/configuration,
@@ -1587,6 +1587,15 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+When an MCP path refusal names an allowed root, choose input and output paths inside
+that folder. `DUTCHMAN_MCP_ROOT` is an optional server environment setting; relative
+paths resolve from the server working directory, and escaping symbolic links are refused.
+
+To stop an MCP `convert` call, send `notifications/cancelled` with the matching
+`params.requestId`. A canceled conversion returns a tool error with
+`error.kind: "canceled"`; the server remains available for the next request.
+Cancellation does not undo an already completed conversion.
 
 Onshape API-key JSON config diagnostics name the file, line, and key and describe
 what value is expected, without printing credential values. Unknown keys produce a
