@@ -816,3 +816,80 @@ fn datums_do_not_claim_bodies_or_resolve_output_snapshots() {
     assert!(index.unique_join(&id).is_none());
     assert!(index.resolved.borrow().is_empty());
 }
+
+#[test]
+fn design_history_empty_deltas_share_base_state() {
+    let ir = history(|records, nothing| {
+        let base = state(1, 1, records);
+        let mut first = state(2, 2, nothing);
+        first["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#1"});
+        let mut second = state(3, 2, nothing);
+        second["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#2"});
+        vec![base, first, second]
+    });
+    let index = super::StateIndex::new(&ir);
+    let last = index.resolve(&ir.design.evaluations[2]).unwrap();
+    for evaluation in &ir.design.evaluations {
+        let stored = index.resolve(evaluation).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&last, &stored));
+        assert_eq!(last.state, stored.state);
+        let original = ir
+            .resolved_evaluation_state(
+                &evaluation.id,
+                &cadmpeg_core::decode::ResourceLimits::default(),
+            )
+            .unwrap();
+        assert_eq!(*stored.state, original);
+    }
+    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+}
+
+#[test]
+fn design_history_empty_delta_cycles_are_not_states() {
+    let mut ir = history(|_, nothing| vec![state(1, 1, nothing), state(2, 2, nothing)]);
+    let first = ir.design.evaluations[0].id.clone();
+    let second = ir.design.evaluations[1].id.clone();
+    ir.design.evaluations[0].content.as_mut().unwrap().base =
+        cadmpeg_ir::design::evaluation::StateBase::Evaluation(second);
+    ir.design.evaluations[1].content.as_mut().unwrap().base =
+        cadmpeg_ir::design::evaluation::StateBase::Evaluation(first);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.resolve(&ir.design.evaluations[0]).is_none());
+}
+
+#[test]
+fn design_history_empty_delta_cache_is_bounded() {
+    let ir = history(|records, nothing| {
+        let mut evaluations = vec![state(1, 1, records)];
+        for n in 2..=70 {
+            let mut evaluation = state(n, 2, nothing);
+            evaluation["content"]["base"] =
+                json!({"kind": "evaluation", "value": format!("test:design:evaluation#{}", n - 1)});
+            evaluations.push(evaluation);
+        }
+        evaluations
+    });
+    let index = super::StateIndex::new(&ir);
+    for evaluation in &ir.design.evaluations {
+        assert!(index.resolve(evaluation).is_some());
+        assert!(index.resolved.borrow().len() <= 64);
+    }
+    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+}
+
+#[test]
+fn design_history_duplicate_evaluation_ids_keep_first_record() {
+    let mut ir = history(|records, nothing| vec![state(1, 1, records), state(2, 2, nothing)]);
+    ir.design.evaluations[1].id = ir.design.evaluations[0].id.clone();
+    let index = super::StateIndex::new(&ir);
+    let duplicate = index.resolve(&ir.design.evaluations[1]).unwrap();
+    let original = ir
+        .resolved_evaluation_state(
+            &ir.design.evaluations[0].id,
+            &cadmpeg_core::decode::ResourceLimits::default(),
+        )
+        .unwrap();
+    assert_eq!(*duplicate.state, original);
+}
