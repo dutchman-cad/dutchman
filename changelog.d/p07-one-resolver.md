@@ -1,2 +1,2 @@
 ### History
-- Add a shared document evaluation cache for scoped history projections, preserving empty-delta state reuse.
+- Share the document evaluation cache during assembly history mapping instead of rebuilding it for each component projection.

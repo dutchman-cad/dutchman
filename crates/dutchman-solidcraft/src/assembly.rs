@@ -197,9 +197,17 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let prepared =
-        prepare_parts(writer, assembly, &repeats, &source_losses, report, progress).into_iter();
+    let document_index = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+    // A document cache owns RefCell state and is deliberately used serially.
+    let prepared = if model.ir.design.evaluations.is_empty() {
+        prepare_parts(writer, assembly, &repeats, &source_losses, report, progress)
+    } else {
+        report.set_threads(writer.threads, 1);
+        Vec::new()
+    }
+    .into_iter();
     let mut builder = Builder {
+        document_index: &document_index,
         progress,
         source_losses,
         writer,
@@ -914,14 +922,17 @@ fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::
 }
 
 fn prepare_history(
+    document_index: Option<&dutchman_core::design_history::states::StateIndex<'_>>,
     writer: &SolidCraftWriter,
     part: &Model,
     step: &str,
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
+    let document_index = document_index.filter(|index| index.covers(&part.ir));
     let mut part_report = Report::default();
-    let mut mapping = history::map_with_source_profile_check(
+    let mut mapping = history::map_with_document(
+        document_index,
         part,
         &mut part_report,
         writer.resolved_version(),
@@ -1010,6 +1021,7 @@ fn prepare_part(
     };
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
+            None,
             writer,
             part,
             step,
@@ -1116,6 +1128,7 @@ fn prepare_parts(
 
 /// The design's components, occurrences and Import features as they are built.
 struct Builder<'r> {
+    document_index: &'r dutchman_core::design_history::states::StateIndex<'r>,
     progress: Option<&'r dutchman_core::Progress<'r>>,
     /// The source's decode losses: evidence for each part's history, never written.
     source_losses: Vec<dutchman_core::Loss>,
@@ -1690,7 +1703,14 @@ impl Builder<'_> {
             partial_check,
         } = match prepared {
             Some(prepared) => prepared,
-            None => prepare_history(self.writer, part, step, &self.source_losses, self.progress)?,
+            None => prepare_history(
+                Some(self.document_index),
+                self.writer,
+                part,
+                step,
+                &self.source_losses,
+                self.progress,
+            )?,
         };
         let outcome_start = self.outcomes.len();
         self.outcomes

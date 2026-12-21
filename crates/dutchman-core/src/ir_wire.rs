@@ -13,8 +13,22 @@ use serde_json::Value;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    to_value_with_document(ir, None)
+}
+
+/// Build the history view using the complete document's bounded state cache.
+pub fn to_value_with_document(
+    ir: &CadIr,
+    document_index: Option<&crate::design_history::states::StateIndex<'_>>,
+) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
+    let projection = match document_index {
+        Some(index) => {
+            crate::design_history::project_with_document(ir, index, &mut crate::Report::default())
+        }
+        None => crate::design_history::project(ir, &mut crate::Report::default()),
+    };
+    if let Some((rows, _)) = projection {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
             rows,

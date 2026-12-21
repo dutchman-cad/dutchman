@@ -1743,6 +1743,31 @@ pub(crate) fn map_with_source_profile_check(
         progress,
         source_losses,
         None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn map_with_document(
+    document_index: Option<&dutchman_core::design_history::states::StateIndex<'_>>,
+    model: &Model,
+    report: &mut Report,
+    target_version: crate::SolidCraftVersion,
+    keep_sketches: bool,
+    check: &mut infer::Check<'_>,
+    progress: Option<&dutchman_core::Progress<'_>>,
+    source_losses: &[dutchman_core::Loss],
+) -> Mapping {
+    map_checked_until(
+        model,
+        report,
+        target_version,
+        keep_sketches,
+        check,
+        progress,
+        source_losses,
+        None,
+        document_index,
     )
 }
 
@@ -1763,6 +1788,7 @@ pub(crate) fn map_until(
         None,
         source_losses,
         deadline,
+        None,
     )
 }
 
@@ -1776,6 +1802,7 @@ fn map_checked_until(
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
     deadline: Option<dutchman_core::time::Instant>,
+    document_index: Option<&dutchman_core::design_history::states::StateIndex<'_>>,
 ) -> Mapping {
     let mut features_out = Vec::new();
     let mut references = History::default();
@@ -1792,6 +1819,7 @@ fn map_checked_until(
         progress,
         source_losses,
         deadline,
+        document_index,
     );
     // A missing consumed identity may be tried only in an isolated complete replay.
     // Failed, unavailable or partial checks leave the original mapping and its blocker.
@@ -1817,6 +1845,7 @@ fn map_checked_until(
             progress,
             source_losses,
             deadline,
+            document_index,
         );
         if trial.as_ref().is_ok_and(|history| {
             history.stop.is_none()
@@ -2080,21 +2109,32 @@ fn map_into(
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
     deadline: Option<dutchman_core::time::Instant>,
+    document_index: Option<&dutchman_core::design_history::states::StateIndex<'_>>,
 ) -> Result<History, String> {
     if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
         return Err("planning time budget reached".to_owned());
     }
     if crate::design_only_history(model) {
-        let _ = dutchman_core::design_history::project(&model.ir, report);
+        let _ = match document_index {
+            Some(index) => {
+                dutchman_core::design_history::project_with_document(&model.ir, index, report)
+            }
+            None => dutchman_core::design_history::project(&model.ir, report),
+        };
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
+    let mut document = dutchman_core::ir_wire::to_value_with_document(&model.ir, document_index)
         .map_err(|err| format!("cannot read the model: {err}"))?;
     // The JSON history view projects with a temporary report. Keep source-option
     // diagnostics in the conversion report as well as the projected operands.
-    let _ = dutchman_core::design_history::project(&model.ir, report);
+    let _ = match document_index {
+        Some(index) => {
+            dutchman_core::design_history::project_with_document(&model.ir, index, report)
+        }
+        None => dutchman_core::design_history::project(&model.ir, report),
+    };
     check_version(&document)?;
-    restore_sketch_feature_profiles(&mut document, &model.ir);
+    restore_sketch_feature_profiles(&mut document, &model.ir, document_index);
     let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
@@ -3710,7 +3750,11 @@ fn check_version(document: &Value) -> Result<(), String> {
 /// A whole planar sketch and its producing feature result are equivalent picks.
 /// Normalize that equivalence only for the core projection, then retain the
 /// feature reference for the existing version, activity, curve and cap proofs.
-fn restore_sketch_feature_profiles(document: &mut Value, ir: &cadmpeg_ir::CadIr) {
+fn restore_sketch_feature_profiles(
+    document: &mut Value,
+    ir: &cadmpeg_ir::CadIr,
+    document_index: Option<&dutchman_core::design_history::states::StateIndex<'_>>,
+) {
     if ir.design.features.len() > 4096
         || ir.design.sketch_entities.len() > 4096
         || ir.design.evaluations.len() > 4096
@@ -3850,9 +3894,15 @@ fn restore_sketch_feature_profiles(document: &mut Value, ir: &cadmpeg_ir::CadIr)
         };
         *feature = replacement;
     }
-    let Some((projection, _)) =
-        dutchman_core::design_history::project(&normalized, &mut Report::default())
-    else {
+    let projection = match document_index {
+        Some(index) => dutchman_core::design_history::project_with_document(
+            &normalized,
+            index,
+            &mut Report::default(),
+        ),
+        None => dutchman_core::design_history::project(&normalized, &mut Report::default()),
+    };
+    let Some((projection, _)) = projection else {
         return;
     };
     let Some(projected) = projection.get("features").and_then(Value::as_array) else {

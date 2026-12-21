@@ -954,3 +954,23 @@ fn design_history_two_parts_share_one_document_resolver() {
         1
     );
 }
+
+#[test]
+fn design_history_shared_wire_projection_matches_standalone() {
+    let ir = history(|records, nothing| vec![state(1, 1, records), state(2, 2, nothing)]);
+    let parts: Vec<_> = (0..2).map(|_| ir.clone()).collect();
+    let expected: Vec<_> = parts
+        .iter()
+        .map(|part| crate::ir_wire::to_value(part).unwrap())
+        .collect();
+    super::RESOLVER_CONSTRUCTIONS.with(|count| count.set(0));
+    let document = super::StateIndex::new(&ir);
+    for (part, expected) in parts.iter().zip(expected) {
+        assert!(document.covers(part));
+        assert_eq!(
+            crate::ir_wire::to_value_with_document(part, Some(&document)).unwrap(),
+            expected
+        );
+    }
+    super::RESOLVER_CONSTRUCTIONS.with(|count| assert_eq!(count.get(), 1));
+}

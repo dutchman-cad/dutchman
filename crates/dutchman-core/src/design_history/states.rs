@@ -363,6 +363,18 @@ impl<'a> StateIndex<'a> {
         Self::build(ir, None)
     }
 
+    /// Whether all retained evaluations belong to this document, including their contents.
+    /// External documents must use their own resolver even when their local ids match.
+    pub fn covers(&self, ir: &CadIr) -> bool {
+        ir.design.evaluations.iter().all(|evaluation| {
+            self.ir
+                .design
+                .evaluations
+                .iter()
+                .any(|source| source == evaluation)
+        })
+    }
+
     /// Read a part's timeline while resolving against the complete document.
     /// The part index and its derived rows can be dropped independently of the document cache.
     pub fn for_part(ir: &'a CadIr, document: &'a StateIndex<'_>) -> Self {
