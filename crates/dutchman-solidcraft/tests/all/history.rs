@@ -20365,7 +20365,7 @@ fn cc0_freecad_two_body_recipe_with_a_subshape_binder_converts_as_its_final_shap
     let model =
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
     // The design layer states each Body as its own timeline, and declines a scope of several
-    // modeling timelines as a whole (see `two_modelling_timelines_in_one_scope_are_declined`),
+    // modeling timelines as a whole (see `two_modeling_timelines_in_one_scope_are_declined`),
     // so this two-Body recipe has no history to rebuild yet and converts as its final shape.
     let mut projection = Report::default();
     assert!(dutchman_core::design_history::project(&model.ir, &mut projection).is_none());
