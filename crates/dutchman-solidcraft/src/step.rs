@@ -1050,7 +1050,7 @@ mod tests {
             {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
             {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
         ]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         let mut report = Report::default();
         let reduced = recover_voids(&model, &mut report).unwrap();
         assert_eq!(reduced.ir.design.features.len(), 2);

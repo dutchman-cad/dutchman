@@ -102,7 +102,17 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     pick("face", &[json!("test:model:face#unresolved")])
                 }
                 "faces" => selection(tool.get("value")?, "face")?,
-                "path" => pick("edge", &[json!("test:model:edge#tool")]),
+                "path" => {
+                    let path = tool.get("value")?;
+                    match path.get("kind")?.as_str()? {
+                        "sketch" => pick("sketch", &[path.get("value")?.clone()]),
+                        "sketch_curves" => {
+                            pick("sketch_entity", path.pointer("/value/curves")?.as_array()?)
+                        }
+                        "native" => selection(path, "edge")?,
+                        _ => pick("edge", &[json!("test:model:edge#tool")]),
+                    }
+                }
                 "sketch" => pick("sketch", &[tool.get("value")?.clone()]),
                 _ => return None,
             };

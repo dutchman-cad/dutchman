@@ -1249,7 +1249,14 @@ fn swept_profile(value: &Value) -> Option<Value> {
         } else {
             &value["value"]
         };
-        return body::selection(&json!({"kind":"faces","value":ids}), "face");
+        // A retained historical profile is an input pick. Converting it to a final
+        // face list would anchor it at current geometry and discard that evidence.
+        let selection = if value["kind"] == "faces" {
+            json!({"kind":"faces","value":ids})
+        } else {
+            json!({"kind":"historical","value":{"faces":ids}})
+        };
+        return body::selection(&selection, "face");
     }
     // The projection names exact regions, not the old profile index. Their
     // boundaries are installed after the sketch entities have been translated.
@@ -2186,6 +2193,20 @@ mod face_extent_schema_tests {
             "faces":["test:input:face#top"],"state":"test:input:state#1"}}))
         .unwrap();
         assert_eq!(historical["at"]["kind"], "input");
+    }
+
+    #[test]
+    fn historical_swept_faces_keep_their_input_anchor() {
+        let face = json!("test:input:face#top");
+        for kind in ["historical", "historical_faces"] {
+            let selected = swept_profile(&json!({"kind":kind,"value":{
+                "faces":[face],"state":"test:input:state#1"}}))
+            .unwrap();
+            assert_eq!(selected["at"]["kind"], "input");
+            assert_eq!(selected["picks"]["value"][0]["target"]["value"], face);
+        }
+        let selected = swept_profile(&json!({"kind":"faces","value":[face]})).unwrap();
+        assert_eq!(selected["at"]["kind"], "current");
     }
 
     #[test]

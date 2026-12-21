@@ -1088,7 +1088,8 @@ mod curved_tests {
         let first = square_sketch(1, 1);
         let mut second = square_sketch(2, 2);
         // State the dependency in the design frame: model rows are only a view.
-        second.0["plane"]["after"] = json!(["test:design:feature#1"]);
+        second.0["plane"]["after"] =
+            json!([{ "kind": "feature", "value": "test:design:feature#1" }]);
         let mut ir = design_only(
             vec![
                 feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),

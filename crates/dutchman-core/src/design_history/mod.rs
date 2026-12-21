@@ -1465,6 +1465,13 @@ impl Rows {
             fields.insert("projection_reason".into(), json!(reason));
         }
         set_operation(&mut row, operation);
+        // A native fallback controls replay, but does not change the source feature's kind.
+        if let Some(properties) = row
+            .get_mut("source_properties")
+            .and_then(Value::as_object_mut)
+        {
+            properties.insert("design_operation_kind".into(), json!(label));
+        }
         self.unprojected += 1;
         report.push_coded(
             Severity::Degraded,

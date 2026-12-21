@@ -3386,6 +3386,13 @@ fn no_effect_options_preserve_projected_geometry() {
         } else {
             revolve(1, blind(std::f64::consts::TAU))
         };
+        let projected_operation = |ir: &CadIr| {
+            rows(ir)
+                .into_iter()
+                .find(|row| row["id"] == feature_id(1))
+                .map(|row| operation(&row).clone())
+                .unwrap()
+        };
         let make = |op| {
             design_only(
                 vec![feature(1, "Block", op)],
@@ -3402,8 +3409,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            projected_operation(&ir),
+            projected_operation(&baseline),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3424,12 +3431,21 @@ fn no_effect_options_preserve_projected_geometry() {
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
             assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
+                projected_operation(&ir)["value"]["outside"],
                 lit(json!(true))
             );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_ne!(projected_operation(&ir), projected_operation(&baseline));
         } else {
             assert_eq!(result.unprojected, 1);
+            let projected = rows(&ir)
+                .into_iter()
+                .find(|row| row["id"] == feature_id(1))
+                .unwrap();
+            assert_eq!(operation(&projected)["kind"], "native");
+            assert_eq!(
+                projected["source_properties"]["design_operation_kind"],
+                name
+            );
         }
     }
 }

@@ -508,7 +508,8 @@ mod tests {
             1,
             "Base mesh",
             json!({"kind":"stored","value":{
-            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"}}}),
+            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"},
+            "native_options":{}, "source_settings":{}}}),
         );
         let later = design_feature(
             2,

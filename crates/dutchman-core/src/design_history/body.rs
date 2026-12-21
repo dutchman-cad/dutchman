@@ -115,16 +115,50 @@ pub(super) fn project(
                             } else { reason }
                         })?})
                     }
-                    Some("sketch") => {
-                        let sketch = payload(tool)
-                            .as_str()
-                            .ok_or("its splitting sketch is not resolved")?;
+                    Some("sketch") | Some("sketch_curves") => {
+                        let (sketch, path) = if kind(tool) == Some("sketch") {
+                            let sketch = payload(tool)
+                                .as_str()
+                                .ok_or("its splitting sketch is not resolved")?;
+                            (sketch, json!({"kind":"sketch","value":sketch}))
+                        } else {
+                            let curves = payload(tool)
+                                .as_array()
+                                .ok_or("its splitting curves are not resolved")?;
+                            let mut owners = BTreeSet::new();
+                            for curve in curves {
+                                let entity = super::json::rows(&plan.design, "sketch_entities")
+                                    .find(|entity| entity.get("id") == Some(curve))
+                                    .ok_or("its splitting curve is missing")?;
+                                owners.insert(
+                                    text(entity, "sketch")
+                                        .ok_or("its splitting curve has no sketch")?,
+                                );
+                            }
+                            if owners.len() != 1 {
+                                return Err("its splitting curves must belong to one sketch".into());
+                            }
+                            let sketch = owners
+                                .into_iter()
+                                .next()
+                                .ok_or("its splitting sketch is missing")?;
+                            (
+                                sketch,
+                                json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}),
+                            )
+                        };
                         let carrier = super::ops::carrier(sketch, feature, plan, sketches)?;
+                        let mapped_tool = if label == "split_face" {
+                            json!({"kind":"path","value":path})
+                        } else {
+                            tool.clone()
+                        };
                         return Ok((
-                            json!({"kind":label,"value":{"targets":targets,"tool":tool,"method":row.get("method")}}),
+                            json!({"kind":label,"value":{"targets":targets,"tool":mapped_tool,"method":row.get("method")}}),
                             vec![carrier.to_owned()],
                         ));
                     }
+                    Some("path") if label == "split_face" => tool.clone(),
                     _ if label == "split_face" => json!({"kind":"unresolved"}),
                     _ => return Err("its splitting tool is not resolved".into()),
                 };
@@ -634,6 +668,11 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             }
             json!({"kind":"sketch","value":sketches.first()})
         }
+        "sketch_entity" if label == "split_face" => {
+            let curves = named(Some(selection), "sketch_entity")?;
+            json!({"kind":"sketch_curves","value":curves})
+        }
+        "native" if label == "split_face" => json!({"kind":"path","value":{"kind":"native"}}),
         _ if label == "split_face" => json!({"kind":"unsupported"}),
         _ => return Err("its splitting tool is not supported yet".into()),
     };

@@ -2208,7 +2208,7 @@ fn map_into(
             blend_diagnostics: blend_diagnostics.clone(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
-            kind: kind(feature),
+            kind: reported_kind(feature),
             status,
             // Every row that did not become a target feature explains why.
             reason: reason
@@ -4901,6 +4901,19 @@ fn operation_kind(feature: &Value) -> Option<&str> {
 }
 
 /// The CADIR operation name of a feature (`extrude`, `fillet`, …).
+fn reported_kind(feature: &Value) -> String {
+    if operation_kind(feature) == Some("native") {
+        if let Some(kind) = feature
+            .pointer("/source_properties/design_operation_kind")
+            .and_then(Value::as_str)
+        {
+            return kind.to_owned();
+        }
+    }
+    kind(feature)
+}
+
+/// The projected operation kind used for replay decisions.
 fn kind(feature: &Value) -> String {
     if operation_kind(feature) == Some("stored_geometry")
         && feature
@@ -6405,6 +6418,17 @@ mod tests {
     #[test]
     fn stored_geometry_without_outputs_is_reported_not_guessed() {
         assert_eq!(stored_outputs(json!([])).unwrap_err(), "it holds no bodies");
+    }
+
+    #[test]
+    fn a_refused_design_feature_keeps_its_source_kind_only_in_the_report() {
+        let feature = json!({
+            "definition": {"kind": "operation", "value": {"kind": "native", "value": {}}},
+            "source_properties": {"design_operation_kind": "fillet"}
+        });
+        assert_eq!(reported_kind(&feature), "fillet");
+        assert_eq!(operation_kind(&feature), Some("native"));
+        assert_eq!(growth_of(&feature), Growth::Builds);
     }
 
     #[test]

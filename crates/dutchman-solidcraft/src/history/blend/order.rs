@@ -505,7 +505,9 @@ mod tests {
         typed["evaluations"][0]["of"]["value"] =
             json!({"kind":"start","value":"test:design:timeline#1"});
         typed["evaluations"][0]["content"]["delta"]["records"] = records;
-        ir.design = serde_json::from_value(typed).unwrap();
+        let mut wire = serde_json::to_value(&ir).unwrap();
+        wire["design"] = typed;
+        ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let source = dutchman_core::Model {
             ir,
             fidelity: None,

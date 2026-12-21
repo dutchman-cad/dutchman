@@ -160,7 +160,7 @@ pub(crate) mod tests {
             "profile":{"kind":"planar","value":{"kind":"sketch_profiles","value":{"sketch":sketch,"profiles":[0]}}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},"op":"new_body"}}),
         );
         wire["model"]["features"] = json!([builder, base, extrude]);
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
         model
     }
 

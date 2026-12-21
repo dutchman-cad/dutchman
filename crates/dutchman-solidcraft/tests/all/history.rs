@@ -29599,7 +29599,7 @@ fn sketch_split_face(curves: Vec<Value>, tool: Option<Value>) -> Model {
         .find(|f| f["definition"]["value"]["kind"] == "split_face")
         .unwrap()["definition"]["value"]["value"]["tool"] = json!({"kind": "path", "value": tool});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -29710,7 +29710,7 @@ fn unextended(model: Model) -> Model {
         .unwrap()["definition"]["value"]["value"]["method"] =
         json!({"kind": "surface_intersection", "extend": false});
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
