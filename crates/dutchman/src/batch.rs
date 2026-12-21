@@ -3376,7 +3376,8 @@ mod tests {
     fn unsafe_output_names_are_stable_and_reported() {
         let dir = tempfile::tempdir().unwrap();
         for (input, expected) in [
-            ("a:b*c?d\"e<f>g|h.step", "a_b_c_d_e_f_g_h.sc"),
+            // A colon after one letter would make a drive-relative path when joined.
+            ("ab:c*d?e\"f<g>h|i.step", "ab_c_d_e_f_g_h_i.sc"),
             ("part. .step", "part.sc"),
             ("CON.step", "CON_.sc"),
             ("NUL.step", "NUL_.sc"),
