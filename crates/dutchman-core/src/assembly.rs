@@ -4520,6 +4520,28 @@ fn slice(
                     .map(str::to_owned),
             );
         }
+        // A projected native row can omit the profile that its design operation
+        // still names (for example, an extrude with an unsupported extent). Keep
+        // those dependencies too, so slicing does not introduce a missing sketch.
+        for feature in &model.ir.design.features {
+            if !keep.contains_key(feature.id.as_str()) {
+                continue;
+            }
+            let Some(entry) = rows.get(feature.id.as_str()) else {
+                continue;
+            };
+            if !owned(entry.row.value()?.as_ref()) {
+                continue;
+            }
+            let value = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            let mut refs = Vec::new();
+            strings(&value, &mut refs);
+            used.extend(
+                refs.into_iter()
+                    .filter(|id| rows.get(*id).is_some_and(|entry| entry.arena == "sketches"))
+                    .map(str::to_owned),
+            );
+        }
         for sketch in used.iter().map(String::as_str) {
             let Some(builders) = binders.get(sketch) else {
                 continue;
@@ -6271,6 +6293,55 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    #[test]
+    fn native_extrude_keeps_its_foreign_profile_sketch() {
+        use crate::design_history::tests as design;
+        let (model, builder) = with_layout_sketch(0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        // A missing extent leaves the projected operation native, without its
+        // profile reference. The original design still names the layout sketch.
+        feature["definition"]["operation"]["value"]["span"] = Value::Null;
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        assert!(feature_ids(block).contains(&builder));
+        // Once the extent is supplied, projection must reach the extrude with
+        // the foreign sketch already present in the sliced history.
+        let mut wire = crate::ir_wire::to_value(&block.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        feature["definition"]["operation"]["value"]["span"] = design::blind(4.0);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = crate::design_history::project(&ir, &mut Report::default()).unwrap();
+        let extrude = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["kind"], "extrude",
+            "{extrude}"
+        );
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
