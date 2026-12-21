@@ -967,6 +967,19 @@ fn selected_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -
     selected_operation_records(&operation, records)
 }
 
+/// Blend seeds are consumed by the operation. Carry their input body identities forward
+/// rather than requiring those edges to survive in the result checkpoint.
+fn selected_after_records(before: &Topology, after: &Topology) -> Option<Topology> {
+    let bodies: BTreeSet<_> = before.bodies.iter().map(|body| body.id.as_str()).collect();
+    let resolved: Vec<_> = after
+        .bodies
+        .iter()
+        .filter(|body| bodies.contains(body.id.as_str()))
+        .map(|body| json!({"kind":"body", "value":body.id.as_str()}))
+        .collect();
+    selected_operation_records(&json!({"kind":"fillet", "resolved":resolved}), after)
+}
+
 fn selected_operation_records(operation: &Value, records: &Topology) -> Option<Topology> {
     if !matches!(
         operation.get("kind")?.as_str()?,
@@ -1173,7 +1186,13 @@ fn topology_in(
     let state = index.resolve(evaluation)?;
     let subset =
         if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
-            Some(selected_records(index, feature, &state.records)?)
+            Some(if after {
+                let input = index.resolve(index.input_evaluation(feature, pinned).ok()?)?;
+                let selected = selected_records(index, feature, &input.records)?;
+                selected_after_records(&selected, &state.records)?
+            } else {
+                selected_records(index, feature, &state.records)?
+            })
         } else {
             None
         };

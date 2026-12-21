@@ -1155,3 +1155,74 @@ fn selected_targets_require_exact_checkpoint_identities() {
     assert!(super::selected_operation_records(
         &json!({"kind":"extrude","selection":{"target":{"kind":"face","value":"synthetic:other:face#0"}}}), &cube).is_none());
 }
+
+#[test]
+fn selected_after_keeps_input_bodies_when_blend_seeds_disappear() {
+    let before = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let mut rows = serde_json::to_value(&before).unwrap();
+    // Rename only boundary identities, updating every reference consistently.
+    let ids: Vec<String> = ["faces", "loops", "coedges", "edges"]
+        .into_iter()
+        .flat_map(|arena| rows[arena].as_array().unwrap().iter())
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut text = rows.to_string();
+    for id in ids {
+        text = text.replace(&format!("\"{id}\""), &format!("\"{id}:blend\""));
+    }
+    rows = serde_json::from_str(&text).unwrap();
+    let after = serde_json::from_value(rows.clone()).unwrap();
+    let selected = super::selected_after_records(&before, &after).unwrap();
+    assert_eq!(serde_json::to_value(selected).unwrap(), rows);
+    let mut unrelated = after.clone();
+    unrelated.bodies.clear();
+    assert!(super::selected_after_records(&before, &unrelated).is_none());
+}
+
+#[test]
+fn selected_closure_follows_boundary_ids_across_body_ownership() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let mut rows = serde_json::to_value(&cube).unwrap();
+    let mut other: Value = serde_json::from_str(
+        &rows
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:other:"),
+    )
+    .unwrap();
+    // A face uses a loop whose declared owner is in another body. Identity,
+    // rather than ownership, determines the boundary dependency.
+    let borrowed = other["loops"][0]["id"].clone();
+    let kind = rows["faces"][0]["loops"]["kind"].clone();
+    rows["faces"][0]["loops"] = json!({"kind":kind,"loops":[borrowed]});
+    for (arena, values) in other.as_object_mut().unwrap() {
+        rows[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(values.as_array().unwrap().iter().cloned());
+    }
+    // Exercise the same shared resolver used by production, as well as the subset.
+    let ir = history(|_, _| vec![state(1, 1, &rows)]);
+    let index = super::StateIndex::new(&ir);
+    let resolved = index.records("test:design:evaluation#1").unwrap();
+    assert_eq!(serde_json::to_value(resolved.as_ref()).unwrap(), rows);
+    let records = serde_json::from_value(rows).unwrap();
+    let selected = super::selected_operation_records(
+        &json!({"kind":"chamfer","resolved":[{"kind":"body","value":cube.bodies[0].id.as_str()}]}),
+        &records,
+    )
+    .unwrap();
+    let selected = serde_json::to_value(selected).unwrap();
+    assert!(selected["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == borrowed));
+    let boundary = &other["loops"][0]["boundary"]["coedges"];
+    for id in boundary.as_array().unwrap() {
+        assert!(selected["coedges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| &row["id"] == id));
+    }
+}
