@@ -31521,7 +31521,7 @@ fn hole_features(model: &Model) -> Vec<Value> {
     // taken from whichever SolidCraft the test run finds.
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.58.0".parse().unwrap()));
+        .target_version(Some("0.60.0".parse().unwrap()));
     let (document, _) = convert(model, &writer);
     document["features"]
         .as_array()
@@ -31964,15 +31964,15 @@ fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
                     .ok()
             })
             .expect("the configured SolidCraft CLI must report its release");
-        let supported = release >= "0.58.0".parse().unwrap();
+        let supported = release >= "0.60.0".parse().unwrap();
         if !supported {
             eprintln!(
-                "structural check only: directed through-all replay needs SolidCraft 0.58 or newer"
+                "structural check only: directed through-all replay needs SolidCraft 0.60 or newer"
             );
         }
         supported
     });
-    let version = "0.58.0".parse().unwrap();
+    let version = "0.60.0".parse().unwrap();
     for upward in [true, false] {
         let base = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
