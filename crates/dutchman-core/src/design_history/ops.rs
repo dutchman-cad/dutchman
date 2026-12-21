@@ -1507,11 +1507,11 @@ fn blend(
                         payload(size).as_str(),
                     ))
                 }
-                Some("offsets") => {
-                    return Err(
-                        "fillets other than constant-radius or chord-length are not supported yet"
-                            .into(),
-                    );
+                Some("offsets") if kind == "fillet" => {
+                    if section_weight(set, binder)? != Some(1.0) {
+                        return Err("two-offset fillets without a tangency weight of 1 are not supported yet".into());
+                    }
+                    json!({"kind":"asymmetric","offset_one":payload(size).get("first"),"offset_two":payload(size).get("second")})
                 }
                 Some("variable") if kind == "fillet" => {
                     // Keep the typed stations, including their source start selection
@@ -1587,6 +1587,7 @@ fn blend(
             Some("distance") if kind == "chamfer" => &["distance"],
             Some("two_distances") if kind == "chamfer" => &["first", "second"],
             Some("distance_angle") if kind == "chamfer" => &["distance", "angle"],
+            Some("asymmetric") if kind == "fillet" => &["offset_one", "offset_two"],
             Some("variable") if kind == "fillet" => &[],
             _ => return Err("its blend dimension law is not supported yet".to_owned()),
         };
@@ -1630,6 +1631,12 @@ fn blend(
         result.insert("flip_direction".to_owned(), json!(false));
     }
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
+}
+
+fn section_weight(set: &Value, binder: &Binder<'_>) -> Result<Option<f64>, String> {
+    set.pointer("/section/weight")
+        .map(|weight| binder.number(weight))
+        .transpose()
 }
 
 /// A variable radius law with its station fractions and radii evaluated and its stated start
