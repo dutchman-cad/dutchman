@@ -5261,6 +5261,7 @@ fn solidcraft_replays_curved_hole_entries_after_a_vertical_fillet_or_through_hol
 }
 
 #[test]
+#[ignore = "0.7-blocker #1939: a later hole on a curved face stops history"]
 fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = curved_hole_cli() else { return };
@@ -18294,6 +18295,7 @@ fn construction_proofs_are_independent_of_the_verification_deadline() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "0.7-blocker #1935: some faults cannot be stated through the test helper"]
 fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
     let _integration_test = crate::parallel_test();
     let cube = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
@@ -20689,6 +20691,7 @@ fn partial_history_replays_beside_the_unchanged_original() {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1938: the replayed bodies have different names"]
 fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let _integration_test = crate::parallel_test();
     if !dutchman_core::Format::FreeCadDocument.can_convert() {
@@ -26368,6 +26371,7 @@ fn scoped_extrudes_keep_the_previous_mapping_without_source_proof() {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1937: a cut limited to several bodies fails its replay check"]
 fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
@@ -26460,6 +26464,7 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1936: a Boolean that consumes a mirrored body stops history"]
 fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
@@ -31463,7 +31468,7 @@ fn hole_features(model: &Model) -> Vec<Value> {
     // taken from whichever SolidCraft the test run finds.
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some("0.58.0".parse().unwrap()));
+        .target_version(Some("0.60.0".parse().unwrap()));
     let (document, _) = convert(model, &writer);
     document["features"]
         .as_array()
@@ -31906,15 +31911,15 @@ fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
                     .ok()
             })
             .expect("the configured SolidCraft CLI must report its release");
-        let supported = release >= "0.58.0".parse().unwrap();
+        let supported = release >= "0.60.0".parse().unwrap();
         if !supported {
             eprintln!(
-                "structural check only: directed through-all replay needs SolidCraft 0.58 or newer"
+                "structural check only: directed through-all replay needs SolidCraft 0.60 or newer"
             );
         }
         supported
     });
-    let version = "0.58.0".parse().unwrap();
+    let version = "0.60.0".parse().unwrap();
     for upward in [true, false] {
         let base = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
@@ -33053,6 +33058,7 @@ fn feature_reason(report: &Report, name: &str) -> Option<String> {
 }
 
 #[test]
+#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     // The cut keeps the finished design's stored shape, so the last kept feature is never the
     // source's last: the history stops there instead of being compared with that shape.

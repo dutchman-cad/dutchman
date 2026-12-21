@@ -92,6 +92,7 @@ Stored base features name only regions that STEP can emit: a region with no shel
 contributes no shape and consumes no appearance target. Empty exterior or void regions
 therefore do not discard the editable history. Other shape-count mismatches leave the explicit appearance targets unbound while
 keeping the base geometry and history; colors must never shift onto different bodies.
+A color whose owner the file leaves unnamed is left out and reported; the design still converts.
 
 Offset datum planes retain their resolved reference frame and signed distance for later
 plane consumers. A missing support does not block history when every consumer is a sketch
