@@ -614,8 +614,8 @@ mod tests {
     fn safe_output_relative_long_path_resolves_both_names() {
         // Only the folder exists: resolving the final name must not require a file.
         let root = tempfile::tempdir_in(".").unwrap();
-        let relative_folder = root
-            .path()
+        // The temporary folder may be named absolutely; name it from the working folder.
+        let relative_folder = Path::new(root.path().file_name().unwrap())
             .join("folder with spaces")
             .join("a".repeat(90))
             .join("b".repeat(90))
