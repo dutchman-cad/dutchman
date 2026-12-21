@@ -162,6 +162,16 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     {
                         for id in other {
                             if features.get(id.as_str()).is_some_and(|feature| {
+                                // Datums and unsupported native recipes in an imported
+                                // secondary root cannot change the primary recipe.
+                                if index == 0
+                                    && feature
+                                        .pointer("/definition/operation/kind")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|kind| matches!(kind, "datum" | "native"))
+                                {
+                                    return false;
+                                }
                                 ["definition", "inputs", "placement", "driven_by"]
                                     .iter()
                                     .any(|key| {

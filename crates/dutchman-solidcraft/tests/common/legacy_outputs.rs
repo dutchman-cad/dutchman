@@ -166,6 +166,18 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             if outputs.is_empty() && declared.is_none() {
                 continue;
             }
+            if let Some(op) =
+                base.filter(|op| op["kind"] == "combine" && op["value"]["keep_tools"] == false)
+            {
+                let tools = &op["value"]["operands"]["tools"];
+                if tools["kind"] == "generated" {
+                    for tool in tools["value"]["bodies"].as_array().into_iter().flatten() {
+                        if let Some(id) = tool["local_id"].as_str() {
+                            held.remove(id);
+                        }
+                    }
+                }
+            }
             for output in outputs.iter().filter_map(Value::as_str) {
                 held.insert(output.to_owned());
             }
@@ -501,6 +513,19 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
         {
             // A consumed result may have no final B-rep, but its producer still
             // declares this identity at its historical checkpoint.
+            // Input captures have their own identities; output names may only bind
+            // bodies actually present in that capture.
+            if evaluation["id"]
+                .as_str()
+                .is_some_and(|id| !id.starts_with("test:legacy-output-"))
+                && !evaluation["content"]["delta"]["records"]["bodies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == *body)
+            {
+                continue;
+            }
             let records = &mut evaluation["content"]["delta"]["records"]["bodies"];
             if !records
                 .as_array()

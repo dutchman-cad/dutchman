@@ -159,6 +159,8 @@ existing verification behavior.
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
+Unnamed positional sketch parameters keep stable one-based `ConstraintN` labels, so
+expressions and signed-distance bindings remain editable.
 
 ## Spreadsheet parameters and expressions
 
