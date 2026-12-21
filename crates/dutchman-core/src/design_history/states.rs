@@ -1272,6 +1272,21 @@ fn topology_in(
         pr("faces bound");
         return None;
     }
+    let whole_has = |id: &str, coedge: bool| -> String {
+        let arena = if coedge { "coedges" } else { "loops" };
+        let Ok(all) = serde_json::to_value(state.records.as_ref()) else {
+            return "?".into();
+        };
+        let hit = all
+            .get(arena)
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
+            })
+            .map(|r| r.to_string().chars().take(300).collect::<String>());
+        format!("{} {}", hit.is_some(), hit.unwrap_or_default())
+    };
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     // The faces each edge borders.
     let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
@@ -1297,6 +1312,10 @@ fn topology_in(
                     bodies.len(),
                     row.to_string().chars().take(400).collect::<String>()
                 ));
+                pr(&format!(
+                    "  in_whole {}",
+                    whole_has(id.as_str().unwrap_or_default(), false)
+                ));
                 return None;
             };
             for coedge in ring.pointer("/boundary/coedges")?.as_array()? {
@@ -1314,6 +1333,10 @@ fn topology_in(
                             .map(|r| r.to_string().chars().take(400).collect::<String>())
                             .unwrap_or_default(),
                         coedges.len()
+                    ));
+                    pr(&format!(
+                        "  in_whole {}",
+                        whole_has(coedge.as_str().unwrap_or_default(), true)
                     ));
                     return None;
                 };
