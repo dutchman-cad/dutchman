@@ -1472,15 +1472,19 @@ impl Rows {
         {
             properties.insert("design_operation_kind".into(), json!(label));
         }
-        self.unprojected += 1;
-        report.push_coded(
-            Severity::Degraded,
-            &header.name,
-            CODE_FEATURE,
-            format!(
-                "the {label} feature is not projected from the design layer yet: {reason}; the history stops here"
-            ),
-        );
+        // Suppressed rows never reach replay, so an unsupported operation is not
+        // a history blocker. The history mapper reports its omission by name.
+        if header.suppressed != Some(true) {
+            self.unprojected += 1;
+            report.push_coded(
+                Severity::Degraded,
+                &header.name,
+                CODE_FEATURE,
+                format!(
+                    "the {label} feature is not projected from the design layer yet: {reason}; the history stops here"
+                ),
+            );
+        }
         self.features.push(row);
     }
 

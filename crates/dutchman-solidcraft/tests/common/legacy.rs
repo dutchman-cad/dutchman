@@ -2203,7 +2203,11 @@ mod face_extent_schema_tests {
                 "faces":[face],"state":"test:input:state#1"}}))
             .unwrap();
             assert_eq!(selected["at"]["kind"], "input");
-            assert_eq!(selected["picks"]["value"][0]["target"]["value"], face);
+            assert_eq!(
+                selected["picks"]["value"][0]["resolved"][0],
+                json!({"kind":"face","value":face})
+            );
+            assert_eq!(selected["picks"]["value"][0]["target"]["kind"], "entity");
         }
         let selected = swept_profile(&json!({"kind":"faces","value":[face]})).unwrap();
         assert_eq!(selected["at"]["kind"], "current");

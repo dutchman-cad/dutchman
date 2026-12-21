@@ -496,6 +496,25 @@ fn a_suppressed_feature_stays_suppressed() {
 }
 
 #[test]
+fn a_suppressed_unsupported_feature_is_not_a_projection_blocker() {
+    for suppressed in [false, true] {
+        let mut row = feature(1, "Hidden", native("test:unsupported"));
+        row["suppressed"] = lit(json!(suppressed));
+        let mut ir = design_only(vec![row], Vec::new(), None);
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(rows(&ir)[0]["suppressed"], suppressed);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)),
+            !suppressed
+        );
+    }
+}
+
+#[test]
 fn the_timeline_orders_the_rows_not_the_arena() {
     let ir = design_only(
         vec![
