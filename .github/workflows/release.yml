@@ -70,6 +70,10 @@ jobs:
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check release blocker tests
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python3 .release-tools/scripts/check-release-blockers.py --tag "v$RELEASE_VERSION" --allow-file scripts/release-blockers-allowed.txt
       - name: Require full CI on the release commit
         run: python3 .release-tools/scripts/require-green-ci.py "$REPO" "$(git rev-parse HEAD)" "$TAG"
       - id: find

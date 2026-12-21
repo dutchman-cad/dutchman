@@ -412,6 +412,7 @@ jobs:
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
       - run: python3 scripts/check-version-claims.py
+      - run: python3 scripts/check-release-blockers.py
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check
