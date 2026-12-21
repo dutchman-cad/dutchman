@@ -996,11 +996,6 @@ fn input_evaluation<'a>(
         let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
         (*evaluation)?
     };
-    if evaluation.scope != place.scope.definition
-        || evaluation.configuration != place.scope.active_configuration
-    {
-        return None;
-    }
     Some(evaluation)
 }
 

@@ -352,10 +352,12 @@ fn repeated_resolved_body_picks_form_one_operand() {
     let mut plan = Plan::new(&design).unwrap();
     plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["body-a","body-b"]})];
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"body","value":"body-a"}},
         {"target":{"kind":"feature_result","value":"test:design:feature#1"},
          "resolved":[{"kind":"body","value":"body-a"}]},
-        {"target":{"kind":"body","value":"body-b"}}
+        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+         "resolved":[{"kind":"body","value":"body-a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
+         "resolved":[{"kind":"body","value":"body-b"}]}
     ]}});
     assert_eq!(
         named(Some(&selection), "body").unwrap(),
