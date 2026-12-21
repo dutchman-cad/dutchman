@@ -1724,7 +1724,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
     kinds.sort();
     // Four sides plus the midpoint carrier, one circle and one whole spline.
     // The four lines and arc retain two endpoint point records each; the
-    // standalone centre adds one. The spline retains its control poles.
+    // standalone center adds one. The spline retains its control poles.
     let mut expected = vec![
         "arc", "circle", "line", "line", "line", "line", "line", "nurbs",
     ];
