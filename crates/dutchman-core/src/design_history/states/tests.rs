@@ -1295,3 +1295,44 @@ fn large_selected_closure_keeps_coedge_owned_by_another_faces_loop() {
         }
     }
 }
+
+/// Reverse history deltas retain unchanged boundaries from the current base,
+/// including when a later checkpoint is resolved before its ancestors.
+#[test]
+fn current_base_boundary_survives_reverse_delta_chain() {
+    let ir = history(|records, empty| {
+        let mut root = state(1, 2, empty);
+        root["content"]["base"] = json!({"kind":"current", "value":{
+            "kind":"after", "value":{"kind":"feature", "value":feature_id(2)}}});
+        let mut evaluations = vec![root];
+        for n in 2..=120 {
+            let mut next = state(n, 1, empty);
+            next["content"]["base"] = json!({"kind":"evaluation",
+                "value":format!("test:design:evaluation#{}", n - 1)});
+            // Remove and reinsert an unrelated record in the same delta.
+            let row = &records["coedges"][0];
+            next["content"]["delta"]["removed"] = json!([
+                {"kind":"coedge", "value":row["id"]}]);
+            next["content"]["delta"]["records"]["coedges"] = json!([row]);
+            evaluations.push(next);
+        }
+        evaluations
+    });
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after", "value":{"kind":"feature", "value":feature_id(2)}},
+        "bodies":ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+        "poses":[], "status":"current"
+    }]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    for at in [119, 0, 60, 118, 1, 119] {
+        let evaluation = &ir.design.evaluations[at];
+        let warm = index.resolve(evaluation).unwrap();
+        let cold = super::StateIndex::new(&ir).resolve(evaluation).unwrap();
+        assert_eq!(*warm.records, *cold.records);
+        for row in &ir.geometry.coedges {
+            assert!(warm.records.coedges.iter().any(|r| r.id == row.id));
+        }
+    }
+}
