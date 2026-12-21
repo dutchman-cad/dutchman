@@ -316,9 +316,25 @@ pub struct StateIndex<'a> {
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
     cache_order: RefCell<VecDeque<String>>,
-    resolver: RefCell<EvaluationResolver<'a>>,
+    resolver: Option<RefCell<EvaluationResolver<'a>>>,
+    shared: Option<&'a dyn StateSource>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+}
+
+trait StateSource {
+    fn stored(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>>;
+}
+
+impl StateSource for StateIndex<'_> {
+    fn stored(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        self.resolve(evaluation)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RESOLVER_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct StoredState {
@@ -344,6 +360,16 @@ impl StoredState {
 impl<'a> StateIndex<'a> {
     /// Index the timeline once, sharing resolutions within a bounded conversion cache.
     pub fn new(ir: &'a CadIr) -> Self {
+        Self::build(ir, None)
+    }
+
+    /// Read a part's timeline while resolving against the complete document.
+    /// The part index and its derived rows can be dropped independently of the document cache.
+    pub fn for_part(ir: &'a CadIr, document: &'a StateIndex<'_>) -> Self {
+        Self::build(ir, Some(document))
+    }
+
+    fn build(ir: &'a CadIr, shared: Option<&'a dyn StateSource>) -> Self {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
@@ -381,13 +407,22 @@ impl<'a> StateIndex<'a> {
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
             cache_order: RefCell::new(VecDeque::new()),
-            resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
+            resolver: shared.is_none().then(|| {
+                #[cfg(test)]
+                RESOLVER_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
+                RefCell::new(ir.evaluation_resolver().with_max_cached_states(0))
+            }),
+            shared,
             input_evaluations,
             pinned_evaluations,
         }
     }
 
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        if let Some(document) = self.shared {
+            return document.stored(evaluation);
+        }
+        let resolver = self.resolver.as_ref()?;
         // Match cadmpeg's first-record semantics for duplicate evaluation ids.
         let evaluation = self.evaluations.ids.get(evaluation.id.as_str()).copied()?;
         if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
@@ -435,14 +470,14 @@ impl<'a> StateIndex<'a> {
                 parent.as_ref()?.1.clone()
             } else {
                 let state = if let Some((base, state)) = &parent {
-                    self.resolver.borrow_mut().resolve_with_parent(
+                    resolver.borrow_mut().resolve_with_parent(
                         &base.id,
                         &state.state,
                         &item.id,
                         &limits,
                     )
                 } else {
-                    self.resolver.borrow_mut().resolve(&item.id, &limits)
+                    resolver.borrow_mut().resolve(&item.id, &limits)
                 }
                 .ok()?;
                 Rc::new(StoredState {

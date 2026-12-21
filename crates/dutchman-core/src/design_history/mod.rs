@@ -305,8 +305,28 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
-/// Project the serialized design through the same timeline and operation gates.
+/// Project one part using the full document's bounded evaluation cache.
+pub fn project_with_document(
+    ir: &CadIr,
+    document: &states::StateIndex<'_>,
+    report: &mut Report,
+) -> Option<(Value, Projected)> {
+    let design = serde_json::to_value(&ir.design).ok()?;
+    let index = states::StateIndex::for_part(ir, document);
+    project_design_index(ir, &design, report, &index)
+}
+
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    let index = states::StateIndex::new(ir);
+    project_design_index(ir, design, report, &index)
+}
+
+fn project_design_index<'a>(
+    ir: &'a CadIr,
+    design: &Value,
+    report: &mut Report,
+    outputs_index: &states::StateIndex<'a>,
+) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -331,7 +351,6 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
-    let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
         .members

@@ -843,7 +843,16 @@ fn design_history_empty_deltas_share_base_state() {
             .unwrap();
         assert_eq!(*stored.state, original);
     }
-    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+    assert_eq!(
+        index
+            .resolver
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .stats()
+            .applied_deltas,
+        1
+    );
 }
 
 #[test]
@@ -876,7 +885,16 @@ fn design_history_empty_delta_cache_is_bounded() {
         assert!(index.resolve(evaluation).is_some());
         assert!(index.resolved.borrow().len() <= 64);
     }
-    assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+    assert_eq!(
+        index
+            .resolver
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .stats()
+            .applied_deltas,
+        1
+    );
 }
 
 #[test]
@@ -892,4 +910,47 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
         )
         .unwrap();
     assert_eq!(*duplicate.state, original);
+}
+
+#[test]
+fn design_history_two_parts_share_one_document_resolver() {
+    let ir = history(|records, nothing| {
+        let base = state(1, 1, records);
+        let mut next = state(2, 2, nothing);
+        next["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#1"});
+        vec![base, next]
+    });
+    let expected: Vec<_> = ir
+        .design
+        .evaluations
+        .iter()
+        .map(|evaluation| {
+            ir.resolved_evaluation_state(&evaluation.id, &Default::default())
+                .unwrap()
+        })
+        .collect();
+    super::RESOLVER_CONSTRUCTIONS.with(|count| count.set(0));
+    let document = super::StateIndex::new(&ir);
+    for (evaluation, expected) in ir.design.evaluations.iter().zip(expected) {
+        // Each part retains only its own evaluation; the second needs a parent
+        // deliberately absent from its slice.
+        let mut part = ir.clone();
+        part.design.evaluations = vec![evaluation.clone()];
+        let index = super::StateIndex::for_part(&part, &document);
+        let state = index.resolved_state(evaluation).unwrap();
+        assert_eq!(*state, expected);
+        assert!(index.resolver.is_none());
+    }
+    super::RESOLVER_CONSTRUCTIONS.with(|count| assert_eq!(count.get(), 1));
+    assert_eq!(
+        document
+            .resolver
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .stats()
+            .applied_deltas,
+        1
+    );
 }
