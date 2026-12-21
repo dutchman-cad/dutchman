@@ -22,7 +22,9 @@ pub(super) struct Bundle {
     failures: BTreeMap<String, String>,
 }
 
-fn failure(detail: impl std::fmt::Display) -> Error {
+pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
+    let detail = detail.to_string();
+    let detail = detail.strip_prefix("Onshape bundle: ").unwrap_or(&detail);
     Error::Decode(format!(
         "Onshape bundle: {detail}; download the bundle again with dutchman onshape fetch using the same Part Studio link, and try again"
     ))

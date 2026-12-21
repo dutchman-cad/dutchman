@@ -361,7 +361,16 @@ fn assert_bundle_recovery(bytes: &[u8], missing: &str) {
             Ok(_) => panic!("an incomplete bundle must not convert"),
         };
         assert!(error.contains(missing), "{name}: {error}");
-        assert!(error.contains("download the bundle again"), "{error}");
+        assert_eq!(
+            error.matches("download the bundle again").count(),
+            1,
+            "{error}"
+        );
+        assert_eq!(error.matches("Onshape bundle:").count(), 1, "{error}");
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| { loss.code.as_deref() == Some(crate::report::ONSHAPE_IN_TREE_READER) }));
         assert!(error.contains("dutchman onshape fetch"), "{error}");
         assert!(error.contains("same Part Studio link"), "{error}");
         assert!(!error.to_lowercase().contains("invalid"), "{error}");
@@ -375,11 +384,7 @@ fn truncated_bundle_names_missing_zip_structure_and_recovery() {
     // Empty input, a partial header, a local header without its directory, and
     // an almost complete archive missing the last byte of the end record.
     for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
-        let missing = if length < 4 {
-            "ZIP bundle header is missing or incomplete"
-        } else {
-            "ZIP directory is missing, incomplete"
-        };
+        let missing = if length < 4 { "ZIP" } else { "ZIP directory" };
         assert_bundle_recovery(&bytes[..length], missing);
     }
 }

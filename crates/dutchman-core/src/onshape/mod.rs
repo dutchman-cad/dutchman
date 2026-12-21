@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
+pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
 
 type Mapping<T> = Result<T, String>;

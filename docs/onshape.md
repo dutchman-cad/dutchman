@@ -34,7 +34,7 @@ access, and making a bundle (`dutchman onshape fetch` or the app) still happens 
 SolidCraft.
 
 If a bundle download is cut off, Dutchman names the missing or incomplete ZIP header
-or directory. A bundle without its manifest reports `manifest.json is missing`.
+or directory and keeps the bundle reader's diagnostic. A bundle without its manifest reports `manifest.json is missing`.
 Download the bundle again with `dutchman onshape fetch` using the same Part Studio
 link, then convert the new bundle.
 
