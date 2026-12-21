@@ -3,8 +3,7 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -602,7 +601,7 @@ fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Mode
 /// Reader behavior stays covered by the bundle conversion tests.
 fn typed_plate(edit: impl FnOnce(&mut Vec<Value>)) -> (Model, Report) {
     let source =
-        include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+        include_bytes!("../../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
     let mut archive = zip::ZipArchive::new(Cursor::new(source)).unwrap();
     let mut step = Vec::new();
     archive

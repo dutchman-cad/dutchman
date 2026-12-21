@@ -808,7 +808,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
-            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_55_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_58_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -943,8 +943,9 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-    /// Oldest release in the support window when directed through-all hole sides were added.
-    pub const V0_55_0: Self = Self([0, 55, 0]);
+    /// Oldest release in the support window for directed through-all hole sides (the window's
+    /// oldest when they were enabled; older releases have since left the window).
+    pub const V0_58_0: Self = Self([0, 58, 0]);
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
