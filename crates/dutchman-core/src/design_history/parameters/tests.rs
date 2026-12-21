@@ -26,6 +26,26 @@ fn document(rows: Vec<Value>) -> ReadView {
         "parameters":rows}}))
 }
 #[test]
+fn unnamed_positional_sketch_parameters_keep_a_constraint_label() {
+    let mut row = parameter("p", 3, Some("a"));
+    row.as_object_mut().unwrap().remove("name");
+    row["definition"] = json!({"kind":"expression","value":{"kind":"neutral","value":{"text":"-4 mm","refs":[],"measures":[]}}});
+    let mut wire = json!({"model":{},"design":{
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"a"}]}}],
+        "features":[{"id":"a","name":"Profile"}],
+        "sketches":[{"id":"profile","owner":"a"}],"parameters":[row]}});
+    let result = read(&ReadView::from_test_document(wire.clone()), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows[0].entry.name, "Constraint4");
+    wire["design"]["sketches"] = json!([]);
+    assert_eq!(
+        read(&ReadView::from_test_document(wire), "part").source,
+        Source::Declined
+    );
+}
+
+#[test]
 fn null_owner_keeps_scope_parameters() {
     let mut row = parameter("p", 0, None);
     row["definition"] = json!({"kind":"driven"});
@@ -569,9 +589,11 @@ fn round_trip_parameter_diagnostics() {
     for scope in view.design().rows("scopes") {
         let definition = text(scope, "definition").unwrap();
         let result = read(&view, definition);
-        eprintln!(
-            "parameter read: {:?}; fallback: {:?}",
-            result.source, result.fallback
+        assert_eq!(
+            result.source,
+            crate::ir_read::Source::Design,
+            "{:?}",
+            result.fallback
         );
     }
 }

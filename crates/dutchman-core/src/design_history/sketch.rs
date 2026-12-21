@@ -1233,6 +1233,13 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = operands.as_slice() else { return None };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
             }
+            "native" if text(v, "kind") == Some("polygon") => {
+                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?.iter()
+                    .map(|operand| (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten())
+                    .collect::<Option<Vec<_>>>()?;
+                if operands.len() > 10_000 || !v.get("values")?.as_array()?.is_empty() { return None; }
+                json!({"kind":"polygon","polygon":{"entities":operands}})
+            }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping

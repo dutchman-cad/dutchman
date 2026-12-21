@@ -1148,6 +1148,24 @@ fn creo_datum_provenance_converts_with_an_info_note() {
 }
 
 #[test]
+fn inventor_datum_display_flags_preserve_the_resolved_plane() {
+    for flag in [true, false] {
+        let mut row = creo_datum();
+        row["definition"]["operation"]["value"]["native_options"] = json!({
+            "inventor:origin_folder":{"kind":"bool","value":{"kind":"literal","value":flag}},
+            "inventor:work_item_shown":{"kind":"bool","value":{"kind":"literal","value":flag}}
+        });
+        let mut ir = design_only(vec![row], vec![], None);
+        let written = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(written.unprojected, 0);
+        assert_eq!(
+            operation(&rows(&ir)[0])["value"]["frame"]["origin"]["z"],
+            4.0
+        );
+    }
+}
+
+#[test]
 fn creo_datum_unknown_option_is_refused_by_name() {
     let (key, value, reason) = (
         "native_options",
@@ -1809,6 +1827,17 @@ fn independent_modeling_roots_keep_the_primary_prefix() {
         operation(features.iter().find(|f| f["id"] == feature_id(2)).unwrap())["kind"],
         "native"
     );
+}
+
+#[test]
+fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
+    let mut wire = independent_modeling_roots();
+    wire["design"]["features"][1]["definition"]["operation"] =
+        json!({"kind":"native","value":"synthetic binder"});
+    wire["design"]["features"][1]["inputs"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("imported geometry"));
 }
 
 #[test]

@@ -5265,15 +5265,23 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     let Some(cli) = curved_hole_cli() else { return };
     let model = curved_hole(false, axis_through([7.0, 5.0, -2.0], [0.0, 0.0, 1.0]));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let input = input_topology_index(&wire, "f3d:model:feature#4");
     // Same source boundary orientation as the top, but on the bottom plane: replay
     // has to turn the unsigned axis inward before proving the later top face.
-    for row in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+    for row in wire["model"]["feature_input_topologies"][input]["edge_geometry"]
         .as_array_mut()
         .unwrap()
     {
+        row.as_object_mut().unwrap().remove("carrier");
         for key in ["start", "interior", "end"] {
             row[key]["z"] = json!(0.0);
         }
+    }
+    for face in wire["model"]["feature_input_topologies"][input]["face_geometry"]
+        .as_array_mut()
+        .unwrap()
+    {
+        face["surface"]["origin"]["z"] = json!(0.0);
     }
     let mut later = wire["model"]["features"][3].clone();
     later["id"] = json!("f3d:model:feature#5");
@@ -5287,19 +5295,32 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
         .as_array_mut()
         .unwrap()
         .push(later);
-    let mut state = wire["model"]["feature_input_topologies"][0].clone();
+    let mut state = wire["model"]["feature_input_topologies"][input].clone();
     state["id"] = json!("test:hole:feature-input#5");
     state["input_of"] = json!("f3d:model:feature#5");
     for row in state["edge_geometry"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("carrier");
         for key in ["start", "interior", "end"] {
             row[key]["z"] = json!(10.0);
         }
+    }
+    for face in state["face_geometry"].as_array_mut().unwrap() {
+        face["surface"]["origin"]["z"] = json!(10.0);
     }
     let mut rim = state["edge_geometry"][4].clone();
     rim["edge"] = json!("test:curved-hole:edge#5");
     for key in ["start", "interior", "end"] {
         rim[key]["x"] = json!(rim[key]["x"].as_f64().unwrap() + 4.0);
     }
+    rim.as_object_mut().unwrap().remove("carrier");
+    state["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(rim["edge"].clone());
+    state["edges"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|edge| edge.as_str().unwrap().to_owned());
     state["edge_geometry"].as_array_mut().unwrap().push(rim);
     wire["model"]["feature_input_topologies"]
         .as_array_mut()
@@ -5336,7 +5357,9 @@ fn solidcraft_refuses_curved_hole_entries_with_wrong_side_or_unproven_boundaries
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"][3]["definition"]["value"]["value"]["placements"] =
         json!([directed([7.0, 5.0, 10.0], [0.0, 0.0, -1.0])]);
-    wire["model"]["feature_input_topologies"][0]["edge_geometry"][4]["interior"]["x"] = json!(1.0);
+    let input = input_topology_index(&wire, "f3d:model:feature#4");
+    wire["model"]["feature_input_topologies"][input]["edge_geometry"][4]["interior"]["x"] =
+        json!(1.0);
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -8442,7 +8465,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
             }
             assert_eq!(corrected, 1);
             Model {
-                ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+                ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
                 ..model
             }
         } else {
@@ -18287,13 +18310,6 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
             ..base.clone()
         };
         let (document, report) = convert(&model, &replaying(cli));
-        if report.outcome().unwrap().mode == Mode::History {
-            eprintln!(
-                "projected input captures: {}",
-                dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]
-                    ["feature_input_topologies"]
-            );
-        }
         let types = types(&document);
         assert_partial(&document, &report, 1);
         assert_eq!(document["features"][1]["type"], "extrude");
@@ -22513,19 +22529,6 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         &mut Report::default(),
     )
     .unwrap();
-    for feature in dutchman_core::ir_wire::to_value(&model.ir).unwrap()["design"]["features"]
-        .as_array()
-        .unwrap()
-    {
-        if let Some(value) =
-            feature.pointer("/definition/operation/value/native_options/inventor:origin_folder")
-        {
-            eprintln!(
-                "Inventor origin folder typed provenance: {value}; datum: {}",
-                feature["definition"]
-            );
-        }
-    }
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),

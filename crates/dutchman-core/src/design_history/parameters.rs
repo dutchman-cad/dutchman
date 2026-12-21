@@ -139,6 +139,35 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         ordered.push((rank, position.unwrap_or(u64::MAX), id, row, owner));
     }
     ordered.sort_by_key(|(rank, position, id, _, _)| (*rank, *position, *id));
+    // Unlabelled positional sketch dimensions still have an identity. Give
+    // them the conventional one-based constraint label without reading native bytes.
+    if scope.design.rows("sketches").len() > MAX_RECORDS {
+        return Err("the design has too many sketch records".into());
+    }
+    let sketch_owners: BTreeSet<_> = scope
+        .design
+        .rows("sketches")
+        .iter()
+        .filter_map(|sketch| text(sketch, "owner"))
+        .collect();
+    let mut implicit_names = BTreeMap::new();
+    for row in rows {
+        if text(row, "name").is_some() {
+            continue;
+        }
+        let owner = row.pointer("/owner/value").and_then(Value::as_str);
+        let sketch_owned = owner.is_some_and(|owner| sketch_owners.contains(owner));
+        if sketch_owned {
+            if let (Some(id), Some(position)) = (
+                text(row, "id"),
+                row.get("position")
+                    .and_then(Value::as_u64)
+                    .and_then(|position| position.checked_add(1)),
+            ) {
+                implicit_names.insert(id, format!("Constraint{position}"));
+            }
+        }
+    }
     let mut spellings: BTreeMap<&str, Spelling<'_>> = BTreeMap::new();
     for row in rows {
         let Some(id) = text(row, "id") else { continue };
@@ -158,7 +187,9 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         spellings.insert(
             id,
             Spelling {
-                name: text(row, "name"),
+                name: text(row, "name").or_else(|| {
+                    text(row, "id").and_then(|id| implicit_names.get(id).map(String::as_str))
+                }),
                 cell: cells.get(id).copied(),
                 owner,
                 owner_name,
@@ -183,7 +214,12 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         };
         let cell = text(row, "id").and_then(|id| cells.get(id).copied());
         // Only a spreadsheet cell has no alias to name it.
-        let name = match (text(row, "name"), cell) {
+        let name = match (
+            text(row, "name").or_else(|| {
+                text(row, "id").and_then(|id| implicit_names.get(id).map(String::as_str))
+            }),
+            cell,
+        ) {
             (Some(name), _) => name,
             (None, Some(_)) => "",
             (None, None) => return Err("an unnamed parameter is not supported yet".into()),

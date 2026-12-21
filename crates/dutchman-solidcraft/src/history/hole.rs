@@ -640,8 +640,14 @@ fn placement(
                 // A single spatial hole is loaded through SolidCraft's legacy Single
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
-                if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
+                let datum_start =
+                    definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
+                if (datum_start
+                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version))
+                    || (definition.pointer("/extent/kind").and_then(Value::as_str)
+                        == Some("through_all")
+                        && crate::VersionGate::DirectedThroughHoleSide
+                            .supported(ctx.target_version))
                 {
                     let normal = direction.map(|c| -c);
                     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -654,9 +660,9 @@ fn placement(
                         "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})];
                     let (_, mapped) =
                         synthesized(0, "Hole locations", (position, x, y), &entities)?;
-                    if material_side(feature, &mapped, ctx)
-                        .is_some_and(|toward| dot(direction, toward) < -1e-9)
-                    {
+                    let flip = material_side(feature, &mapped, ctx)
+                        .is_some_and(|toward| dot(direction, toward) < -1e-9);
+                    if datum_start || flip {
                         let id = ctx.id();
                         let (sketch, mapped) =
                             synthesized(id, "Hole locations", (position, x, y), &entities)?;
@@ -665,7 +671,7 @@ fn placement(
                         return Ok((
                             position,
                             direction,
-                            Some(json!({"sketch": id, "ids": ids, "flip": true})),
+                            Some(json!({"sketch": id, "ids": ids, "flip": flip})),
                         ));
                     }
                 }
@@ -1110,6 +1116,14 @@ fn round_face(
         return Ok(None);
     };
     let value = selection.get("value").unwrap_or(&Value::Null);
+    if value
+        .get("faces")
+        .and_then(Value::as_array)
+        .is_some_and(|faces| faces.len() > 1)
+    {
+        super::faces::start_plane(ctx, feature, Some(selection))?;
+        return Ok(None);
+    }
     if super::faces::historical_surface(ctx, feature, Some(value)) == Some("plane")
         || super::face_profile::planar_normal(feature, value, ctx).is_ok()
     {
