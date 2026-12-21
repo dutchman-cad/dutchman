@@ -1327,26 +1327,17 @@ fn revolve(
                             .map_err(|reason| {
                             format!("its revolve axis sketch reference is not projected: {reason}")
                         })?;
-                        let (profile_sketch, _) =
-                            profile(operation.get("profile"), feature, plan, sketches)?;
-                        if sketch != profile_sketch {
-                            return Err(
-                                "its revolve axis is in another sketch, which is not supported yet"
-                                    .into(),
-                            );
-                        }
                         let axis_picks = selection
                             .pointer("/picks/value")
                             .and_then(Value::as_array)
                             .ok_or("its revolve axis picks are missing")?;
-                        let [pick] = axis_picks.as_slice() else {
-                            return Err("its revolve axis must name one straight line".into());
-                        };
-                        let id = pick
-                            .pointer("/target/value")
-                            .and_then(Value::as_str)
-                            .ok_or("its revolve axis identity is missing")?;
-                        sketches.check_axis(sketch, id, origin, direction)?;
+                        for pick in axis_picks {
+                            let id = pick
+                                .pointer("/target/value")
+                                .and_then(Value::as_str)
+                                .ok_or("its revolve axis identity is missing")?;
+                            sketches.check_axis(sketch, id, origin, direction)?;
+                        }
                         if !dependencies.iter().any(|id| id == carrier) {
                             dependencies.push(carrier.to_owned());
                         }
@@ -3387,7 +3378,7 @@ mod revolve_axis_boundary_tests {
                 }
             }
             let mut other = design.clone();
-            let (other_sketch, mut other_entities) = square_sketch(2, 1);
+            let (other_sketch, mut other_entities) = square_sketch(2, 3);
             for e in &mut other_entities {
                 e["construction"] = json!(false);
             }
@@ -3404,6 +3395,21 @@ mod revolve_axis_boundary_tests {
             let mut other_operation = operation.clone();
             other_operation["axis"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
                 ["target"]["value"] = other_entities[3]["id"].clone();
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(0.0);
+            let (other_row, other_dependencies) = revolve(
+                &other_operation,
+                &feature_id(2),
+                &Plan::new(&other).unwrap(),
+                &Sketches::new(&other),
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                other_row["value"]["construction"]["value"]["axis"]["reference"]["value"],
+                json!({"sketch":sketch_id(2),"curves":[other_entities[3]["id"]]})
+            );
+            assert_eq!(other_dependencies, [feature_id(1), feature_id(3)]);
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(8.0);
             assert!(revolve(
                 &other_operation,
                 &feature_id(2),
@@ -3412,7 +3418,7 @@ mod revolve_axis_boundary_tests {
                 &Binder::new(&Value::Null)
             )
             .unwrap_err()
-            .contains("another sketch"));
+            .contains("contradicts"));
             let mut circular = design.clone();
             let axis_entity = circular["sketch_entities"]
                 .as_array_mut()

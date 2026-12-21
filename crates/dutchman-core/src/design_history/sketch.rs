@@ -304,7 +304,6 @@ impl<'a> Sketches<'a> {
         text(self.sketches.get(sketch)?, "name")
     }
 
-    /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     /// Prove that the picked straight carrier and resolved directed axis share a line.
     pub(super) fn check_axis(
         &self,
@@ -378,6 +377,7 @@ impl<'a> Sketches<'a> {
         Ok(())
     }
 
+    /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
         let record = self
             .sketches
