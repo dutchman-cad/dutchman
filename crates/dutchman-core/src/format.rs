@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// A design format Dutchman recognises, whether or not it can read it yet.
+/// A design format Dutchman recognizes, whether or not it can read it yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Format {
@@ -48,7 +48,7 @@ pub enum Format {
 }
 
 impl Format {
-    /// Every recognised format.
+    /// Every recognized format.
     pub const ALL: [Format; 29] = [
         Self::FusionArchive,
         Self::FusionMultiDocument,
@@ -221,7 +221,7 @@ impl Format {
             Self::Rhino => &["3dm"],
             Self::Acis => &["sat", "sab", "smt", "smb"],
             Self::Step => &["step", "stp"],
-            Self::OnshapeBundle => &["onshape-bundle"],
+            Self::OnshapeBundle => &["onshape-bundle", "onshapebundle"],
             Self::Iges => &["igs", "iges"],
             Self::OpenScad => &["scad"],
             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
@@ -428,8 +428,7 @@ impl Format {
         if ext.eq_ignore_ascii_case("prt") || Self::part_revision(path).is_some() {
             return Some(crate::decode::detect_part(path).unwrap_or(Self::UnclassifiedPart));
         }
-        // SolidCraft's plugin manifest cannot register a hyphen, so an Onshape bundle can also be
-        // named `.onshapebundle`; the bytes are the same.
+        // Older SolidCraft packages register the alias without a hyphen.
         if ext.eq_ignore_ascii_case("onshapebundle") {
             return Some(Self::OnshapeBundle);
         }

@@ -16,7 +16,7 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
-pub use decode::mesh_only_refusal;
+pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
 pub mod design_history;
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
@@ -26,9 +26,12 @@ mod error;
 pub mod estimate;
 mod export_folder;
 mod format;
+mod freecad_losses;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+#[doc(hidden)]
+pub use input_edges::resolved_blend_input;
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
@@ -60,6 +63,7 @@ mod source_version;
 mod test_products;
 pub mod time;
 mod up_axis;
+mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
@@ -89,7 +93,7 @@ pub use progress::{
 #[derive(Clone, Debug)]
 pub struct Model {
     /// The design as cadmpeg's CADIR: exact B-rep, feature history and product structure, in
-    /// millimetres and radians.
+    /// millimeters and radians.
     pub ir: cadmpeg_ir::CadIr,
     /// Where each entity came from in the source file, when the decoder recorded it. Writers
     /// that restate geometry through cadmpeg's encoders pass it on.
@@ -201,8 +205,8 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, Mode, Outcome, OutputMatch,
-    PartHistory, Report, RestImported, Severity, SourceError, Stage,
+    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
+    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -1525,3 +1529,6 @@ pub use progress::{AssemblyProgress, WorkProgress};
 
 mod english;
 pub use english::{join_list, Conjunction};
+
+mod plurals;
+pub use plurals::counted_text;

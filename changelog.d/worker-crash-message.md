@@ -1,3 +1,3 @@
-### Command line and install
+### History
 
-- Record converters that crash or are killed before reporting as failed files, suggest a memory limit or a report, and continue the batch.
+- Suggest a memory limit or a report when a conversion worker stops unexpectedly, while continuing the batch.

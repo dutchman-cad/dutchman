@@ -12,6 +12,38 @@ service retain their supplied language. The Discord bot message also stays Engli
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
+Install errors for Windows installer, Scoop, and AppImage updates, the release download and
+checksum errors, the portable ZIP update errors, and the update download's progress line have
+catalog entries in both languages. Like the other package-manager errors, they are still shown
+in English, so the update card can shorten them by their English advice. The system's reason,
+network details, HTTP codes, log paths, file names, and processor names inside them are not
+translated.
+
+Errors about a design's link record, the report attachment, handing a design to Dutchman or
+another Dutchman instance, and opening a design in SolidCraft also have catalog entries in both
+languages and are still shown in English. The paths, program names, and system reasons inside
+them are not translated.
+
+The update check's cache and server errors, and the CAD Lifeboat request errors for a missing
+home folder or a job id that cannot be made, have catalog entries in both languages too. They
+are still shown in English, and the system's reason inside them is not translated.
+
+The desktop app's startup errors in the terminal, for a missing or unknown command-line argument,
+a design or link record that cannot be found, another instance that cannot be reached, and
+graphics that do not start, have catalog entries in both languages as well. They are still
+printed in English, and the argument and system reason inside them are not translated.
+
+Dutchman Sync's startup errors in the terminal, for a program or config folder that cannot be
+found, a running copy that cannot be checked or listened for, and a window that cannot open, and
+the two engine reasons in its cannot-watch notification, for an output folder that cannot be
+created and a converter that cannot start, have catalog entries in both languages as well. They are still shown in English, and the system
+reason inside them is not translated.
+
+Its Start at login errors, for a login entry that cannot be written or removed, its `--add` and
+unknown-argument usage messages, and the message for a pause or resume that cannot be saved
+have catalog entries in both languages too. They are still shown in English, and the folder,
+argument, and system reason inside them are not translated.
+
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English
@@ -89,6 +121,13 @@ this override in an isolated child process.
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
 
+SolidCraft check estimates and running-check messages use German catalog templates at the
+desktop boundary. Design names remain unchanged. The ignored `check_estimate_bilingual_screenshots`
+and `running_step_bilingual_screenshots` UI tests render English and German in both themes at 1280×800.
+
+These tests also save English-left/German-right comparisons (2560×800), with each
+app window at 1280×800, and Markdown indexes in the CI screenshot artifact. They
+assert that the estimate and running-check labels stay within the window.
 The Sync explanation, conversion offer, and About link have German catalog entries.
 `sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
 in English and German, in day and night themes at 1280×800. These ignored UI tests run in
@@ -100,7 +139,11 @@ label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day
 images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
-run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+run in the screenshot workflow's `--test all ui::` target; the Sync unit tests remain in place.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.
 
 The SolidCraft plugin keeps its own dialog catalogs in
 `crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,
