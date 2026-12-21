@@ -1021,15 +1021,15 @@ fn a_repeated_empty_timeline_is_declined() {
         .contains("repeated or cyclic"));
 }
 
-fn construction(resolved: Value) -> Value {
+pub(crate) fn construction(resolved: Value) -> Value {
     json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
 }
 
-fn xyz(v: [f64; 3]) -> Value {
+pub(crate) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
 
-fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
+pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
     let value = if element == "points" {
         json!([construction])
     } else {
@@ -1151,6 +1151,24 @@ fn creo_datum_provenance_converts_with_an_info_note() {
     assert!(notes[0].detail.contains("creo:parents"));
     assert!(notes[0].detail.contains("creo:parent_feature_ids"));
     assert!(notes[0].detail.contains("creo:schema_class"));
+}
+
+#[test]
+fn inventor_datum_display_flags_preserve_the_resolved_plane() {
+    for flag in [true, false] {
+        let mut row = creo_datum();
+        row["definition"]["operation"]["value"]["native_options"] = json!({
+            "inventor:origin_folder":{"kind":"bool","value":{"kind":"literal","value":flag}},
+            "inventor:work_item_shown":{"kind":"bool","value":{"kind":"literal","value":flag}}
+        });
+        let mut ir = design_only(vec![row], vec![], None);
+        let written = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(written.unprojected, 0);
+        assert_eq!(
+            operation(&rows(&ir)[0])["value"]["frame"]["origin"]["z"],
+            4.0
+        );
+    }
 }
 
 #[test]
@@ -1774,20 +1792,175 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
 }
 
-#[test]
-fn two_modeling_timelines_in_one_scope_are_declined() {
-    let ir = timeline_beside_section_group(Vec::new());
+fn independent_modeling_roots() -> Value {
+    let ir = design_only(
+        vec![
+            feature(1, "Primary", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Other", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
-        "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(2)}],
-        "folders": [], "rollback": {"kind": "end"}}});
-    wire["design"]["features"][0]["definition"]["operation"] =
-        json!({"kind": "extrude", "value": {}});
+    wire["design"]["containers"] = json!([
+        {"kind":"ordered", "value":{"id":TIMELINE, "kind":"timeline",
+            "members":[{"kind":"feature", "value":feature_id(1)}],
+            "folders":[], "rollback":{"kind":"end"}}},
+        {"kind":"ordered", "value":{"id":SECTIONS, "kind":"timeline",
+            "members":[{"kind":"feature", "value":feature_id(2)}],
+            "folders":[], "rollback":{"kind":"end"}}}
+    ]);
+    wire["design"]["scopes"][0]["roots"] = json!([TIMELINE, SECTIONS]);
+    wire
+}
+
+#[test]
+fn independent_modeling_roots_keep_the_primary_prefix() {
+    let wire = independent_modeling_roots();
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert_eq!(order.members, [feature_id(1), feature_id(2)]);
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("imported geometry"));
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (projected, written) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 1);
+    let features = projected["features"].as_array().unwrap();
+    assert_eq!(
+        operation(features.iter().find(|f| f["id"] == feature_id(1)).unwrap())["kind"],
+        "extrude"
+    );
+    assert_eq!(
+        operation(features.iter().find(|f| f["id"] == feature_id(2)).unwrap())["kind"],
+        "native"
+    );
+}
+
+#[test]
+fn freecad_imported_roots_keep_independent_sketch_owners() {
+    let mut wire = independent_modeling_roots();
+    let sketch = feature_id(3);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":sketch,"definition":{"operation":{"kind":"sketch","value":{}}}
+        }));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":sketch}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.members.contains(&sketch));
+    assert!(!order.refusals.contains_key(&sketch));
+    assert!(order.refusals.contains_key(&feature_id(2)));
+}
+
+#[test]
+fn independent_shape_binder_planes_do_not_join_solid_timelines() {
+    let mut wire = independent_modeling_roots();
+    let plane = feature_id(3);
+    let binder = "fcstd:design:feature#PlaneCopy";
+    wire["design"]["features"].as_array_mut().unwrap().extend([
+        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{
+            "element":{"kind":"plane"}}}}}),
+        json!({"id":binder,"definition":{"operation":{"kind":"stored","value":{
+            "bodies":[],"tessellations":[],"native_options":{},"source_settings":{},
+            "origin":{"kind":"linked","source":{"picks":{"kind":"named","value":[{
+                "target":{"kind":"datum","value":{"feature":plane}}}]}}}
+        }}}}),
+    ]);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":plane}));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":binder}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(binder));
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("multiple modeling timelines"));
+
+    // A stored solid must not acquire the construction-plane exception.
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["bodies"] = json!(["solid"]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.refusals.contains_key(binder));
+}
+
+#[test]
+fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
+    let mut wire = independent_modeling_roots();
     wire["design"]["features"][1]["definition"]["operation"] =
-        json!({"kind": "extrude", "value": {}});
+        json!({"kind":"native","value":"synthetic binder"});
+    wire["design"]["features"][1]["inputs"] = json!([{"kind":"feature","value":feature_id(1)}]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("imported geometry"));
+}
+
+#[test]
+fn a_primary_native_consumer_keeps_the_earlier_prefix() {
+    let mut wire = independent_modeling_roots();
+    let mut consumer = wire["design"]["features"][1].clone();
+    consumer["id"] = json!(feature_id(3));
+    consumer["definition"]["operation"] = json!({"kind":"native","value":"synthetic binder"});
+    consumer["inputs"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(consumer);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(3)}));
+    for operation in [
+        json!({"kind":"native","value":"synthetic binder"}),
+        json!({"kind":"stored","value":{"bodies":[],"origin":{"kind":"linked"}}}),
+    ] {
+        wire["design"]["features"][2]["definition"]["operation"] = operation;
+        let order = super::timeline::order(&wire["design"]).unwrap();
+        assert!(!order.refusals.contains_key(&feature_id(1)));
+        assert!(order.refusals[&feature_id(3)].contains("cross-root"));
+    }
+}
+
+#[test]
+fn cross_root_consumption_is_declined() {
+    for (consumer, producer) in [(0, 2), (1, 1)] {
+        let mut wire = independent_modeling_roots();
+        wire["design"]["features"][consumer]["inputs"] =
+            json!([{"kind":"feature", "value":feature_id(producer)}]);
+        let error = super::timeline::order(&wire["design"]).err().unwrap();
+        assert!(error.contains("cross-root"), "{error}");
+    }
+}
+
+#[test]
+fn cross_root_named_body_consumption_is_declined() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = crate::ir_wire::from_value(independent_modeling_roots()).unwrap();
+    let body = ir.geometry.bodies[0].id.clone();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(body.clone()),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: ir.design.features[0].id.clone(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["inputs"] = json!([{"kind":"body", "value":body}]);
     let error = super::timeline::order(&wire["design"]).err().unwrap();
-    assert!(error.contains(SECTIONS), "{error}");
-    assert!(error.contains("extra root"), "{error}");
+    assert!(error.contains("cross-root"), "{error}");
 }
 
 fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
@@ -3252,9 +3425,12 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
         .unwrap()
         .last_mut()
         .unwrap()["definition"]["operation"] = json!({"kind":"extrude","value":{}});
-    let error = super::timeline::order(&design).err().unwrap();
-    assert!(error.contains("cut-list"), "{error}");
-    assert!(error.contains("body-producing"), "{error}");
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "flat-feature", "folder"]);
+    assert_eq!(order.refusals, std::collections::BTreeMap::from([(
+        "folder".to_owned(),
+        "the independent root cut-list is kept as imported geometry; multiple modeling timelines are not supported yet".to_owned(),
+    )]));
 }
 
 #[test]
@@ -3369,6 +3545,13 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
 
 #[test]
 fn no_effect_options_preserve_projected_geometry() {
+    // The projected history holds the sketch row first; the options belong to the swept row.
+    let swept = |ir: &CadIr| {
+        rows(ir)
+            .into_iter()
+            .find(|row| operation(row)["kind"] != "sketch")
+            .unwrap()
+    };
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
         (
@@ -3408,8 +3591,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            operation(&swept(&ir)),
+            operation(&swept(&baseline)),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3430,10 +3613,12 @@ fn no_effect_options_preserve_projected_geometry() {
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
             assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
-                lit(json!(true))
+                operation(&swept(&ir))["value"]["outside"],
+                lit(json!(true)),
+                "{:#}",
+                swept(&ir)
             );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_ne!(operation(&swept(&ir)), operation(&swept(&baseline)));
         } else {
             assert_eq!(result.unprojected, 1);
         }
@@ -3743,6 +3928,191 @@ fn an_incomplete_base_mesh_stops_by_name() {
         .pointer("/definition/value/kind")
         .and_then(Value::as_str)
         == Some("mesh_import")));
+}
+
+#[test]
+fn placed_occurrences_stand_as_component_markers() {
+    for (name, operation) in [
+        (
+            "one occurrence",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[],
+                "native_options":{},"source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"NewComponent"}}}}}),
+        ),
+        (
+            "several occurrences",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
+                "native_options":{},"source_settings":{}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn placements_with_a_stored_pose_or_unjoined_members_stand_as_component_markers() {
+    let fixed = json!({"inputs":[],"after":[{"kind":"fixed","value":[
+        [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}],"resolved_in":{}});
+    for (name, operation) in [
+        (
+            "a moved occurrence with its stored pose",
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent","placement":fixed,"constraints":[],
+                "native_options":{
+                    "f3d:source_owner":{"kind":"integer","value":{"kind":"literal","value":2}},
+                    "f3d:target_owner":{"kind":"integer","value":{"kind":"literal","value":3}},
+                    "f3d:source_world_transform_cm":{"kind":"list","value":[]}},
+                "source_settings":{"f3d:item_kind":{"kind":"text","value":{"kind":"literal","value":"CutPaste"}}}}}),
+        ),
+        (
+            "an insert with members that join no occurrence",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1","test:model:occ#2"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[
+                    {"kind":"integer","value":{"kind":"literal","value":4}}]}},
+                "source_settings":{}}}),
+        ),
+        (
+            "a single occurrence of an insert with an unjoined member",
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
+                "native_options":{"f3d:insert_members":{"kind":"list","value":[]}},"source_settings":{}}}),
+        ),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+                feature(2, "Placed", operation),
+                // Keep the later profile explicitly in the timeline after the placement.
+                feature(
+                    3,
+                    "Later profile",
+                    json!({"kind":"sketch","value":sketch_id(2)}),
+                ),
+                feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 0, "{name}: {report:?}");
+        let kinds: Vec<_> = rows(&ir).iter().map(row_operation_kind).collect();
+        assert_eq!(
+            kinds,
+            ["sketch", "extrude", "insert_component", "sketch", "extrude"],
+            "{name}"
+        );
+    }
+}
+
+fn row_operation_kind(row: &Value) -> String {
+    operation(row)["kind"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn placements_it_cannot_map_are_refused_by_name() {
+    for (operation, reason) in [
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","placement":{"resolved_in":{},"inputs":[],"after":[]}}}),
+            "a placement of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","constraints":[{"id":"j"}]}}),
+            "constraints of its own",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":["test:model:occ#1"],
+                "native_options":{"f3d:insert_members_unknown":[3]}}}),
+            "the source option f3d:insert_members_unknown",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent"}}),
+            "what its placement is relative to",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"own_occurrence",
+                "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
+            "not relative to the parent",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"resolved_in":{},"inputs":[{"role":null}],"after":[{"kind":"fixed","value":[
+                    [1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","base":"parent",
+                "placement":{"resolved_in":{},"inputs":[],"after":[{"kind":"flip","value":{"kind":"literal","value":true}}]}}}),
+            "not a stored matrix",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","scale":{"kind":"uniform"}}}),
+            "a scale of its own",
+        ),
+        (
+            json!({"kind":"place","value":{"occurrence":"test:model:occ#1","native_options":{"f3d:mode":{"kind":"text","value":{"kind":"literal","value":"copy"}}}}}),
+            "the source option f3d:mode",
+        ),
+        (
+            json!({"kind":"place_set","value":{"occurrences":[]}}),
+            "the occurrences it places are not resolved",
+        ),
+        (
+            json!({"kind":"component_pattern","value":{}}),
+            "repeating components along a layout is not supported yet",
+        ),
+        (
+            json!({"kind":"mirror_components","value":{}}),
+            "mirroring components across a plane is not supported yet",
+        ),
+    ] {
+        // These deliberately incomplete operands test the projection's named
+        // refusals, rather than the wire reader's required-field diagnostics.
+        // Start with a current typed document and edit only its projection view.
+        let ir = design_only(
+            vec![feature(
+                1,
+                "Placed",
+                json!({"kind":"place_set","value":{
+                "occurrences":[],"native_options":{},"source_settings":{}}}),
+            )],
+            Vec::new(),
+            None,
+        );
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][0]["definition"]["operation"] = operation;
+        let mut report = Report::default();
+        let (_, written) = super::project_design(&ir, &design, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{reason}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{reason}"
+        );
+    }
 }
 
 #[test]

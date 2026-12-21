@@ -306,3 +306,41 @@ fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
         .unwrap_err()
         .contains("ambiguous"));
 }
+
+#[test]
+fn split_face_normalization_preserves_sketch_tools() {
+    for (kind, ids) in [
+        ("sketch", vec!["test:model:sketch#1"]),
+        (
+            "sketch_entity",
+            vec!["test:model:sketch-entity#1", "test:model:sketch-entity#2"],
+        ),
+    ] {
+        let picks: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"target":{"kind":kind,"value":id}}))
+            .collect();
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+            "mode":{"kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"entity","value":{}},"resolved":[{"kind":"face","value":"test:model:face#1"}]}]}},
+                "tools":{"kind":"geometry","tools":selection,"extend":{"kind":"extended"}},"method":{"kind":"intersect"}}}});
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(
+            row["value"]["method"],
+            json!({"kind":"surface_intersection","extend":true})
+        );
+        if kind == "sketch" {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"sketch","value":ids[0]})
+            );
+        } else {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"path","value":selection})
+            );
+        }
+    }
+}

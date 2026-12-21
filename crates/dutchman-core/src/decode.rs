@@ -669,6 +669,7 @@ fn decode_onshape(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    let original_report = report.clone();
     let mut refusal = None;
     let routed = decode_native(
         format,
@@ -683,11 +684,67 @@ fn decode_onshape(
         progress,
         &mut refusal,
     );
-    let Err(error) = routed else {
-        return routed;
-    };
-    let Some(reason) = refusal else {
-        return Err(error);
+    let reason = match routed {
+        Ok(model) => {
+            // Partial rollback boundaries cannot establish historical producer identity.
+            // Keep the established reader until the codec can state that evidence.
+            let incomplete = report.losses().iter().any(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some("onshape/history.evaluation-boundary-partial")
+                        | Some("onshape/history.not-supported")
+                )
+            });
+            if !incomplete {
+                return Ok(model);
+            }
+            // These explain the codec's history boundary even when the established
+            // reader can recover more history. Geometry findings belong to the
+            // selected reader, so do not carry those across the fallback. Neither do the
+            // features this codec could not map: the other reader reports its own.
+            let history_losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code.as_deref().is_some_and(|code| {
+                        code.starts_with("onshape/history.")
+                            && code != "onshape/history.not-supported"
+                    })
+                })
+                .cloned()
+                .collect();
+            *report = original_report;
+            report.push_at(
+                Stage::Decode,
+                Severity::Info,
+                "history",
+                "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
+            );
+            let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+            for loss in history_losses {
+                if let Some(code) = loss.code.as_deref() {
+                    if !report.losses().iter().any(|existing| {
+                        existing.code == loss.code && existing.detail == loss.detail
+                    }) {
+                        report.push_coded_at(
+                            loss.stage,
+                            loss.severity,
+                            loss.subject,
+                            code,
+                            loss.detail,
+                        );
+                    }
+                }
+            }
+            // Keep typed source history for inspection and diagnosis. The native
+            // Onshape namespace remains authoritative for conversion's history view.
+            fallback.ir.design = model.ir.design;
+            return Ok(fallback);
+        }
+        Err(error) => match refusal {
+            Some(reason) => reason,
+            None => return Err(error),
+        },
     };
     report.push_coded_at(
         Stage::Decode,
@@ -791,6 +848,46 @@ fn decode_unguarded(
     decode_native(
         format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
         &mut None,
+    )
+}
+
+// Projection tests need the codec's typed design even when public reads use the
+// established reader for incomplete rollback evidence.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_codec(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_native(
+            Format::OnshapeBundle,
+            Format::OnshapeBundle
+                .codec_id()
+                .ok_or(Error::NotSupportedYet {
+                    format: Format::OnshapeBundle,
+                })?,
+            path,
+            bytes,
+            DecodeDepth::Design,
+            policy(),
+            None,
+            false,
+            report,
+            None,
+            &mut None,
+        )
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape decoder failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+#[cfg(all(test, feature = "onshape"))]
+pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
+    read_onshape_codec(
+        Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut Report::default(),
     )
 }
 
@@ -954,6 +1051,7 @@ fn decode_native(
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
         && !has_sketch_content(&ir)
+        && !onshape_history_without_final_shape(format, &ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -1329,6 +1427,13 @@ fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
             .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
     });
     design_sketches_only && has_entities
+}
+
+/// An Onshape bundle whose final STEP export cannot be read still holds its feature history. The
+/// history is written, and the conversion says it has no final shape to check it against, instead
+/// of refusing a design whose features were read.
+fn onshape_history_without_final_shape(format: Format, ir: &cadmpeg_ir::CadIr) -> bool {
+    format == Format::OnshapeBundle && !ir.design.features.is_empty()
 }
 
 /// A decoder can identify linked components even when their designs are unavailable.
@@ -2904,6 +3009,10 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         }
         other => other.to_string(),
     };
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle && recovery {
+        return crate::onshape::bundle_failure(cause);
+    }
     if format == Format::Rhino && recovery {
         return Error::Decode(format!(
             "This Rhino file looks incomplete; open the original in Rhino and save it again. Reader detail: {cause}"

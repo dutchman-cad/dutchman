@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::json::{kind, payload};
+use super::json::{at_input, kind, payload, state_input_after};
 use super::parameters::Binder;
 
 /// One end of a span.
@@ -258,6 +258,12 @@ fn input_faces_in<'a>(
     let state = inputs.next().ok_or("its input topology is missing")?;
     if inputs.next().is_some() {
         return Err("its input topology is ambiguous".into());
+    }
+    if !value
+        .get("at")
+        .is_some_and(|at| at_input(at, state_input_after(state)))
+    {
+        return Err("its extent faces are not named input picks".into());
     }
     let members = state
         .get("faces")
@@ -917,6 +923,58 @@ mod input_proof_tests {
         assert!(run(json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input face or witness"));
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    fn pinned(feature: &str) -> Value {
+        json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature}}})
+    }
+
+    fn faces_at(at: Value, input_after: Option<&str>) -> Result<Value, String> {
+        let mut state =
+            json!({"id":"input","input_of":"f","faces":["input-face"],"face_geometry":[]});
+        if let Some(previous) = input_after {
+            state["input_after"] = json!(previous);
+        }
+        let selection = json!({"at":at,"picks":{"kind":"named","value":[
+            {"target":{"kind":"native"},"resolved":[{"kind":"face","value":"input-face"}]}]}});
+        input_faces(&selection, "f", &[state])
+    }
+
+    #[test]
+    fn input_and_the_state_after_the_preceding_feature_are_accepted() {
+        for (at, after) in [
+            (json!({"kind":"input"}), Some("prev")),
+            (json!({"kind":"input"}), None),
+            (pinned("prev"), Some("prev")),
+        ] {
+            let faces = faces_at(at, after).unwrap();
+            assert_eq!(faces["value"]["faces"], json!(["input-face"]));
+        }
+    }
+
+    #[test]
+    fn any_other_anchor_is_refused() {
+        let refused = "its extent faces are not named input picks";
+        for (at, after) in [
+            (pinned("earlier"), Some("prev")),
+            (pinned("prev"), None),
+            (json!({"kind":"current"}), Some("prev")),
+            (
+                json!({"kind":"pinned","value":{"kind":"start","value":"prev"}}),
+                Some("prev"),
+            ),
+            (
+                json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"container","value":"prev"}}}),
+                Some("prev"),
+            ),
+        ] {
+            assert_eq!(faces_at(at, after).unwrap_err(), refused);
+        }
     }
 }
 

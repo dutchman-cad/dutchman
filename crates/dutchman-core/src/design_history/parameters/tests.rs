@@ -26,6 +26,38 @@ fn document(rows: Vec<Value>) -> ReadView {
         "parameters":rows}}))
 }
 #[test]
+fn unnamed_positional_sketch_parameters_keep_a_constraint_label() {
+    let mut row = parameter("p", 3, Some("a"));
+    row.as_object_mut().unwrap().remove("name");
+    row["definition"] = json!({"kind":"expression","value":{"kind":"neutral","value":{"text":"-4 mm","refs":[],"measures":[]}}});
+    let mut wire = json!({"model":{},"design":{
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"a"}]}}],
+        "features":[{"id":"a","name":"Profile"}],
+        "sketches":[{"id":"profile","owner":"a"}],"parameters":[row]}});
+    let result = read(&ReadView::from_test_document(wire.clone()), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows[0].entry.name, "Constraint4");
+    wire["design"]["sketches"] = json!([]);
+    assert_eq!(
+        read(&ReadView::from_test_document(wire), "part").source,
+        Source::Declined
+    );
+}
+
+#[test]
+fn null_owner_keeps_scope_parameters() {
+    let mut row = parameter("p", 0, None);
+    row["definition"] = json!({"kind":"driven"});
+    row["owner"] = Value::Null;
+    let result = read(&document(vec![row]), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].owner, None);
+    assert!(result.rows[0].entry.value.is_some());
+}
+
+#[test]
 fn driven_and_unset_keep_caches_without_inventing_expressions() {
     for definition in ["driven", "unset"] {
         let mut row = parameter("p", 0, None);
@@ -518,6 +550,50 @@ fn retaining_parameters_without_sketches_requires_an_explicit_capability() {
         assert_eq!(
             read(&document(vec![row.clone()]), "part").rows[0].retain_without_sketches,
             enabled
+        );
+    }
+}
+
+#[test]
+fn integer_occurrences_bind_as_numbers_but_boolean_flags_do_not() {
+    let mut row = parameter("p", 0, None);
+    row["kind"] = json!({"kind":"integer"});
+    row.as_object_mut().unwrap().remove("unit");
+    row["value"] = json!({"kind":"integer","value":6});
+    let dimension = json!({"kind":"parameter","value":"p"});
+    for (kind, expected) in [("parameter", 6.0), ("negated", -6.0)] {
+        let mut pick = dimension.clone();
+        pick["kind"] = json!(kind);
+        let binding = bound(&json!({"parameters":[row.clone()]}), &pick)
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.value, expected);
+    }
+    row["kind"] = json!({"kind":"boolean"});
+    row["value"] = json!({"kind":"boolean","value":true});
+    assert!(bound(&json!({"parameters":[row]}), &dimension).is_err());
+}
+
+// Keep the transactional reader's first refusal visible in the round-trip gate.
+#[test]
+fn round_trip_parameter_diagnostics() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-solidcraft/tests/fixtures/P09a.FCStd");
+    let model = crate::read(
+        crate::Format::FreeCadDocument,
+        &path,
+        &mut crate::Report::default(),
+    )
+    .unwrap();
+    let view = ReadView::new(&model.ir).unwrap();
+    for scope in view.design().rows("scopes") {
+        let definition = text(scope, "definition").unwrap();
+        let result = read(&view, definition);
+        assert_eq!(
+            result.source,
+            crate::ir_read::Source::Design,
+            "{:?}",
+            result.fallback
         );
     }
 }

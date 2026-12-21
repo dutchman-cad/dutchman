@@ -466,6 +466,24 @@ fn scalar(value: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("the curve's {key} is malformed"))
 }
 
+/// A source loop that names one carrier twice, as stated with its directions. `None` for a loop
+/// that follows each carrier once.
+fn retraced_loop(boundary: &Value) -> Option<Value> {
+    let edges = boundary.as_array().filter(|edges| edges.len() <= 4096)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut retraced = false;
+    for edge in edges {
+        retraced |= !seen.insert(text(edge, "entity")?);
+    }
+    retraced.then(|| {
+        json!(edges
+            .iter()
+            .map(|edge| json!({"entity": edge.get("entity"),
+                "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
+            .collect::<Vec<_>>())
+    })
+}
+
 /// Whether one projected curve closes on itself.
 fn closed_carrier(geometry: &Value) -> bool {
     match kind(geometry) {
@@ -640,6 +658,73 @@ impl Sketches<'_> {
         Ok(result)
     }
 
+    // A retraced straight cut inside a convex outline changes the arrangement,
+    // but not the selected material. Match that outline to the original loop so
+    // the history writer still splits it at the retained interior cuts.
+    fn retraced_outline(&self, sketch: &str, ring: &Value) -> Option<Value> {
+        let edges = ring.as_array().filter(|edges| edges.len() <= 128)?;
+        let mut counts = BTreeMap::new();
+        for edge in edges {
+            *counts.entry(text(edge, "entity")?).or_insert(0usize) += 1;
+        }
+        if !counts.values().any(|count| *count == 2) || counts.values().any(|count| *count > 2) {
+            return None;
+        }
+        let outline = json!(edges
+            .iter()
+            .filter(|edge| text(edge, "entity").and_then(|id| counts.get(id)) == Some(&1))
+            .collect::<Vec<_>>());
+        let outline = self.whole_boundary(sketch, &outline, false)?;
+        let point = |v: &Value| Some((v.get("u")?.as_f64()?, v.get("v")?.as_f64()?));
+        let line = |id: &str| {
+            let row = entity_row(self.entity(id)?, sketch).ok()??;
+            let g = row.get("geometry")?;
+            (kind(g) == Some("line")).then_some((point(g.get("start")?)?, point(g.get("end")?)?))
+        };
+        let segments = outline
+            .as_array()?
+            .iter()
+            .map(|edge| {
+                let (a, b) = line(text(edge, "entity")?)?;
+                Some(
+                    if edge.get("reversed").and_then(Value::as_bool) == Some(true) {
+                        (b, a)
+                    } else {
+                        (a, b)
+                    },
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if segments.len() < 3 {
+            return None;
+        }
+        let cross = |a: (f64, f64), b: (f64, f64), p: (f64, f64)| {
+            (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+        };
+        let area: f64 = segments.iter().map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
+        if !area.is_finite() || area == 0.0 {
+            return None;
+        }
+        let inside = |p| {
+            segments.iter().all(|(a, b)| {
+                let side = cross(*a, *b, p);
+                side.is_finite() && side * area.signum() >= 0.0
+            })
+        };
+        if !segments.iter().all(|(a, _)| inside(*a)) {
+            return None;
+        }
+        for (id, count) in counts {
+            if count == 2 {
+                let (a, b) = line(id)?;
+                if !inside(a) || !inside(b) {
+                    return None;
+                }
+            }
+        }
+        Some(outline)
+    }
+
     // Design boundaries name carriers; traversal is recovered from connected
     // geometry rather than an unsupported direction field on the design record.
     fn whole_boundary(&self, sketch: &str, ring: &Value, hole: bool) -> Option<Value> {
@@ -690,7 +775,12 @@ impl Sketches<'_> {
         if let Some(source) = self.sketches.get(sketch) {
             for entry in rows(source, "loops").take(4096) {
                 let boundary = (kind(entry) == Some("boundary"))
-                    .then(|| self.whole_boundary(sketch, payload(entry), false))
+                    .then(|| {
+                        // A loop that follows a carrier twice retraces it; chaining the
+                        // carriers once would drop the retrace the loop is split by.
+                        retraced_loop(payload(entry))
+                            .or_else(|| self.whole_boundary(sketch, payload(entry), false))
+                    })
                     .flatten()
                     .unwrap_or_else(|| json!([]));
                 boundaries.push(boundary);
@@ -938,6 +1028,7 @@ impl Sketches<'_> {
                         let value = self.whole_boundary(sketch, ring, hole)?;
                         boundaries.iter().position(|candidate| {
                             *candidate == value || self.whole_boundary(sketch, candidate, hole)
+                                .or_else(|| (!hole).then(|| self.retraced_outline(sketch, candidate)).flatten())
                                 .is_some_and(|candidate| candidate == value)
                         })
                     };
@@ -1018,6 +1109,14 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             if kind(operand) != Some("entity") { return None; }
             roles.locus(sketch, payload(operand).as_str()?)
         };
+        let dimension_locus = |key: &str| {
+            let operand = v.get(key)?;
+            if kind(operand) == Some("frame") && payload(operand).as_str() == Some("origin") {
+                Some(json!({"kind":"origin"}))
+            } else {
+                locus(key)
+            }
+        };
         let is_line = |id: &str| {
             let curve = roles.entity(sketch, id).and_then(|entity| {
                 match entity.pointer("/definition/kind").and_then(Value::as_str) {
@@ -1045,6 +1144,22 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             "coincident" if locus("a").is_some() && locus("b").is_some()
                 && v.get("contact").is_none_or(Value::is_null) =>
                 json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
+            // Two points at one height or one above the other.
+            k @ ("horizontal" | "vertical") if v.get("b").is_some_and(|b| !b.is_null()) => {
+                let point = |key: &str| -> Option<Value> {
+                    let operand = v.get(key)?;
+                    match kind(operand)? {
+                        "entity" => locus(key),
+                        role @ ("start" | "end" | "center") => {
+                            Some(json!({"kind": role, "value": payload(operand)}))
+                        }
+                        _ => None,
+                    }
+                };
+                json!({"kind":"same_coordinate","relation":{
+                    "axis": if k == "vertical" { "u" } else { "v" },
+                    "first": point("a")?, "second": point("b")?}})
+            }
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
             "tangent" if v.get("contact").is_some() => {
                 match roles.contact(sketch, v) {
@@ -1066,8 +1181,8 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
             }
             "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
-                let first = locus("a")?;
-                let second = locus("b")?;
+                let first = dimension_locus("a")?;
+                let second = dimension_locus("b")?;
                 // Onshape's LENGTH reads as the distance between a line's ends. Keep it as the
                 // line's length; an arc's ends are its chord, not its length.
                 if sketch.starts_with("onshape:")
@@ -1085,8 +1200,28 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     Some("vertical") => "vertical_distance",
                     _ => return None,
                 };
-                json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
+                json!({"kind":axis, "first":first, "second":second,
                     "parameter":parameter()?})
+                }
+            }
+            // A doubled distance is Inventor's dimension to an axis line: its parameter is twice
+            // the distance between a point and the axis, or between two parallel lines. The
+            // writer keeps it only when the solved sketch shows exactly half the value.
+            "distance"
+                if v.get("along").and_then(kind).is_none_or(|along| along == "aligned") =>
+            {
+                let operand = |key: &str| {
+                    let operand = v.get(key)?;
+                    (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                };
+                match (operand("a"), operand("b"), parameter()) {
+                    (Some(a), Some(b), Some(parameter)) => {
+                        json!({"kind":"native", "native_kind":"axis_distance_dimension",
+                            "entities":[a, b], "operands":[], "native_properties":{},
+                            "parameter":parameter})
+                    }
+                    _ => json!({"kind":"native", "native_kind":"design relation",
+                        "entities":[], "operands":[], "native_properties":{}}),
                 }
             }
             "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
@@ -1095,6 +1230,50 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let operands = v.pointer("/between/value")?.as_array()?;
                 let [a, b] = operands.as_slice() else { return None };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
+            }
+            "native" if text(v, "kind") == Some("polygon") => {
+                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?.iter()
+                    .map(|operand| (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten())
+                    .collect::<Option<Vec<_>>>()?;
+                if operands.len() > 10_000 || !v.get("values")?.as_array()?.is_empty() { return None; }
+                json!({"kind":"polygon","polygon":{"entities":operands}})
+            }
+            "native" if matches!(text(v, "kind"), Some("arc_angle" | "polar_distance" | "equal_distance" | "midpoint_coordinate" | "parallel_line_set_distance")) => {
+                let operands = v.get("operands")?.as_array().filter(|rows| rows.len() <= 10_000)?;
+                let values = v.get("values")?.as_array()?;
+                let point = |index: usize| {
+                    let operand = operands.get(index)?;
+                    (kind(operand) == Some("entity")).then_some(())?;
+                    roles.locus(sketch, payload(operand).as_str()?)
+                };
+                let number = |index: usize| {
+                    let value = super::json::literal(payload(values.get(index)?))?.as_f64()?;
+                    value.is_finite().then_some(value)
+                };
+                let parameter = |index: usize| {
+                    let value = payload(values.get(index)?);
+                    (kind(value) == Some("parameter")).then_some(())?;
+                    payload(value).as_str()
+                };
+                match text(v, "kind")? {
+                    "arc_angle" if operands.len() == 1 && values.len() == 1 => json!({"kind":"arc_angle","entity":payload(operands.first()?),"angle":number(0)?}),
+                    "polar_distance" if operands.len() == 2 && values.len() == 3 => json!({"kind":"polar_distance","first":point(0)?,"second":point(1)?,"distance":number(0)?,"angle":number(1)?,"distance_parameter":parameter(2)?}),
+                    "equal_distance" if operands.len() == 4 && values.is_empty() => json!({"kind":"equal_distance","first":{"first":point(0)?,"second":point(1)?},"second":{"first":point(2)?,"second":point(3)?}}),
+                    "midpoint_coordinate" if operands.len() == 2 && values.len() == 2 => {
+                        let axis = match number(0)? { 0.0 => "u", 1.0 => "v", _ => return None };
+                        json!({"kind":"midpoint_coordinate","first":point(0)?,"second":point(1)?,"axis":axis,"value":number(1)?})
+                    }
+                    "parallel_line_set_distance" if values.len() == 2 => {
+                        let split = number(0)?;
+                        if split < 1.0 || split.fract() != 0.0 || split >= operands.len() as f64 { return None; }
+                        let ids = operands.iter().map(|operand| {
+                            (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                        }).collect::<Option<Vec<_>>>()?;
+                        let (first, second) = ids.split_at(split as usize);
+                        json!({"kind":"parallel_line_set_distance","first":first,"second":second,"parameter":parameter(1)?})
+                    }
+                    _ => return None,
+                }
             }
             "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "native" => {
@@ -1114,6 +1293,19 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 "entities": [], "operands": [], "native_properties": {}}),
         };
         let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        // A dimension whose parameter geometry determines is a reference dimension: it reports
+        // the value the sketch has and drives nothing.
+        let reference = v
+            .get("value")
+            .filter(|quantity| kind(quantity) == Some("parameter"))
+            .and_then(|quantity| payload(quantity).as_str())
+            .and_then(|id| rows(design, "parameters").find(|p| text(p, "id") == Some(id)))
+            .is_some_and(|parameter| {
+                parameter.pointer("/definition/kind").and_then(Value::as_str) == Some("driven")
+            });
+        if let (true, Some(fields)) = (reference, projected.as_object_mut()) {
+            fields.insert("driving".into(), json!(false));
+        }
         // A retained virtual-space relation is counted as a refusal, never
         // interpreted as a relation on ordinary sketch coordinates.
         if kind(relation) == Some("native") && text(v, "kind") == Some("virtual_space") {
@@ -1264,6 +1456,43 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn doubled_distances_become_axis_distance_dimensions() {
+        let project = |along: Option<&str>, b: Value| {
+            let mut relation = json!({"kind":"distance", "value":{"doubled":true,
+                "a":{"kind":"entity","value":"p"}, "b":b,
+                "value":{"kind":"parameter","value":"d"}}});
+            if let Some(along) = along {
+                relation["value"]["along"] = json!({"kind":along});
+            }
+            constraints(
+                &json!({"parameters":[{"id":"d","value":{"kind":"number","value":4.0}}],
+                    "sketch_constraints":[{"id":"c","sketch":"s","relation":relation}]}),
+                &[json!({"id":"s"})],
+            )
+        };
+        let axis = json!({"kind":"entity","value":"axis"});
+        for along in [None, Some("aligned")] {
+            assert_eq!(
+                project(along, axis.clone()),
+                vec![json!({"id":"c", "sketch":"s", "definition":{
+                    "kind":"native", "native_kind":"axis_distance_dimension",
+                    "entities":["p", "axis"], "operands":[], "native_properties":{},
+                    "parameter":"d"}})]
+            );
+        }
+        // A doubled distance along an axis, or to a curve's end, is not an axis dimension.
+        let horizontal = project(Some("horizontal"), axis);
+        assert_eq!(horizontal[0]["definition"]["kind"], "native");
+        assert_ne!(
+            horizontal[0]["definition"]["native_kind"],
+            "axis_distance_dimension"
+        );
+        let to_an_end = project(None, json!({"kind":"end","value":"axis"}));
+        assert_eq!(to_an_end.len(), 1);
+        assert_eq!(to_an_end[0]["definition"]["native_kind"], "design relation");
     }
 
     #[test]
@@ -1746,6 +1975,38 @@ mod curve_kind_audit_tests {
                 "carrier":{"kind":family},"range":[0.,1.]}}});
             let reason = curve(&source).unwrap_err();
             assert!(reason.contains(family), "{reason}");
+        }
+    }
+
+    #[test]
+    fn only_internal_straight_retraces_match_a_convex_outline() {
+        for (end, accepted) in [([2., 2.], true), ([3., 2.], false)] {
+            let segments = [
+                ([0., 0.], [2., 0.]),
+                ([2., 0.], [2., 2.]),
+                ([2., 2.], [0., 2.]),
+                ([0., 2.], [0., 0.]),
+                ([0., 0.], end),
+            ];
+            let entities: Vec<_> = segments
+                .iter()
+                .enumerate()
+                .map(|(i, (a, b))| {
+                    json!({
+                        "id":format!("e{i}"),"sketch":"s","construction":false,
+                        "definition":{"kind":"free","value":{"kind":"line","value":{
+                            "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}
+                    })
+                })
+                .collect();
+            let design = json!({"sketch_entities":entities});
+            let sketches = Sketches::new(&design);
+            let boundary = json!([{"entity":"e0"},{"entity":"e1"},{"entity":"e2"},
+            {"entity":"e3"},{"entity":"e4"},{"entity":"e4"}]);
+            assert_eq!(
+                sketches.retraced_outline("s", &boundary).is_some(),
+                accepted
+            );
         }
     }
 }

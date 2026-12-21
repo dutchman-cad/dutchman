@@ -2,7 +2,7 @@
 use super::{lit, output, profile, resolved, whole_sketch};
 use serde_json::{json, Value};
 
-fn pick(value: &Value) -> Option<Value> {
+pub(super) fn pick(value: &Value) -> Option<Value> {
     let value = if value["kind"] == "planar" {
         &value["value"]
     } else {
@@ -11,7 +11,7 @@ fn pick(value: &Value) -> Option<Value> {
     // A face section keeps its picks, for the projector to prove at the loft's input.
     if value["kind"] == "historical_faces" {
         return super::body::selection(
-            &json!({"kind":"faces","value":value["value"]["faces"]}),
+            &json!({"kind":"historical","value":{"faces":value["value"]["faces"]}}),
             "face",
         );
     }
@@ -262,14 +262,28 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             } else {
                 json!({"kind":"one_side","value":{"value":lit(c.get("thickness")?.clone()),"side":{"kind":c.get("side")?}}})
             };
-            return Some(
-                json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
+            let mut sheet = json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
                 "profile":pick(c.get("profile")?)?,"extent":span,
                 "thickness":thickness,"vertex_bends":[],
                 "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"},
                 "rule":c.get("neutral_factor").map(|factor| json!({"k_factor":lit(factor.clone())}))
-            }},"native_options":{},"source_settings":{}}}),
-            );
+            }},"native_options":{},"source_settings":{}}});
+            // CADIR's contour has normal travel and no draft operand. Preserve
+            // other stated travel as opaque settings so it cannot silently map
+            // to an ordinary, undrafted normal sweep.
+            let settings = &mut sheet["value"]["source_settings"];
+            if c["direction"]["x"].as_f64().is_some_and(|x| x != 0.0)
+                || c["direction"]["y"].as_f64().is_some_and(|y| y != 0.0)
+            {
+                for axis in ["x", "y", "z"] {
+                    settings[format!("test:contour-travel-{axis}")] =
+                        json!({"kind":"length","value":lit(c["direction"][axis].clone())});
+                }
+            }
+            if let Some(draft) = e.pointer("/side/draft") {
+                settings["test:contour-draft"] = json!({"kind":"angle","value":lit(draft.clone())});
+            }
+            return Some(sheet);
         }
         "sheet_metal_attached_plate" | "sheet_metal_bend" => {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;
@@ -283,6 +297,9 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 })
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            if let Some(at) = v.pointer("/attachment/value/test_selection_at") {
+                data["attachment"]["at"] = at.clone();
+            }
             if kind == "sheet_metal_attached_plate" {
                 data["profile"] = pick(v.get("profile")?)?;
                 data["thickness"] = lit(v.get("thickness")?.clone());
@@ -334,6 +351,9 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
             let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            if let Some(at) = v.pointer("/edges/value/test_selection_at") {
+                data["edges"]["at"] = at.clone();
+            }
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
