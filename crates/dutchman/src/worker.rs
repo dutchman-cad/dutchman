@@ -264,6 +264,13 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests select one synthetic input; release builds have no abort hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_ABORT_WORKER")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        std::process::abort();
+    }
     // Integration tests can stall one synthetic input without slowing other conversions or
     // depending on the decoder's speed. Release builds never consult this hook.
     #[cfg(debug_assertions)]
@@ -294,6 +301,10 @@ pub fn run_if_worker() -> Option<ExitCode> {
         )
     });
     println!("{report}");
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_EXIT_AFTER_REPORT").is_some() {
+        return Some(ExitCode::from(3));
+    }
     Some(ExitCode::SUCCESS)
 }
 
@@ -828,6 +839,24 @@ fn convert_once(
     // This process writes the link record, naming the file the job was asked to convert and not
     // a private copy with a stuck design left out.
     options.no_link_record = true;
+    // The supervisor owns scratch: a killed worker cannot run TempDir destructors.
+    // Keep this guard until after the child and its output readers have finished.
+    let scratch = match tempfile::Builder::new()
+        .prefix("dutchman-worker-")
+        .tempdir()
+    {
+        Ok(scratch) => scratch,
+        Err(err) => {
+            return (
+                json::failure(
+                    CONVERT,
+                    json::input(&job.input),
+                    &format!("cannot create a temporary conversion folder: {err}. Check free disk space and temporary folder permissions."),
+                ),
+                None,
+            );
+        }
+    };
     // CREATE_NEW_PROCESS_GROUP lets cancellation reach the worker's children.
     let mut command = dutchman_core::background_command_with_flags(
         program,
@@ -845,6 +874,9 @@ fn convert_once(
         if let Ok(text) = serde_json::to_string(checked) {
             command.env("DUTCHMAN_CHECKED_OUTPUT", text);
         }
+    }
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(variable, scratch.path());
     }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
@@ -1056,10 +1088,15 @@ fn describe_exit(
         } else {
             format!(" {name}")
         };
+        let advice = if signal == 15 {
+            ""
+        } else {
+            "the converter stopped unexpectedly; try --max-memory or report it. "
+        };
         return (
             format!("signal_{signal}"),
             format!(
-                "the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
+                "{advice}the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
             ),
         );
     }
@@ -1081,10 +1118,15 @@ fn describe_exit(
                 .last()
                 .map(|line| format!(": {}", line.trim()))
                 .unwrap_or_default();
+            let advice = if printed.is_empty() {
+                "the converter stopped unexpectedly; try --max-memory or report it. "
+            } else {
+                ""
+            };
             (
                 format!("exit_{code}"),
                 format!(
-                    "the converter stopped unexpectedly (exit code {code}, no report{said}) while \
+                    "{advice}the converter stopped unexpectedly (exit code {code}, no report{said}) while \
                      at the {stage} stage"
                 ),
             )
@@ -1976,6 +2018,7 @@ mod output_kept_tests {
             output: output.to_path_buf(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -1994,6 +2037,28 @@ mod output_kept_tests {
             ..ConvertOptions::default()
         };
         convert_isolated(program, job, &options, limits)
+    }
+
+    #[test]
+    fn temporary_folders_are_removed_after_a_worker_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scratch-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$TMPDIR\" > \"$2\"\nmkdir \"$TMPDIR/unzip\"\n\
+                 printf private > \"$TMPDIR/unzip/member\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let report = run_until_write_stage(&program, &job(&input, &output));
+        assert_eq!(report["ok"], false);
+        let scratch = std::fs::read_to_string(input).unwrap();
+        assert!(!scratch.is_empty());
+        assert!(
+            !Path::new(&scratch).exists(),
+            "worker scratch left: {scratch}"
+        );
     }
 
     /// The progress line a fake child prints when it reaches the write stage.
@@ -2133,6 +2198,7 @@ mod model_folder_tests {
             output: "board.solidcraft".into(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: Default::default(),
         }];
         crate::batch::prepare_options(&mut jobs, &options);
