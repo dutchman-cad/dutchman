@@ -233,7 +233,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    let limits = cadmpeg_core::decode::ResourceLimits::default();
     if ir.design.evaluations.len() > 100_000 {
         return None;
     }
@@ -266,7 +265,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let state = ctx.states()?.resolved_state(evaluation)?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -4140,6 +4139,7 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         return;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for feature in features {
         let Some(id) = feature.get("id").and_then(Value::as_str) else {
             continue;
@@ -4230,8 +4230,8 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
             continue;
         }
         let (Ok(input), Ok(output)) = (
-            ir.resolved_evaluation_state(&input.id, &limits),
-            ir.resolved_evaluation_state(&output.id, &limits),
+            resolver.resolve(&input.id, &limits),
+            resolver.resolve(&output.id, &limits),
         ) else {
             continue;
         };
@@ -4309,6 +4309,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         return None;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for base in features.iter().filter(|base| {
         operation_kind(base) == Some("base_feature")
             && base.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -4391,7 +4392,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+        let Ok(state) = resolver.resolve(&cache.id, &limits) else {
             continue;
         };
         if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
@@ -4457,6 +4458,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
 fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     if ir.design.evaluations.len() > 100_000 {
         return;
     }
@@ -4497,7 +4499,7 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        let Ok(state) = resolver.resolve(&evaluation.id, &limits) else {
             continue;
         };
         if let [body] = state.records().bodies.as_slice() {
