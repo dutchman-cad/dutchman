@@ -1029,3 +1029,67 @@ fn large_blend_rule_seeds_keep_checkpoint_membership_and_bounds() {
     let ir = crate::ir_wire::from_value(wire).unwrap();
     assert!(input_topology(&ir, &feature_id(3)).is_none());
 }
+
+#[test]
+fn selected_face_checkpoints_keep_complete_dependencies_and_bounds() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let face = cube.faces.first().unwrap().id.as_str();
+    let edge = cube.edges.first().unwrap().id.as_str();
+    let original = serde_json::to_value(&cube).unwrap();
+    let mut large = original.clone();
+    for n in 0..340 {
+        let extra: Value = serde_json::from_str(
+            &original
+                .to_string()
+                .replace("synthetic:cube:", &format!("synthetic:extra{n}:")),
+        )
+        .unwrap();
+        for (arena, rows) in extra.as_object().unwrap() {
+            large[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    let large = serde_json::from_value(large).unwrap();
+    for kind in ["extrude", "delete_faces"] {
+        for (entity_kind, id) in [("face", face), ("edge", edge)] {
+            let operation = json!({"kind":kind,"value":{"selection":{"resolved":[
+                {"kind":entity_kind,"value":id}
+            ]}}});
+            let selected = super::selected_operation_records(&operation, &large).unwrap();
+            assert_eq!(
+                serde_json::to_value(&selected).unwrap(),
+                serde_json::to_value(&cube).unwrap()
+            );
+        }
+        assert!(super::selected_operation_records(&json!({"kind":kind}), &cube).is_none());
+        assert!(super::selected_operation_records(
+            &json!({"kind":kind,"resolved":[
+                {"kind":"face","value":"synthetic:missing:face"}
+            ]}),
+            &cube
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn selected_blend_follows_classified_face_boundaries() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let mut rows = serde_json::to_value(&cube).unwrap();
+    for face in rows["faces"].as_array_mut().unwrap() {
+        let loops = face["loops"]["loops"].as_array().unwrap().clone();
+        face["loops"] = json!({"kind":"classified","outer":loops[0],"inner":[]});
+    }
+    let classified = serde_json::from_value(rows).unwrap();
+    let selected = super::selected_operation_records(
+        &json!({"kind":"chamfer","resolved":[
+            {"kind":"edge","value":cube.edges.first().unwrap().id.as_str()}
+        ]}),
+        &classified,
+    )
+    .unwrap();
+    assert_eq!(selected.faces.len(), cube.faces.len());
+    assert_eq!(selected.coedges.len(), cube.coedges.len());
+}

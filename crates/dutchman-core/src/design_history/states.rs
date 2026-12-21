@@ -954,9 +954,9 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-/// Limit a large blend checkpoint to complete bodies owning its explicit resolved edges.
+/// Limit a large checkpoint to complete bodies owning explicit resolved faces or edges.
 /// Membership is proved against this checkpoint, never against final geometry.
-fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> Option<Topology> {
+fn selected_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> Option<Topology> {
     let feature = index
         .ir
         .design
@@ -964,7 +964,14 @@ fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> O
         .iter()
         .find(|f| f.id.as_str() == feature)?;
     let operation = serde_json::to_value(&feature.definition.operation).ok()?;
-    if !matches!(operation.get("kind")?.as_str()?, "fillet" | "chamfer") {
+    selected_operation_records(&operation, records)
+}
+
+fn selected_operation_records(operation: &Value, records: &Topology) -> Option<Topology> {
+    if !matches!(
+        operation.get("kind")?.as_str()?,
+        "fillet" | "chamfer" | "extrude" | "delete_faces"
+    ) {
         return None;
     }
     fn seeds(value: &Value, out: &mut BTreeSet<String>) {
@@ -972,7 +979,10 @@ fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> O
             Value::Object(fields) => {
                 if let Some(resolved) = fields.get("resolved").and_then(Value::as_array) {
                     for entity in resolved {
-                        if entity.get("kind").and_then(Value::as_str) == Some("edge") {
+                        if matches!(
+                            entity.get("kind").and_then(Value::as_str),
+                            Some("edge" | "face")
+                        ) {
                             if let Some(id) = entity.get("value").and_then(Value::as_str) {
                                 out.insert(id.to_owned());
                             }
@@ -992,7 +1002,7 @@ fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> O
         }
     }
     let mut edges = BTreeSet::new();
-    seeds(&operation, &mut edges);
+    seeds(operation, &mut edges);
     if edges.is_empty() || edges.len() > SAMPLED_EDGES {
         return None;
     }
@@ -1078,6 +1088,11 @@ fn blend_records(index: &StateIndex<'_>, feature: &str, records: &Topology) -> O
             if let Some(loops) = row.get("loops") {
                 references(loops, &by_id, &mut refs);
             }
+            for key in ["outer", "inner"] {
+                if let Some(value) = row.get(key) {
+                    references(value, &by_id, &mut refs);
+                }
+            }
             if let Some(boundary) = row.get("boundary") {
                 references(boundary, &by_id, &mut refs);
             }
@@ -1138,7 +1153,7 @@ fn topology_in(
     let state = index.resolve(evaluation)?;
     let subset =
         if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
-            Some(blend_records(index, feature, &state.records)?)
+            Some(selected_records(index, feature, &state.records)?)
         } else {
             None
         };
