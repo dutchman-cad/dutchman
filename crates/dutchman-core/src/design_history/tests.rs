@@ -4160,3 +4160,39 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn feature_history_linked_scope_uses_unique_stated_body_membership() {
+    let definitions = json!([
+        {"id":"linked-component", "bodies":["body-a"]},
+        {"id":"other-component", "bodies":["body-b"]}
+    ]);
+    // No component field is stated by the linked document's feature.
+    let row = json!({"product_definition":"f3d:xref:product-definition#document",
+        "outputs":["body-a"]});
+    assert_eq!(
+        super::output_owner(&row, &definitions).as_deref(),
+        Some("linked-component")
+    );
+    assert_eq!(
+        super::output_owner(&json!({"outputs":["body-b"]}), &definitions).as_deref(),
+        Some("other-component")
+    );
+    assert_eq!(
+        super::output_owner(&json!({"outputs":["missing"]}), &definitions),
+        None
+    );
+    assert_eq!(
+        super::output_owner(&json!({"outputs":["body-a", "body-b"]}), &definitions),
+        None
+    );
+    assert_eq!(
+        super::output_owner(
+            &row,
+            &json!([
+                {"id":"first", "bodies":["body-a"]}, {"id":"second", "bodies":["body-a"]}
+            ])
+        ),
+        None
+    );
+}
