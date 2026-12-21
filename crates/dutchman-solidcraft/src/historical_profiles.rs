@@ -3,7 +3,7 @@ use dutchman_core::Model;
 use serde_json::{json, Value};
 
 /// Bound combinatorial work and only reconsider one ambiguous historical pick.
-pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::FeatureDefinition)> {
+pub(crate) fn candidates(model: &Model) -> Vec<(usize, Value)> {
     let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else {
         return Vec::new();
     };
@@ -23,12 +23,10 @@ pub(crate) fn candidates(model: &Model) -> Vec<(usize, cadmpeg_ir::features::Fea
     let Some((index, readings)) = selected else {
         return Vec::new();
     };
+    // The design layer has no typed form for these model-layer readings, so they stay JSON.
     readings
         .into_iter()
-        .filter_map(|definition| {
-            let definition = serde_json::from_value(definition).ok()?;
-            Some((index, definition))
-        })
+        .map(|definition| (index, definition))
         .collect()
 }
 

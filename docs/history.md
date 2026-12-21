@@ -58,7 +58,8 @@ history, with no flattened-history warning.
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as
-    SolidCraft's chord fillet.
+    SolidCraft's chord fillet. A two-offset (asymmetric) fillet on square faces maps as SolidCraft's
+    two-distance fillet on SolidCraft 0.68 or newer.
 
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
@@ -256,8 +257,9 @@ or designation does not block a known metric size: `3 mm` and `0.5 mm` become `M
 without rounding. A genuine contradiction names the designation's dimensions and the
 secondary numbers and asks you to check the source thread table.
 
-UNC/UNF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
-millimeters or threads per inch. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
+UNC/UNF/UNEF designations are checked in millimeters (25.4 mm per inch), with pitch expressed as
+millimeters or threads per inch. An explicit `UNEF` standard is accepted alongside
+`UNC` and `UNF`; the designation keeps its class and the resolved extent keeps its length. When those numbers agree, a UNC, UNF, or UNEF thread is written as a Thread feature in
 SolidCraft's Unified form (`#2-56 UNC`, `1/4-20 UNC`), keeping a class the source names
 (`-2A` external, `-2B` internal), on SolidCraft 0.50 and newer. Earlier targets report "Unified threads need SolidCraft 0.50 or newer"
 rather than mislabeling the thread as ISO metric. Tapped-hole support is separate: a UNC/UNF tapped hole
@@ -338,7 +340,19 @@ bodies becomes one chamfer per body, and each is flipped on its own when SolidCr
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
-chain start (below); carrier sample order alone does not establish a direction. A fillet with several radius
+chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
+own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
+two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
+cross-section where the faces are square. CADIR's side convention decides the order:
+for an edge set, `offsets.first` lies on the adjacent face whose loop traverses the seed
+in the edge's own direction; for a face set it lies on the first face set. Seeds must
+resolve in the feature's input evaluation. A bare or unresolved seed stops with a
+message naming cadmpeg#3624. SolidCraft's own cut is checked and flipped when needed.
+The fillet's stored result (or final faces when no stored result exists) is only a
+cross-check: opposite-only evidence refuses the convention, while missing evidence
+no longer stops the fillet. Straight seeds and their tangential open continuations
+are supported; curved seed-side binding is not supported yet. Other tangency weights
+and faces that are not square still stop the history. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -941,3 +955,11 @@ We keep the original geometry and name the reason when:
 A station's fraction of the whole chain is read as a fraction of the chain's length. Stations
 along single edges or at constructed points are not converted. Each radius set stays its own
 SolidCraft fillet.
+
+SolidCraft 0.67.0 saves `solidcraft/95` and still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.
+
+SolidCraft 0.68.0 still opens our format 23 designs.
+We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
+No command we write changed.

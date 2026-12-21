@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::{generate, readable, FreeCadWriter};
 
-// Synthetic CADIR, following dutchman-solidcraft/tests/history.rs. The B-rep is
+// Synthetic CADIR, following dutchman-solidcraft/tests/all/history.rs. The B-rep is
 // cadmpeg's generated cube; the history is authored here to test script text only.
 /// A synthetic part: a sketched circle extruded 5 mm, beside the unit cube's final shape. The
 /// extrude ends where the final shape has no face, so its profile is reported unverified rather
@@ -687,6 +687,7 @@ fn joint_model() -> Model {
                 },
             ],
             joints: vec![dutchman_core::Joint {
+                as_built_group: false,
                 a: vec![0],
                 b: vec![1],
                 frame_a: placed,
@@ -1307,6 +1308,7 @@ fn nested_model() -> Model {
         transform,
     };
     let joint = |a: Vec<usize>, b: Vec<usize>, frame_a, motion| dutchman_core::Joint {
+        as_built_group: false,
         a,
         b,
         frame_a,

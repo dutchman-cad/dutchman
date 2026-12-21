@@ -68,7 +68,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 66]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 68]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -193,8 +193,8 @@ builds, since it publishes nothing.
 | Release tag `vX.Y.Z` | Promotion only, without release builds; the release waits only for green CI on the exact release commit (`scripts/require-green-ci.py`, described below), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
 | Pull request (including packaging changes and labels) | Linux checks in `ci.yml`, including the same SolidCraft round trips as the merge queue; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg`, or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
-| Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
+| Merge queue group | The Linux set, required by `ci-result`: tests, lints, and SolidCraft round trips in 0.18.2 and the newest release, and the `wasm` builds of the core and the plugin, for every code change; the two small placement checks when conversion code or the cadmpeg pin changed; the plugin size and host checks when the plugin, its packaging, or the pin changed. The full matrix runs on every push to main |
+| Push to `main` | `ci.yml` only, one run at a time, and the newest commit's run waits next. Jobs the merge queue passed on the same commit (formatting, Clippy, the Linux tests, the SolidCraft round trips, the `wasm` builds) are not repeated (`scripts/queue-passed.py`), except that Clippy and the Linux tests run when the Cargo files changed since the last finished main run; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
 | Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
@@ -276,6 +276,24 @@ dependencies: Dutchman's own crates are always compiled from the tagged source. 
 build jobs set the same ones as `release-build.yml`; `scripts/tests/test_release_build_cache.py`
 checks they match. A build that finds no match (a new toolchain or lock file before the next
 nightly) starts from an older cache of the same toolchain, or from scratch, within the 300-minute cap.
+
+Job time limits keep one hung job from holding a release. `native-build` stops at 150 minutes (a
+cached build takes about 55; 0.6.1's candidate had one Windows job hang for over three hours while
+the rest finished in under an hour). `build` keeps 300 because an uncached Windows run measured 176
+minutes. The packaging, check, and promotion jobs have limits sized to their work, and the two jobs
+that wait for CI on the release commit (`ci-gate`, and `find` in `release.yml`) allow the 360-minute
+wait of `scripts/require-green-ci.py` plus slack.
+
+The final tag never repeats the candidate's build. `release-build.yml` runs only on candidate tags
+and by hand; the release tag runs `release.yml`, which downloads the newest successful candidate
+run's artifacts for exactly the tagged commit (checked by `scripts/find-release-run.sh` against the
+run's head SHA). Candidates are built with the final `X.Y.Z` as their version, so those files already
+carry the release version in every binary, manifest, and installer, and the tag itself is the only
+mark of a candidate; `release.yml` still checks every checksum, the exact file set, the plugin
+manifests and `dutchman --version` on what it publishes, then regenerates the published checksums.
+Nothing embeds the tag name, so no artifact is rebuilt at release time. When there is no such
+candidate run for the commit (none, a different commit, or expired files), the release stops and asks
+for a new candidate instead of compiling.
 
 The `plan` job enables all release targets for every queue group or candidate tag,
 and manual full run. It no longer filters packaging paths or reads PR labels. The queue
