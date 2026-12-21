@@ -310,7 +310,7 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         let snapshot = std::sync::Arc::make_mut(snapshot);
         let snapshot_owners = dutchman_core::body_owners(snapshot)?;
         dutchman_core::omit_bodies(snapshot, &snapshot_owners, &omitted);
-        snapshot.model.history_bodies.clear();
+        snapshot.design = Default::default();
     }
     if !reduced
         .ir
@@ -340,70 +340,70 @@ fn recover_part_voids(model: &Model, report: &mut Report) -> Option<Model> {
         .iter()
         .map(|body| body.id.as_str())
         .collect();
-    let omitted_features: std::collections::BTreeSet<_> = model
-        .ir
-        .model
-        .features
-        .iter()
-        .filter(|feature| {
-            feature
-                .evaluation
-                .outputs()
-                .iter()
-                .any(|id| omitted.contains(id.as_str()))
-        })
-        .map(|feature| feature.id.as_str())
+    let projected = dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    let features = projected
+        .as_ref()
+        .and_then(|(rows, _)| rows.get("features"))
+        .and_then(serde_json::Value::as_array);
+    let outputs = |feature: &serde_json::Value| -> Vec<String> {
+        feature
+            .get("outputs")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let omitted_features: std::collections::BTreeSet<_> = features
+        .into_iter()
+        .flatten()
+        .filter(|feature| outputs(feature).iter().any(|id| omitted.contains(id)))
+        .filter_map(|feature| feature.get("id").and_then(serde_json::Value::as_str))
         .collect();
-    let independent = model.ir.model.features.len() <= 10_000
-        && model.ir.model.history_bodies.is_empty()
-        && model.ir.model.features.iter().all(|feature| {
-            let outputs = feature.evaluation.outputs();
-            if outputs.iter().any(|id| !final_ids.contains(id.as_str())) {
-                return false;
-            }
-            let gone = outputs
-                .iter()
-                .filter(|id| omitted.contains(id.as_str()))
-                .count();
-            if gone > 0 && gone != outputs.len() {
-                return false;
-            }
-            let Ok(value) = serde_json::to_value(feature) else {
-                return false;
-            };
-            let text = value.to_string();
-            text.len() <= 1_000_000
-                && !text.contains("unresolved")
-                && !text.split('"').any(|id| {
-                    (gone == 0 && omitted_features.contains(id))
-                        || owners.get(id).is_some_and(|bodies| {
-                            bodies
-                                .iter()
-                                .any(|body| omitted.contains(body) != (gone > 0))
-                        })
-                })
+    let independent = model.ir.design.features.len() <= 10_000
+        && !model
+            .ir
+            .design
+            .evaluations
+            .iter()
+            .any(|state| state.content.is_some())
+        && features.is_some_and(|features| {
+            features.iter().all(|feature| {
+                let outputs = outputs(feature);
+                if outputs.iter().any(|id| !final_ids.contains(id.as_str())) {
+                    return false;
+                }
+                let gone = outputs
+                    .iter()
+                    .filter(|id| omitted.contains(id.as_str()))
+                    .count();
+                if gone > 0 && gone != outputs.len() {
+                    return false;
+                }
+                let text = feature.to_string();
+                text.len() <= 1_000_000
+                    && !text.contains("unresolved")
+                    && !text.split('"').any(|id| {
+                        (gone == 0 && omitted_features.contains(id))
+                            || owners.get(id).is_some_and(|bodies| {
+                                bodies
+                                    .iter()
+                                    .any(|body| omitted.contains(body) != (gone > 0))
+                            })
+                    })
+            })
         });
     if independent {
-        for feature in &model.ir.model.features {
-            if feature
-                .evaluation
-                .outputs()
-                .iter()
-                .any(|id| omitted.contains(id.as_str()))
-            {
-                report.push_coded(
-                    Severity::Dropped,
-                    feature.id.to_string(),
-                    "history/omitted-solid",
-                    "it makes a solid that is left out",
-                );
-            }
+        for id in omitted_features {
+            report.push_coded(
+                Severity::Dropped,
+                id.to_owned(),
+                "history/omitted-solid",
+                "it makes a solid that is left out",
+            );
         }
-    } else if !reduced.ir.model.features.is_empty() {
-        reduced.ir.model.features.clear();
-        reduced.ir.model.history_bodies.clear();
-        reduced.ir.model.feature_input_topologies.clear();
-        reduced.ir.model.feature_result_topologies.clear();
+    } else if !reduced.ir.design.features.is_empty() {
         reduced.ir.design = Default::default();
         report.push(Severity::Degraded, "history", "written without history: one solid is left out, and we can't tell which features depend on it");
     }
@@ -1053,7 +1053,7 @@ mod tests {
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let mut report = Report::default();
         let reduced = recover_voids(&model, &mut report).unwrap();
-        assert_eq!(reduced.ir.model.features.len(), 2);
+        assert_eq!(reduced.ir.design.features.len(), 2);
         let outcome = crate::SolidCraftWriter::new().plan(&reduced, &mut report);
         assert!(outcome
             .features

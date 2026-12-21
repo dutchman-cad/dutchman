@@ -148,7 +148,7 @@ pub fn extrude(sketch: u32, span: Option<Value>, boolean: Value) -> Value {
 }
 
 /// One design parameter as the source states it: its text, and the value it evaluated to
-/// (`length`: millimetres, `angle`: radians, `real`: a plain number). `owner` is the feature that
+/// (`length`: millimeters, `angle`: radians, `real`: a plain number). `owner` is the feature that
 /// owns it, none for a user parameter.
 pub fn parameter(
     key: u32,
