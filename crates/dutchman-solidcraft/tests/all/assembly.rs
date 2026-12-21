@@ -177,6 +177,7 @@ fn root_features_get_a_unique_folder_and_joints_stay_out() {
     model.name = "Block".to_owned();
     let assembly = model.assembly.as_mut().unwrap();
     assembly.joints.push(dutchman_core::Joint {
+        as_built_group: false,
         a: vec![0],
         b: vec![1],
         frame_a: dutchman_core::placement::IDENTITY,
@@ -426,6 +427,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
         assembly.joints.push(dutchman_core::Joint {
+            as_built_group: false,
             a: vec![0],
             b: vec![1],
             frame_a: dutchman_core::placement::IDENTITY,
@@ -2073,6 +2075,7 @@ fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
     let stored = assembly.placements[1].transform;
     assembly.placements[1].transform[0][3] += 123.0;
     assembly.joints.push(dutchman_core::Joint {
+        as_built_group: false,
         a: vec![0],
         b: vec![1],
         frame_a: dutchman_core::placement::IDENTITY,
@@ -3283,6 +3286,7 @@ fn a_sub_assembly_a_joint_reaches_inside_keeps_its_own_occurrences() {
         .unwrap()
         .joints
         .push(dutchman_core::Joint {
+            as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1, 0, 0],
             frame_a: frame,

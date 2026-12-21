@@ -60,6 +60,8 @@ reported with a reason.
 Bodies now follow the component that stored them, and component placements read from saved
 local occurrence paths, so more designs open as placed parts with their own history. A local
 occurrence whose placement no stored path proves stays unplaced and is reported.
+When a joint supplies a missing holder pose from a placed descendant, the descendant keeps
+its world position while the holder is placed. Holders with stored poses keep those poses.
 The reader also retains Combine operations, partial Sweeps, path patterns, face-group edits,
 spheres, Emboss, and mesh conversions in neutral history. Features that still need an operand
 or form Dutchman does not map stay blocked, with the final shape preserved.
