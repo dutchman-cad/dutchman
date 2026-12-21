@@ -32986,3 +32986,21 @@ fn outside_cut_construction_with_verification_off_never_calls_a_supplied_host() 
     assert!(report.outcome().is_some());
     assert_eq!(host.0.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[test]
+fn primitive_cylinder_without_angle_is_whole() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(
+        &primitive_history(placed_primitive(
+            json!({"kind":"cylinder","radius":2.0,"height":4.0}),
+        )),
+        &writer,
+    );
+    assert_eq!(document["features"][0]["type"], "cylinder");
+    assert!(
+        history_line(&report).contains("1 of 1 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}

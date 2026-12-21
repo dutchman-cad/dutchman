@@ -336,8 +336,13 @@ pub(crate) fn placed(
     if !matches!(kind, "cylinder" | "cone") {
         return Err(format!("{kind} primitives are not mapped yet"));
     }
-    let full = number(solid.get("angle"))
-        .is_some_and(|angle| (angle - std::f64::consts::TAU).abs() < 1e-9);
+    let angle = match solid.get("angle") {
+        None => std::f64::consts::TAU,
+        Some(value) => number(Some(value))
+            .filter(|angle| *angle > 0.0 && *angle <= std::f64::consts::TAU)
+            .ok_or("its angle is malformed")?,
+    };
+    let full = (angle - std::f64::consts::TAU).abs() < 1e-9;
     if !full {
         return Err(format!(
             "a part-turn {kind} is not mapped yet: SolidCraft's {kind} is always whole"
