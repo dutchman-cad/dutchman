@@ -369,6 +369,8 @@ pub(crate) struct Inbox {
     pub(crate) locale: Locale,
     pub(crate) assembly_step: bool,
     pub(crate) min_interval: f64,
+    /// The connected Onshape account's name, to name it when a fetch is refused.
+    pub(crate) onshape_user: Option<String>,
     pub(crate) sender: std::sync::mpsc::Sender<Message>,
     pub(crate) receiver: std::sync::mpsc::Receiver<Message>,
     pub(crate) transport: std::sync::Arc<dyn Transport>,
@@ -422,6 +424,7 @@ impl Inbox {
             approval: None,
             assembly_step: false,
             min_interval: 0.0,
+            onshape_user: None,
             resumable: None,
             stop_remaining: None,
             last_onshape: None,
@@ -508,6 +511,7 @@ impl Inbox {
             .collect();
         let locale = self.locale;
         let bearer_token_file = self.bearer_token_file.clone();
+        let onshape_user = self.onshape_user.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             // A panic must still end the job: without a message the card would show its
@@ -579,7 +583,11 @@ impl Inbox {
                                         _ => why,
                                     })
                                 }
-                                _ => Err(why),
+                                _ => Err(crate::onshape::name_account(
+                                    why,
+                                    onshape_user.as_deref(),
+                                    locale,
+                                )),
                             },
                             Ok(path) => Ok(Some((path, None))),
                         };
@@ -952,9 +960,9 @@ mod tests {
     ];
 
     #[test]
-    fn download_errors_keep_their_english_in_every_locale() {
-        // German is still pending, so it shows the English until a translation lands.
-        for locale in [Locale::En, Locale::De] {
+    fn download_errors_keep_their_english_for_a_pending_locale() {
+        // A synthetic untranslated language must fall back to English.
+        for locale in [Locale::En, Locale::Pending] {
             for (text, english) in ENGLISH {
                 assert_eq!(error(locale, text), english, "{text:?} in {locale:?}");
             }
@@ -979,7 +987,7 @@ mod tests {
 
     #[test]
     fn request_errors_read_as_before() {
-        for locale in [Locale::En, Locale::De] {
+        for locale in [Locale::En, Locale::Pending] {
             let message = |transport: &Status| request(locale, transport, "GET", &link().url).err();
             assert_eq!(
                 message(&Status(404, None)).as_deref(),

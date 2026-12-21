@@ -58,7 +58,9 @@ fn carrier(s: &Value) -> (Value, [f64; 2]) {
         // Closed circle: the interior is its antipode and the tangent fixes the plane.
         let center = std::array::from_fn(|i| (a[i] + m[i]) * 0.5);
         let x = unit(sub(a, center));
-        let z = unit(cross(x, point(&s["tangent"])));
+        // Samples carry the tangent at the interior point (the antipode),
+        // where the circle tangent is opposite to the one at its start.
+        let z = unit(cross(point(&s["tangent"]), x));
         return (
             json!({"kind":"circle","center":xyz(center),"axis":xyz(z),"ref_direction":xyz(x),"radius":dot(sub(a,center),sub(a,center)).sqrt()}),
             [0.0, std::f64::consts::TAU],
@@ -550,7 +552,7 @@ mod tests {
     #[test]
     fn closed_circle_follows_the_supplied_tangent() {
         let (curve, range) = carrier(&json!({"start":xyz([1.,0.,0.]),"end":xyz([1.,0.,0.]),
-            "interior":xyz([-1.,0.,0.]),"tangent":xyz([0.,1.,0.])}));
+            "interior":xyz([-1.,0.,0.]),"tangent":xyz([0.,-1.,0.])}));
         assert_eq!(curve["axis"], xyz([0., 0., 1.]));
         assert_eq!(range, [0., std::f64::consts::TAU]);
     }

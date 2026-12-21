@@ -47,6 +47,102 @@ macro_rules! texts {
 }
 
 texts! {
+    PlainNote0 => "result.note_0",
+    PlainNote1 => "result.note_1",
+    PlainNote2 => "result.note_2",
+    PlainNote3 => "result.note_3",
+    PlainNote4 => "result.note_4",
+    PlainNote5 => "result.note_5",
+    PlainNote6 => "result.note_6",
+    PlainNote7 => "result.note_7",
+    PlainNote8 => "result.note_8",
+    PlainNote9 => "result.note_9",
+    PlainNote10 => "result.note_10",
+    PlainNote11 => "result.note_11",
+    PlainNote12 => "result.note_12",
+    PlainNote13 => "result.note_13",
+    PlainNote14 => "result.note_14",
+    PlainNote15 => "result.note_15",
+    PlainNote16 => "result.note_16",
+    PlainNote18 => "result.note_18",
+    PlainNote20 => "result.note_20",
+    PlainNote21 => "result.note_21",
+    PlainNote22 => "result.note_22",
+    PlainNote23 => "result.note_23",
+    PlainNote24 => "result.note_24",
+    PlainNote25 => "result.note_25",
+    PlainNote26 => "result.note_26",
+    ResultReportFile => "result.reportfile",
+    ResultJoinTitle => "result.jointitle",
+    ResultJoinButton => "result.joinbutton",
+    ResultJoinNote => "result.joinnote",
+    ResultDmTitle => "result.dmtitle",
+    ResultDmButton => "result.dmbutton",
+    ResultStepTitle => "result.steptitle",
+    ResultDrag => "result.drag",
+    ResultGeometry => "result.geometry",
+    ResultDmLink => "result.dm_link" [limit],
+    ResultDmTools => "result.dm_tools" [hours],
+    ResultUnsupported => "result.unsupported" [feature],
+    ResultHistoryPartial => "result.history_partial" [rebuilt, total],
+    ResultHistoryPartialReapplied => "result.history_partial_reapplied" [rebuilt, total, count],
+    ResultHistoryPartialBare => "result.history_partial_bare",
+    ResultConvertedIntro => "result.converted_intro",
+    ResultStatusFailed => "result.status_failed",
+    ResultStatusNotSupported => "result.status_not_supported",
+    ResultStatusNoHistory => "result.status_no_history",
+    ResultStatusSomeToolsLeftOut => "result.status_some_tools_left_out",
+    ResultStatusPartly => "result.status_partly",
+    ResultStatusStopped => "result.status_stopped",
+    ResultStatusWaiting => "result.status_waiting",
+    ResultStatusConverting => "result.status_converting",
+    ResultStatusNotStarted => "result.status_not_started",
+    ResultStatusSkipped => "result.status_skipped",
+    FormatReadsGeometry => "format.reads_geometry",
+    FormatReadsWithModule => "format.reads_with_module",
+    FormatOpenDirectly => "format.open_directly",
+    FormatDrawing => "format.drawing",
+    FormatOpensNoGeometry => "format.opens_no_geometry",
+    FormatNotReadYet => "format.not_read_yet",
+    PitchPrograms => "pitch.programs" [programs, fixtures, discord],
+    PitchOnshapeOnly => "pitch.onshape_only" [discord],
+    PitchOnshapeAlso => "pitch.onshape_also",
+    PitchWrongFile => "pitch.wrong_file",
+    PitchAnyProgram => "pitch.any_program",
+    HeaderThemeNight => "header.theme_night",
+    HeaderThemeDay => "header.theme_day",
+    HeaderThemeSystem => "header.theme_system",
+    HeaderSubtitle => "header.subtitle",
+    ResultRestNone => "result.rest_none" [from],
+    ResultRestOne => "result.rest_one" [from],
+    ResultRestMany => "result.rest_many" [count, from],
+    LeftLabel2 => "left.label_2",
+    LeftLabel6 => "left.label_6",
+    LeftLabel9 => "left.label_9",
+    LeftLabel31 => "left.label_31",
+    LeftLabel32 => "left.label_32",
+    LeftLabel36 => "left.label_36",
+    LeftLabel37 => "left.label_37",
+    LeftCounts => "left.counts" [converted, failed],
+    LeftChecker => "left.checker" [path],
+    LeftNoChecker => "left.no_checker" [env],
+    LeftCustom => "left.custom" [preset],
+    EstimateUpTo => "estimate.up_to" [value],
+    EstimateRange => "estimate.range" [low, high],
+    EstimateUnderMinute => "estimate.under_minute",
+    EstimateAbout => "estimate.about" [value],
+    EstimateUnder => "estimate.under" [value],
+    EstimateRoughly => "estimate.roughly" [value],
+    CheckSummaryOne => "check.summary_one" [memory],
+    CheckSummary => "check.summary" [count, memory],
+    CheckUnknown => "check.unknown" [name, memory, time],
+    CheckIncluded => "check.included" [memory, minutes],
+    CheckFile => "check.file" [name, details],
+    CheckRunning => "check.running" [target, elapsed],
+    CheckStill => "check.still" [target, elapsed],
+    CheckHistory => "check.history" [name],
+    CheckLimit => "check.limit" [name, limit, outcome],
+    CheckKept => "check.kept",
     SolidCraftTitle => "solidcraft_panel.title",
     SolidCraftMissing => "solidcraft_panel.missing",
     SolidCraftPlaces => "solidcraft_panel.places",
@@ -55,6 +151,9 @@ texts! {
     SolidCraftMissingFile => "solidcraft_panel.missing_file",
     SolidCraftNotFound => "solidcraft_panel.not_found",
     SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftFoundVersion => "solidcraft_panel.found_version" [version],
+    SolidCraftUsing => "solidcraft_panel.using" [path, place],
+    SolidCraftChosen => "solidcraft_panel.chosen",
     SolidCraftTarget => "solidcraft_panel.target" [version],
     SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
     SolidCraftDefault => "solidcraft_panel.default" [version],
@@ -153,6 +252,9 @@ texts! {
     UpdatesCheckFailed => "updates.check_failed" [reason],
     UpdatesCheckTimedOut => "updates.check_timed_out",
     UpdatesCacheBusy => "updates.cache_busy",
+    UpdatesCheckSuperseded => "updates.check_superseded",
+    UpdatesNoCachedUpdate => "updates.no_cached_update",
+    UpdatesResponseTooLarge => "updates.response_too_large",
     UpdatesStateFileUnsupported => "updates.state_file_unsupported",
     UpdatesCacheFolderUnavailable => "updates.cache_folder_unavailable",
     UpdatesCacheFolderChoose => "updates.cache_folder_choose",
@@ -301,6 +403,62 @@ texts! {
     UpdatePackageRestartFailed => "update_package.restart_failed" [reason],
     UpdatePackageRestartWorkerStartFailed => "update_package.restart_worker_start_failed" [reason],
     UpdatePackageRestartWorkerStartFailedHeadline => "update_package.restart_worker_start_failed_headline" [reason],
+    UpdatePackageAppImageNoVersion => "update_package.appimage_no_version",
+    UpdatePackageAppImageNoProcessor => "update_package.appimage_no_processor" [arch],
+    UpdatePackageAppImageNoFolder => "update_package.appimage_no_folder",
+    UpdatePackageAppImageWriteFailed => "update_package.appimage_write_failed" [folder, reason],
+    UpdatePackageAppImagePrepareFailed => "update_package.appimage_prepare_failed" [reason],
+    UpdatePackageAppImageReplaceFailed => "update_package.appimage_replace_failed" [reason],
+    UpdatePackageAppImageNotAppImage => "update_package.appimage_not_appimage",
+    UpdatePackageAppImageRestartFailed => "update_package.appimage_restart_failed" [reason],
+    UpdatePackageMsiNotInstaller => "update_package.msi_not_installer",
+    UpdatePackageMsiPrepareFailed => "update_package.msi_prepare_failed" [reason],
+    UpdatePackageMsiHelperStartFailed => "update_package.msi_helper_start_failed" [reason],
+    UpdatePackageMsiNotFinished => "update_package.msi_not_finished" [log],
+    UpdatePackageScoopNotScoop => "update_package.scoop_not_scoop",
+    UpdatePackageScoopLogFolderFailed => "update_package.scoop_log_folder_failed" [reason],
+    UpdatePackageScoopHelperWriteFailed => "update_package.scoop_helper_write_failed" [reason],
+    UpdatePackageScoopLogCreateFailed => "update_package.scoop_log_create_failed" [reason],
+    UpdatePackageScoopHelperStartFailed => "update_package.scoop_helper_start_failed" [reason],
+    UpdatePackageScoopExited => "update_package.scoop_exited" [code],
+    UpdatePackageScoopNoResult => "update_package.scoop_no_result",
+    UpdatePackageScoopLogUnread => "update_package.scoop_log_unread" [reason],
+    UpdatePackageDownloadWaiting => "update_package.download_waiting" [seconds],
+    UpdatePackageDownloadChecking => "update_package.download_checking" [seconds],
+    UpdatePackageReleaseNoVersion => "update_package.release_no_version",
+    UpdatePackageReleaseUnreachable => "update_package.release_unreachable",
+    UpdatePackageReleaseInterrupted => "update_package.release_interrupted" [detail],
+    UpdatePackageReleaseHostNotAllowed => "update_package.release_host_not_allowed",
+    UpdatePackageReleaseRefused => "update_package.release_refused" [code],
+    UpdatePackageReleaseNoLocation => "update_package.release_no_location",
+    UpdatePackageReleaseNotFinished => "update_package.release_not_finished",
+    UpdatePackageReleaseDownloadUnread => "update_package.release_download_unread",
+    UpdatePackageReleasePrepareFailed => "update_package.release_prepare_failed" [reason],
+    UpdatePackageReleaseTooLarge => "update_package.release_too_large",
+    UpdatePackageReleaseTooManyRedirects => "update_package.release_too_many_redirects",
+    UpdatePackageReleaseChecksumEncoding => "update_package.release_checksum_encoding",
+    UpdatePackageReleaseChecksumUnread => "update_package.release_checksum_unread",
+    UpdatePackageReleaseNoPackage => "update_package.release_no_package",
+    UpdatePackageReleaseNoFileName => "update_package.release_no_file_name",
+    UpdatePackageReleaseChecksumTooLarge => "update_package.release_checksum_too_large",
+    UpdatePackageReleaseVerifyTooLarge => "update_package.release_verify_too_large",
+    UpdatePackageReleaseChecksumMismatch => "update_package.release_checksum_mismatch",
+    UpdatePackageZipNotZip => "update_package.zip_not_zip",
+    UpdatePackageZipOpenFailed => "update_package.zip_open_failed" [reason],
+    UpdatePackageZipTooManyEntries => "update_package.zip_too_many_entries",
+    UpdatePackageZipWriteBesideFailed => "update_package.zip_write_beside_failed" [reason],
+    UpdatePackageZipFolderInUse => "update_package.zip_folder_in_use",
+    UpdatePackageZipMissing => "update_package.zip_missing" [name],
+    UpdatePackageZipTooBig => "update_package.zip_too_big",
+    UpdatePackageZipProgramEntry => "update_package.zip_program_entry",
+    UpdatePackageZipProgramSize => "update_package.zip_program_size",
+    UpdatePackageZipGuideEntry => "update_package.zip_guide_entry",
+    UpdatePackageZipGuideSize => "update_package.zip_guide_size",
+    UpdatePackageZipGuidesIncomplete => "update_package.zip_guides_incomplete",
+    UpdatePackageZipReplaceFailedRestored => "update_package.zip_replace_failed_restored" [reason],
+    UpdatePackageZipReplaceFailedBackups => "update_package.zip_replace_failed_backups" [reason, backups],
+    UpdatePackageZipNotPortable => "update_package.zip_not_portable",
+    UpdatePackageZipRestartFailed => "update_package.zip_restart_failed" [reason],
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
@@ -358,6 +516,7 @@ texts! {
     OnshapeConnected => "onshape.connected",
     /// `{name}` is the Onshape account's own name.
     OnshapeConnectedAs => "onshape.connected_as" [name],
+    /// The SolidCraft window's note that the chosen CLI runs from a Flatpak; `{id}` is its app ID.
     OnshapeChangeKeys => "onshape.change_keys",
     OnshapeDisconnect => "onshape.disconnect",
     OnshapeKeysHost => "onshape.keys_host",
@@ -378,6 +537,10 @@ texts! {
     OnshapeSave => "onshape.save",
     /// After Test connection; `{user}` is the Onshape account's own name.
     OnshapeKeysWork => "onshape.keys_work" [user],
+    /// After a fetch Onshape answered 404 or 403; `{user}` is the connected account's own name.
+    OnshapeSignedInAs => "onshape.signed_in_as" [user],
+    /// The card title of a fetch Onshape refused (404 or 403): there is no file name.
+    OnshapeLinkRow => "onshape.link_row",
 
     OnshapeSaveStep => "onshape.save_step",
     OnshapeNoStep => "onshape.no_step",
@@ -405,6 +568,8 @@ texts! {
     OnshapeLifeboatReasonCanceled => "onshape_lifeboat.reason_canceled",
     OnshapeLifeboatStatusUnsupported => "onshape_lifeboat.status_unsupported",
     OnshapeLifeboatStatusUnknownState => "onshape_lifeboat.status_unknown_state",
+    OnshapeLifeboatJobIdFailed => "onshape_lifeboat.job_id_failed" [reason],
+    OnshapeLifeboatNoHome => "onshape_lifeboat.no_home",
     OnshapeLifeboatStop => "onshape_lifeboat.stop",
     OnshapeLifeboatMoreSaved => "onshape_lifeboat.more_saved",
     OnshapeLifeboatOpen => "onshape_lifeboat.open",
@@ -424,6 +589,7 @@ texts! {
     FusionWindowChoose => "fusion_window.choose",
     FusionWindowSearch => "fusion_window.search",
     FusionWindowSearchHint => "fusion_window.search_hint",
+    FusionWindowNoMatch => "fusion_window.no_match",
     FusionWindowSelectAllShown => "fusion_window.select_all_shown",
     FusionWindowClear => "fusion_window.clear",
     FusionWindowShown => "fusion_window.shown" [shown, total],
@@ -513,6 +679,8 @@ texts! {
     DiagnoseClose => "diagnose.close",
     /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
     ReportPanelQuestion => "report_panel.question",
+    /// Copy the selected file's complete text report from the heading context menu.
+    ReportPanelCopyReport => "report_panel.copy_report",
     /// The file the panel is about, by name.
     ReportPanelAbout => "report_panel.about" [name],
     /// Under the heading before any file has been converted.
@@ -885,6 +1053,8 @@ texts! {
     SendToAppSourceUnavailable => "send_to_app.source_unavailable",
     /// `{source}` and `{record}` are paths.
     SendToAppSourceMissing => "send_to_app.source_missing" [source, record],
+    SendToAppDesignUnreadable => "send_to_app.design_unreadable",
+    SendToAppDesignNotSupported => "send_to_app.design_not_supported",
     SendToAppNotMadeExplained => "send_to_app.not_made_explained",
     /// `{saved}` and `{converted}` are dates, formatted in English.
     SendToAppEvidenceChanged => "send_to_app.evidence_changed" [saved, converted],
@@ -898,6 +1068,46 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    SendToAppAttachFailed => "send_to_app.attach_failed" [path, reason],
+    SendToAppAttachmentTooLarge => "send_to_app.attachment_too_large",
+    SendToAppRecordNoFolder => "send_to_app.record_no_folder",
+    SendToAppRecordUnreadable => "send_to_app.record_unreadable" [reason],
+    SendToAppRecordTooLarge => "send_to_app.record_too_large",
+    PlatformCliOnly => "platform.cli_only" [cli],
+    PlatformStartFailed => "platform.start_failed" [program, reason],
+    DesktopInstancePathTooLong => "desktop_instance.path_too_long",
+    InstanceNotAnswering => "instance.not_answering",
+    StartupChooseDesign => "startup.choose_design",
+    StartupOneDesign => "startup.one_design",
+    StartupChooseLinkRecord => "startup.choose_link_record",
+    StartupUnknownArgument => "startup.unknown_argument" [argument],
+    StartupLocateDesign => "startup.locate_design" [reason],
+    StartupLocateLinkRecord => "startup.locate_link_record" [reason],
+    StartupCannotListen => "startup.cannot_listen" [reason],
+    StartupCannotOpen => "startup.cannot_open" [reason],
+    StartupGraphicsHelp => "startup.graphics_help",
+    StartupGraphicsTimeout => "startup.graphics_timeout" [help],
+    StartupCannotMonitorGraphics => "startup.cannot_monitor_graphics" [reason],
+    StartupWindowFailed => "startup.window_failed" [reason, help],
+    SyncStartupNoProgram => "sync_startup.no_program" [reason],
+    SyncStartupNoConfigFolder => "sync_startup.no_config_folder",
+    SyncStartupNoStateFolder => "sync_startup.no_state_folder",
+    SyncStartupAlreadyRunning => "sync_startup.already_running" [reason],
+    SyncStartupSecondLaunch => "sync_startup.second_launch" [reason],
+    SyncStartupWindow => "sync_startup.window" [reason],
+    SyncEngineOutputFolder => "sync_engine.output_folder" [reason],
+    SyncEngineConverter => "sync_engine.converter" [reason],
+    SyncLoginNoFolder => "sync_login.no_folder",
+    SyncLoginCannotCreate => "sync_login.cannot_create" [path, reason],
+    SyncLoginCannotWrite => "sync_login.cannot_write" [path, reason],
+    SyncLoginCannotRemove => "sync_login.cannot_remove" [path, reason],
+    SyncLoginRegFailed => "sync_login.reg_failed" [status],
+    SyncLoginCannotRunReg => "sync_login.cannot_run_reg" [reason],
+    SyncLoginNoHome => "sync_login.no_home",
+    SyncArgsAddUsage => "sync_args.add_usage",
+    SyncArgsCannotAdd => "sync_args.cannot_add" [folder, reason],
+    SyncArgsUnknownArgument => "sync_args.unknown_argument" [argument],
+    SyncControllerCannotSavePause => "sync_controller.cannot_save_pause" [reason],
     /// One sentence under the heading of Dutchman Sync's first screen.
     SyncWindowExplain => "sync_window.explain",
     /// The line under a finished conversion offering Dutchman Sync.
@@ -908,6 +1118,166 @@ texts! {
     SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
     /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
     HelpMenuAboutSync => "help_menu.about_sync",
+    DownloadFile => "ui.audit_0",
+    TheLastRunDidnTFinish => "ui.audit_3",
+    OpenItsLogFolder => "ui.audit_4",
+    Dismiss => "ui.audit_5",
+    JoinTheDutchmanDiscord => "ui.audit_6",
+    SupportDutchmanOpensDutchmancadXyz => "ui.audit_7",
+    SolidCraftTargetAndInstalledVersion => "ui.audit_8",
+    DropDesignFilesFoldersZIPsOrLink => "ui.audit_9",
+    Remove => "ui.audit_10",
+    AddFiles => "ui.audit_12",
+    OnshapePublicFusionOrGoogleDriveFile => "ui.audit_15",
+    AddLink => "ui.audit_16",
+    DownloadingSharedFiles => "ui.audit_17",
+    ConversionOnshapeConnected => "ui.audit_18",
+    SaveYourOnshapeAPIKeysOrOpen => "ui.audit_20",
+    DropOrPasteFilesOrLinksV => "ui.audit_21",
+    DropOrPasteFilesOrLinksCtrl => "ui.audit_22",
+    Preset => "ui.audit_23",
+    Advanced => "ui.audit_24",
+    PartPositions => "ui.audit_25",
+    UpAxis => "ui.audit_26",
+    Keep => "ui.audit_27",
+    FeatureHistory => "ui.audit_28",
+    Sketches => "ui.audit_29",
+    Joints => "ui.audit_30",
+    CopperLayers => "ui.audit_31",
+    InnerCopperLayers => "ui.audit_32",
+    CircuitBoardsAlsoReadEachInnerCopper => "ui.audit_33",
+    AddACircuitBoardToUseThis => "ui.audit_34",
+    SolderMask => "ui.audit_35",
+    ConformalFollowsTheCopper => "ui.audit_36",
+    FlatSheet => "ui.audit_37",
+    ArtworkLayers => "ui.audit_38",
+    Layers => "ui.audit_39",
+    ConversionLayers => "ui.audit_40",
+    Default => "ui.audit_41",
+    ReadingBoardLayers => "ui.audit_42",
+    ChooseABoardFileToListIts => "ui.audit_43",
+    StandardRealisticPartBodies => "ui.audit_44",
+    NonePlacedPartsOnly => "ui.audit_45",
+    StandardGivesEveryPartARealisticPackage => "ui.audit_46",
+    PlacedPartsOnlyNoPartBodiesAre => "ui.audit_47",
+    InventorProject => "ui.audit_48",
+    WhereAnAssemblySPartFilesAre => "ui.audit_49",
+    Automatic => "ui.audit_50",
+    OutputFormat => "ui.audit_51",
+    FreeCADMacroExperimental => "ui.audit_53",
+    FreeCADDocumentExperimental => "ui.audit_54",
+    DXFConvertCommandOnly => "ui.audit_55",
+    SolidWorksMacroNotSupportedYet => "ui.audit_56",
+    ExistingFiles => "ui.audit_57",
+    ReplaceExistingFiles => "ui.audit_58",
+    YouChoosePerFileBeforeItStarts => "ui.audit_59",
+    Checks => "ui.audit_60",
+    CheckFeatureHistoryInSolidCraft => "ui.audit_61",
+    ConvertAndCheckHistoryEvenIfMemory => "ui.audit_62",
+    ForceTheConversionAndHistoryCheckDespite => "ui.audit_63",
+    SolidCraftVersion => "ui.audit_64",
+    OpenDiagnosticsFolder => "ui.audit_65",
+    BatchReport => "ui.audit_66",
+    SaveTo => "ui.audit_67",
+    NotChosenYet => "ui.audit_68",
+    Change => "ui.audit_69",
+    Refresh => "ui.audit_70",
+    LookAtTheSourcesAgain => "ui.audit_71",
+    ReConvertChanged => "ui.audit_72",
+    ConvertEachChangedSourceAgainADesign => "ui.audit_73",
+    KeepThisFolderUpToDate => "ui.audit_75",
+    DutchmanSyncConvertsADesignAgainWhen => "ui.audit_76",
+    Convert => "ui.audit_77",
+    Formats => "ui.audit_78",
+    L0L9CadmpegSPublishedFormatSupport => "ui.audit_79",
+    FusionToolLibraryToolsJson => "ui.audit_80",
+    ExportFromFusion => "ui.audit_81",
+    AskTheFusionExporterInYourFusion => "ui.audit_82",
+    ConvertedDesignsAppearHere => "ui.audit_83",
+    ConvertAVariant => "ui.audit_84",
+    ContinueFetching => "ui.audit_85",
+    ReplaceTheOriginal => "ui.audit_86",
+    RenameConvertedFile => "ui.audit_87",
+    ShowInFolder => "ui.audit_89",
+    RunMacroInFreeCAD => "ui.audit_90",
+    InFreeCADChooseMacroMacrosExecute => "ui.audit_91",
+    OpenInSolidCraft => "ui.audit_92",
+    Rename => "ui.audit_93",
+    ShowBundle => "ui.audit_94",
+    SendToDutchman => "ui.audit_95",
+    SearchAFolder => "ui.audit_97",
+    FindAFile => "ui.audit_98",
+    SaveTheFullLog => "ui.audit_99",
+    AskYourAIAboutThisFile => "ui.audit_100",
+    CopiedPasteItIntoYourAIAssistant => "ui.audit_101",
+    Copy => "ui.audit_102",
+    ChooseThisFileInIsThereA => "ui.audit_104",
+    AddDesigns => "ui.audit_105",
+    AddAFolderOfDesigns => "ui.audit_106",
+    ChooseTheOutputFolder => "ui.audit_107",
+    ChooseTheProjectFolderForAssembliesPart => "ui.audit_108",
+    ChooseAFolderHoldingTheMissingPart => "ui.audit_109",
+    ConversionSaveTheFullLog => "ui.audit_110",
+    ChooseSolidcraftCli => "ui.audit_111",
+    FindAMissingPartFile => "ui.audit_112",
+    DownloadFrom => "ui.formatted_0" [a0, size, a1],
+    GBOfMemoryFree => "ui.formatted_1" [a0],
+    ThisBoardHasVariants => "ui.formatted_2" [a0],
+    OpensWithTheSystemSAppFor => "ui.formatted_3" [a0],
+    JobFileOfDesignOf => "ui.formatted_4" [a0, a1, a2, a3],
+    AssemblyOfParts => "ui.formatted_5" [a0, a1, a2],
+    Part => "ui.formatted_6" [name, feature],
+    TooLargeUseThisOriginalFileWith => "ui.formatted_7" [a0],
+    SettingsTitle => "ui.SettingsTitle",
+    SettingsUpdates => "ui.SettingsUpdates",
+    SettingsHeader => "ui.SettingsHeader",
+    UpdatesDisabled => "ui.updates_disabled" [version, reason],
+    Fast => "ui.helper_0",
+    Full => "ui.helper_1",
+    Standard => "ui.helper_2",
+    StandUpYUpToZUp => "ui.helper_3",
+    KeepTheFileSAxes => "ui.helper_4",
+    StandsADesignUpWhenItsSource => "ui.helper_5",
+    AlwaysRotatesSoYBecomesZ => "ui.helper_6",
+    NeverRotatesEvenForADesignThat => "ui.helper_7",
+    Section1AddYourDesigns => "ui.helper_8",
+    Section2ChooseWhereToSaveThem => "ui.helper_9",
+    Section3PickHowToConvertThem => "ui.helper_10",
+    ChangedSinceLastConvert => "ui.helper_11",
+    Results => "ui.helper_12",
+    ReportThisDesign => "ui.helper_13",
+    ReportAProblem => "ui.helper_14",
+    ShapeOnlyNoFeatureHistorySketchesParameters => "ui.helper_15",
+    FeatureHistorySketchesParametersAndJointsThat => "ui.helper_16",
+    ConversionFeatureHistorySketchesParametersAndJointsThat => "ui.helper_17",
+    SizeUnknown => "ui.helper_18",
+    AddinsHeading => "addins.heading",
+    AddinsExplain => "addins.explain",
+    AddinsFusion => "addins.fusion",
+    AddinsInventor => "addins.inventor",
+    AddinsNotAvailable => "addins.not_available",
+    AddinsProgramNotFound => "addins.program_not_found" [program],
+    AddinsNotInstalled => "addins.not_installed",
+    AddinsInstalled => "addins.installed" [version],
+    AddinsInstalledUnknown => "addins.installed_unknown",
+    AddinsInstallFusion => "addins.install_fusion",
+    AddinsInstallInventor => "addins.install_inventor",
+    AddinsReinstall => "addins.reinstall",
+    AddinsInstalling => "addins.installing",
+    AddinsNextFusion => "addins.next_fusion",
+    AddinsNextInventor => "addins.next_inventor",
+    AddinsNoRelease => "addins.no_release",
+    AddinsDownloadFailed => "addins.download_failed" [detail],
+    AddinsChecksum => "addins.checksum",
+    AddinsPackage => "addins.package" [detail],
+    AddinsWriteFailed => "addins.write_failed" [detail],
+    AddinsInUse => "addins.in_use" [program],
+    AddinsScript => "addins.script" [detail],
+
+    Activity => "activity.title",
+    OpenActivityLog => "activity.open_file",
+    ActivityExplain => "activity.explain",
+    ShowActivity => "activity.show",
 }
 
 /// A language the app has a catalog for.
@@ -917,6 +1287,9 @@ pub(crate) enum Locale {
     En,
     /// German; board controls use the explicit app language override.
     De,
+    /// Synthetic language whose entire catalog is pending; never available in the app.
+    #[cfg(test)]
+    Pending,
 }
 
 impl Locale {
@@ -949,6 +1322,14 @@ impl Catalogs {
         match locale {
             Locale::En => None,
             Locale::De => Some(&self.de),
+            #[cfg(test)]
+            Locale::Pending => {
+                static PENDING: OnceLock<Translation> = OnceLock::new();
+                Some(PENDING.get_or_init(|| Translation {
+                    done: BTreeMap::new(),
+                    pending: serde_json::from_str(EN).unwrap_or_default(),
+                }))
+            }
         }
     }
 }
@@ -985,6 +1366,10 @@ fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
 }
 
 /// A string in `locale`, or in English when it has no current translation.
+pub(crate) fn current_text(id: Text) -> &'static str {
+    text(current_locale(), id)
+}
+
 pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
     lookup(catalogs(), locale, text.id())
 }
@@ -1067,6 +1452,8 @@ pub(crate) fn decimal(
 ) -> String {
     let text = eframe::egui::emath::format_with_decimals_in_range(value, decimals);
     match locale {
+        #[cfg(test)]
+        Locale::Pending => text,
         Locale::En => text,
         Locale::De => text.replace('.', ","),
     }
@@ -1075,6 +1462,8 @@ pub(crate) fn decimal(
 /// Accepts the locale's decimal separator when editing a numeric control.
 pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
     match locale {
+        #[cfg(test)]
+        Locale::Pending => text.trim().parse().ok(),
         Locale::En => text.trim().parse().ok(),
         Locale::De => text.trim().replace(',', ".").parse().ok(),
     }
@@ -1089,18 +1478,455 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
+/// Match the shared core's complete templates without translating file or design names.
+pub(crate) fn check_text(source: &str) -> String {
+    check_text_in(current_locale(), source)
+}
+
+fn check_text_in(locale: Locale, source: &str) -> String {
+    if source.contains('\n') {
+        return source
+            .lines()
+            .map(|line| check_text_in(locale, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    for id in [
+        Text::EstimateUpTo,
+        Text::EstimateRange,
+        Text::EstimateUnderMinute,
+        Text::EstimateAbout,
+        Text::EstimateUnder,
+        Text::EstimateRoughly,
+        Text::CheckSummaryOne,
+        Text::CheckSummary,
+        Text::CheckUnknown,
+        Text::CheckIncluded,
+        Text::CheckFile,
+        Text::CheckRunning,
+        Text::CheckStill,
+        Text::CheckHistory,
+        Text::CheckLimit,
+        Text::CheckKept,
+    ] {
+        // The core keeps CLI guidance; the app renders its own catalog wording.
+        let template = match id {
+            Text::CheckRunning => {
+                "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            Text::CheckStill => {
+                "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            _ if locale == Locale::En => continue,
+            _ => text(Locale::En, id),
+        };
+        let mut pattern = template;
+        let mut rest = source;
+        let mut values = Vec::new();
+        let mut matched = true;
+        while let Some((literal, tail)) = pattern.split_once('{') {
+            let Some(after_literal) = rest.strip_prefix(literal) else {
+                matched = false;
+                break;
+            };
+            let Some((key, tail)) = tail.split_once('}') else {
+                matched = false;
+                break;
+            };
+            let delimiter = tail.split('{').next().unwrap_or(tail);
+            let end = if delimiter.is_empty() {
+                Some(after_literal.len())
+            } else {
+                after_literal.find(delimiter)
+            };
+            let Some(end) = end else {
+                matched = false;
+                break;
+            };
+            let Some(value) = after_literal.get(..end) else {
+                matched = false;
+                break;
+            };
+            let value = if key == "details" {
+                check_text_in(locale, &value.replacen(" of memory and ", ", ", 1)).replacen(
+                    ", ",
+                    " Arbeitsspeicher und ",
+                    1,
+                )
+            } else if key == "memory" || key == "time" {
+                check_text_in(locale, value)
+            } else if matches!(key, "value" | "low" | "high") {
+                // Reject sentence and name matches before localizing decimal punctuation.
+                let number = value.split_whitespace().next().unwrap_or_default();
+                let suffix = value.strip_prefix(number).unwrap_or_default().trim();
+                if number.is_empty()
+                    || !number.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    || number.parse::<f64>().is_err()
+                    || !matches!(suffix, "" | "GB" | "MB" | "min")
+                {
+                    matched = false;
+                    break;
+                }
+                value.replace('.', ",")
+            } else if matches!(key, "target" | "outcome") {
+                check_text_in(locale, value)
+            } else {
+                value.to_owned()
+            };
+            values.push((key, value));
+            rest = after_literal.get(end..).unwrap_or_default();
+            pattern = tail;
+        }
+        if matched && rest == pattern {
+            let values: Vec<_> = values
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            return format(locale, id, &values);
+        }
+    }
+    source.to_owned()
+}
+
+pub(crate) fn result_text(source: &str) -> String {
+    result_text_in(current_locale(), source)
+}
+
+fn result_text_in(locale: Locale, source: &str) -> String {
+    for (prefix, suffix, id, arg) in [
+        (
+            "Paste the message. Dutchy replies with a private upload link (up to ",
+            ").",
+            Text::ResultDmLink,
+            "limit",
+        ),
+        (
+            "Paste the message. Dutchy replies with a private upload link for the tool library (",
+            " hours).",
+            Text::ResultDmTools,
+            "hours",
+        ),
+    ] {
+        if let Some(value) = source
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+        {
+            return format(locale, id, &[(arg, value)]);
+        }
+    }
+    if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
+        return std::format!("{subject}: {}", text(locale, Text::ResultGeometry));
+    }
+    if let Some(translated) = history_summary_in(locale, source) {
+        return translated;
+    }
+    if let Some(translated) = rest_imported_in(locale, source) {
+        return translated;
+    }
+    // Dutchman's own "<subject>: <Feature> is not supported yet." note; the feature name
+    // and the subject code are kept as written.
+    if let Some((subject, feature)) = source
+        .split_once(": ")
+        .and_then(|(subject, rest)| Some((subject, rest.strip_suffix(" is not supported yet.")?)))
+    {
+        if !subject.is_empty() && !feature.is_empty() && !feature.contains(". ") {
+            return std::format!(
+                "{subject}: {}",
+                format(locale, Text::ResultUnsupported, &[("feature", feature)])
+            );
+        }
+    }
+    board_text_in(locale, source)
+}
+
+/// Matches `source` against the start of an English catalog template, returning the values its
+/// `{name}` placeholders stood for and what follows the match. A placeholder used twice must
+/// have the same value both times.
+fn take_template<'a>(template: &str, source: &'a str) -> Option<(Vec<(String, &'a str)>, &'a str)> {
+    let mut values: Vec<(String, &'a str)> = Vec::new();
+    let mut rest = source;
+    let mut pattern = template;
+    loop {
+        let Some((literal, tail)) = pattern.split_once('{') else {
+            return Some((values, rest.strip_prefix(pattern)?));
+        };
+        rest = rest.strip_prefix(literal)?;
+        let (key, tail) = tail.split_once('}')?;
+        let delimiter = tail.split('{').next().unwrap_or(tail);
+        if delimiter.is_empty() {
+            return None;
+        }
+        let end = rest.find(delimiter)?;
+        let value = rest.get(..end)?;
+        match values.iter().find(|(name, _)| name == key) {
+            Some((_, seen)) if *seen != value => return None,
+            Some(_) => {}
+            None => values.push((key.to_owned(), value)),
+        }
+        rest = rest.get(end..)?;
+        pattern = tail;
+    }
+}
+
+fn filled(locale: Locale, id: Text, values: &[(String, &str)]) -> String {
+    let values: Vec<_> = values
+        .iter()
+        .map(|(key, value)| (key.as_str(), *value))
+        .collect();
+    format(locale, id, &values)
+}
+
+/// The shared presenter's result word ("Partly converted", "Failed", …) in the app's language.
+pub(crate) fn status_word(source: &str) -> String {
+    status_word_in(current_locale(), source)
+}
+
+fn status_word_in(locale: Locale, source: &str) -> String {
+    [
+        Text::DoctorStatusConverted,
+        Text::DoctorStatusIncomplete,
+        Text::ResultStatusFailed,
+        Text::ResultStatusNotSupported,
+        Text::ResultStatusNoHistory,
+        Text::ResultStatusSomeToolsLeftOut,
+        Text::ResultStatusPartly,
+        Text::ResultStatusStopped,
+        Text::ResultStatusWaiting,
+        Text::ResultStatusConverting,
+        Text::ResultStatusNotStarted,
+        Text::ResultStatusSkipped,
+    ]
+    .into_iter()
+    .find(|id| text(Locale::En, *id) == source)
+    .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+}
+
+const FORMAT_WORDS: [Text; 6] = [
+    Text::FormatReadsGeometry,
+    Text::FormatReadsWithModule,
+    Text::FormatOpenDirectly,
+    Text::FormatDrawing,
+    Text::FormatOpensNoGeometry,
+    Text::FormatNotReadYet,
+];
+
+/// What Dutchman can do with a format, as `Format::words` words it, in the app's language.
+pub(crate) fn format_words(source: &str) -> String {
+    format_words_in(current_locale(), source)
+}
+
+fn format_words_in(locale: Locale, source: &str) -> String {
+    FORMAT_WORDS
+        .into_iter()
+        .find(|id| text(Locale::En, *id) == source)
+        .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+}
+
+/// A format line ("Fusion .f3d: reads geometry"): the program and suffix stay as they are, and
+/// the words after them are translated.
+pub(crate) fn format_line(source: &str) -> String {
+    format_line_in(current_locale(), source)
+}
+
+fn format_line_in(locale: Locale, source: &str) -> String {
+    for id in FORMAT_WORDS {
+        if let Some(head) = source
+            .strip_suffix(text(Locale::En, id))
+            .filter(|head| head.ends_with(": "))
+        {
+            return std::format!("{head}{}", text(locale, id));
+        }
+    }
+    source.to_owned()
+}
+
+/// The invitation to help (`dutchman::json::fixtures_pitch`) in the app's language. The links
+/// in it are kept as written.
+pub(crate) fn pitch_text(source: &str) -> String {
+    pitch_text_in(current_locale(), source)
+}
+
+fn pitch_text_in(locale: Locale, source: &str) -> String {
+    let en = |id| text(Locale::En, id);
+    let Some(mut rest) = source.strip_suffix(en(Text::PitchWrongFile)) else {
+        return source.to_owned();
+    };
+    let mut out = String::new();
+    for id in [Text::PitchOnshapeOnly, Text::PitchPrograms] {
+        if let Some((values, after)) = take_template(en(id), rest) {
+            // A report that names no program says "CAD programs": a phrase to translate, not a name.
+            let (any_en, any) = (
+                en(Text::PitchAnyProgram),
+                text(locale, Text::PitchAnyProgram),
+            );
+            let owned: Vec<(String, String)> = values
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = if key == "programs" {
+                        value.replace(any_en, any)
+                    } else {
+                        value.to_owned()
+                    };
+                    (key, value)
+                })
+                .collect();
+            let values: Vec<(String, &str)> = owned
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str()))
+                .collect();
+            out.push_str(&filled(locale, id, &values));
+            rest = after;
+            break;
+        }
+    }
+    if let Some(after) = rest.strip_prefix(en(Text::PitchOnshapeAlso)) {
+        out.push_str(text(locale, Text::PitchOnshapeAlso));
+        rest = after;
+    }
+    if !rest.is_empty() {
+        return source.to_owned();
+    }
+    out.push_str(text(locale, Text::PitchWrongFile));
+    out
+}
+
+/// "Features 1–7 are editable; from Hole 1 on, the part is one imported body." and its
+/// variants, with the part's name in front and the reason behind, in the app's language. The
+/// feature and part names and the reason are kept as written.
+fn rest_imported_in(locale: Locale, source: &str) -> Option<String> {
+    if locale == Locale::En {
+        return None;
+    }
+    for id in [
+        Text::ResultRestNone,
+        Text::ResultRestOne,
+        Text::ResultRestMany,
+    ] {
+        let capital = text(Locale::En, id);
+        let mut chars = capital.chars();
+        let small: String = chars
+            .next()
+            .map(|first| first.to_lowercase().chain(chars).collect())?;
+        // Alone, the sentence starts with a capital; after a part's name it does not.
+        let split = source.split_once(": ");
+        let attempts = [
+            (None, Some(source), capital),
+            (
+                split.map(|(part, _)| part),
+                split.map(|(_, body)| body),
+                small.as_str(),
+            ),
+        ];
+        for (part, body, template) in attempts {
+            let Some((values, tail)) = body.and_then(|body| take_template(template, body)) else {
+                continue;
+            };
+            let from = values.iter().find(|(key, _)| key == "from")?.1;
+            let numeric = values
+                .iter()
+                .all(|(key, value)| key != "count" || value.bytes().all(|b| b.is_ascii_digit()));
+            let reason_ok = tail.is_empty()
+                || tail
+                    .strip_prefix(&std::format!(" {from}: "))
+                    .is_some_and(|reason| reason.ends_with('.'));
+            if !numeric || from.is_empty() || !reason_ok {
+                continue;
+            }
+            let sentence = filled(locale, id, &values);
+            return Some(match part {
+                Some(part) => std::format!("{part}: {sentence}{tail}"),
+                None => std::format!("{sentence}{tail}"),
+            });
+        }
+    }
+    None
+}
+
+/// The partial-history outcome line the shared presenter builds, in the app's language.
+fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
+    if source == text(Locale::En, Text::ResultHistoryPartialBare) {
+        return Some(text(locale, Text::ResultHistoryPartialBare).to_owned());
+    }
+    let counts = source
+        .strip_prefix("Partial editable history, ")?
+        .strip_suffix("; the rest is one imported body.")?;
+    let (counts, reapplied) = match counts.split_once(", ") {
+        Some((counts, tail)) => (
+            counts,
+            Some(tail.strip_suffix(" kept and re-applied to the final body")?),
+        ),
+        None => (counts, None),
+    };
+    let (rebuilt, total) = counts
+        .strip_suffix(" features rebuilt")?
+        .split_once(" of ")?;
+    let numeric = |value: &str| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    if !numeric(rebuilt) || !numeric(total) {
+        return None;
+    }
+    Some(match reapplied {
+        Some(count) if numeric(count) => format(
+            locale,
+            Text::ResultHistoryPartialReapplied,
+            &[("rebuilt", rebuilt), ("total", total), ("count", count)],
+        ),
+        Some(_) => return None,
+        None => format(
+            locale,
+            Text::ResultHistoryPartial,
+            &[("rebuilt", rebuilt), ("total", total)],
+        ),
+    })
+}
+
 pub(crate) fn board_text(source: &str) -> String {
     board_text_in(current_locale(), source)
 }
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::PlainNote0,
+        Text::PlainNote1,
+        Text::PlainNote2,
+        Text::PlainNote3,
+        Text::PlainNote4,
+        Text::PlainNote5,
+        Text::PlainNote6,
+        Text::PlainNote7,
+        Text::PlainNote8,
+        Text::PlainNote9,
+        Text::PlainNote10,
+        Text::PlainNote11,
+        Text::PlainNote12,
+        Text::PlainNote13,
+        Text::PlainNote14,
+        Text::PlainNote15,
+        Text::PlainNote16,
+        Text::PlainNote18,
+        Text::PlainNote20,
+        Text::PlainNote21,
+        Text::PlainNote22,
+        Text::PlainNote23,
+        Text::PlainNote24,
+        Text::PlainNote25,
+        Text::PlainNote26,
+        Text::ResultReportFile,
+        Text::ResultJoinTitle,
+        Text::ResultJoinButton,
+        Text::ResultJoinNote,
+        Text::ResultDmTitle,
+        Text::ResultDmButton,
+        Text::ResultStepTitle,
+        Text::ResultDrag,
+        Text::ResultGeometry,
+        Text::SaveTheFullLog,
         Text::ResultLosses,
         Text::ResultDetails,
         Text::ResultDeveloper,
         Text::ResultInfo,
         Text::ResultDegraded,
         Text::ResultDropped,
+        Text::ResultConvertedIntro,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
         Text::BoardFromFile,
@@ -1143,9 +1969,291 @@ pub(crate) fn result_summary(source: &str) -> String {
         .join(" ")
 }
 
+/// Localize the completed conversion count without changing the shared report text.
+pub(crate) fn left_summary(source: &str) -> String {
+    if let Some((converted, failed)) = source.split_once(" converted, ") {
+        if let Some(failed) = failed.strip_suffix(" failed") {
+            return format(
+                current_locale(),
+                Text::LeftCounts,
+                &[("converted", converted), ("failed", failed)],
+            );
+        }
+    }
+    source.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    #[test]
+    fn result_notes_translate_owned_sentences_and_preserve_external_text() {
+        for note in dutchman_core::PLAIN_NOTES {
+            assert_eq!(
+                super::result_text_in(super::Locale::En, note.sentence),
+                note.sentence
+            );
+            assert_ne!(
+                super::result_text_in(super::Locale::De, note.sentence),
+                note.sentence
+            );
+        }
+        let external = "body: a message from SolidCraft";
+        for source in ["part.step", "unknown result sentence", "{file}.sldprt"] {
+            assert_eq!(result_text_in(Locale::De, source), source);
+            assert_eq!(result_text_in(Locale::En, source), source);
+        }
+        assert_eq!(super::result_text_in(super::Locale::De, external), external);
+        assert_eq!(
+            super::result_text_in(super::Locale::De, "body: geometry not supported yet"),
+            "body: Geometrie wird noch nicht unterstützt"
+        );
+        assert_eq!(
+            super::result_text_in(
+                super::Locale::De,
+                "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."
+            ),
+            format(Locale::De, Text::ResultDmLink, &[("limit", "300 MB")])
+        );
+    }
+
+    #[test]
+    fn loss_note_history_summary_and_help_intro_have_german_text() {
+        assert_eq!(
+            result_text_in(Locale::De, "history: Chamfer is not supported yet."),
+            "history: Chamfer wird noch nicht unterstützt."
+        );
+        assert_eq!(
+            result_text_in(Locale::De, "Degraded"),
+            text(Locale::De, Text::ResultDegraded)
+        );
+        for source in [
+            "history: Chamfer is not supported yet.",
+            "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body.",
+            "Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body.",
+            "Partial editable history; the rest is one imported body.",
+            dutchman::present::SEND_CONVERTED_INTRO,
+        ] {
+            assert_eq!(result_text_in(Locale::En, source), source);
+            assert_ne!(result_text_in(Locale::De, source), source, "{source}");
+        }
+        assert_eq!(
+            result_text_in(
+                Locale::De,
+                "Partial editable history, 2 of 3 features rebuilt; the rest is one imported body."
+            ),
+            "Teilweise bearbeitbarer Verlauf: 2 von 3 Features neu aufgebaut; der Rest ist ein importierter Körper."
+        );
+        // Text from the converter that only resembles these shapes stays as supplied.
+        for source in [
+            "body: Thing is not supported yet. Try again.",
+            "Partial editable history, x of y features rebuilt; the rest is one imported body.",
+        ] {
+            assert_eq!(result_text_in(Locale::De, source), source);
+        }
+    }
+
+    #[test]
+    fn status_words_format_lines_and_the_invitation_have_german_text() {
+        use serde_json::json;
+        for (word, german) in [
+            ("Converted", "Konvertiert"),
+            ("Partly converted", "Teilweise konvertiert"),
+            ("Converted, no history", "Konvertiert, ohne Verlauf"),
+            (
+                "Converted, some tools left out",
+                "Konvertiert, einige Werkzeuge ausgelassen",
+            ),
+            ("Failed", "Fehlgeschlagen"),
+            ("Incomplete", "Unvollständig"),
+            ("Not supported yet", "Noch nicht unterstützt"),
+            ("Stopped", "Angehalten"),
+            ("Waiting", "Wartet"),
+            ("Converting", "Wird konvertiert"),
+            ("Not started", "Nicht gestartet"),
+            ("Skipped", "Übersprungen"),
+        ] {
+            assert_eq!(status_word_in(Locale::De, word), german);
+            assert_eq!(status_word_in(Locale::En, word), word);
+        }
+        // Every reader status the core words has a German line, whatever its program and suffix.
+        for format in dutchman_core::Format::ALL {
+            let source = format.status();
+            let german = format_line_in(Locale::De, &source);
+            assert_ne!(german, source, "{source}");
+            assert!(german.starts_with(&source[..source.find(": ").unwrap() + 2]));
+            assert_ne!(format_words_in(Locale::De, format.words()), format.words());
+            assert_eq!(format_line_in(Locale::En, &source), source);
+        }
+        assert_eq!(
+            format_line_in(Locale::De, "Fusion .f3d: reads geometry"),
+            "Fusion .f3d: liest Geometrie"
+        );
+        let failing = |program: &str| json!({"ok": false, "input": {"program": program, "format": "fusion_archive"}});
+        let fusion = failing("Fusion");
+        let onshape = failing("Onshape");
+        let both = failing("Inventor");
+        for reports in [
+            vec![&fusion],
+            vec![&onshape],
+            vec![&fusion, &onshape],
+            vec![&both, &fusion, &onshape],
+        ] {
+            let pitch = dutchman::json::fixtures_pitch(reports).unwrap();
+            let german = pitch_text_in(Locale::De, &pitch);
+            assert_ne!(german, pitch);
+            assert!(!german.contains("Want to help") && !german.contains("exact same design"));
+            // The links are kept, in the same number.
+            for url in [dutchman::json::FIXTURES_URL, dutchman::json::DISCORD_URL] {
+                assert_eq!(
+                    german.matches(url).count(),
+                    pitch.matches(url).count(),
+                    "{url}"
+                );
+            }
+            assert_eq!(pitch_text_in(Locale::En, &pitch), pitch);
+        }
+        assert_eq!(
+            pitch_text_in(Locale::De, "Something else."),
+            "Something else."
+        );
+        // A report that names no program asks about "CAD programs", in German too.
+        let unnamed = json!({"ok": false, "input": {"format": "fusion_archive"}});
+        let pitch = dutchman::json::fixtures_pitch([&unnamed]).unwrap();
+        assert!(
+            pitch.contains(text(Locale::En, Text::PitchAnyProgram)),
+            "{pitch}"
+        );
+        let german = pitch_text_in(Locale::De, &pitch);
+        assert!(
+            german.contains("dass Dutchman CAD-Programme besser liest?"),
+            "{german}"
+        );
+        assert!(!german.contains("CAD programs"), "{german}");
+    }
+
+    #[test]
+    fn the_restored_imports_sentence_has_german_text() {
+        use dutchman_core::{FeatureStatus, RestImported};
+        let rows = |names: &[&'static str], reason: Option<&'static str>| {
+            let mut rows: Vec<_> = names
+                .iter()
+                .map(|name| (FeatureStatus::Mapped, Some(*name), None))
+                .collect();
+            rows.push((FeatureStatus::Blocked, Some("Hole 1"), reason));
+            rows
+        };
+        for (rows, german) in [
+            (
+                rows(&[], None),
+                "Kein Feature ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper.",
+            ),
+            (
+                rows(&["Extrude 1"], None),
+                "Feature 1 ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper.",
+            ),
+            (
+                rows(&["Extrude 1", "Fillet 1"], Some("Hole is not supported yet.")),
+                "Features 1\u{2013}2 sind bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper. Hole 1: Hole is not supported yet.",
+            ),
+        ] {
+            let source = RestImported::find(rows).unwrap().sentence();
+            assert_eq!(result_text_in(Locale::De, &source), german);
+            assert_eq!(result_text_in(Locale::En, &source), source);
+        }
+        let assembly = RestImported::find([
+            (FeatureStatus::Mapped, Some("Arm: Extrude 1"), None),
+            (FeatureStatus::Blocked, Some("Arm: Hole 1"), None),
+        ])
+        .unwrap()
+        .sentence();
+        assert_eq!(
+            result_text_in(Locale::De, &assembly),
+            "Arm: Feature 1 ist bearbeitbar; ab Hole 1 ist das Teil ein importierter Körper."
+        );
+        // Not this sentence: left as written.
+        let other =
+            "Features x\u{2013}y are editable; from Hole 1 on, the part is one imported body.";
+        assert_eq!(result_text_in(Locale::De, other), other);
+    }
+
+    #[test]
+    fn the_header_subtitle_is_the_catalog_text() {
+        assert_eq!(text(Locale::En, Text::HeaderSubtitle), crate::SUBTITLE);
+    }
+
+    #[test]
+    fn result_row_actions_and_help_cards_have_german_text() {
+        for source in [
+            "Losses",
+            "Details",
+            "Developer details",
+            "Dropped",
+            "Degraded",
+            "Info",
+            "Save the full log…",
+            "Report this file…",
+            "Join our Discord",
+            "Open invite",
+            "Already in? Skip this step.",
+            "DM Dutchy",
+            "Copy and open DM",
+            "Please add a STEP export",
+            "Drag the file in (its folder is open).",
+        ] {
+            assert_eq!(result_text_in(Locale::En, source), source);
+            assert_ne!(result_text_in(Locale::De, source), source, "{source}");
+        }
+        assert_eq!(
+            result_text_in(Locale::De, "Paste the message. Dutchy replies with a private upload link for the tool library (24 hours)."),
+            format(Locale::De, Text::ResultDmTools, &[("hours", "24")])
+        );
+    }
+
+    #[test]
+    fn check_wording_preserves_design_names_and_translates_details() {
+        let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
+        let translated = super::check_text_in(super::Locale::De, source);
+        assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
+        assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
+        let file = "Bracket.ipt needs 0.5 to 2 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.";
+        let translated = super::check_text_in(super::Locale::De, file);
+        assert_eq!(translated, "Bracket.ipt benötigt 0,5 bis 2 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt.");
+        assert_eq!(super::check_text_in(super::Locale::En, file), file);
+        for name in [
+            "Bracket.ipt",
+            "Bracket.0.5.ipt",
+            "0.5.ipt",
+            "Bracket to 2.ipt",
+        ] {
+            let source = format!("{name} needs up to 1.8 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.");
+            let translated = super::check_text_in(super::Locale::De, &source);
+            assert!(translated.starts_with(&format!("{name} benötigt bis zu 1,8 GB")));
+        }
+        for (source, expected) in [
+            ("1 to 3 min", "1 bis 3 min"),
+            ("up to 1.8 GB", "bis zu 1,8 GB"),
+            ("under 0.1 GB", "unter 0,1 GB"),
+            ("under 3 min", "unter 3 min"),
+            ("roughly 2 min", "ungefähr 2 min"),
+        ] {
+            assert_eq!(super::check_text_in(super::Locale::De, source), expected);
+        }
+        assert_eq!(
+            super::check_text_in(
+                super::Locale::De,
+                "2 designs need about 0.9 GB of memory at peak."
+            ),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+        );
+        assert!(super::check_text_in(
+            super::Locale::De,
+            "100 MB, about 3 minutes, including the SolidCraft check"
+        )
+        .contains("etwa 3 Minuten"));
+    }
 
     use std::collections::BTreeSet;
 
@@ -1210,6 +2318,235 @@ mod tests {
             assert!(question.contains("24"));
             assert!(question.contains("45"));
             assert!(!question.contains('{'));
+        }
+    }
+
+    // Keep this inventory in sync with buttons (including conditional labels) and
+    // column headers. See CONTRIBUTING.md, "Desktop control text".
+    #[test]
+    fn button_and_column_header_strings_stay_within_length_budget() {
+        const MAX_CHARS: usize = 43;
+        let controls = [
+            Text::BatchCancel,
+            Text::BatchConfirm,
+            Text::BatchOpen,
+            Text::BatchSend,
+            Text::DiagnoseCheckSmallFile,
+            Text::DiagnoseClose,
+            Text::DiagnoseMakeReport,
+            Text::DiagnoseOpenFolder,
+            Text::DiagnoseResume,
+            Text::DoctorAddMatchingStep,
+            Text::DoctorBack,
+            Text::DoctorChooseFolder,
+            Text::DoctorStart,
+            Text::FusionWindowAppInstall,
+            Text::FusionWindowAppOpen,
+            Text::FusionWindowChooseOther,
+            Text::FusionWindowClear,
+            Text::FusionWindowContinue,
+            Text::FusionWindowConvert,
+            Text::FusionWindowExportMany,
+            Text::FusionWindowExportOne,
+            Text::FusionWindowListAgain,
+            Text::FusionWindowSelectAllShown,
+            Text::FusionWindowStop,
+            Text::FusionWindowStopWaiting,
+            Text::FusionWindowTryAgain,
+            Text::OnshapeBatchCancel,
+            Text::OnshapeBatchContinue,
+            Text::OnshapeBearerFile,
+            Text::OnshapeChangeKeys,
+            Text::OnshapeClearBearerFile,
+            Text::OnshapeDisconnect,
+            Text::OnshapeLifeboatOpen,
+            Text::OnshapeLifeboatStop,
+            Text::OnshapeNoKeyButton,
+            Text::OnshapeOpenLink,
+            Text::OnshapeSave,
+            Text::OnshapeSaveStep,
+            Text::OnshapeTestConnection,
+            Text::PrivacyHidePending,
+            Text::PrivacyNoticeNo,
+            Text::PrivacyNoticeSettings,
+            Text::PrivacyNoticeYes,
+            Text::PrivacyResetId,
+            Text::PrivacyShowPending,
+            Text::ReplaceWindowCancel,
+            Text::ReplaceWindowContinue,
+            Text::ReplaceWindowKeepAll,
+            Text::ReplaceWindowKeepBoth,
+            Text::ReplaceWindowReplace,
+            Text::ReplaceWindowReplaceAll,
+            Text::ReplaceWindowStart,
+            Text::ReportConsentClose,
+            Text::ReportConsentDiscordUpdates,
+            Text::ReportConsentSendBundlePrivately,
+            Text::ReportConsentSendFilePrivately,
+            Text::ReportPanelCloudReport,
+            Text::ReportPanelCopyReport,
+            Text::RunLogCopy,
+            Text::RunLogShow,
+            Text::SendToAppClose,
+            Text::SendToAppConvertAgain,
+            Text::SendToAppFetchAgain,
+            Text::SendToAppReport,
+            Text::SendToAppUpToDateButton,
+            Text::SendToAppUpdate,
+            Text::SolidCraftChoose,
+            Text::SolidCraftFind,
+            Text::SolidCraftUpdate,
+            Text::SyncOfferButton,
+            Text::SyncWindowAddFolder,
+            Text::SyncWindowBack,
+            Text::SyncWindowChoose,
+            Text::SyncWindowColumnAction,
+            Text::SyncWindowColumnDesign,
+            Text::SyncWindowColumnProgram,
+            Text::SyncWindowColumnStatus,
+            Text::SyncWindowFetchAgain,
+            Text::SyncWindowPause,
+            Text::SyncWindowResume,
+            Text::SyncWindowStart,
+            Text::SyncWindowUpdate,
+            Text::SyncWindowUpdateAll,
+            Text::SyncWindowWhy,
+            Text::UpdatePackageInstallCloses,
+            Text::UpdatePackageUpdateNow,
+            Text::UpdatePackageWithHomebrew,
+            Text::UpdatePackageWithScoop,
+            Text::UpdateWindowCancel,
+            Text::UpdateWindowCancelInstall,
+            Text::UpdateWindowCloseAndInstall,
+            Text::UpdateWindowCopyCommand,
+            Text::UpdateWindowDownload,
+            Text::UpdateWindowFinishFilesAndInstall,
+            Text::UpdateWindowRemindLater,
+            Text::UpdateWindowRestartDutchman,
+            Text::UpdateWindowRestartNow,
+            Text::UpdateWindowRetry,
+            Text::UpdateWindowSkipVersion,
+            Text::UpdateWindowTryAgain,
+            Text::UpdateWindowUpdateAndRestart,
+            Text::UpdatesCheck,
+            Text::UpdatesRemind,
+            Text::UpdatesRowSkip,
+            Text::UpdatesRowUpdate,
+            Text::UpdatesSkip,
+            Text::UpdatesUpdate,
+            Text::AddFiles,
+            Text::SyncTrayAddFolder,
+            Text::Change,
+            Text::DoctorTitle,
+            Text::OnshapeWindowTitle,
+            Text::ContinueFetching,
+            Text::ConvertAVariant,
+            Text::SettingsDiscord,
+            Text::SettingsDonate,
+            Text::FindAFile,
+            Text::Formats,
+            Text::FusionToolLibraryToolsJson,
+            Text::Layers,
+            Text::ConversionOnshapeConnected,
+            Text::OpenInSolidCraft,
+            Text::ReConvertChanged,
+            Text::Refresh,
+            Text::Rename,
+            Text::ReplaceTheOriginal,
+            Text::SaveTheFullLog,
+            Text::SearchAFolder,
+            Text::SettingsTitle,
+            Text::ShowInFolder,
+            Text::SolidCraftVersion,
+            Text::AddFiles,
+            Text::SyncTrayAddFolder,
+            Text::Change,
+            Text::DoctorTitle,
+            Text::OnshapeWindowTitle,
+            Text::ContinueFetching,
+            Text::ConvertAVariant,
+            Text::SettingsDiscord,
+            Text::SettingsDonate,
+            Text::FindAFile,
+            Text::Formats,
+            Text::FusionToolLibraryToolsJson,
+            Text::Layers,
+            Text::ConversionOnshapeConnected,
+            Text::OpenInSolidCraft,
+            Text::ReConvertChanged,
+            Text::Refresh,
+            Text::Rename,
+            Text::ReplaceTheOriginal,
+            Text::SaveTheFullLog,
+            Text::SearchAFolder,
+            Text::SettingsTitle,
+            Text::ShowInFolder,
+            Text::SolidCraftVersion,
+        ];
+        // These controls still use English literals in both locales. Check their
+        // source spellings too, so edits require updating this inventory.
+        let sources = [
+            include_str!("app.rs"),
+            include_str!("update.rs"),
+            include_str!("send_to_app.rs"),
+        ];
+        let english_controls = [
+            "Add link",
+            "Add matching STEP",
+            "Ask your AI about this file",
+            "Automatic",
+            "Batch report",
+            "Cancel",
+            "Choose a 3D models folder…",
+            "Choose…",
+            "Close",
+            "Convert",
+            "Copy",
+            "Diagnose this file",
+            "Dismiss",
+            "Export from Fusion…",
+            "Fetch again",
+            "Open diagnostics folder",
+            "Open its log folder",
+            "Report a problem…",
+            "Report this design…",
+            "Send to Dutchman",
+            "Show bundle",
+            "Stop",
+            "×",
+        ];
+        for label in english_controls {
+            let quoted = std::format!("{label:?}");
+            assert!(
+                sources.iter().any(|source| source.contains(&quoted)),
+                "refresh the literal control inventory for {label:?}"
+            );
+            assert!(
+                label.chars().count() <= MAX_CHARS,
+                "English control exceeds {MAX_CHARS} characters: {label:?}"
+            );
+        }
+        for label in [
+            dutchman::present::REPORT_BUTTON,
+            dutchman::present::SEND_JOIN_BUTTON,
+            dutchman::present::SEND_DM_BUTTON,
+            crate::report_panel::STOPPING_BUTTON,
+        ] {
+            assert!(
+                label.chars().count() <= MAX_CHARS,
+                "shared control exceeds {MAX_CHARS} characters: {label:?}"
+            );
+        }
+        for locale in [Locale::En, Locale::De] {
+            for control in controls {
+                let label = text(locale, control);
+                let length = label.chars().count();
+                assert!(
+                    length <= MAX_CHARS,
+                    "{locale:?}: {} has {length} characters (limit {MAX_CHARS}): {label:?}; shorten the control text and review its rendered fit",
+                    control.id()
+                );
+            }
         }
     }
 
@@ -1303,6 +2640,18 @@ mod tests {
         assert_eq!(code, catalog);
         for value in en.values() {
             assert!(!value.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_text_key_has_a_current_german_translation() {
+        let catalogs = catalogs();
+        assert!(catalogs.de.pending.is_empty());
+        for key in Text::ALL {
+            let entry = catalogs.de.done.get(key.id()).unwrap();
+            assert_eq!(entry.source, text(Locale::En, *key));
+            assert!(!entry.text.trim().is_empty(), "{}", key.id());
+            assert_eq!(text(Locale::De, *key), entry.text);
         }
     }
 
@@ -1441,7 +2790,7 @@ mod tests {
         );
         assert_eq!(
             format(
-                Locale::De,
+                Locale::Pending,
                 Text::DoctorDifferences,
                 &[("volume", "1.25"), ("placement", "0.040")],
             ),
