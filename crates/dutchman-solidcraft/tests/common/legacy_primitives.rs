@@ -121,17 +121,20 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
         }
         "primitive" => {
             let solid = value.get("solid")?;
-            let shape = match solid.get("kind")?.as_str()? {
+            let mut shape = match solid.get("kind")?.as_str()? {
                 "cylinder" => json!({"kind": "cylinder", "value": {
                     "radius": radius(solid.get("radius")?),
                     "height": lit(solid.get("height")?.clone()),
-                    "angle": lit(solid.get("angle")?.clone())}}),
+                    "angle": lit(solid.get("angle").cloned().unwrap_or(Value::Null))}}),
                 "cone" => json!({"kind": "cone", "value": {
                     "radii": [radius(solid.get("radius1")?), radius(solid.get("radius2")?)],
                     "height": lit(solid.get("height")?.clone()),
-                    "angle": lit(solid.get("angle")?.clone())}}),
+                    "angle": lit(solid.get("angle").cloned().unwrap_or(Value::Null))}}),
                 _ => return None,
             };
+            if solid.get("angle").is_none() {
+                shape.get_mut("value")?.as_object_mut()?.remove("angle");
+            }
             (shape, matrix_frame(value.get("placement")?)?)
         }
         _ => return None,
