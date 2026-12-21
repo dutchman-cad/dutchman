@@ -1,5 +1,9 @@
 # The command line
 
+`inspect` and `convert` refuse input files larger than 1 GiB (1,073,741,824 bytes)
+before reading their contents. The error names the file size and cap. Split the
+design into smaller files in the source CAD program, then try again.
+
 ## Continue from a desktop result
 
 The desktop **Ask your AI about this file** prompt reads the installed
@@ -79,7 +83,7 @@ and extracted files are cleaned up after the run.
 The plan reads Inventor and SolidWorks assembly references to select assemblies no other
 assembly in the project references. These convert with parts resolved inside the project,
 followed by parts no assembly uses. Reference cycles remain visible for error reporting. A STEP export beside a same-name native file is used only if native
-conversion fails. The batch report's `plan` describes its conversion list;
+conversion fails (not when the native result kept feature history and lacks only some geometry). The batch report's `plan` describes its conversion list;
 `native_failure` retains the native report when a STEP fallback was attempted.
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
@@ -87,9 +91,9 @@ Everything the desktop app does is also a command. `dutchman convert --help` lis
 ## Fetch an Onshape document at a slower pace
 
 `dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
-(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+(0 to 31536000, default 0) between one Onshape API call and the next, and between one fetch and the
 next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
-`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+`Retry-After`. A value outside 0 to 31536000, or not a number, is refused before any call.
 See [Onshape](onshape.md#before-you-fetch).
 
 ## Output files
@@ -141,7 +145,7 @@ CAD extension selects conversion.
 | `--threads N` | Bound the assembly part workers; `1` is serial (see [Assembly workers](#assembly-workers)). |
 | `--diagnostics`, `--diagnostics-default` | Write an anonymous diagnostic log while converting (see [Diagnostic logs](troubleshooting.md#diagnostic-logs-for-unfinished-runs)). |
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |
-| `--quiet` | Hide conversion progress and the volunteer invitation. |
+| `--quiet`, `-q` | Hide conversion progress and the volunteer invitation. |
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
@@ -225,6 +229,11 @@ fail and why. Then comes each feature of the history
 with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
+
+If the format is recognized but cannot be read yet, plain-text `inspect` says
+“not supported yet,” names the format, and points to `dutchman formats` and
+[the supported formats](formats.md). An unknown extension gets the same support
+pointers. Both refusals exit with code `1`; a successful inspection exits with `0`.
 
 ## List what a file holds: contents
 
@@ -542,6 +551,9 @@ source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
 `--settle 0` for files already uploaded.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
@@ -610,7 +622,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.55–0.66.
+default minor (currently 0.60). The current window is 0.56–0.68.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -777,6 +789,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman diagnose` | Rank parts and isolate a conversion failure. |
 | `dutchman watch` | Convert settled files from an inbox. |
 | `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
+| `dutchman addin status` | Show whether each export add-in is installed. |
+| `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |
@@ -794,6 +809,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 
 | Option | Meaning |
 |---|---|
+| `--activity-log` | Append timestamped process, file, and network activity to the specified file. Recording is off unless requested. |
 | `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
 | `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
 | `--board` | Select a named circuit board from the file. |

@@ -330,9 +330,9 @@ fn truncated_bundle_names_missing_zip_structure_and_recovery() {
     // an almost complete archive missing the last byte of the end record.
     for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
         let missing = if length < 4 {
-            "ZIP"
+            "ZIP bundle header is missing or incomplete"
         } else {
-            "the ZIP directory cannot be read"
+            "ZIP directory is missing, incomplete"
         };
         assert_bundle_recovery(&bytes[..length], missing);
     }
@@ -1437,7 +1437,7 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
         ("(2 + 1) / 4 mm", 0.75),
     ] {
         // The codec resolves source units and expression precedence. Core consumes
-        // the canonical millimetre cache; the old REST numeric default has no role
+        // the canonical millimeter cache; the old REST numeric default has no role
         // in the typed design dimension.
         // Keep the numeric-default regression on the retained quantity adapter too.
         let resolved = super::features::quantity(
