@@ -523,6 +523,16 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
                 )),
                 "{report:#}"
             );
+            assert_eq!(
+                reasons
+                    .iter()
+                    .filter(|reason| reason.contains(
+                        "rollbackIndex is absent; stated the rollback bar after the last feature"
+                    ))
+                    .count(),
+                1,
+                "{report:#}"
+            );
             assert!(reasons
                 .iter()
                 .all(|reason| !reason.contains("partstudios/")));

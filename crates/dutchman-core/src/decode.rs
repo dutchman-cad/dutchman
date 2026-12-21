@@ -698,6 +698,19 @@ fn decode_onshape(
             if !incomplete {
                 return Ok(model);
             }
+            // These explain the codec's history boundary even when the established
+            // reader can recover more history. Geometry findings belong to the
+            // selected reader, so do not carry those across the fallback.
+            let history_losses: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code
+                        .as_deref()
+                        .is_some_and(|code| code.starts_with("onshape/history."))
+                })
+                .cloned()
+                .collect();
             *report = original_report;
             report.push_at(
                 Stage::Decode,
@@ -706,6 +719,21 @@ fn decode_onshape(
                 "cadmpeg's history does not state complete rollback evidence; the Part Studio history is read by Dutchman's own Onshape reader instead",
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+            for loss in history_losses {
+                if let Some(code) = loss.code.as_deref() {
+                    if !report.losses().iter().any(|existing| {
+                        existing.code == loss.code && existing.detail == loss.detail
+                    }) {
+                        report.push_coded_at(
+                            loss.stage,
+                            loss.severity,
+                            loss.subject,
+                            code,
+                            loss.detail,
+                        );
+                    }
+                }
+            }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
             fallback.ir.design = model.ir.design;
