@@ -8425,14 +8425,23 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                 );
                 assert!(history_line(&report).contains("volume"));
             }
-            for feature in wire["model"]["features"].as_array_mut().unwrap() {
+            // The writer reads design history first. Editing the projected legacy
+            // angles leaves the design run authoritative and repeats the endpoint.
+            let mut corrected = 0;
+            for feature in wire["design"]["features"].as_array_mut().unwrap() {
                 if feature["name"] == "PolarPattern" {
-                    feature["definition"]["value"]["operation"]["value"]["pattern"]["angles"] =
-                        json!((0..8)
-                            .map(|i| i as f64 * std::f64::consts::TAU / 8.0)
-                            .collect::<Vec<_>>());
+                    let layout = &mut feature["definition"]["operation"]["value"]["layout"];
+                    assert_eq!(layout["kind"], "circular");
+                    layout["value"]["angular"]["spacing"] = json!({
+                        "kind": "pitch", "value": {
+                            "count": {"kind": "literal", "value": 8.0},
+                            "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
+                        }
+                    });
+                    corrected += 1;
                 }
             }
+            assert_eq!(corrected, 1);
             Model {
                 ir: common::legacy::from_str(&wire.to_string()).unwrap(),
                 ..model
@@ -22505,6 +22514,19 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         &mut Report::default(),
     )
     .unwrap();
+    for feature in dutchman_core::ir_wire::to_value(&model.ir).unwrap()["design"]["features"]
+        .as_array()
+        .unwrap()
+    {
+        if let Some(value) =
+            feature.pointer("/definition/operation/value/native_options/inventor:origin_folder")
+        {
+            eprintln!(
+                "Inventor origin folder typed provenance: {value}; datum: {}",
+                feature["definition"]
+            );
+        }
+    }
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
