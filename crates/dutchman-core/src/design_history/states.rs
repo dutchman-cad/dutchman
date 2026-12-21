@@ -705,6 +705,40 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Complete bodies at the evaluation immediately after a feature, without tool-result
+    /// substitution or fallback to the final geometry. Used by the opt-in lane measurement.
+    pub fn after_bodies(&self, feature: &str) -> Option<Vec<StateBody>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.evaluations.at(place.scope, &place.after)?.status
+            != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return None;
+        }
+        let (evaluation, held, state) = bodies(self, place.scope, &place.after)?;
+        let mut out = Vec::new();
+        for (id, name) in held {
+            if state.faces(&id).is_empty() {
+                return None;
+            }
+            out.push(StateBody {
+                state_of: self.ir.geometry.bodies.iter()
+                    .any(|body| body.id.as_str() == id).then(|| id.clone()),
+                id, name, evaluation: evaluation.clone(),
+            });
+        }
+        Some(out)
+    }
+
+    /// Sampled topology of the exact after-evaluation; absence is never a final-body guess.
+    pub fn after_topology(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        if self.evaluations.at(place.scope, &place.after)?.status
+            != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return None;
+        }
+        let (_, _, state) = bodies(self, place.scope, &place.after)?;
+        sample_input(&state)
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

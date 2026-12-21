@@ -68,6 +68,7 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
+    pub(crate) measurement: Option<crate::continuation_measure::Measurement>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -1220,7 +1221,7 @@ pub(crate) struct Context<'a> {
     /// Current topology, separate from the model records on CADIR v11.
     geometry: &'a Value,
     /// Typed v11 outputs paired by identity with model-history projections.
-    design: &'a Value,
+    pub(crate) design: &'a Value,
     /// The arenas `model` holds when it is a subset of the whole; reading another is a bug,
     /// which a debug build panics on.
     reading_only: Option<&'static [&'static str]>,
@@ -1312,7 +1313,7 @@ impl<'a> Context<'a> {
         ));
     }
 
-    fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
+    pub(crate) fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
         self.states.as_deref()
     }
 
@@ -1321,7 +1322,7 @@ impl<'a> Context<'a> {
         Self::new(model).with_geometry(model)
     }
 
-    fn new(model: &'a Value) -> Self {
+    pub(crate) fn new(model: &'a Value) -> Self {
         Context {
             source: None,
             source_parameters: Default::default(),
@@ -1479,7 +1480,7 @@ impl<'a> Context<'a> {
     }
 
     /// A row of a CADIR arena by id.
-    fn row(&self, arena: &str, id: &str) -> Option<&'a Value> {
+    pub(crate) fn row(&self, arena: &str, id: &str) -> Option<&'a Value> {
         let rows = self.rows.get(arena)?.get_or_init(|| {
             let mut rows = HashMap::new();
             for row in self.arena(arena) {
@@ -2101,7 +2102,7 @@ fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn map_into(
+pub(crate) fn map_into(
     model: &Model,
     report: &mut Report,
     out: &mut Vec<FeatureOutcome>,
@@ -2173,6 +2174,11 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    let mut measurement = crate::continuation_measure::Run::new();
+    if let Some(run) = &mut measurement {
+        run.summary.total = features.len();
+        run.configure_privacy(&document, model);
+    }
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
     // the kept prefix stops there, and the rest is that stored shape.
@@ -2406,6 +2412,11 @@ fn map_into(
             &mut history,
             references,
         );
+        let measurement_saved = measurement.as_ref().map(|_| ctx.clone());
+        let binding_check = measurement.as_ref().map(|run| run.guard(feature, &ctx))
+            .unwrap_or(Ok(false));
+        let stored_binding = binding_check.as_ref().copied().unwrap_or(false);
+        let binding_failed = binding_check.is_err();
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
@@ -2413,7 +2424,9 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
-        let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
+        let mapped = if let Err(reason) = binding_check {
+            Err(reason)
+        } else if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
         {
             Err(reason)
@@ -2440,6 +2453,7 @@ fn map_into(
         });
         let mut imported_body = false;
         let mapped = mapped.or_else(|reason| {
+            if binding_failed { return Err(reason); }
             // Measured inference above has already had its chance. Only a source input
             // proven absent, or an end on a curved face SolidCraft can't take here, can
             // replace a refused recipe with its retained result.
@@ -2487,6 +2501,33 @@ fn map_into(
             imported_body = true;
             Ok(Mapped::Feature(imported))
         });
+        let mut measurement_replaced = false;
+        let mapped = match (mapped, measurement.as_mut()) {
+            (Err(reason), Some(run)) if operation_kind(feature) != Some("split_face") => {
+                let measured_kind = if operation_kind(feature) == Some("native") {
+                    operation(feature).get("kind").and_then(Value::as_str).unwrap_or("native").to_owned()
+                } else { kind(feature) };
+                let replace = run.stop(position, measured_kind, &reason);
+                if let Some(saved) = measurement_saved { ctx = saved; }
+                history.features.truncate(before);
+                if replace {
+                    match base::measurement_after(feature, &mut ctx) {
+                        Ok(imported) => {
+                            run.replaced(feature, &ctx);
+                            measurement_replaced = true;
+                            Ok(Mapped::Feature(imported))
+                        }
+                        Err(why) => { run.failed(&why); Err(reason) }
+                    }
+                } else { Err(reason) }
+            }
+            (mapped, _) => mapped,
+        };
+        if matches!(&mapped, Ok(Mapped::Feature(_))) && !measurement_replaced {
+            if let Some(run) = &mut measurement {
+                run.mapped(position, feature, &ctx, stored_binding);
+            }
+        }
         match mapped {
             Ok(Mapped::Nothing) => {
                 history.mapped += 1;
@@ -2845,6 +2886,7 @@ fn map_into(
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
+    history.measurement = measurement.map(|run| run.summary);
     Ok(history)
 }
 
@@ -4937,11 +4979,11 @@ fn operation_enum(feature: &Value) -> &Value {
 }
 
 /// The payload of the feature's operation on the CADIR v11 wire.
-fn operation(feature: &Value) -> &Value {
+pub(crate) fn operation(feature: &Value) -> &Value {
     operation_enum(feature).get("value").unwrap_or(&Value::Null)
 }
 
-fn operation_kind(feature: &Value) -> Option<&str> {
+pub(crate) fn operation_kind(feature: &Value) -> Option<&str> {
     operation_enum(feature).get("kind").and_then(Value::as_str)
 }
 

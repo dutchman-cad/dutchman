@@ -1048,3 +1048,40 @@ mod tests {
         assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
     }
 }
+
+/// Measurement only: replace the complete current body state with the exact after-state.
+/// Never called by ordinary conversion, and never substitutes a captured tool or final body.
+pub(super) fn measurement_after(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let source = feature.get("id").and_then(Value::as_str)
+        .ok_or("the stopping row has no identity")?;
+    let bodies = ctx.states().and_then(|states| states.after_bodies(source))
+        .ok_or("the complete after-evaluation bodies are not available")?;
+    // Restate everything before mutating the naming state.
+    let mut texts = Vec::new();
+    for body in &bodies {
+        texts.push(nest_step("stored replacement", "Stored replacement", body, ctx)?);
+    }
+    let old: BTreeSet<String> = ctx.named_bodies.iter().map(|(_, name)| name.clone()).collect();
+    ctx.named_bodies.clear();
+    ctx.body_aliases.clear();
+    ctx.generated_bodies.clear();
+    ctx.unnamed_bodies = false;
+    ctx.imported_regions.clear();
+    ctx.unwritten_bodies.clear();
+    let remove = json!({"id":ctx.id(), "name":"Replace stored state", "type":"remove",
+        "suppressed":false, "bodies":old});
+    if !old.is_empty() { ctx.extra.push(remove); }
+    let mut imports = Vec::new();
+    for (body, text) in bodies.iter().zip(texts) {
+        let body_name = unique_name(body, ctx);
+        ctx.named_bodies.push((body.id.clone(), body_name.clone()));
+        imports.push(json!({"id":ctx.id(), "name":"Stored replacement", "type":"import",
+            "suppressed":false, "file":"stored-replacement.step", "step":"", "_step":text,
+            "body_names":[body_name], "_bodies":[body.id]}));
+    }
+    ctx.builds = !imports.is_empty();
+    let last = imports.pop().unwrap_or_else(|| json!({"id":ctx.id(),
+        "name":"Empty stored state", "type":"remove", "bodies":[], "suppressed":false}));
+    ctx.extra.extend(imports);
+    Ok(last)
+}

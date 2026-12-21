@@ -32,6 +32,7 @@ pub use evaluator::SolidCraftEvaluator;
 #[cfg(test)]
 mod historical_profiles;
 mod history;
+pub mod continuation_measure;
 mod onshape_rows;
 mod placements;
 mod repeats;
