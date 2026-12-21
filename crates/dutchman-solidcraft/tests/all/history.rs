@@ -31035,6 +31035,24 @@ fn thread_base_cylinder(with_input: bool) -> Model {
 #[test]
 fn imported_thread_class_resize_uses_the_input_cylinder() {
     let _integration_test = crate::parallel_test();
+    let model = thread_base_cylinder(true);
+    // The design projection must retain the pre-thread cylinder, whose radius
+    // differs from the final face. Without it the cosmetic annotation alone
+    // leaves the imported base at its original size.
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let input = wire["model"]["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|state| state["input_of"] == "synthetic:thread:feature#1")
+        .unwrap();
+    assert!(input["face_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|face| {
+            face["surface"]["kind"] == "cylinder" && face["surface"]["radius"] == json!(3.9625)
+        }));
     let Some(cli) = solidcraft() else { return };
     let writer = SolidCraftWriter::new()
         .verification(Verification::With(cli.clone()))
