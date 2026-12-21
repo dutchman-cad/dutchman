@@ -1184,7 +1184,11 @@ fn topology_in(
     pinned: Option<&Position>,
     after: bool,
 ) -> Option<Value> {
-    let place = index.outputs.places.get(feature)?;
+    let pr = |m: &str| eprintln!("PROBE topology_in {feature} after={after}: {m}");
+    let Some(place) = index.outputs.places.get(feature) else {
+        pr("no place");
+        return None;
+    };
     let evaluation = if after {
         let scope = place.scope.definition.as_str().to_owned();
         (*index
@@ -1193,15 +1197,29 @@ fn topology_in(
     } else {
         index.input_evaluation(feature, pinned).ok()?
     };
-    let state = index.resolve(evaluation)?;
+    let Some(state) = index.resolve(evaluation) else {
+        pr("resolve none");
+        return None;
+    };
+    pr(&format!(
+        "state bodies={} faces={}",
+        state.records.bodies.len(),
+        state.records.faces.len()
+    ));
     let subset =
         if state.records.faces.len() > SAMPLED_EDGES || state.records.edges.len() > SAMPLED_EDGES {
-            Some(if after {
+            Some(match (if after {
                 let input = index.resolve(index.input_evaluation(feature, pinned).ok()?)?;
-                let selected = selected_records(index, feature, &input.records)?;
-                selected_after_records(&selected, &state.records)?
+                selected_records(index, feature, &input.records)
+                    .and_then(|selected| selected_after_records(&selected, &state.records))
             } else {
-                selected_records(index, feature, &state.records)?
+                selected_records(index, feature, &state.records)
+            }) {
+                Some(r) => r,
+                None => {
+                    pr("selected_records none");
+                    return None;
+                }
             })
         } else {
             None
@@ -1220,7 +1238,11 @@ fn topology_in(
         return None;
     }
     let entity_names = &state.names;
-    let rows = serde_json::to_value(records).ok()?;
+    pr("passed bounds");
+    let Some(rows) = serde_json::to_value(records).ok() else {
+        pr("to_value");
+        return None;
+    };
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)
             .and_then(Value::as_array)
@@ -1245,6 +1267,7 @@ fn topology_in(
         bodies.contains_key(body).then_some(body)
     };
     if faces.len() > SAMPLED_EDGES {
+        pr("faces bound");
         return None;
     }
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -1258,12 +1281,25 @@ fn topology_in(
                 ids
             }
             Some(set) => set.get("loops")?.as_array()?.iter().collect(),
-            None => return None,
+            None => {
+                pr(&format!("face {face} has no loops"));
+                return None;
+            }
         };
         for id in loop_ids {
-            let ring = loops.get(id.as_str()?)?;
+            let Some(ring) = id.as_str().and_then(|i| loops.get(i)) else {
+                pr(&format!("face {face} loop {id} missing"));
+                return None;
+            };
             for coedge in ring.pointer("/boundary/coedges")?.as_array()? {
-                let edge = text(coedges.get(coedge.as_str()?)?, "edge")?;
+                let Some(edge) = coedge
+                    .as_str()
+                    .and_then(|c| coedges.get(c))
+                    .and_then(|r| text(r, "edge"))
+                else {
+                    pr(&format!("face {face} coedge {coedge} missing"));
+                    return None;
+                };
                 edge_faces.entry(edge).or_default().push(face);
             }
         }
@@ -1271,14 +1307,17 @@ fn topology_in(
     // Wire edges are input geometry too, even when no face borders them.
     let stored_edges = by_id("edges");
     if stored_edges.len() > SAMPLED_EDGES {
+        pr("edges bound");
         return None;
     }
     for edge in stored_edges.keys() {
         edge_faces.entry((*edge).to_owned()).or_default();
     }
     if edge_faces.len() > SAMPLED_EDGES {
+        pr("edge_faces bound");
         return None;
     }
+    pr("passed loops");
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     let sampler = crate::input_edges::Sampler::new(records);
