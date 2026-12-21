@@ -6926,6 +6926,7 @@ mod tests {
             ],
             references: History::default(),
             keep_sketches: false,
+            notes: Report::default(),
         }
     }
 

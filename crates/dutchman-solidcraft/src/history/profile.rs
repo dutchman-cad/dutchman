@@ -430,9 +430,7 @@ pub(super) fn whole_faces(
             .collect();
         whole.push(json!({"outer": canonical_loop(outer, mapped), "holes": holes}));
     }
-    Ok(sorted_whole(
-        json!({"type": "whole_boundaries", "profiles": whole}),
-    ))
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
 }
 
 /// Selected boundary samples in the source sketch's resolved model-space frame.
