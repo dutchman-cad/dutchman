@@ -3992,15 +3992,19 @@ fn editable_history_input(folder: &std::path::Path, partial: bool) -> String {
         &mut dutchman_core::Report::default(),
     )
     .unwrap();
-    assert_eq!(model.ir.design.features.len(), if partial { 3 } else { 2 });
-    let features = serde_json::to_value(&model.ir.design.features).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = &wire["model"]["features"];
+    assert_eq!(
+        features.as_array().unwrap().len(),
+        if partial { 3 } else { 2 }
+    );
     let kinds: Vec<_> = features
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|feature| {
             feature
-                .pointer("/definition/operation/kind")
+                .pointer("/definition/value/kind")
                 .and_then(serde_json::Value::as_str)
         })
         .collect();

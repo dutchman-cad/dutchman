@@ -817,6 +817,29 @@ fn decode_unguarded(
     )
 }
 
+// Projection tests need the codec's typed design even when public reads use the
+// established reader for incomplete rollback evidence.
+#[cfg(all(test, feature = "onshape"))]
+pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
+    decode_native(
+        Format::OnshapeBundle,
+        Format::OnshapeBundle
+            .codec_id()
+            .ok_or(Error::NotSupportedYet {
+                format: Format::OnshapeBundle,
+            })?,
+        Path::new("synthetic.onshape-bundle"),
+        bytes,
+        DecodeDepth::Design,
+        policy(),
+        None,
+        false,
+        &mut Report::default(),
+        None,
+        &mut None,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_native(
     format: Format,
