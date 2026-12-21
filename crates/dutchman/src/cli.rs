@@ -2632,6 +2632,7 @@ mod output_tests {
                                 fallback: None,
                                 input: input.clone(),
                                 output: output.clone(),
+                                planned_output: None,
                                 replace: existing,
                                 requested: None,
                                 search: dutchman::PartSearch::default(),
