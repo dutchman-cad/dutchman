@@ -496,7 +496,7 @@ fn selected_edges<'a, 'b>(
     ctx: &Context<'a>,
 ) -> Result<(&'a Value, &'b [Value]), String> {
     if selection.get("kind").and_then(Value::as_str) != Some("historical") {
-        return Err("its edge selection needs this feature's input edge geometry".to_owned());
+        return Err("its edge pick can't be matched to the model before it".to_owned());
     }
     let state = selection
         .pointer("/value/state")
@@ -1163,7 +1163,7 @@ fn rectangle(sketch: &super::sketch::Mapped) -> Option<[V3; 4]> {
     if lines.len() != 4 {
         return None;
     }
-    // The corner farthest from the first is its diagonal; the other two are its neighbours.
+    // The corner farthest from the first is its diagonal; the other two are its neighbors.
     let mut rest = [c1, c2, c3];
     rest.sort_by(|p, q| {
         let (dp, dq) = (difference(*p, c0), difference(*q, c0));

@@ -199,6 +199,17 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
+    // SolidCraft projects sketch-point holes onto the body's entry face. An
+    // absolute end point preserves a datum-referenced flat blind depth across
+    // the air gap between that datum and the material.
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
+        && hole.get("type").and_then(Value::as_str) == Some("simple")
+    {
+        if let Some(length) = depth.take() {
+            to = Some(add(position, direction, length));
+        }
+    }
     if definition.get("taper_angle").is_some_and(|t| !t.is_null()) {
         return Err("a tapered hole is not mapped yet".to_owned());
     }
@@ -269,6 +280,12 @@ fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
         .ok_or("its hole start datum is not an earlier resolved plane")?;
     if let Some(fields) = out.as_object_mut() {
         fields.remove("face");
+        // Keep the datum marker when the design projection supplied it as a face.
+        // Placement uses this marker to select the gated directed side control.
+        fields.insert(
+            "start".to_owned(),
+            json!({"kind": "datum", "value": target}),
+        );
     }
     let placements = out.get_mut("placements").and_then(Value::as_array_mut)
         .filter(|placements| !placements.is_empty() && placements.len() <= 4096)
@@ -626,7 +643,7 @@ fn placement(
                     return Ok((position, direction, None));
                 }
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
-                    let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                    let mut face = start_face(feature, definition.get("face"), ctx)?;
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
                         || !face.contains(position)
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
@@ -640,8 +657,15 @@ fn placement(
                 // A single spatial hole is loaded through SolidCraft's legacy Single
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
-                if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
+                // Datum starts are new work, so they take the window's side-control gate.
+                let datum_start =
+                    definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
+                if (datum_start
+                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
+                    || (definition.pointer("/extent/kind").and_then(Value::as_str)
+                        == Some("through_all")
+                        && crate::VersionGate::DirectedThroughHoleSide
+                            .supported(ctx.target_version))
                 {
                     let normal = direction.map(|c| -c);
                     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -654,9 +678,9 @@ fn placement(
                         "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})];
                     let (_, mapped) =
                         synthesized(0, "Hole locations", (position, x, y), &entities)?;
-                    if material_side(feature, &mapped, ctx)
-                        .is_some_and(|toward| dot(direction, toward) < -1e-9)
-                    {
+                    let flip = material_side(feature, &mapped, ctx)
+                        .is_some_and(|toward| dot(direction, toward) < -1e-9);
+                    if datum_start || flip {
                         let id = ctx.id();
                         let (sketch, mapped) =
                             synthesized(id, "Hole locations", (position, x, y), &entities)?;
@@ -665,7 +689,7 @@ fn placement(
                         return Ok((
                             position,
                             direction,
-                            Some(json!({"sketch": id, "ids": ids, "flip": true})),
+                            Some(json!({"sketch": id, "ids": ids, "flip": flip})),
                         ));
                     }
                 }
@@ -681,7 +705,7 @@ fn placement(
                     let (position, direction) = round.entry(origin, axis)?;
                     return Ok((position, direction, None));
                 }
-                let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                let mut face = start_face(feature, definition.get("face"), ctx)?;
                 let origin = v3(placement.get("origin")).ok_or("its axis origin is not given")?;
                 let axis = v3(placement.get("axis"))
                     .and_then(unit)
@@ -1036,7 +1060,7 @@ struct Round {
     high: f64,
 }
 
-/// How far, in millimetres, a point may be from the cylinder and still be on it.
+/// How far, in millimeters, a point may be from the cylinder and still be on it.
 const ON: f64 = 1e-6;
 
 impl Round {
@@ -1110,6 +1134,14 @@ fn round_face(
         return Ok(None);
     };
     let value = selection.get("value").unwrap_or(&Value::Null);
+    if value
+        .get("faces")
+        .and_then(Value::as_array)
+        .is_some_and(|faces| faces.len() > 1)
+    {
+        super::faces::start_plane(ctx, feature, Some(selection))?;
+        return Ok(None);
+    }
     if super::faces::historical_surface(ctx, feature, Some(value)) == Some("plane")
         || super::face_profile::planar_normal(feature, value, ctx).is_ok()
     {
@@ -1144,6 +1176,10 @@ impl PlanarFace {
         if let Some(entry) = &self.entry {
             return entry.contains(point);
         }
+        if self.corners.is_empty() {
+            // A stated plane whose boundary the input does not carry: any point on it.
+            return true;
+        }
         let flat = |p: V3| [dot(p, self.u), dot(p, self.v)];
         let polygon: Vec<[f64; 2]> = self.corners.iter().map(|p| flat(*p)).collect();
         inside(&polygon, flat(point))
@@ -1172,6 +1208,51 @@ fn entry_face(
         });
     }
     earlier_face(feature, selection, ctx)
+}
+
+/// The face a hole starts on: its entry face, or, when its input topology states the face's
+/// plane but carries no boundary for it (a split face), that oriented plane. The hole's own
+/// placement must still lie on the plane and drill into the material, and replay verifies the
+/// result.
+fn start_face(
+    feature: &Value,
+    selection: Option<&Value>,
+    ctx: &Context,
+) -> Result<PlanarFace, String> {
+    match entry_face(feature, selection, ctx) {
+        Err(reason)
+            if reason.contains(super::face_profile::NO_EDGE_GEOMETRY)
+                || selection
+                    .and_then(|value| value.pointer("/value/faces"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| faces.len() > 1) =>
+        {
+            let (point, normal) =
+                super::faces::start_plane(ctx, feature, selection).map_err(|plane_reason| {
+                    if reason.contains(super::face_profile::NO_EDGE_GEOMETRY) {
+                        reason.clone()
+                    } else {
+                        plane_reason
+                    }
+                })?;
+            let normal = unit(normal).ok_or(reason)?;
+            let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                .into_iter()
+                .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
+                .ok_or("its face has no plane")?;
+            let u = unit(cross(helper, normal)).ok_or("its face has no plane")?;
+            let v = cross(normal, u);
+            Ok(PlanarFace {
+                point,
+                normal,
+                u,
+                v,
+                corners: Vec::new(),
+                entry: None,
+            })
+        }
+        other => other,
+    }
 }
 
 /// An entry face whose existence replay proves.
@@ -1635,7 +1716,7 @@ fn inside(polygon: &[[f64; 2]], p: [f64; 2]) -> bool {
     inside
 }
 
-/// The sketch points holes are drilled at, with their positions in the sketch: the centres of
+/// The sketch points holes are drilled at, with their positions in the sketch: the centers of
 /// its circles and arcs, and its points, as far as `filter` takes each, in the sketch's order.
 fn locations(
     sketch: &Mapped,
@@ -1927,6 +2008,13 @@ mod tests {
         .unwrap();
         assert_eq!(mapped["position"], json!([3.0, 4.0, 13.0]));
         assert_eq!(mapped["direction"], json!([0.0, 0.0, -1.0]));
+        let mut projected = definition.clone();
+        projected["face"] = projected["start"].take();
+        projected.as_object_mut().unwrap().remove("start");
+        let normalized = datum_start(&projected, &ctx).unwrap();
+        assert_eq!(normalized["start"]["kind"], "datum");
+        assert_eq!(normalized["placements"][0]["position"]["z"], 13.0);
+        assert!(normalized.get("face").is_none());
         definition["start"]["feature"] = json!("missing");
         assert!(datum_start(&definition, &ctx)
             .unwrap_err()

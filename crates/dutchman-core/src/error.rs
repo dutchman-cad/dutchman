@@ -17,7 +17,10 @@ pub enum Error {
     #[error("{}: not a file", path.display())]
     NotAFile { path: PathBuf },
     /// The input is larger than Dutchman will open.
-    #[error("{}: the file is {bytes} bytes, over Dutchman's {limit}-byte limit", path.display())]
+    #[error(
+        "{}: the file is {bytes} bytes, over Dutchman's {limit}-byte limit. Split the design into smaller files in the source CAD program, then try again.",
+        path.display()
+    )]
     TooLarge {
         path: PathBuf,
         bytes: u64,
@@ -34,7 +37,7 @@ pub enum Error {
     #[error("{}", not_supported(*format))]
     NotSupportedYet { format: Format },
     /// The output file exists and replacing it was not allowed.
-    #[error("{}: already exists; it is not replaced when overwriting is turned off", path.display())]
+    #[error("{}: already exists and was left untouched. Choose another output path, or turn on replacing to overwrite it.", path.display())]
     OutputExists { path: PathBuf },
     /// The output path does not end in the writer's extension.
     #[error("{}: output must be a .{expected} file", path.display())]
@@ -129,7 +132,7 @@ fn not_supported(format: Format) -> String {
         // Built without the `freecad` feature.
         Format::FreeCadDocument => {
             format!(
-                "this build leaves FreeCAD files out (built without the `freecad` feature); \
+                "FreeCAD documents need a build with FreeCAD support (the `freecad` feature); \
                  Dutchman's release builds convert them: {RELEASES}"
             )
         }

@@ -135,7 +135,12 @@ fn sketch_extrude_and_fillet_come_from_the_design_layer() {
         .unwrap()
         .read_to_string(&mut exported)
         .unwrap();
-    let (model, report) = read(&bundle);
+    let mut report = Report::default();
+    let model = dutchman_core::read_onshape_codec(
+        PathBuf::from("synthetic.onshape-bundle").as_path(),
+        &bundle,
+        &mut report,
+    );
     let model = model.unwrap();
     assert_eq!(model.source_step.as_deref(), Some(exported.as_str()));
     assert!(read_by_codec(&model), "{:?}", report.losses());
@@ -150,13 +155,35 @@ fn sketch_extrude_and_fillet_come_from_the_design_layer() {
 
 #[test]
 fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
-    let (model, report) = read(&fixture("unsupported"));
+    let mut report = Report::default();
+    let model = dutchman_core::read_onshape_codec(
+        PathBuf::from("synthetic.onshape-bundle").as_path(),
+        &fixture("unsupported"),
+        &mut report,
+    );
     let model = model.unwrap();
     assert!(read_by_codec(&model), "{:?}", report.losses());
     let kinds = design_kinds(&model);
     assert!(kinds.iter().any(|k| k == "extrude"), "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "native"), "{kinds:?}");
     assert_eq!(model.ir.geometry.bodies.len(), 1);
+}
+
+#[test]
+fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
+    let bytes = fixture("unsupported");
+    let mut codec_report = Report::default();
+    let codec = dutchman_core::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut codec_report,
+    )
+    .unwrap();
+    let (model, _) = read(&bytes);
+    let model = model.unwrap();
+    assert_eq!(model.ir.design, codec.ir.design);
+    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
 #[test]
@@ -177,4 +204,37 @@ fn a_malformed_bundle_is_not_a_refusal() {
     let (result, report) = read(b"PK\x03\x04 not a bundle");
     assert!(result.is_err());
     assert!(in_tree_note(&report).is_none());
+}
+
+#[test]
+fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
+    let bytes = fixture("plate-fillet");
+    let path = std::path::Path::new("synthetic.onshape-bundle");
+    let mut codec_report = Report::default();
+    dutchman_core::read_onshape_codec(path, &bytes, &mut codec_report).unwrap();
+    assert!(codec_report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("onshape/history.evaluation-boundary-partial")
+    }));
+    assert!(codec_report
+        .losses()
+        .iter()
+        .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
+    let (result, report) = read(&bytes);
+    result.unwrap();
+    for loss in codec_report.losses().iter().filter(|loss| {
+        loss.code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("onshape/history."))
+    }) {
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .filter(|found| { found.code == loss.code && found.detail == loss.detail })
+                .count(),
+            1,
+            "{loss:?}: {:?}",
+            report.losses()
+        );
+    }
 }

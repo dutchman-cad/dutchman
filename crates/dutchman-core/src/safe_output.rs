@@ -12,6 +12,32 @@
 
 use std::path::{Path, PathBuf};
 
+// Resolve only the folder: resolving the destination would follow an output symlink.
+// canonicalize supplies Windows' extended-length prefix, also for relative folders.
+#[cfg(any(windows, test))]
+fn resolved_output(path: &Path) -> std::io::Result<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let folder = std::fs::canonicalize(parent)?;
+    Ok(folder.join(
+        path.file_name()
+            .ok_or_else(|| std::io::Error::other("Choose an output file name"))?,
+    ))
+}
+
+fn filesystem_path(path: &Path) -> std::io::Result<std::borrow::Cow<'_, Path>> {
+    #[cfg(windows)]
+    {
+        resolved_output(path).map(std::borrow::Cow::Owned)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(std::borrow::Cow::Borrowed(path))
+    }
+}
+
 // Registration and publication share a lock so cancellation cannot race a rename.
 static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -35,7 +61,7 @@ impl Drop for Pending {
 /// The side files kept beside a design, by the suffix that replaces its extension.
 pub const SIDE_SUFFIXES: [&str; 3] = ["report.json", "failed.json", "replay.json"];
 
-/// A name folded the way the strictest filesystem folds it: Unicode-normalised (the accented
+/// A name folded the way the strictest filesystem folds it: Unicode-normalized (the accented
 /// `e` as one character or as `e` plus a combining accent is one name on macOS) and
 /// case-folded (macOS and Windows keep one file for `Part.sc` and `part.sc`). Two names with
 /// the same key must never be two output files, so the output is the same on every system.
@@ -59,9 +85,14 @@ pub fn portable_path_key(path: &Path) -> String {
 }
 
 /// Whether something is already at `path`, by the filesystem's own answer, or a file in that
-/// folder has a name that is `path`'s apart from normalisation and case (the same file on
+/// folder has a name that is `path`'s apart from normalization and case (the same file on
 /// macOS and Windows). A path that cannot be checked counts as taken.
 pub fn present(path: &Path) -> bool {
+    let path = match filesystem_path(path) {
+        Ok(path) => path,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let path = path.as_ref();
     match path.try_exists() {
         Ok(true) | Err(_) => return true,
         Ok(false) => {}
@@ -166,7 +197,7 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     if first == second {
         return true;
     }
-    // Names that differ only in normalisation or case in one folder are one file on macOS and
+    // Names that differ only in normalization or case in one folder are one file on macOS and
     // Windows, so they count as one here too (the safe side for "never write over the input").
     if first.parent() == second.parent()
         && first
@@ -201,6 +232,8 @@ pub fn set_retire(retire: Retire) {
 /// Keeps `path` beside itself as `<name>.replaced-<time>.<extension>`. The default, and what
 /// the trash falls back to.
 pub fn keep_as_replaced(path: &Path) -> std::io::Result<()> {
+    let path = filesystem_path(path)?;
+    let path = path.as_ref();
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -255,6 +288,7 @@ impl CheckedOutput {
     pub fn capture(path: &Path) -> Option<Self> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
+        let path = filesystem_path(path).ok()?;
         let mut file = std::fs::File::open(path).ok()?;
         let metadata = file.metadata().ok()?;
         #[cfg(unix)]
@@ -300,6 +334,34 @@ pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl F
     run()
 }
 
+// Inspect permissions only after a write fails: Unix can replace a read-only file.
+fn write_error(path: &Path, error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            format!(
+                "The disk is full while writing {}. Free space on that disk and try again.",
+                path.display()
+            ),
+        );
+    }
+    if error.kind() == std::io::ErrorKind::PermissionDenied
+        && filesystem_path(path)
+            .and_then(std::fs::metadata)
+            .is_ok_and(|metadata| metadata.permissions().readonly())
+    {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{}: the file is read-only; make it writable or choose another output",
+                path.display()
+            ),
+        )
+    } else {
+        error
+    }
+}
+
 /// Fills a new temporary file beside `path` with `fill`, syncs it, and moves it to `path`:
 /// over what is there when `replace` is set (atomically), else only if nothing is there
 /// ([`std::io::ErrorKind::AlreadyExists`] otherwise). The temporary file is removed on any
@@ -321,8 +383,13 @@ fn write_with_mode(
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     // Only looked at while the activity log records, so the usual write is unchanged.
-    let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
-    write_unrecorded(path, replace, retire_old, private, fill)?;
+    let filesystem_path = filesystem_path(path)?;
+    let replacing =
+        replace && crate::activity::recording() && filesystem_path.try_exists().unwrap_or(false);
+    write_unrecorded(path, replace, retire_old, private, fill)
+        .map_err(|error| write_error(path, error))?;
+    // Publish first, then record the user's destination exactly once. Never record the
+    // staging file created by write_unrecorded, or a write that failed to publish.
     crate::activity::record(&if replacing {
         crate::activity::Event::Replace { path }
     } else {
@@ -338,7 +405,8 @@ fn write_unrecorded(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let parent = path
+    let destination = filesystem_path(path)?;
+    let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
@@ -351,6 +419,8 @@ fn write_unrecorded(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .push(registered.0.clone());
+    #[cfg(debug_assertions)]
+    pause_test_conversion(path, temporary.as_file_mut())?;
     fill(temporary.as_file_mut())?;
     // A temporary file is private to its owner; the design is not. A replaced file keeps its mode.
     #[cfg(not(unix))]
@@ -361,7 +431,8 @@ fn write_unrecorded(
         let mode = if let Some(private) = private {
             private
         } else if replace {
-            std::fs::metadata(path).map_or(0o644, |m| m.permissions().mode() & 0o7777)
+            std::fs::metadata(destination.as_ref())
+                .map_or(0o644, |m| m.permissions().mode() & 0o7777)
         } else {
             0o644
         };
@@ -372,7 +443,10 @@ fn write_unrecorded(
     temporary.as_file().sync_all()?;
     let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
     if replace && !retire_old {
-        return temporary.persist(path).map(drop).map_err(|e| e.error);
+        return temporary
+            .persist(destination.as_ref())
+            .map(drop)
+            .map_err(|e| e.error);
     }
     // A name that only matches an existing file apart from case is that file on macOS and
     // Windows, where it exists; on a case-sensitive filesystem there is nothing to move.
@@ -389,36 +463,121 @@ fn write_unrecorded(
             "The output changed while converting. Choose whether to replace it or keep both.",
         ));
     }
-    if replace && path.try_exists().unwrap_or(true) {
-        retire(path)?;
+    if replace && destination.try_exists().unwrap_or(true) {
+        retire(destination.as_ref())?;
     }
     if replace {
-        temporary.persist(path).map(drop).map_err(|e| e.error)
+        temporary
+            .persist(destination.as_ref())
+            .map(drop)
+            .map_err(|e| e.error)
     } else {
         temporary
-            .persist_noclobber(path)
+            .persist_noclobber(destination.as_ref())
             .map(drop)
             .map_err(|e| e.error)
     }
 }
 
+// An opt-in debug hook lets the CLI regression test interrupt a real conversion with
+// bytes on disk, before publication. Match the exact output so side files never pause.
+#[cfg(debug_assertions)]
+fn pause_test_conversion(path: &Path, file: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    if std::env::var_os("DUTCHMAN_TEST_SLOW_OUTPUT").as_deref() != Some(path.as_os_str()) {
+        return Ok(());
+    }
+    file.write_all(b"partial test design")?;
+    file.sync_all()?;
+    // Bound the hook so an accidentally inherited test setting cannot hang forever.
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    file.set_len(0)?;
+    file.rewind()?;
+    Ok(())
+}
+
+// Test-only fault injection is scoped to one thread and one output path.
+#[cfg(feature = "write-failure-tests")]
+thread_local! {
+    static WRITE_FAILURE: std::cell::RefCell<Option<(PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a cross-crate regression test with a disk-full failure after `bytes` bytes.
+#[cfg(feature = "write-failure-tests")]
+pub fn with_write_failure<T>(path: &Path, bytes: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(PathBuf, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_FAILURE.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(WRITE_FAILURE.with(|slot| slot.replace(Some((path.to_owned(), bytes)))));
+    run()
+}
+
+fn write_bytes(file: &mut std::fs::File, _path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(feature = "write-failure-tests")]
+    if let Some(limit) = WRITE_FAILURE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(path, _)| path == _path)
+            .map(|(_, limit)| *limit)
+    }) {
+        if let Some(prefix) = bytes.get(..limit) {
+            file.write_all(prefix)?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated disk full",
+            ));
+        }
+    }
+    file.write_all(bytes)
+}
+
 /// For a file Dutchman owns outright (a report it regenerates): replaced in one atomic step, with
 /// no retired copy.
 pub fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, None, |file| file.write_all(bytes))
+    write_with_mode(path, true, false, None, |file| {
+        write_bytes(file, path, bytes)
+    })
 }
 
 /// [`write_own`], readable by its owner only (a private report or key file).
 pub fn write_own_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, Some(0o600), |file| file.write_all(bytes))
+    write_with_mode(path, true, false, Some(0o600), |file| {
+        write_bytes(file, path, bytes)
+    })
+}
+
+#[cfg(test)]
+type MidWriteHook = Option<Box<dyn FnOnce()>>;
+
+// Thread-local so parallel tests cannot pause an unrelated output. Absent from production.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MID_WRITE: std::cell::RefCell<MidWriteHook> = const { std::cell::RefCell::new(None) };
 }
 
 /// Writes `bytes` to exactly `path`, atomically (see [`write_with`]).
 pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+    #[cfg(test)]
     use std::io::Write as _;
-    write_with(path, replace, |file| file.write_all(bytes))
+    write_with(path, replace, |file| {
+        #[cfg(test)]
+        {
+            let (first, rest) = bytes.split_at(bytes.len() / 2);
+            file.write_all(first)?;
+            MID_WRITE.with(|slot| {
+                if let Some(pause) = slot.take() {
+                    pause();
+                }
+            });
+            write_bytes(file, path, rest)
+        }
+        #[cfg(not(test))]
+        write_bytes(file, path, bytes)
+    })
 }
 
 /// Writes `bytes` to `path`, which is replaced only when `replace` is set; otherwise to the
@@ -450,6 +609,36 @@ pub fn write_new(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_output_relative_long_path_resolves_both_names() {
+        // Only the folder exists: resolving the final name must not require a file.
+        let root = tempfile::tempdir_in(".").unwrap();
+        // The temporary folder may be named absolutely; name it from the working folder.
+        let relative_folder = Path::new(root.path().file_name().unwrap())
+            .join("folder with spaces")
+            .join("a".repeat(90))
+            .join("b".repeat(90))
+            .join("c".repeat(90));
+        std::fs::create_dir_all(&relative_folder).unwrap();
+        let relative = relative_folder.join("design.sc");
+        assert!(relative.is_relative());
+        assert!(relative.as_os_str().len() > 260);
+        let final_path = resolved_output(&relative).unwrap();
+        let temporary = final_path.parent().unwrap().join(".dutchman-test.tmp");
+        assert!(final_path.is_absolute());
+        assert!(temporary.is_absolute());
+        assert_eq!(
+            final_path.parent(),
+            Some(std::fs::canonicalize(relative_folder).unwrap().as_path())
+        );
+        assert_eq!(temporary.parent(), final_path.parent());
+        assert_eq!(final_path.file_name(), relative.file_name());
+        #[cfg(windows)]
+        for path in [&final_path, &temporary] {
+            assert!(path.as_os_str().to_string_lossy().starts_with(r"\\?\"));
+        }
+    }
 
     #[test]
     fn numbers_before_the_extension() {
@@ -597,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn portable_keys_fold_normalisation_and_case() {
+    fn portable_keys_fold_normalization_and_case() {
         assert_eq!(portable_key(NFC), portable_key(NFD));
         assert_eq!(portable_key("Part.SC"), portable_key("part.sc"));
         assert_eq!(portable_key("CAF\u{c9}"), portable_key(NFD));
@@ -605,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_differs_by_normalisation_or_case_takes_the_slot() {
+    fn a_name_that_differs_by_normalization_or_case_takes_the_slot() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(format!("{NFC}.sc")), b"mine").unwrap();
         std::fs::write(dir.path().join("Part.sc"), b"mine").unwrap();
@@ -644,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn variants_and_same_file_ignore_normalisation_and_case() {
+    fn variants_and_same_file_ignore_normalization_and_case() {
         let base = PathBuf::from(format!("o/{NFC}.sc"));
         assert!(is_variant_of(Path::new(&format!("o/{NFD}.sc")), &base));
         assert!(is_variant_of(Path::new(&format!("o/{NFD} (3).SC")), &base));
@@ -684,12 +873,20 @@ mod tests {
             write(&path, b"one", false).unwrap();
             write_own(&path, b"two").unwrap();
             assert!(write(&path, b"three", false).is_err());
+            let numbered = write_new(&path, b"three", false).unwrap();
+            assert_eq!(numbered, dir.path().join("a (2).txt"));
+            assert!(write_with(&dir.path().join("failed.txt"), false, |_| {
+                Err(std::io::Error::other("synthetic write failure"))
+            })
+            .is_err());
         });
         let lines = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = lines.lines().collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].ends_with(&format!(" file write: {}", path.display())));
-        assert!(lines[1].ends_with(&format!(" file replace: {}", path.display())));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].ends_with(" file write: a.txt"), "{lines:?}");
+        assert!(lines[1].ends_with(" file replace: a.txt"), "{lines:?}");
+        assert!(lines[2].ends_with(" file write: a (2).txt"), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains(".dutchman-")));
     }
 }
 
@@ -747,5 +944,55 @@ mod absent_output_contract {
         .is_err());
         assert!(!output.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod readonly_tests {
+    #[test]
+    fn permission_denied_on_a_readonly_target_has_a_plain_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.sc");
+        std::fs::write(&path, b"original").unwrap();
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        let error = super::write_error(
+            &path,
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{}: the file is read-only; make it writable or choose another output",
+                path.display()
+            )
+        );
+        let error = super::write_error(&path, std::io::Error::from_raw_os_error(2));
+        assert_eq!(error.raw_os_error(), Some(2));
+        std::fs::set_permissions(&path, original).unwrap();
+        let error = super::write_error(&path, std::io::Error::from_raw_os_error(13));
+        assert_eq!(error.raw_os_error(), Some(13));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_mode_allows_atomic_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.sc");
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        super::write(&path, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"converted");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
