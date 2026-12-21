@@ -74,6 +74,9 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 
 `dutchman convert project.zip` and `dutchman convert project-folder` convert a whole
 project. The short forms `dutchman project.zip` and `dutchman project-folder` also work.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new folder beside the input, named `project (SolidCraft)`;
 use `-o DIR` to choose another. `convert-all` also accepts ZIP inputs and its `--out-dir`
 is optional, defaulting beside the first input. ZIP extraction uses a private temporary
@@ -101,6 +104,9 @@ See [Onshape](onshape.md#before-you-fetch).
 Omit the output to write beside the input, using its stem and the extension chosen by
 `--to`: `.sc` (default), `.FCMacro`, or `.FCStd` for model output.
 Targets before SolidCraft 0.25.1 get `.solidcraft` by default.
+For `convert`, the output folder must already exist: Dutchman does not create it.
+If it is missing, conversion fails with exit 1 and a message naming the folder.
+Create the folder and try again.
 `--to dxf` writes one `part-PageName.dxf` per TechDraw page; see
 [TechDraw drawing output](freecad.md#techdraw-to-dxf). If a model default exists, Dutchman
 writes the next free name (`part (2).sc`) and leaves it as it is. A default
@@ -111,7 +117,9 @@ new design is numbered, with a line saying why. `--replace` (`--force` means the
 existing file without asking, sending it to the trash (or keeping it beside the new one as
 `name.replaced-<time>.sc`); `DUTCHMAN_NO_TRASH=1` always keeps it beside. The old `--no-clobber` is
 accepted and does nothing, and `--force` conflicts with it. The report names the file actually
-written. Built-in commands win
+written. When a file is kept, the note on stderr names it, says it was left untouched, and points to
+`--force` to replace it or `-o PATH` to write elsewhere; the exit code is still `0`, because the design
+was written. If a run is refused because the output exists, the exit code is `1`. Built-in commands win
 over files with the same name; use `dutchman convert pilot` for a file named `pilot`.
 Installed tools take precedence over bare files; otherwise an existing file or a recognized
 CAD extension selects conversion.
@@ -374,6 +382,11 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
+The `convert` and `convert-all` commands check the output folder before converting. A
+read-only folder or volume fails with exit code `1`; the message names the folder and asks
+you to choose a writable folder or enable write access. For a new folder, the check uses
+its nearest existing parent. Write access can still change after this check.
+
 - **Exit code:** `0` when the design was written; `3` when it was written but some parts
   couldn't be placed (the JSON report says which); `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
@@ -390,9 +403,20 @@ dutchman convert in.ipt out.sc --json --quiet
 
 ## Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 `convert-all` converts every file named, and every file Dutchman knows inside the folders
 named (with their subfolders; symbolic links are not followed). The designs go to
 `--out-dir` when supplied, otherwise a new folder beside the first input, keeping the folder layout. A file that fails does not stop the others.
+
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
 
 ```sh
 dutchman convert-all --jobs 2 --out-dir converted project
@@ -423,7 +447,14 @@ output folder (`--log FILE` puts it elsewhere). This log, ordinary JSON, and the
 file names and paths; keep them private. For an issue, request `--report-anon FILE`, review
 it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files in the folders that are not in
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
-only when every file converted, else 1. `--jobs N` sets how many files
+when no conversions failed, including when there is nothing to convert, and 1 when
+one or more conversions failed. Skipped files do not count as failures. A memory-budget
+refusal uses exit code 2. An empty folder or a folder containing only unsupported files
+says "No designs were found," with a pointer to `dutchman formats` for supported
+extensions. If a converter crashes or is killed before writing a complete report,
+that file is recorded as failed and the batch continues. For an unexplained crash
+or kill, the message suggests `--max-memory` or reporting the failure.
+`--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the
@@ -434,6 +465,9 @@ It takes the same options as
 `convert`, and `--json` prints one `dutchman.convert-all/1` report holding a
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
+
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
 
 Folder paths are relative to each input folder: `in/ProjectA/part.f3d` writes
 `out/ProjectA/part.sc`. Linked design companions are written beside that design.
@@ -451,7 +485,9 @@ Large batches:
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
-  converted again; their results come from the journal. Files another version of Dutchman
+  converted again; their results come from the journal. A file counts as changed when its
+  size or its modification time differs from what the journal recorded; it is converted again
+  and its new result is recorded. Files another version of Dutchman
   recorded, or an older journal format (before 0.1.4), are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
@@ -622,7 +658,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.56–0.68.
+default minor (currently 0.60). The current window is 0.58–0.69.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
