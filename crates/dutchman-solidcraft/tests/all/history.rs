@@ -30760,11 +30760,39 @@ fn solid_edge_two_sided_revolve_extents_keep_both_ends() {
 }
 
 #[test]
-fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+fn solid_edge_through_all_revolve_rebuilds_a_full_turn() {
     let _integration_test = crate::parallel_test();
     let mut operation = design_revolve(1, 1.0);
     operation["value"]["span"] =
         design_span(json!({"kind": "at_origin"}), json!({"kind": "through_all"}));
+    let model = design_cube(
+        vec![design_feature(1, "Protrusion", operation)],
+        &[(1, 1)],
+        None,
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let feature = &document["features"][1];
+    assert_eq!(feature["type"], "revolve", "{report:?}");
+    let degrees: f64 = feature["angle"]
+        .as_str()
+        .unwrap()
+        .trim_end_matches(" deg")
+        .parse()
+        .unwrap();
+    assert!((degrees.abs() - 360.0).abs() < 1e-6, "{feature}");
+}
+
+#[test]
+fn solid_edge_revolve_material_search_keeps_a_precise_refusal() {
+    let _integration_test = crate::parallel_test();
+    let mut operation = design_revolve(1, 1.0);
+    operation["value"]["span"] = design_span(
+        json!({"kind": "at_origin"}),
+        json!({"kind": "through_next"}),
+    );
     let (_, report) = projected(design_cube(
         vec![design_feature(1, "Cutout", operation)],
         &[(1, 1)],
