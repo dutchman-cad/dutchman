@@ -178,6 +178,7 @@ pub(super) fn project(
                 );
             };
             let geometry = state
+                .ok_or_else(missing_state)?
                 .get("face_geometry")
                 .and_then(Value::as_array)
                 .ok_or("its neutral face's side is not stated by its input topology")?;
