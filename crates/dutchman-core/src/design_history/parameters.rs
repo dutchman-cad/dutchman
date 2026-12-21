@@ -139,7 +139,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         ordered.push((rank, position.unwrap_or(u64::MAX), id, row, owner));
     }
     ordered.sort_by_key(|(rank, position, id, _, _)| (*rank, *position, *id));
-    // Unlabelled positional sketch dimensions still have an identity. Give
+    // Unlabeled positional sketch dimensions still have an identity. Give
     // them the conventional one-based constraint label without reading native bytes.
     if scope.design.rows("sketches").len() > MAX_RECORDS {
         return Err("the design has too many sketch records".into());

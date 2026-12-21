@@ -640,10 +640,11 @@ fn placement(
                 // A single spatial hole is loaded through SolidCraft's legacy Single
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
+                // Datum starts are new work, so they take the window's side-control gate.
                 let datum_start =
                     definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
                 if (datum_start
-                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version))
+                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
                         == Some("through_all")
                         && crate::VersionGate::DirectedThroughHoleSide
