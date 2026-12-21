@@ -370,6 +370,13 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
+    let before = builder.outcomes.len();
+    retain_unassigned_history(model, &mut builder.outcomes);
+    if builder.outcomes.len() > before {
+        builder.histories.push((model.name.clone(), Check::Partial(
+            "some read steps could not be assigned to a part; the original geometry is retained".to_owned(),
+        )));
+    }
     let result = rooted(
         model,
         builder.writer.import_only,
@@ -2117,8 +2124,45 @@ fn snap(frame: &[[f64; 4]; 3]) -> Value {
     json!({"type": "frame", "origin": column(3), "z": column(2), "x": column(0)})
 }
 
-/// A source sketch emitted outside a body's timeline is still an editable source feature.
-/// Associate it with the ids recorded during emission, without inferring a link from a name.
+// Slicing must never turn a read step into an absent step in the design totals.
+fn retain_unassigned_history(model: &Model, reported: &mut Vec<FeatureOutcome>) {
+    let Some((rows, _)) = dutchman_core::design_history::project(&model.ir, &mut Report::default())
+    else {
+        return;
+    };
+    retain_unassigned_rows(&rows, reported);
+}
+
+fn retain_unassigned_rows(rows: &Value, reported: &mut Vec<FeatureOutcome>) {
+    for source in rows
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = source.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if reported
+            .iter()
+            .any(|row| row.source_id.as_deref() == Some(id))
+        {
+            continue;
+        }
+        reported.push(FeatureOutcome {
+            source_id: Some(id.to_owned()),
+            selected_face_ids: Vec::new(), fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(), output: Default::default(),
+            name: source.get("name").and_then(Value::as_str).map(str::to_owned),
+            kind: source.pointer("/definition/value/kind").and_then(Value::as_str).unwrap_or("unknown").to_owned(),
+            status: FeatureStatus::Blocked,
+            reason: Some("the step was read, but its part ownership or output could not be proven; the original geometry is retained".to_owned()),
+            ordinal: source.get("ordinal").and_then(Value::as_u64), variant: None,
+            profile_unverified: false, reapplied: false, final_body: false, inferred: None,
+        });
+    }
+}
+
 fn independent_sketch_outcomes(
     model: &Model,
     emitted: &BTreeMap<String, Vec<u64>>,
@@ -2637,5 +2681,35 @@ mod outcome_tests {
         assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
+    }
+}
+
+#[cfg(test)]
+mod feature_history_accounting_tests {
+    use super::*;
+
+    #[test]
+    fn feature_history_keeps_unmatched_steps_and_deduplicates_by_identity() {
+        let source = json!({"features":[
+            {"id":"first-step", "name":"Step", "ordinal":0},
+            {"id":"second-step", "name":"Step", "ordinal":1},
+            {"id":"unmatched-step", "ordinal":2}
+        ]});
+        let mut rows = Vec::new();
+        retain_unassigned_rows(&source, &mut rows);
+        retain_unassigned_rows(&source, &mut rows);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.status == FeatureStatus::Blocked
+            && row
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("could not be proven"))));
+    }
+
+    #[test]
+    fn feature_history_empty_design_adds_no_steps() {
+        let mut rows = Vec::new();
+        retain_unassigned_rows(&json!({"features":[]}), &mut rows);
+        assert!(rows.is_empty());
     }
 }

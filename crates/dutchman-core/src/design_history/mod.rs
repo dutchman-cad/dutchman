@@ -660,6 +660,24 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // A scope can name a document container while its output bodies belong to an
+    // embedded component. Only explicit body membership can bridge those identities.
+    let definitions = serde_json::to_value(&ir.model.product_definitions).ok();
+    for row in &mut out.features {
+        let id = row.get("id").and_then(Value::as_str);
+        if id
+            .and_then(|id| plan.features.get(id))
+            .and_then(|feature| text(feature, "component"))
+            .is_some()
+        {
+            continue;
+        }
+        if let Some(owner) = output_owner(row, definitions.as_ref().unwrap_or(&Value::Null)) {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("product_definition".to_owned(), json!(owner));
+            }
+        }
+    }
     let unbound = ir
         .geometry
         .bodies
@@ -675,6 +693,31 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         );
     }
     out.finish(report, &plan)
+}
+
+/// Resolve every stated output to the same, unique definition. Missing or shared
+/// membership is not evidence of ownership.
+fn output_owner(row: &Value, definitions: &Value) -> Option<String> {
+    let outputs = row.get("outputs")?.as_array()?;
+    if outputs.is_empty() {
+        return None;
+    }
+    let mut owner = None;
+    for output in outputs {
+        let body = output.as_str()?;
+        let mut candidates = definitions.as_array()?.iter().filter(|definition| {
+            definition
+                .get("bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|bodies| bodies.iter().any(|id| id.as_str() == Some(body)))
+        });
+        let id = text(candidates.next()?, "id")?;
+        if candidates.next().is_some() || owner.as_deref().is_some_and(|owner| owner != id) {
+            return None;
+        }
+        owner = Some(id.to_owned());
+    }
+    owner
 }
 
 /// The history the design states, ahead of any row.
