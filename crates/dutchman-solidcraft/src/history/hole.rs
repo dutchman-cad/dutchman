@@ -1188,9 +1188,21 @@ fn start_face(
     ctx: &Context,
 ) -> Result<PlanarFace, String> {
     match entry_face(feature, selection, ctx) {
-        Err(reason) if reason.contains(super::face_profile::NO_EDGE_GEOMETRY) => {
+        Err(reason)
+            if reason.contains(super::face_profile::NO_EDGE_GEOMETRY)
+                || selection
+                    .and_then(|value| value.pointer("/value/faces"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| faces.len() > 1) =>
+        {
             let (point, normal) =
-                super::faces::start_plane(ctx, feature, selection).map_err(|_| reason.clone())?;
+                super::faces::start_plane(ctx, feature, selection).map_err(|plane_reason| {
+                    if reason.contains(super::face_profile::NO_EDGE_GEOMETRY) {
+                        reason.clone()
+                    } else {
+                        plane_reason
+                    }
+                })?;
             let normal = unit(normal).ok_or(reason)?;
             let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
                 .into_iter()

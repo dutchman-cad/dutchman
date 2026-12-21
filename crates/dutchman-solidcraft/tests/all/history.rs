@@ -4995,8 +4995,13 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Replacing the location-sketch feature also removes its unused sketch arena.
     // Otherwise translation inserts that orphan sketch back into the timeline.
-    let replaced_sketch =
-        wire["model"]["features"][2]["definition"]["value"]["value"]["sketch"]["sketch"].clone();
+    let replaced_sketch = wire["model"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] != SKETCH)
+        .map(|sketch| sketch["id"].clone())
+        .unwrap_or(Value::Null);
     if !replaced_sketch.is_null() {
         wire["model"]["sketches"]
             .as_array_mut()
@@ -30978,7 +30983,7 @@ fn thread_base_cylinder(with_input: bool) -> Model {
     .unwrap();
     let m = &mut wire["model"];
     m["history_bodies"] = json!([{"id":"synthetic:thread:history#0","produced_by":"f3d:model:feature#1",
-        "state":{"ordinal":1,"identifier":7},"topology":topology}]);
+        "state_of": "synthetic:cube:body#0", "state":{"ordinal":1,"identifier":7},"topology":topology}]);
     m["features"]
         .as_array_mut()
         .unwrap()

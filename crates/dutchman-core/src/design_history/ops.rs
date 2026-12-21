@@ -1885,6 +1885,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
     }
+    if input.is_none() && selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
+        return Err("its selected input topology does not uniquely belong to this feature".into());
+    }
     let state = input.ok_or("its resolved historical input topology is missing")?;
     let members = state
         .get("edges")

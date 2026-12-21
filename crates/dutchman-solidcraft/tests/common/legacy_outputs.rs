@@ -499,6 +499,26 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
             .flatten()
             .enumerate()
         {
+            // A consumed result may have no final B-rep, but its producer still
+            // declares this identity at its historical checkpoint.
+            let records = &mut evaluation["content"]["delta"]["records"]["bodies"];
+            if !records
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == *body)
+            {
+                records
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":body,"kind":"solid"}));
+                records
+                    .as_array_mut()
+                    .unwrap()
+                    .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+            }
+            evaluation["content"]["delta"]["owners"][body.as_str().unwrap()] =
+                evaluation["scope"].clone();
             let entity = json!({"kind":"body","value":body});
             names.retain(|entry| entry[0] != entity);
             names.push(json!([entity, {"name":{"kind":"generated","value":{
