@@ -4045,7 +4045,7 @@ fn onshape_variable_step_keeps_parameter_bound_design_history() {
         let mut parameter = length_parameter(1, "Depth", Some(7.5));
         parameter["position"] = json!(0);
         parameter["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
-            "value":{"text":"7.5 mm","refs":[],"measures":[]}}});
+            "value":{"text":"7.5[mm]","refs":[],"measures":[]}}});
         let mut parameters = vec![parameter.clone()];
         let mut features = vec![feature(2, "Assignment", native("onshape:assignVariable"))];
         if reassign {
