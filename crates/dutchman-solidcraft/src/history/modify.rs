@@ -570,6 +570,17 @@ pub(super) fn mirror(
     } else {
         None
     };
+    let names = names.or_else(|| {
+        (ctx.target_version >= crate::SolidCraftVersion::V0_60_0
+            && !combine
+            && bodies.len() == 1
+            && source
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty))
+        .then(|| super::extrude::body_names(source, ctx, "new_body"))
+        .flatten()
+    });
     let mut mapped = feature(
         source,
         ctx,

@@ -611,7 +611,9 @@ impl<'a> StateIndex<'a> {
         }
         final_outputs_at(self, self.outputs.places.get(feature))
     }
-    pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+    /// Body identities explicitly named as outputs of this feature, including
+    /// modified bodies that already existed in its input state.
+    pub fn named_outputs(&self, feature: &str) -> Vec<String> {
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
