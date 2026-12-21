@@ -236,6 +236,11 @@ struct StoredState {
     name_count: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> StateIndex<'a> {
     /// Index the timeline once, resolving each evaluation only on its first use.
     pub fn new(ir: &'a CadIr) -> Self {
@@ -307,6 +312,8 @@ impl<'a> StateIndex<'a> {
         resolved
             .entry(evaluation.id.as_str().to_owned())
             .or_insert_with(|| {
+                #[cfg(test)]
+                RESOLUTIONS.with(|count| count.set(count.get() + 1));
                 let state = self
                     .ir
                     .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())

@@ -13546,14 +13546,9 @@ fn curved_end_state_and_membership_limits() {
             .unwrap()
             .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-        let started = std::time::Instant::now();
         let (_, report) = convert(&model, &trim_extent_writer());
-        if case == "too many states" {
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(30),
-                "oversized inventory must be refused before resolving stored states"
-            );
-        }
+        // The core inventory regression checks the resolver cache directly;
+        // elapsed conversion time depends on the shared runner's load.
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
             report.outcome().unwrap().features[2].status,
