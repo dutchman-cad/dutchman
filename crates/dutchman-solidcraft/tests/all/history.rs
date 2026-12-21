@@ -16470,6 +16470,117 @@ fn solidcraft_splits_a_base_features_body_into_two_halves() {
     );
 }
 
+/// Converts a Fusion file of `fixtures` and returns its written features named `kind`. With a
+/// SolidCraft CLI the whole history has to match the stored bodies, whose measures are
+/// Fusion's own: each body's name, volume in mm³ and lowest X, all with `faces` faces.
+fn fusion_splits(file: &str, kind: &str, bodies: &[(&str, f64, f64)], faces: usize) -> Vec<Value> {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures")
+        .join(file);
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    // Split Face needs SolidCraft 0.52; the target is stated so an older CLI does not set it.
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let splits: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == kind)
+        .cloned()
+        .collect();
+    assert_eq!(splits.len(), 1, "{file}: {}", history_line(&report));
+    // The gate of `two_sided_split_cli` is SolidCraft 0.52 too.
+    if let Some(cli) = two_sided_split_cli() {
+        let checked = writer.verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &checked);
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{file}: {}",
+            history_line(&report)
+        );
+        let result = evaluated(&cli, &bytes);
+        let got = result["bodies"].as_array().unwrap();
+        assert_eq!(got.len(), bodies.len(), "{file}: {result}");
+        for (name, volume, low) in bodies {
+            let body = got
+                .iter()
+                .find(|body| body["name"] == *name)
+                .unwrap_or_else(|| panic!("{file}: no body {name}: {result}"));
+            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
+            assert!(near(&body["volume_mm3"], *volume), "{file}: {body}");
+            assert!(near(&body["bbox"]["min"][0], *low), "{file}: {body}");
+            assert_eq!(body["faces"], faces, "{file}: {body}");
+        }
+    }
+    splits
+}
+
+/// The point and the unit normal of a written split's plane.
+fn split_plane(split: &Value) -> ([f64; 3], [f64; 3]) {
+    let read = |key: &str| {
+        let v = split["plane"]["plane"][key].as_array().unwrap();
+        [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+    };
+    let ([a, b, c], [x, y, z]) = (read("x_dir"), read("y_dir"));
+    (
+        read("origin"),
+        [b * z - c * y, c * x - a * z, a * y - b * x],
+    )
+}
+
+#[test]
+fn a_fusion_body_split_by_a_construction_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_body_plane.f3d",
+        "split",
+        &[("Base", 4500.0, 0.0), ("Base (1)", 7500.0, 15.0)],
+        6,
+    );
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    // The piece that keeps the name in Fusion lies on the low X side.
+    assert!((normal[0] + 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_body_split_by_an_origin_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_body_origin.f3d",
+        "split",
+        &[
+            ("T", 8000.0, -20.0),
+            ("T (1)", 8000.0, 0.0),
+            ("B", 8000.0, -10.0),
+        ],
+        6,
+    );
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!(origin[0].abs() < 1e-9, "{origin:?}");
+    // The piece that keeps the name in Fusion lies on the low X side.
+    assert!((normal[0] + 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_face_split_by_a_construction_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_face_plane.f3d",
+        "split_face",
+        &[("Base", 12000.0, 0.0)],
+        7,
+    );
+    let (origin, _) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    assert_eq!(splits[0]["faces"].as_array().unwrap().len(), 1);
+}
+
 /// The split cube whose tool is one face of the input topology: a square on the plane x = 5
 /// (`lift` raises one corner off it, so the face is not flat), or `selection` instead.
 fn split_by_face(lift: f64, selection: Option<Value>) -> Model {
