@@ -221,8 +221,9 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
     })
 }
 
-/// A rigid group states its members and no frames: each member is held where its occurrence
-/// places it. So the group is written as fixed joints from its first member to each other one,
+/// Native locators order as-built connectors; the member set may be sorted independently.
+/// Without locators, each member is held where its occurrence places it.
+/// The group is written as fixed joints from its first connector to each other one,
 /// whose two frames are the definition's own frame as each member sees it where it is stored.
 /// Such a joint closes only while both members keep their places relative to each other.
 fn rigid_group(
@@ -249,9 +250,17 @@ fn rigid_group(
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
-    for member in members {
+    let ordered = rigid_members_in_locator_order(members, definition)?;
+    for member in ordered {
         match member_connector(member, origin.as_ref(), occurrences) {
-            Some(connector) => connectors.push(connector),
+            Some(mut connector) => {
+                if let Some(frame) = rigid_member_frame(member, definition)? {
+                    if let Some(fields) = connector.as_object_mut() {
+                        fields.insert("frame".to_owned(), json!(frame));
+                    }
+                }
+                connectors.push(connector);
+            }
             None => unread = true,
         }
     }
@@ -265,15 +274,137 @@ fn rigid_group(
     if out.len().saturating_add(rest.len()) > MAX_ROWS {
         return Err("too many joint rows".to_owned());
     }
+    // Locator-backed groups assign frames to parts already built in place.
+    let as_built_group = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| options.keys().any(|key| key.starts_with("f3d:locator.")));
     for (number, member) in rest.iter().enumerate() {
         out.push(
             json!({"id":format!("{id}:member:{number}"),"name":feature.get("name"),
-            "suppressed":suppressed,"operands":{"kind":"pair","value":{
+            "suppressed":suppressed,"as_built_group":as_built_group,"operands":{"kind":"pair","value":{
                 "kind":{"kind":"fixed","angle":0.0,"translation_offset":[0.0,0.0,0.0]},
                 "frame_sense":"aligned","connectors":[first, member]}}}),
         );
     }
     Ok(())
+}
+
+/// Match native locator paths to typed members without treating the sorted set as order.
+/// Unmatched native paths are not typed occurrence references and cannot be projected here.
+fn rigid_members_in_locator_order<'a>(
+    members: &'a [Value],
+    definition: &Value,
+) -> Result<Vec<&'a Value>, String> {
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok(members.iter().collect());
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    let mut locators = BTreeMap::new();
+    for (key, option) in options {
+        let Some(number) = key.strip_prefix("f3d:locator.") else {
+            continue;
+        };
+        let number = number
+            .parse::<usize>()
+            .map_err(|_| "a rigid group locator number is not supported yet")?;
+        let text = option
+            .pointer("/value/value")
+            .and_then(Value::as_str)
+            .ok_or("a rigid group locator is not text")?;
+        let (path, _) = text
+            .rsplit_once(": ")
+            .ok_or("a rigid group locator frame is not stated")?;
+        locators.insert(number, path);
+    }
+    if locators.is_empty() {
+        return Ok(members.iter().collect());
+    }
+    let mut by_path = BTreeMap::new();
+    for member in members {
+        let path = member
+            .as_array()
+            .filter(|path| path.len() <= MAX_PATH)
+            .ok_or("a rigid group member path is not supported yet")?;
+        let ids = path
+            .iter()
+            .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("a rigid group occurrence is not stated")?;
+        by_path.insert(ids.join("/"), member);
+    }
+    if !locators
+        .get(&0)
+        .is_some_and(|path| by_path.contains_key(*path))
+    {
+        return Err("a rigid group anchor has no placed member".into());
+    }
+    let mut ordered = Vec::new();
+    for path in locators.values() {
+        if let Some(member) = by_path.remove(*path) {
+            ordered.push(member);
+        }
+    }
+    if !by_path.is_empty() || ordered.is_empty() {
+        return Err("a rigid group member has no native locator".into());
+    }
+    Ok(ordered)
+}
+
+/// Prefer the explicit as-built connector over a frame inferred from today's pose.
+/// These are design operation options supplied by cadmpeg, not native file bytes.
+fn rigid_member_frame(member: &Value, definition: &Value) -> Result<Option<[[f64; 4]; 3]>, String> {
+    let Some(path) = member.as_array() else {
+        return Ok(None);
+    };
+    let ids: Option<Vec<_>> = path
+        .iter()
+        .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+        .collect();
+    let Some(ids) = ids else { return Ok(None) };
+    let path = ids.join("/");
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    for (key, option) in options {
+        if !key.starts_with("f3d:locator.") {
+            continue;
+        }
+        let Some(text) = option.pointer("/value/value").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((named, numbers)) = text.rsplit_once(": ") else {
+            continue;
+        };
+        if named != path {
+            continue;
+        }
+        let mut numbers = numbers.split_whitespace();
+        let mut frame = IDENTITY;
+        for cell in frame.iter_mut().flatten() {
+            *cell = numbers
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+                .ok_or("a rigid group connector frame is not finite")?;
+        }
+        if numbers.next().is_some() {
+            return Err("a rigid group connector frame has too many coordinates".into());
+        }
+        return Ok(Some(frame));
+    }
+    Ok(None)
 }
 
 /// One member's side of its group's joints, or `None` when the design does not say where the
@@ -300,8 +431,8 @@ fn member_connector(
         return Some(json!({"frame":IDENTITY,
             "operand":{"container":origin?,"subelements":[]}}));
     };
-    // Read in the outermost occurrence the path names: the definition's frame as the member's
-    // stored placement sees it.
+    // The definition frame as seen from the member at its stored placement.
+    // Assembly normalization rebases nested frames into the outer container.
     let frame = crate::placement::inverse(&placed);
     Some(
         json!({"frame":frame,"operand":{"container":{"kind":"occurrence",
