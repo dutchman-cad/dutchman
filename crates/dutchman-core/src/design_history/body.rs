@@ -624,11 +624,34 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
-    // Keep opaque options refused even when their values look like typed facts.
+    // The Inventor solid-split parser proves two distinct outputs. Its recorded
+    // side Boolean does not discard either piece; trim kept-side controls remain refused.
+    // Keep every other opaque option refused.
     for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
+        let solid_split_control = key == "native_options"
+            && kind(operation) == Some("split")
+            && value.pointer("/mode/kind").and_then(Value::as_str) == Some("by_tools")
+            && value.pointer("/mode/kept").is_none()
+            // Surface trims can have an unread kept side and a body tool. They
+            // must not borrow the solid-split control rule.
+            && (value.pointer("/mode/tools/kind").and_then(Value::as_str) == Some("plane")
+                || value.pointer("/mode/tools/tools/picks/value")
+                    .and_then(Value::as_array).is_some_and(|picks| matches!(picks.as_slice(), [pick]
+                        if matches!(selection_kind(pick).and_then(Value::as_str), Some("face" | "native")))))
+            && value.pointer("/mode/targets/picks/value")
+                .and_then(Value::as_array).is_some_and(|picks| matches!(picks.as_slice(), [pick]
+                    if matches!(selection_kind(pick).and_then(Value::as_str), Some("body" | "native"))))
+            && value.get(key).and_then(Value::as_object).is_some_and(|options| {
+                options.len() == 1
+                    && options.get("inventor:property_6_boolean").is_some_and(|control| {
+                        control == &json!({"kind":"bool","value":{"kind":"literal","value":true}})
+                            || control == &json!({"kind":"bool","value":{"kind":"literal","value":false}})
+                    })
+            });
+        if !solid_split_control
+            && value
+                .get(key)
+                .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
         {
             return Err(format!("split {key} is not supported yet"));
         }
@@ -666,6 +689,45 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         _ => return Err("its split targets are not supported yet".into()),
     };
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if kind(tools) == Some("plane") {
+        let mut construction = tools.clone();
+        if let Some(fields) = construction.as_object_mut() {
+            fields.remove("kind");
+        }
+        let id = construction
+            .pointer("/inputs/0/reference/value/picks/value/0/target/value/feature")
+            .and_then(Value::as_str)
+            .ok_or("its splitting datum identity is missing")?;
+        let expected = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"datum","value":{"feature":id}}}]}}}}],"after":[],"resolved_in":{}});
+        // Deserialize and serialize to normalize omitted empty/default construction fields.
+        type Plane = cadmpeg_ir::design::construction::Construction<
+            cadmpeg_ir::design::construction::kinds::Plane,
+        >;
+        let canonical = |v: &Value| -> Result<Value, String> {
+            let plane: Plane = serde_json::from_value(v.clone())
+                .map_err(|_| "its splitting plane construction is not supported yet".to_owned())?;
+            serde_json::to_value(plane)
+                .map_err(|_| "its splitting plane cannot be represented".to_owned())
+        };
+        if canonical(&construction)? != canonical(&expected)? {
+            return Err("its splitting plane construction is not supported yet".into());
+        }
+        if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+            return Err("its split method is not supported yet".into());
+        }
+        let mut row = json!({"targets":targets,"tool":{"kind":"plane","value":{"plane":id}}});
+        if label == "split_face" {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert(
+                    "method".into(),
+                    json!({"kind":"surface_intersection","extend":false}),
+                );
+            }
+        }
+        return Ok(json!({"kind":label,"value":row}));
+    }
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
     }

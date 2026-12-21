@@ -978,3 +978,8 @@ An unstated output body form remains unresolved; Dutchman does not infer a solid
 from closed profiles. Sweep targets whose members are unread remain unresolved
 even when the input contains a single body. These cases need typed operands from
 cadmpeg; replay verification remains required for supported histories.
+
+Inventor solid splits also accept a typed plane construction coincident with exactly one
+earlier datum plane. Extra construction constraints and unknown source controls still stop
+the history. The solid split’s recorded side Boolean does not discard either result piece;
+trim operations with a kept-side choice are not mapped by this rule.

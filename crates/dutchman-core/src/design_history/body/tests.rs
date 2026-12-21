@@ -300,3 +300,49 @@ fn split_face_normalization_preserves_sketch_tools() {
         }
     }
 }
+
+#[test]
+fn inventor_solid_split_accepts_only_the_recorded_side_boolean() {
+    let mut op = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "tools":{"kind":"plane","inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":"test:design:feature#plane"}}}]}}}}],"after":[],"resolved_in":{}},
+        "method":{"kind":"intersect"}}}});
+    let typed: cadmpeg_ir::design::feature::FeatureOperation =
+        serde_json::from_value(op.clone()).unwrap();
+    assert_eq!(
+        normalize(&serde_json::to_value(typed).unwrap()).unwrap()["kind"],
+        "split_body"
+    );
+    let mut faces = op.clone();
+    faces["value"]["mode"]["targets"]["picks"]["value"][0]["resolved"] =
+        json!([{"kind":"face","value":"test:model:face#1"}]);
+    assert_eq!(
+        normalize(&faces).unwrap()["value"]["method"],
+        json!({"kind":"surface_intersection","extend":false})
+    );
+    for side in [true, false] {
+        op["value"]["native_options"] = json!({"inventor:property_6_boolean":{"kind":"bool","value":{"kind":"literal","value":side}}});
+        let row = normalize(&op).unwrap();
+        assert_eq!(row["kind"], "split_body");
+        assert_eq!(
+            row["value"]["tool"]["value"]["plane"],
+            "test:design:feature#plane"
+        );
+    }
+    let mut unread_trim = op.clone();
+    unread_trim["value"]["mode"]["tools"] = json!({"kind":"geometry",
+        "tools":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"body","value":"test:model:body#tool"}}]}}});
+    assert!(normalize(&unread_trim)
+        .unwrap_err()
+        .contains("native_options"));
+    op["value"]["mode"]["kept"] = json!({"kind":"forward"});
+    assert!(normalize(&op).is_err());
+    op["value"]["mode"].as_object_mut().unwrap().remove("kept");
+    op["value"]["native_options"]["unknown:control"] = json!(true);
+    assert!(normalize(&op).is_err());
+    op["value"]["native_options"] = json!({});
+    op["value"]["mode"]["tools"]["inputs"][0]["reversed"] = json!({"kind":"literal","value":true});
+    assert!(normalize(&op).is_err());
+}
