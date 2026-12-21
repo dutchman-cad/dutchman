@@ -8457,7 +8457,7 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
                     assert_eq!(layout["kind"], "circular");
                     layout["value"]["angular"]["spacing"] = json!({
                         "kind": "pitch", "value": {
-                            "count": {"kind": "literal", "value": 8.0},
+                            "count": {"kind": "literal", "value": 8},
                             "pitch": {"kind": "literal", "value": std::f64::consts::TAU / 8.0}
                         }
                     });

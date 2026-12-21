@@ -1841,6 +1841,32 @@ fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
 }
 
 #[test]
+fn a_primary_native_consumer_keeps_the_earlier_prefix() {
+    let mut wire = independent_modeling_roots();
+    let mut consumer = wire["design"]["features"][1].clone();
+    consumer["id"] = json!(feature_id(3));
+    consumer["definition"]["operation"] = json!({"kind":"native","value":"synthetic binder"});
+    consumer["inputs"] = json!([{"kind":"feature","value":feature_id(2)}]);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(consumer);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(3)}));
+    for operation in [
+        json!({"kind":"native","value":"synthetic binder"}),
+        json!({"kind":"stored","value":{"bodies":[],"origin":{"kind":"linked"}}}),
+    ] {
+        wire["design"]["features"][2]["definition"]["operation"] = operation;
+        let order = super::timeline::order(&wire["design"]).unwrap();
+        assert!(!order.refusals.contains_key(&feature_id(1)));
+        assert!(order.refusals[&feature_id(3)].contains("cross-root"));
+    }
+}
+
+#[test]
 fn cross_root_consumption_is_declined() {
     for (consumer, producer) in [(0, 2), (1, 1)] {
         let mut wire = independent_modeling_roots();

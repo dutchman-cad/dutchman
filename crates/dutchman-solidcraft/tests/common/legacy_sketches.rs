@@ -446,6 +446,22 @@ fn constraints(row: &Value) -> Vec<Value> {
             })
             .collect();
     }
+    if definition["kind"] == "repeated_distance" {
+        return definition["measurements"].as_array().unwrap().iter().enumerate()
+            .filter_map(|(index, measurement)| {
+                let along = match measurement["kind"].as_str().unwrap() {
+                    "horizontal" => "horizontal",
+                    "vertical" => "vertical",
+                    "aligned" => "aligned",
+                    _ => return None,
+                };
+                Some(json!({"id":format!("{}-{index}", row["id"].as_str().unwrap()),
+                    "sketch":row["sketch"],"relation":{"kind":"distance","value":{
+                        "a":measurement["first"],"b":measurement["second"],
+                        "along":{"kind":along},"value":{"kind":"parameter","value":definition["parameter"]}}},
+                    "native_options":{},"source_settings":{}}))
+            }).collect();
+    }
     if definition["kind"] == "coradial" {
         return ["concentric", "equal"]
             .into_iter()

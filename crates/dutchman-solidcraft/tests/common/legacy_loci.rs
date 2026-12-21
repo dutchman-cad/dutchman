@@ -155,6 +155,18 @@ pub(super) fn prepare(row: &Value, wire: &mut Value) -> Option<Value> {
     let id = row["id"].clone();
     let sketch = row["sketch"].clone();
     let d = &mut row["definition"];
+    if d["kind"] == "distance_loci_value" && d["parameter"].is_string() {
+        d["kind"] = json!("distance_loci");
+    }
+    if d["kind"] == "repeated_distance" {
+        for measurement in d["measurements"].as_array_mut()? {
+            for key in ["first", "second"] {
+                if let Some(mapped) = locus(&measurement[key], wire) {
+                    measurement[key] = mapped;
+                }
+            }
+        }
+    }
     match d["kind"].as_str()? {
         "point_symmetric" => {
             let translated = (|| -> Option<Value> {
