@@ -250,10 +250,55 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     std::fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
     let model =
         dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
+    // Keep the original two-body case: it must retain the binder proof while
+    // declining the independent solid recipe, rather than joining the timelines.
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    // This two-Body recipe has a separate replay body-count mismatch. Verify the helper's
-    // source-plane mapping independently of that unrelated body grouping.
+    assert!(mapping
+        .features
+        .as_ref()
+        .unwrap_err()
+        .contains("multiple modeling timelines"));
+    let helper = mapping
+        .outcomes
+        .iter()
+        .find(|f| f.name.as_deref() == Some("DatumReference"))
+        .unwrap();
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+
+    // Restore this plane-mapping test's premise: omit only the secondary solid
+    // recipes. Keep the two roots, their binder and the attached sketch intact.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let secondary = wire["design"]["scopes"][0]["roots"][1].clone();
+    let solid_ids: Vec<_> = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row.pointer("/definition/operation/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("extrude")
+        })
+        .map(|row| row["id"].clone())
+        .collect();
+    let members = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == secondary)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    let before = members.len();
+    members.retain(|row| !solid_ids.contains(&row["value"]));
+    assert!(
+        members.len() < before,
+        "the secondary solid recipe must be removed"
+    );
+    let mut model = model;
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     assert!(
         mapping.features.is_ok(),
         "{:?}",

@@ -1850,6 +1850,39 @@ fn freecad_imported_roots_keep_independent_sketch_owners() {
 }
 
 #[test]
+fn independent_shape_binder_planes_do_not_join_solid_timelines() {
+    let mut wire = independent_modeling_roots();
+    let plane = feature_id(3);
+    let binder = "fcstd:design:feature#PlaneCopy";
+    wire["design"]["features"].as_array_mut().unwrap().extend([
+        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{
+            "element":{"kind":"plane"}}}}}),
+        json!({"id":binder,"definition":{"operation":{"kind":"stored","value":{
+            "bodies":[],"tessellations":[],"native_options":{},"source_settings":{},
+            "origin":{"kind":"linked","source":{"picks":{"kind":"named","value":[{
+                "target":{"kind":"datum","value":{"feature":plane}}}]}}}
+        }}}}),
+    ]);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":plane}));
+    wire["design"]["containers"][1]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":binder}));
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(!order.refusals.contains_key(binder));
+    assert!(!order.refusals.contains_key(&feature_id(1)));
+    assert!(order.refusals[&feature_id(2)].contains("multiple modeling timelines"));
+
+    // A stored solid must not acquire the construction-plane exception.
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["bodies"] = json!(["solid"]);
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert!(order.refusals.contains_key(binder));
+}
+
+#[test]
 fn a_native_consumer_in_an_imported_root_keeps_the_primary_prefix() {
     let mut wire = independent_modeling_roots();
     wire["design"]["features"][1]["definition"]["operation"] =
