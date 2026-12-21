@@ -5304,7 +5304,8 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
-    let input = editable_history_input(dir.path(), false);
+    // Keep the unsupported third feature so cutting after the extrusion is a real cut.
+    let input = editable_history_input(dir.path(), true);
     let (memory, _) = memory_between_conversion_and_check(&input);
     let out = dutchman_without_solidcraft(
         &[
@@ -5314,6 +5315,10 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
             output.to_str().unwrap(),
             "--solidcraft-version",
             "0.53.2",
+            "--part",
+            "1",
+            "--stop-at-feature",
+            "2",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
@@ -5347,7 +5352,7 @@ fn verification_memory_limits_do_not_change_the_editable_archive() {
             "--part",
             "1",
             "--stop-at-feature",
-            "3",
+            "2",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", "64000000000,64000000000")],
