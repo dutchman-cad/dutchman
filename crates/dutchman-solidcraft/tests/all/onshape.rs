@@ -59,6 +59,10 @@ fn model(name: &str) -> (Model, Report) {
 /// The plate fixture with its sketch length and extrude depth written as Part Studio
 /// variables (`#span`, and `#thick` defined from it), evaluating to the fixture's own values.
 fn variable_model() -> (Model, Report) {
+    variable_model_with_reader(false)
+}
+
+fn variable_model_with_reader(established: bool) -> (Model, Report) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
     let source = std::fs::read(path).unwrap();
@@ -114,8 +118,8 @@ fn variable_model() -> (Model, Report) {
     }
     let bytes = output.finish().unwrap().into_inner();
     let mut report = Report::default();
-    let model = dutchman_core::read_bytes(
-        Format::OnshapeBundle,
+    let model = read_bundle_for_replay(
+        established,
         Path::new("variables.onshape-bundle"),
         &bytes,
         &mut report,
@@ -500,9 +504,11 @@ fn real_solidcraft_replays_the_synthetic_bodies_against_the_step_exports() {
         "variables",
     ] {
         let (model, mut report) = if name == "variables" {
-            variable_model()
-        } else {
+            variable_model_with_reader(true)
+        } else if name == "sketch-axis-revolve" {
             model(name)
+        } else {
+            synthetic_bundle_with_reader(name, true, |_| {})
         };
         let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
         let mut output = Vec::new();
@@ -557,7 +563,30 @@ fn synthetic_bundle(edit: impl FnMut(&mut Value)) -> (Model, Report) {
 }
 
 #[allow(clippy::panic)] // Test fixture failure includes the reader diagnostic.
-fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Model, Report) {
+fn synthetic_bundle_named(name: &str, edit: impl FnMut(&mut Value)) -> (Model, Report) {
+    synthetic_bundle_with_reader(name, false, edit)
+}
+
+// Replay the established reader explicitly; public-route coverage above keeps its own reader.
+fn read_bundle_for_replay(
+    established: bool,
+    path: &Path,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<Model, dutchman_core::Error> {
+    if established {
+        dutchman_core::read_onshape_in_tree(path, bytes, report)
+    } else {
+        dutchman_core::read_bytes(Format::OnshapeBundle, path, bytes, report)
+    }
+}
+
+#[allow(clippy::panic)]
+fn synthetic_bundle_with_reader(
+    name: &str,
+    established: bool,
+    mut edit: impl FnMut(&mut Value),
+) -> (Model, Report) {
     use std::io::Write;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../dutchman-core/tests/fixtures/onshape-{name}.onshape-bundle"
@@ -581,8 +610,8 @@ fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Mode
     }
     let bytes = output.finish().unwrap().into_inner();
     let mut report = Report::default();
-    let model = dutchman_core::read_bytes(
-        Format::OnshapeBundle,
+    let model = read_bundle_for_replay(
+        established,
         Path::new("synthetic.onshape-bundle"),
         &bytes,
         &mut report,
@@ -1033,37 +1062,41 @@ fn new_synthetic_sketches_and_inch_parameters_replay_against_the_source() {
         return;
     };
     for parameters in [false, true] {
-        let (model, mut report) = synthetic_bundle_named("default-plane-regions", |value| {
-            if parameters {
-                value["features"][0]["constraints"] = json!([
-                    {"entityId":"horizontal","constraintType":"HORIZONTAL","parameters":[
-                        {"parameterId":"localFirst","value":"outline.side0"}]},
-                    {"entityId":"length","constraintType":"LENGTH","parameters":[
-                        {"parameterId":"localFirst","value":"outline.side0"},
-                        {"parameterId":"length","expression":"20 mm"}]}
-                ]);
-                inch_variables(value);
-                value["features"][3]["parameters"][4]["expression"] = json!("#reach / 5.08");
-                // Keep this fixture's original 5 mm, one-sided extrusion.
-                value["features"][3]["parameters"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|p| p["parameterId"] != "symmetric");
-            } else {
-                let curves = value["features"][0]["entities"].as_array_mut().unwrap();
-                for span in [None, Some(1.0), Some(4.0)] {
-                    let mut curve = json!({"btType":"BTMSketchCurve-4","entityId":format!("oval-{span:?}"),"isConstruction":true,
+        let (model, mut report) = synthetic_bundle_with_reader(
+            "default-plane-regions",
+            true,
+            |value| {
+                if parameters {
+                    value["features"][0]["constraints"] = json!([
+                        {"entityId":"horizontal","constraintType":"HORIZONTAL","parameters":[
+                            {"parameterId":"localFirst","value":"outline.side0"}]},
+                        {"entityId":"length","constraintType":"LENGTH","parameters":[
+                            {"parameterId":"localFirst","value":"outline.side0"},
+                            {"parameterId":"length","expression":"20 mm"}]}
+                    ]);
+                    inch_variables(value);
+                    value["features"][3]["parameters"][4]["expression"] = json!("#reach / 5.08");
+                    // Keep this fixture's original 5 mm, one-sided extrusion.
+                    value["features"][3]["parameters"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|p| p["parameterId"] != "symmetric");
+                } else {
+                    let curves = value["features"][0]["entities"].as_array_mut().unwrap();
+                    for span in [None, Some(1.0), Some(4.0)] {
+                        let mut curve = json!({"btType":"BTMSketchCurve-4","entityId":format!("oval-{span:?}"),"isConstruction":true,
                         "geometry":{"btType":"BTCurveGeometryEllipse-1189","xCenter":0.03,"yCenter":0.04,
                             "xDir":0.0,"yDir":1.0,"radius":0.006,"minorRadius":0.002}});
-                    if let Some(span) = span {
-                        curve["btType"] = json!("BTMSketchCurveSegment-155");
-                        curve["startParam"] = json!(0.0);
-                        curve["endParam"] = json!(span);
+                        if let Some(span) = span {
+                            curve["btType"] = json!("BTMSketchCurveSegment-155");
+                            curve["startParam"] = json!(0.0);
+                            curve["endParam"] = json!(span);
+                        }
+                        curves.push(curve);
                     }
-                    curves.push(curve);
                 }
-            }
-        });
+            },
+        );
         SolidCraftWriter::new()
             .verification(Verification::With(cli.clone()))
             .write(&model, &mut Vec::new(), &mut report)
@@ -1099,7 +1132,6 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
         .unwrap();
     feature["definition"]["value"]["value"]["profile"]["value"] =
         json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
-    let extrude = feature["definition"]["value"]["value"].clone();
     let literal = |v: f64| json!({"kind":"literal","value":v});
     let thickness = if midplane {
         json!({"kind":"symmetric","value":literal(2.0)})
@@ -1108,24 +1140,18 @@ fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Mo
     } else {
         json!({"kind":"offsets","value":{"outside":literal(if flip {second} else {1.0}),"inside":literal(if flip {1.0} else {second})}})
     };
-    let picks: Vec<Value> = entities
-        .iter()
-        .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
-        .collect();
-    let thin_feature = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
-        "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
-        "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
-        "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
-        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
-    // Keep the sketch producer and its ordered history entry. The extrusion
-    // consumes that sketch at its input state.
-    let features = wire["design"]["features"].as_array_mut().unwrap();
-    let extrusion = thin_feature[0].clone();
-    let existing = features
+    // Translate the edited model rows into a complete typed sketch and timeline,
+    // replacing the reader's native cache before stating the new typed output.
+    let adapted = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(adapted).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
         .iter_mut()
-        .find(|f| f["id"] == extrusion["id"])
+        .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
         .unwrap();
-    existing["definition"]["operation"] = extrusion["definition"]["operation"].clone();
+    feature["definition"]["operation"]["value"]["output"]["body"] =
+        json!({"kind":"thin","thickness":thickness});
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
