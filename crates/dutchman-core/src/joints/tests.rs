@@ -395,3 +395,33 @@ fn rigid_group_keeps_a_stated_nested_member_pose() {
         json!(["holder", "child"])
     );
 }
+
+#[test]
+fn rigid_group_preserves_explicit_nested_as_built_frames() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+    "members":[[step("holder"),step("child")],[step("anchor")]],
+    "native_options":{
+        "f3d:locator.0":{"kind":"text","value":{"kind":"literal","value":"holder/child: 1 0 0 17 0 1 0 0 0 0 1 0"}},
+        "f3d:locator.1":{"kind":"text","value":{"kind":"literal","value":"anchor: 1 0 0 0 0 1 0 0 0 0 1 0"}}
+    }}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"holder","transform":at(0.)},
+        {"id":"child","transform":at(0.)},
+        {"id":"anchor","transform":at(0.)}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["frame"], at(17.));
+    assert_eq!(connectors[1]["frame"], at(0.));
+    // Closing the fixed joint moves the nested member to its as-built pose.
+    let frame: [[f64; 4]; 3] = serde_json::from_value(connectors[0]["frame"].clone()).unwrap();
+    assert_eq!(
+        crate::placement::inverse(&frame),
+        serde_json::from_value::<[[f64; 4]; 3]>(at(-17.)).unwrap()
+    );
+}

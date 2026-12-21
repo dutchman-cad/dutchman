@@ -251,7 +251,14 @@ fn rigid_group(
     let mut unread = definition.get("unstated").is_some_and(nonempty);
     for member in members {
         match member_connector(member, origin.as_ref(), occurrences) {
-            Some(connector) => connectors.push(connector),
+            Some(mut connector) => {
+                if let Some(frame) = rigid_member_frame(member, definition)? {
+                    if let Some(fields) = connector.as_object_mut() {
+                        fields.insert("frame".to_owned(), json!(frame));
+                    }
+                }
+                connectors.push(connector);
+            }
             None => unread = true,
         }
     }
@@ -274,6 +281,57 @@ fn rigid_group(
         );
     }
     Ok(())
+}
+
+/// Prefer the explicit as-built connector over a frame inferred from today's pose.
+/// These are design operation options supplied by cadmpeg, not native file bytes.
+fn rigid_member_frame(member: &Value, definition: &Value) -> Result<Option<[[f64; 4]; 3]>, String> {
+    let Some(path) = member.as_array() else {
+        return Ok(None);
+    };
+    let ids: Option<Vec<_>> = path
+        .iter()
+        .map(|step| step.pointer("/occurrence/value").and_then(Value::as_str))
+        .collect();
+    let Some(ids) = ids else { return Ok(None) };
+    let path = ids.join("/");
+    let Some(options) = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+    if options.len() > MAX_ROWS {
+        return Err("too many rigid group options".into());
+    }
+    for (key, option) in options {
+        if !key.starts_with("f3d:locator.") {
+            continue;
+        }
+        let Some(text) = option.pointer("/value/value").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((named, numbers)) = text.rsplit_once(": ") else {
+            continue;
+        };
+        if named != path {
+            continue;
+        }
+        let mut numbers = numbers.split_whitespace();
+        let mut frame = IDENTITY;
+        for cell in frame.iter_mut().flatten() {
+            *cell = numbers
+                .next()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+                .ok_or("a rigid group connector frame is not finite")?;
+        }
+        if numbers.next().is_some() {
+            return Err("a rigid group connector frame has too many coordinates".into());
+        }
+        return Ok(Some(frame));
+    }
+    Ok(None)
 }
 
 /// One member's side of its group's joints, or `None` when the design does not say where the
@@ -300,8 +358,8 @@ fn member_connector(
         return Some(json!({"frame":IDENTITY,
             "operand":{"container":origin?,"subelements":[]}}));
     };
-    // Read in the outermost occurrence the path names: the definition's frame as the member's
-    // stored placement sees it.
+    // The definition frame as seen from the member at its stored placement.
+    // Assembly normalization rebases nested frames into the outer container.
     let frame = crate::placement::inverse(&placed);
     Some(
         json!({"frame":frame,"operand":{"container":{"kind":"occurrence",
