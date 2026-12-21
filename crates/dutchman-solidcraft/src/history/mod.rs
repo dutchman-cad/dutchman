@@ -5766,6 +5766,23 @@ mod tests {
     }
 
     #[test]
+    fn a_body_a_later_feature_changes_keeps_the_name_the_source_gives_it() {
+        let model = json!({"features": [], "bodies": [{"id": "1", "name": "Base"}],
+            "feature_result_topologies": [
+                {"id": "r", "output_of": "f:first", "members": [{"kind": "body", "id": "1"}]},
+                {"id": "s", "output_of": "f:again", "members": [{"kind": "body", "id": "1"}]}]});
+        let mut ctx = Context::testing(&model);
+        for (id, name) in [("f:first", "Base"), ("f:again", "Body 1")] {
+            // The final model holds the body with other faces, so the extrude has no outputs.
+            let extrude = json!({"id": id, "outputs": []});
+            assert_eq!(
+                extrude::body_names(&extrude, &mut ctx, "new_body"),
+                Some(vec![name.to_owned()])
+            );
+        }
+    }
+
+    #[test]
     fn a_generated_body_name_is_not_given_to_a_later_body() {
         let model = json!({"features": [], "bodies": [{"id": "b", "name": null}],
             "feature_result_topologies": [

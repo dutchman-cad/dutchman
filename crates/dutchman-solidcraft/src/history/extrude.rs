@@ -1204,8 +1204,9 @@ pub(super) fn operation(op: Option<&Value>) -> Result<&'static str, String> {
     }
 }
 
-/// The name of the one body a new-body extrude makes when the final model leaves it out and
-/// cadmpeg lists it in the extrude's result state, so a later feature can select it.
+/// The name of the one body a new-body extrude makes when cadmpeg lists it in the extrude's
+/// result state and the final model leaves it out or holds it changed, so a later feature can
+/// select it.
 fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let states: Vec<&Value> = ctx
@@ -1226,9 +1227,18 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
     let [local] = bodies.as_slice() else {
         return None;
     };
-    let name = (1..)
-        .map(|next| format!("Body {next}"))
-        .find(|candidate| !ctx.body_name_taken(candidate))?;
+    // A later feature can have changed the body, which then still has its name in the final model.
+    let given = ctx
+        .row("bodies", local)
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned);
+    let name = given.or_else(|| {
+        (1..)
+            .map(|next| format!("Body {next}"))
+            .find(|candidate| !ctx.body_name_taken(candidate))
+    })?;
     ctx.generated_bodies
         .push(((id.to_owned(), (*local).to_owned()), name.clone()));
     Some(vec![name])

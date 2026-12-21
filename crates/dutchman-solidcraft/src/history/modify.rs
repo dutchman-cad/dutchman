@@ -767,8 +767,13 @@ pub(super) fn split_face(
         }
         found => return Err(super::unsupported_selection("split input face", found)),
     };
-    let names: std::collections::BTreeSet<_> =
+    let mut names: std::collections::BTreeSet<_> =
         ctx.named_bodies.iter().map(|(_, name)| name).collect();
+    if names.is_empty() {
+        // The split changes the faces of the body, so the extrude that made it can have named
+        // it as its own result only.
+        names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
+    }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
         [name] if !ctx.unnamed_bodies => (*name).clone(),
         _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
@@ -1046,7 +1051,8 @@ fn sketch_tool(
 
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
 /// on the side the plane's normal points to and names the piece on the other side, so a plane
-/// is turned round when the source keeps every piece and the name on that other side. The
+/// is turned round when the source keeps every piece and the split body, by its id or else by its
+/// name, on that other side. The
 /// source's two result bodies are matched to them by the side their vertices lie on. When they
 /// cannot be, neither piece keeps a source identity, so a later feature selecting one is
 /// refused rather than given the wrong piece.
@@ -1146,11 +1152,65 @@ fn behind_keeps_name(target: &str, front: Option<&str>, behind: Option<&str>) ->
     behind == Some(target) && front != Some(target)
 }
 
+/// The source id of the one body a selection names.
+fn selected_id(selection: &Value) -> Option<&str> {
+    let ids = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => selection.pointer("/value/bodies"),
+        Some("bodies") => selection.get("value"),
+        _ => None,
+    }?;
+    match ids.as_array()?.as_slice() {
+        [id] => id.as_str(),
+        _ => None,
+    }
+}
+
+/// The name of the one body picked from the feature's own input state, when that state holds
+/// several and each is one live body by its id. A body divided or merged by an earlier feature
+/// leaves more bodies than names, or more names than bodies, and proves nothing.
+fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed_bodies {
+        return None;
+    }
+    let state = ctx.row(
+        "feature_input_topologies",
+        selection.pointer("/value/state")?.as_str()?,
+    )?;
+    if state.get("input_of")?.as_str()? != source.get("id")?.as_str()? {
+        return None;
+    }
+    let live: std::collections::BTreeSet<(&str, &str)> = ctx
+        .named_bodies
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .chain(
+            ctx.generated_bodies
+                .iter()
+                .map(|((_, local), name)| (local.as_str(), name.as_str())),
+        )
+        .collect();
+    let names: std::collections::BTreeSet<&str> = live.iter().map(|(_, name)| *name).collect();
+    let held = state.get("bodies")?.as_array()?;
+    let matched = held.len() > 1
+        && live.len() == held.len()
+        && names.len() == held.len()
+        && live
+            .iter()
+            .all(|(id, _)| held.iter().any(|body| body.as_str() == Some(id)));
+    let picked = selected_id(selection).filter(|_| matched)?;
+    live.iter()
+        .find(|(id, _)| *id == picked)
+        .map(|(_, name)| (*name).to_owned())
+}
+
 fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("targets").unwrap_or(&Value::Null);
     let targets = match consumed_target(source, selection, ctx)? {
         Some(name) => vec![name],
-        None => body_names(source, selection, ctx)?,
+        None => match body_by_id(source, selection, ctx) {
+            Some(name) => vec![name],
+            None => body_names(source, selection, ctx)?,
+        },
     };
     let target = match targets.as_slice() {
         [target] => target.clone(),
@@ -1167,7 +1227,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
-    let outputs: Vec<String> = source
+    let mut outputs: Vec<String> = source
         .get("outputs")
         .and_then(Value::as_array)
         .into_iter()
@@ -1175,6 +1235,12 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    // One piece can keep the id of the body that was split, so the split did not make it.
+    let all = definition.get("pieces").and_then(Value::as_str) == Some("all");
+    let split = selected_id(selection).filter(|id| all && ctx.row("bodies", id).is_some());
+    if let Some(id) = split.filter(|id| outputs.len() < 2 && !outputs.iter().any(|out| out == id)) {
+        outputs.push(id.to_owned());
+    }
     let sides: Vec<Option<bool>> = outputs
         .iter()
         .map(|body| side(ctx, body, origin, normal))
@@ -1193,9 +1259,17 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             .and_then(|row| row.get("name"))
             .and_then(Value::as_str)
     };
-    // Turn the plane round when the source left the body's name on the piece behind it.
-    let turned = definition.get("pieces").and_then(Value::as_str) == Some("all")
-        && behind_keeps_name(&target, given(kept), given(cut));
+    // Turn the plane round when the source left the split body, or without its id the body's
+    // name, behind it.
+    let is_split = |piece: Option<(&String, &Option<bool>)>| {
+        piece.is_some_and(|(body, _)| Some(body.as_str()) == split)
+    };
+    let behind = match (is_split(kept), is_split(cut)) {
+        (true, false) => false,
+        (false, true) => true,
+        _ => behind_keeps_name(&target, given(kept), given(cut)),
+    };
+    let turned = all && behind;
     let (kept, cut, normal) = if turned {
         (cut, kept, normal.map(|v| 0.0 - v))
     } else {
@@ -1281,7 +1355,7 @@ mod tests {
     fn the_piece_that_keeps_the_name_lies_in_front_of_the_plane() {
         let row = |id: &str, name: &str| json!({"id": id, "name": name});
         let point = |x: f64| json!({"position": {"x": x, "y": 0.0, "z": 0.0}});
-        let split_into = |front: &str, behind: &str, pieces: Value| {
+        let split_body = |front: &str, behind: &str, pieces: Value, id: &str, outputs: Value| {
             // One vertex stands for each piece: 5 mm in front of the plane, 5 mm behind it.
             let mut model = json!({"bodies": [row("front", front), row("behind", behind)],
                 "regions": [], "faces": [], "vertices": [], "points": []});
@@ -1300,10 +1374,10 @@ mod tests {
                 model["bodies"][at]["regions"] = json!([format!("{id}-v0"), format!("{id}-v1")]);
             }
             let mut ctx = Context::testing(&model);
-            ctx.named_bodies.push(("before".into(), "Base".into()));
-            let source = json!({"id": "split", "outputs": ["front", "behind"]});
+            ctx.named_bodies.push((id.into(), "Base".into()));
+            let source = json!({"id": "split", "outputs": outputs});
             let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-            let definition = json!({"targets": {"kind": "bodies", "value": ["before"]},
+            let definition = json!({"targets": {"kind": "bodies", "value": [id]},
                 "pieces": pieces,
                 "tool": {"kind": "plane", "value": {"frame": {"origin": point([15.0, 0.0, 0.0]),
                     "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
@@ -1318,6 +1392,10 @@ mod tests {
                 ctx.named_bodies,
             )
         };
+        // A split that makes two new bodies.
+        let split_into = |front: &str, behind: &str, pieces: Value| {
+            split_body(front, behind, pieces, "before", json!(["front", "behind"]))
+        };
         let names = |rows: [(&str, &str); 2]| rows.map(|(a, b)| (a.to_owned(), b.to_owned()));
         // Fusion keeps "Base" behind the plane here, so the written plane faces that way.
         let (normal, piece, named) = split_into("Base (1)", "Base", json!("all"));
@@ -1326,9 +1404,49 @@ mod tests {
         let (normal, piece, named) = split_into("Base", "Base (1)", json!("all"));
         assert_eq!((normal, piece.as_str()), (1.0, "Base (1)"));
         assert_eq!(named, names([("front", "Base"), ("behind", "Base (1)")]));
+        // A piece that keeps the id of the split body is that body, whatever it was named here,
+        // and also when the split does not count as its maker.
+        for outputs in [json!(["front", "behind"]), json!(["front"])] {
+            let (normal, piece, named) =
+                split_body("Lid (1)", "Lid", json!("all"), "behind", outputs);
+            assert_eq!((normal, piece.as_str()), (-1.0, "Lid (1)"));
+            assert_eq!(named, names([("behind", "Base"), ("front", "Lid (1)")]));
+        }
+        // Its id outweighs its name, and alone it still turns the plane.
+        let front = split_body("Lid", "Base", json!("all"), "front", json!(["behind"]));
+        assert_eq!(front.0, 1.0);
+        let (normal, piece, named) = split_body("Lid", "Lid", json!("all"), "behind", json!([]));
+        assert_eq!((normal, piece.as_str()), (-1.0, "Base (split)"));
+        assert!(named.is_empty());
         // Names that don't tell the pieces apart, and a source that states no pieces.
         assert_eq!(split_into("Base", "Base", json!("all")).0, 1.0);
         assert_eq!(split_into("Base (1)", "Base", Value::Null).0, 1.0);
+    }
+
+    #[test]
+    fn a_body_of_a_state_with_several_is_picked_by_its_id() {
+        let state = |bodies: Value| json!({"id": "s", "input_of": "split", "bodies": bodies});
+        let pick = json!({"kind": "historical", "value": {"state": "s", "bodies": ["t"]}});
+        let source = json!({"id": "split"});
+        let picked = |bodies: Value, named: &[(&str, &str)], made: &[(&str, &str)]| {
+            let model = json!({"feature_input_topologies": [state(bodies)]});
+            let mut ctx = Context::testing(&model);
+            for (id, name) in named {
+                ctx.named_bodies.push(((*id).into(), (*name).into()));
+            }
+            for (id, name) in made {
+                ctx.generated_bodies
+                    .push((("extrude".into(), (*id).into()), (*name).into()));
+            }
+            body_by_id(&source, &pick, &ctx)
+        };
+        let two = || json!(["t", "b"]);
+        let found = picked(two(), &[("b", "B")], &[("t", "T")]);
+        assert_eq!(found.as_deref(), Some("T"));
+        // An earlier cut left a third body, or a join left one body fewer than names.
+        assert!(picked(json!(["t", "b", "c"]), &[("b", "B")], &[("t", "T")]).is_none());
+        assert!(picked(two(), &[("b", "B"), ("c", "C")], &[("t", "T")]).is_none());
+        assert!(picked(two(), &[("b", "T")], &[("t", "T")]).is_none());
     }
 
     #[test]

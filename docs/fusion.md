@@ -528,7 +528,7 @@ the Split. When a Base Feature already imported that same body, or the history a
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
 Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
-facing the piece that keeps the body's name in the source. A piece whose body
+facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
