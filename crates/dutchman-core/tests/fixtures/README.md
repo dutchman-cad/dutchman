@@ -725,6 +725,12 @@ Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
 CAD file supplies their contents.
 
+The thin-wall writer regressions in `dutchman-solidcraft/tests/all/onshape.rs` use the
+public synthetic plate STEP only as a verification transport. Their typed design
+rows build a 20 by 10 mm rectangle or a radius 5 mm circle, a 2 mm extrusion,
+and one-sided, symmetric, or unequal wall thicknesses directly in code. The circle
+replay compares the kernel volume with the analytic annulus volume.
+
 The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
 an unclosed module body, an unterminated string, and a call ending after an argument's
 equals sign. No external designs or files are used.
