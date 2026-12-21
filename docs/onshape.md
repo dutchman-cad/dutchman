@@ -887,3 +887,9 @@ records and removals. History projection shares one resolver for each conversion
 Native edge picks require a proved producing feature even when an input evaluation
 names the edge. Resolving native picks in an input state preserves their stated
 producer as a history dependency.
+
+History projection preserves codec refusals for contradictory topology producers
+and repeated feature identities. Holes marked with unstated controls remain native
+features, so assumed drill points and thread controls are not replayed as stated
+settings. A resolved revolve axis gains a producer dependency only when one input
+line and a recorded creation transition prove it.

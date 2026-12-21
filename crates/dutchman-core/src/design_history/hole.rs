@@ -998,6 +998,12 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     if let Some(hand) = thread.get("hand").and_then(Value::as_str) {
         spec.insert("hand".to_owned(), json!(hand));
     }
+    if let Some(cosmetic) = operation.pointer("/native_options/onshape:thread_cosmetic/value") {
+        let state = literal(cosmetic)
+            .and_then(Value::as_bool)
+            .ok_or("its cosmetic thread state is not resolved")?;
+        spec.insert("cosmetic".to_owned(), json!(state));
+    }
     if let Some(modeled) = thread.get("modeled") {
         let state = literal(modeled)
             .and_then(Value::as_bool)

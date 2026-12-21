@@ -385,6 +385,12 @@ pub(super) fn input_bodies(
             .then(|| payload(entity).as_str())
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        if kind(entity) == Some("native")
+            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
+            && entity.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
+        {
+            return Err("its native body has no proved producer; an explicit producer contradicts stored topology or remains unresolved".into());
+        }
         // A native pick names the body by the source's own id in the input state's names.
         if body.is_none() && kind(entity) == Some("native") {
             if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
@@ -462,11 +468,92 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
+        let mut producers: Vec<String> = entity
+            .pointer("/value/within/value")
+            .and_then(Value::as_str)
+            .map(|id| vec![id.to_owned()])
+            .unwrap_or_default();
+        if feature.starts_with("onshape:") {
+            if let Some(operations) = plan.features.get(feature)
+                .and_then(|row| row.pointer("/definition/operation/value/source_settings/onshape:dependency_operation_ids/value"))
+                .and_then(Value::as_array)
+            {
+                for operation in operations.iter().take(10_000) {
+                    if let Some((native, _)) = operation.pointer("/value/value").and_then(Value::as_str).and_then(|op| op.rsplit_once('.')) {
+                        let id = format!("onshape:model:feature#{}", cadmpeg_ir::ids::IdentityKey::encode_key_text(native));
+                        if plan.features.get(&id).is_some_and(|row| !super::timeline::independent_group_feature(row)) {
+                            if !plan.creation_proofs.contains(body) {
+                                return Err("its explicit producer contradicts stored topology: the body's creation transition is ambiguous".into());
+                            }
+                            producers.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        for producer in producers {
+            if let (Some(created), Some(current)) =
+                (plan.positions.get(&producer), plan.positions.get(feature))
+            {
+                if plan.input_topologies.iter().any(|earlier| {
+                    text(earlier, "input_of")
+                        .and_then(|id| plan.positions.get(id))
+                        .is_some_and(|position| position > created && position < current)
+                        && earlier
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|held| !held.iter().any(|id| id.as_str() == Some(body)))
+                }) {
+                    return Err("its explicit producer contradicts stored topology: the body disappeared before this input".into());
+                }
+            }
+        }
         if !bodies.insert(body.to_owned()) {
             return Err("its body selection repeats a body".into());
         }
     }
     Ok(bodies.into_iter().collect())
+}
+
+/// A reused native identity or a snapshot gap cannot establish a created body.
+pub(super) fn body_creation_is_proved(body: &str, plan: &Plan, states: &[Value]) -> bool {
+    let mut absent = None;
+    for state in states {
+        let Some(position) = text(state, "input_of").and_then(|id| plan.positions.get(id)) else {
+            continue;
+        };
+        let Some(bodies) = state.get("bodies").and_then(Value::as_array) else {
+            continue;
+        };
+        if !bodies.iter().any(|id| id.as_str() == Some(body)) {
+            absent = Some(*position);
+            continue;
+        }
+        let Some(start) = absent else {
+            return false;
+        };
+        let Some(count) = position.checked_sub(start) else {
+            return false;
+        };
+        return plan
+            .order
+            .members
+            .iter()
+            .skip(start)
+            .take(count)
+            .filter(|id| {
+                plan.features.get(*id).is_some_and(|feature| {
+                    !super::timeline::independent_group_feature(feature)
+                        && feature
+                            .pointer("/definition/operation/kind")
+                            .and_then(Value::as_str)
+                            != Some("datum")
+                })
+            })
+            .count()
+            == 1;
+    }
+    false
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {

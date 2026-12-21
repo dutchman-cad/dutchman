@@ -332,6 +332,39 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     let outputs_index = states::StateIndex::new(ir);
+    if plan.features.keys().any(|id| id.starts_with("onshape:")) {
+        let axis_states: Vec<_> = plan
+            .order
+            .members
+            .iter()
+            .filter_map(|id| {
+                outputs_index.input_topology(id).or_else(|| {
+                    outputs_index.input_bodies(id).filter(|state| {
+                        state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })
+                })
+            })
+            .collect();
+        let bodies: BTreeSet<_> = axis_states
+            .iter()
+            .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for body in bodies {
+            if body::body_creation_is_proved(body, &plan, &axis_states) {
+                plan.creation_proofs.insert(body.to_owned());
+            }
+        }
+        for id in &plan.order.members {
+            if let Some(producer) = ops::input_axis_producer(id, &plan, &axis_states) {
+                plan.axis_producers.insert(id.clone(), producer);
+            }
+        }
+    }
     plan.datum_inputs = plan
         .order
         .members
@@ -367,7 +400,14 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             {
                 outputs_index.input_bodies(id)
             } else {
-                outputs_index.input_topology(id)
+                outputs_index.input_topology(id).or_else(|| {
+                    outputs_index.input_bodies(id).filter(|state| {
+                        state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })
+                })
             }
         })
         .collect();
@@ -658,6 +698,8 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     proven_joins: BTreeMap<String, String>,
+    axis_producers: BTreeMap<String, String>,
+    creation_proofs: BTreeSet<String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -773,6 +815,8 @@ impl Plan {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
+            axis_producers: BTreeMap::new(),
+            creation_proofs: BTreeSet::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),
@@ -1076,13 +1120,24 @@ impl Plan {
             let mut picks = Vec::new();
             native_pick_producers(&normalized, &mut picks);
             for producer in picks {
+                if self.order.refusals.contains_key(producer)
+                    || self
+                        .features
+                        .get(producer)
+                        .and_then(unsupported_envelope)
+                        .is_some()
+                {
+                    return Err("its native pick producer is ambiguous or not supported yet".into());
+                }
                 if !self
                     .positions
                     .get(producer)
                     .zip(self.positions.get(id))
                     .is_some_and(|(before, current)| before < current)
                 {
-                    return Err("its native pick producer is not an earlier resolved feature".into());
+                    return Err(
+                        "its native pick producer is not an earlier resolved feature".into(),
+                    );
                 }
                 if !dependencies.iter().any(|dependency| dependency == producer) {
                     dependencies.push(producer.to_owned());
@@ -1277,6 +1332,25 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    if let Some(reason) = feature
+        .pointer(
+            "/definition/operation/value/source_settings/dutchman:projection_refusal/value/value",
+        )
+        .and_then(Value::as_str)
+    {
+        return Some(reason.to_owned());
+    }
+
+    if text(feature, "id").is_some_and(|id| id.starts_with("onshape:"))
+        && feature.get("unstated").is_some()
+        && feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            == Some("hole")
+    {
+        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+    }
+
     if feature.get("unstated").is_some()
         && feature
             .pointer("/definition/operation/kind")

@@ -107,6 +107,11 @@ exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
+Codec admission findings survive later reconstruction of history views as a typed
+`dutchman:projection_refusal` text entry in the operation's `source_settings`.
+The operation and its decoded values remain available for inspection. Holes with
+`unstated` controls also remain native in the projected history; assumed values
+are not presented as explicit settings. Report schemas and fields are unchanged.
 Blind holes need an explicit unique tip angle; angled bottoms also need Boolean
 `depthToTip`. Hole standards need explicit hand and modeled/cosmetic facts.
 Inspect these losses before relying on editable history; the final STEP shape remains.

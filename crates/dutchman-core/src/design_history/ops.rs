@@ -1371,7 +1371,101 @@ fn revolve(
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
     row.insert("op".to_owned(), json!(required_op(output)?));
+    if let Some(producer) = plan.axis_producers.get(feature) {
+        dependencies.retain(|id| id != producer);
+        dependencies.insert(0, producer.clone());
+    }
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
+}
+
+/// Recover provenance only for one input line and a witnessed creation transition.
+/// A resolved absolute axis alone does not name whichever feature preceded it.
+pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) -> Option<String> {
+    if !feature.starts_with("onshape:") {
+        return None;
+    }
+    let operation = plan
+        .features
+        .get(feature)?
+        .pointer("/definition/operation")?;
+    if kind(operation) != Some("revolve") {
+        return None;
+    }
+    let axis = operation.pointer("/value/axis")?;
+    if !axis.get("inputs")?.as_array()?.is_empty() {
+        return None;
+    }
+    let origin = vector(axis.pointer("/resolved/origin")?)?;
+    let direction = vector(axis.pointer("/resolved/direction")?)?;
+    let norm = direction.iter().map(|x| x * x).sum::<f64>();
+    if norm <= 1e-20 || !norm.is_finite() {
+        return None;
+    }
+    let on_axis = |point: &Value| -> Option<bool> {
+        let point = vector(point)?;
+        let delta: Vec<_> = point.iter().zip(origin).map(|(p, o)| p - o).collect();
+        let t = delta.iter().zip(direction).map(|(p, d)| p * d).sum::<f64>() / norm;
+        Some(
+            delta
+                .iter()
+                .zip(direction)
+                .all(|(p, d)| (p - t * d).abs() <= 1e-7),
+        )
+    };
+    let input = states
+        .iter()
+        .find(|s| text(s, "input_of") == Some(feature))?;
+    let matches: Vec<_> = input
+        .get("edge_geometry")?
+        .as_array()?
+        .iter()
+        .filter(|edge| text(edge, "curve_kind") == Some("line"))
+        .filter(|edge| {
+            edge.get("start").and_then(&on_axis) == Some(true)
+                && edge.get("end").and_then(&on_axis) == Some(true)
+        })
+        .collect();
+    let [edge] = matches.as_slice() else {
+        return None;
+    };
+    let edge_id = edge.get("edge")?;
+    let before = *plan.positions.get(feature)?;
+    let mut absent = None;
+    for state in states {
+        let position = *plan.positions.get(text(state, "input_of")?)?;
+        if position > before {
+            continue;
+        }
+        let present = state.get("edges")?.as_array()?.contains(edge_id);
+        if !present {
+            absent = Some(position);
+        } else {
+            let start = absent?;
+            let candidates: Vec<_> = plan
+                .order
+                .members
+                .iter()
+                .skip(start)
+                .take(position.checked_sub(start)?)
+                .filter(|id| {
+                    plan.features.get(*id).is_some_and(|f| {
+                        !super::timeline::independent_group_feature(f)
+                            && f.pointer("/definition/operation/kind")
+                                .and_then(Value::as_str)
+                                != Some("datum")
+                    })
+                })
+                .collect();
+            let [producer] = candidates.as_slice() else {
+                return None;
+            };
+            if plan.order.refusals.contains_key(*producer) {
+                return None;
+            }
+            return Some((*producer).clone());
+        }
+    }
+    None
 }
 
 /// Every blend container uses the same corner semantics, including controls, sets,
@@ -1979,10 +2073,7 @@ pub(super) fn resolve_blend_edge<'a>(
     // An Onshape native id alone proves membership, not an unambiguous producer.
     if kind(target) == Some("native")
         && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
-        && target
-            .pointer("/value/within/kind")
-            .and_then(Value::as_str)
-            != Some("feature")
+        && target.pointer("/value/within/kind").and_then(Value::as_str) != Some("feature")
     {
         return Err("its native edge has no proved producing feature".into());
     }
