@@ -1,3 +1,3 @@
 ### History
 
-- Keep the Onshape codec’s history reasons when the established reader takes over, including missing rollback evidence, without repeating the same note.
+- Keep the note that an Onshape file states no rollback position when the established reader takes over.

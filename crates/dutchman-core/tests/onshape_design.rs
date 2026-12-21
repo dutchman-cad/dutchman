@@ -207,7 +207,7 @@ fn a_malformed_bundle_is_not_a_refusal() {
 }
 
 #[test]
-fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
+fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -221,11 +221,11 @@ fn onshape_partial_boundary_fallback_keeps_codec_history_reasons_once() {
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
     result.unwrap();
-    for loss in codec_report.losses().iter().filter(|loss| {
-        loss.code.as_deref().is_some_and(|code| {
-            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
-        })
-    }) {
+    for loss in codec_report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
+    {
         assert_eq!(
             report
                 .losses()

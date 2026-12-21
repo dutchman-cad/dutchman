@@ -698,19 +698,12 @@ fn decode_onshape(
             if !incomplete {
                 return Ok(model);
             }
-            // These explain the codec's history boundary even when the established
-            // reader can recover more history. Geometry findings belong to the
-            // selected reader, so do not carry those across the fallback. Neither do the
-            // features this codec could not map: the other reader reports its own.
+            // The file states no rollback position: that holds whichever reader is used. The
+            // codec's other history findings are about its own reading, which is not used here.
             let history_losses: Vec<_> = report
                 .losses()
                 .iter()
-                .filter(|loss| {
-                    loss.code.as_deref().is_some_and(|code| {
-                        code.starts_with("onshape/history.")
-                            && code != "onshape/history.not-supported"
-                    })
-                })
+                .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
                 .cloned()
                 .collect();
             *report = original_report;
