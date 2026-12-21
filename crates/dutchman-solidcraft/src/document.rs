@@ -123,7 +123,7 @@ pub(crate) fn import_looks(doc: &mut Value, looks: &History) {
     }
 }
 
-/// Names and colours the visible final shape beside an editable history copy.
+/// Names and colors the visible final shape beside an editable history copy.
 pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
     if !looks.hidden_bodies.is_empty() {
         if let Some(fields) = doc.as_object_mut() {
@@ -273,7 +273,7 @@ pub(crate) fn history_design(
     }
     if live == Live::Partial {
         // The bodies the history made are taken away before the imported shape, so their
-        // looks have nothing to colour.
+        // looks have nothing to color.
         history.looks.clear();
         history.face_looks.clear();
     }
@@ -1026,7 +1026,7 @@ mod history_tests {
             "0.29.0", "0.30.0", "0.31.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0",
             "0.45.0", "0.46.0", "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.52.0",
             "0.53.0", "0.54.0", "0.55.0", "0.56.0", "0.57.0", "0.58.0", "0.59.0", "0.60.0",
-            "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0", "0.66.0",
+            "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0", "0.66.0", "0.67.0", "0.68.0",
         ] {
             let version = target.parse().unwrap();
             for live in [
@@ -1038,7 +1038,7 @@ mod history_tests {
             ] {
                 let doc = history_design(&model, &history(), "blobs/x.step", live, version, false);
                 assert_eq!(doc["format"], FORMAT);
-                // SolidCraft 0.66 saves format 93, but opens our format 23
+                // SolidCraft 0.68 still opens our format 23
                 // and the 0.30 representation without a writer change.
                 if matches!(
                     target,
@@ -1069,6 +1069,8 @@ mod history_tests {
                         | "0.64.0"
                         | "0.65.0"
                         | "0.66.0"
+                        | "0.67.0"
+                        | "0.68.0"
                 ) {
                     assert_eq!(
                         doc,
@@ -1163,7 +1165,7 @@ mod history_tests {
     #[test]
     fn source_frame_comparisons_keep_axes_for_import_and_history() {
         let model = crate::testing::cube();
-        // Deliberately off-origin and asymmetric: a centred cube hides axis swaps.
+        // Deliberately off-origin and asymmetric: a centered cube hides axis swaps.
         let source_centroid = [2.0, 3.0, 7.0];
         for stand_up in [false, true] {
             let docs = [
