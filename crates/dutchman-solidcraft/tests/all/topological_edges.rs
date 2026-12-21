@@ -4,8 +4,7 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
