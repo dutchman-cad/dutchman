@@ -1462,7 +1462,13 @@ fn blend(
 ) -> Projection {
     let mut settled = operation.clone();
     let mut assumed = false;
-    if super::blend_candidates::settle(&mut settled, feature, topologies, &mut assumed)? {
+    if super::blend_candidates::settle_bound(
+        &mut settled,
+        feature,
+        topologies,
+        &mut assumed,
+        Some(binder),
+    )? {
         let (mut row, dependencies) =
             blend(kind, &settled, feature, topologies, unevaluated, binder)?;
         if assumed {
