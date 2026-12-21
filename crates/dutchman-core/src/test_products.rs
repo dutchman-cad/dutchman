@@ -125,6 +125,23 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
         "synthetic:design:product-definition#fixture",
         "synthetic:design:container#fixture",
     );
+    // Older fixture recipes omit empty topology arenas; the pinned schema requires them.
+    if let Some(evaluations) = wire
+        .pointer_mut("/design/evaluations")
+        .and_then(Value::as_array_mut)
+    {
+        for evaluation in evaluations {
+            if let Some(records) = evaluation
+                .pointer_mut("/content/delta/records")
+                .and_then(Value::as_object_mut)
+            {
+                let empty = json!(cadmpeg_ir::document::Topology::default());
+                for (arena, rows) in empty.as_object().unwrap() {
+                    records.entry(arena.clone()).or_insert_with(|| rows.clone());
+                }
+            }
+        }
+    }
     // This helper is also included by integration tests in other crates.
     dutchman_core::ir_wire::from_str(&wire.to_string())
         .unwrap_or_else(|error| panic!("fixture IR: {error}"))

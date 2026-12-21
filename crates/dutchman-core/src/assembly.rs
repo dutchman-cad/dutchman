@@ -4599,6 +4599,10 @@ fn slice(
                 )?,
             };
             let Some(movement) = movement else { continue };
+            // Native rows have no projected profile reference to retain this row.
+            if let Some((id, _)) = rows.get_key_value(sketch) {
+                keep.insert(id.as_str(), ());
+            }
             carried.insert(sketch.to_owned(), movement);
             for id in builders {
                 keep.insert(id, ());
@@ -6306,16 +6310,21 @@ mod tests {
             .iter_mut()
             .find(|f| f["id"] == design::feature_id(1))
             .unwrap();
-        // A missing extent leaves the projected operation native, without its
-        // profile reference. The original design still names the layout sketch.
-        feature["definition"]["operation"]["value"]
-            .as_object_mut()
-            .unwrap()
-            .remove("span");
+        // A zero-length extent is retained as native by the projector.
+        // The original design still names the layout sketch.
+        feature["definition"]["operation"]["value"]["span"] = design::blind(0.0);
         let model = Model {
             ir: crate::ir_wire::from_value(wire).unwrap(),
             ..model
         };
+        let (rows, _) = crate::design_history::project(&model.ir, &mut Report::default()).unwrap();
+        let native = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == design::feature_id(1))
+            .unwrap();
+        assert_eq!(native["definition"]["value"]["kind"], "native", "{native}");
         let assembly = local_assembly(&model).unwrap().unwrap();
         let block = assembly
             .parts

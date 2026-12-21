@@ -22,6 +22,12 @@ fn elsewhere(ir: &CadIr) -> Value {
 
 /// An evaluation of the state after `feature` holding `records`.
 fn state(n: u32, feature: u32, records: &Value) -> Value {
+    let mut complete = json!(cadmpeg_ir::document::Topology::default());
+    complete
+        .as_object_mut()
+        .unwrap()
+        .extend(records.as_object().unwrap().clone());
+    let records = &complete;
     json!({
         "id": format!("test:design:evaluation#{n}"), "scope": SCOPE, "status": "current",
         "of": {"kind": "state", "value": {"kind": "after",
@@ -335,7 +341,7 @@ fn historical_output_bindings_require_the_producers_stored_geometry() {
 }
 
 /// The Base Feature's evaluation is in one stream/scope; the blend and an
-/// intervening unevaluated feature are in another. Only the global order connects them.
+/// intervening unevaluated feature are in another nested stream of the same product.
 fn cross_stream_blend() -> Value {
     let ir = crate::design_history::tests::two_scopes(
         vec![
@@ -366,6 +372,13 @@ fn cross_stream_blend() -> Value {
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
         ["picks"]["value"][0]["resolved"][0]["value"] = edge;
+    // Separate streams of one product share checkpoints; different product
+    // definitions have isolated evaluation states.
+    wire["design"]["scopes"].as_array_mut().unwrap().truncate(1);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"container","value":"test:design:container#2"}));
     wire["design"]["evaluations"] = json!([state(1, 1, &records)]);
     wire
 }
@@ -397,7 +410,7 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
     // contains exactly the requested ids.
     let mut only_later = wire.clone();
     only_later["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
-    only_later["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
+    only_later["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#1");
     assert_eq!(projected_blend(only_later)["kind"], "native");
     let mut missing_ids = wire.clone();
     missing_ids["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
@@ -409,7 +422,7 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
     let geometry =
         serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
     let mut evaluation = state(2, 2, &geometry);
-    evaluation["scope"] = json!("test:design:product-definition#2");
+    evaluation["scope"] = json!("test:design:product-definition#1");
     nearer["design"]["evaluations"]
         .as_array_mut()
         .unwrap()
@@ -426,7 +439,7 @@ fn pinned_blend_input_honors_the_exact_position_without_fallback() {
     let geometry =
         serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
     let mut evaluation = state(2, 2, &geometry);
-    evaluation["scope"] = json!("test:design:product-definition#2");
+    evaluation["scope"] = json!("test:design:product-definition#1");
     wire["design"]["evaluations"]
         .as_array_mut()
         .unwrap()
@@ -464,7 +477,7 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"]
         ["value"]["value"]["value"] = json!(feature_id(3));
     future["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
-    future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
+    future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#1");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
 
@@ -828,7 +841,7 @@ fn input_topology_resolves_a_long_chain_of_stored_evaluations() {
             let mut evaluation = state(n, 1, &json!({}));
             evaluation["content"] = json!({
                 "base": {"kind":"evaluation", "value":format!("test:design:evaluation#{}", n - 1)},
-                "delta": {"records":{}, "removed":[], "names":[], "owners":{},
+                "delta": {"records":cadmpeg_ir::document::Topology::default(), "removed":[], "names":[], "owners":{},
                     "members":{}, "instance_bodies":[], "poses":[]}
             });
             // Only the last checkpoint is the consumer's exact input position.
@@ -846,7 +859,7 @@ fn input_topology_resolves_a_long_chain_of_stored_evaluations() {
 fn input_evaluations_isolate_scopes_at_the_same_boundary() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-    let second_scope = "test:design:product-definition#2";
+    let second_scope = "test:design:product-definition#0";
     let mut scope = wire["design"]["scopes"][0].clone();
     scope["definition"] = json!(second_scope);
     wire["design"]["scopes"].as_array_mut().unwrap().push(scope);
@@ -911,13 +924,16 @@ fn missing_input_diagnostics_distinguish_lookup_and_resolution() {
     let ir = history(|earlier, _| {
         let mut evaluation = state(1, 1, earlier);
         evaluation["content"]["base"] =
-            json!({"kind":"evaluation","value":"test:missing-evaluation"});
+            json!({"kind":"evaluation","value":"test:design:evaluation#missing"});
         vec![evaluation]
     });
     let index = super::StateIndex::new(&ir);
     let reason = index.input_failure(&feature_id(2));
     assert!(reason.contains("could not resolve"), "{reason}");
-    assert!(reason.contains("test:missing-evaluation"), "{reason}");
+    assert!(
+        reason.contains("test:design:evaluation#missing"),
+        "{reason}"
+    );
 }
 
 #[test]
