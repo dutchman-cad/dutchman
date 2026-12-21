@@ -183,13 +183,13 @@ fn unresolved_selection_kinds_have_distinct_stops() {
 }
 
 #[test]
-fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
+fn unread_region_holes_contexts_and_unproven_faces_still_stop() {
     let mut doc = document();
     let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]
         ["form"];
     *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
-    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
+        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[]}}}}]}});
+    assert!(operand(&doc).unwrap_err().contains("no readable hole list"));
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
     assert!(operand(&doc).unwrap_err().contains("selection contexts"));
@@ -198,5 +198,29 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
     assert_eq!(
         operand(&doc).unwrap_err(),
         "this document has no input topology"
+    );
+}
+
+#[test]
+fn loft_region_inner_loop_survives_projection() {
+    let mut doc = document();
+    doc["design"]["sketch_entities"] =
+        json!(
+            [1, 2].map(|i| crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                &format!("test:design:sketch-entity#{i}"),
+                "circle",
+                json!({"center":{"u":0.,"v":0.},"radius":if i == 1 {5.} else {1.}})
+            ))
+        );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
+                "region":{"outer":[{"entity":"test:design:sketch-entity#1"}],
+                "holes":[[{"entity":"test:design:sketch-entity#2"}]]}}}}]}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["sections"][0]["value"]["kind"], "sketch_regions");
+    assert_eq!(
+        row["sections"][0]["value"]["value"]["regions"][0]["holes"],
+        json!([1])
     );
 }

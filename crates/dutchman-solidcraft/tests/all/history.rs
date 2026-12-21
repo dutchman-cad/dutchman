@@ -1005,6 +1005,70 @@ fn solidcraft_sweeps_the_profile_along_the_path() {
     );
 }
 
+/// Synthetic square sections with concentric circular holes; no source design geometry.
+#[test]
+fn loft_sections_with_matching_round_holes_keep_inner_boundaries() {
+    let _integration_test = crate::parallel_test();
+    for mismatch in [false, true] {
+        let mut wire = loft_wire_with_history(10.0, |definition| {
+            definition["sections"] = json!([SKETCH, TOP].map(
+                |sketch| json!({"kind":"sketch_regions","value":{"sketch":sketch,
+                    "regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+            ));
+        });
+        for (i, sketch) in [SKETCH, TOP].iter().enumerate() {
+            let id = format!("f3d:model:sketch-entity#{}", 30 + i);
+            wire["model"]["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                "id":id,"sketch":sketch,"construction":false,"endpoint_refs":[],
+                "geometry":{"kind":"circle","center":{"u":5.0,"v":5.0},"radius":1.0}}));
+            wire["model"]["sketches"][i]["profiles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!([{"entity":id,"reversed":false}]));
+        }
+        if mismatch {
+            wire["model"]["features"][2]["definition"]["value"]["value"]["sections"][1]["value"]
+                ["value"]["value"]["regions"][0]["holes"] = json!([]);
+        }
+        let (document, report) = convert(
+            &cube_model(&wire),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        if mismatch {
+            assert!(
+                history_line(&report).contains("mismatched hole counts"),
+                "{}",
+                history_line(&report)
+            );
+        } else {
+            let loft = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|feature| feature["type"] == "loft")
+                .unwrap();
+            for section in loft["sections"].as_array().unwrap() {
+                assert_eq!(section["profiles"]["type"], "whole_boundaries");
+                assert_eq!(
+                    section["profiles"]["profiles"][0]["holes"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            assert!(
+                history_line(&report).contains("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_loft_between_sketch_profiles_becomes_a_solidcraft_loft() {
     let _integration_test = crate::parallel_test();
