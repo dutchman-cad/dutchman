@@ -350,7 +350,7 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
     super::store_evaluations(wire, evaluations);
 }
 
-/// The old synthetic checkpoint shorthand names box centres rather than storing
+/// The old synthetic checkpoint shorthand names box centers rather than storing
 /// another copy of the topology. Materialize that copy in the captured state.
 pub(super) fn capture_checkpoint(feature: &Value, records: &mut Value) {
     let Some(text) = feature
@@ -439,7 +439,7 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
         else {
             continue;
         };
-        // The fixture's centre inventory describes the whole checkpoint, even
+        // The fixture's center inventory describes the whole checkpoint, even
         // when its sampled input view contains only the operated body. Carry
         // the other declared bodies as identities, without inventing topology.
         let count = feature
