@@ -134,7 +134,11 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
-        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
+        if !path
+            && picks.iter().any(|pick| {
+                pick.get("resolved").is_some() || pick.get("target").and_then(kind) == Some("face")
+            })
+        {
             // A face section keeps its input membership proof; the replay proves the face.
             let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
             let mut row = (self.faces)(&held)?;
@@ -166,13 +170,6 @@ impl Selections<'_> {
             if !path && kind(target) == Some("sketch_region") {
                 let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
                 self.sketch(owner)?;
-                if picks.iter().any(|p| {
-                    p.pointer("/target/value/region/holes")
-                        .and_then(Value::as_array)
-                        .is_none_or(|holes| !holes.is_empty())
-                }) {
-                    return Err("loft regions with holes are not supported yet".into());
-                }
                 if picks.iter().any(|p| {
                     p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")
                         || p.pointer("/target/value/sketch").and_then(Value::as_str) != Some(owner)
