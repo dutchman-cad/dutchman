@@ -18334,6 +18334,27 @@ fn blends_refuse_missing_foreign_or_ambiguous_input_geometry() {
         |m| m["feature_input_topologies"][0]["edge_geometry"] = json!([]),
         "input edge geometry is missing",
     );
+    // A retained line carrier supplies the tangent omitted by the source sample.
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let input = input_topology_index(&wire, "f3d:model:feature#3");
+    wire["model"]["feature_input_topologies"][input]["edge_geometry"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("tangent");
+    let recovered = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base.clone()
+    };
+    let (document, report) = convert(&recovered, &replaying(cli));
+    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert!(
+        types(&document).iter().any(|(kind, _)| kind == "fillet"),
+        "{report:?}"
+    );
+    assert!(
+        !history_line(&report).contains("tangent is missing"),
+        "{report:?}"
+    );
     check(
         cli,
         |m| {
