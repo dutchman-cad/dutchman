@@ -522,6 +522,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn assembly_xref_document_with_two_top_components_composes_the_instance_pose() {
+        // A resolved archive document owns two top components. Neither is a root
+        // of the host file: both must follow the document's insertion, including rotation.
+        let instance = [[0., -1., 0., 12.], [1., 0., 0., 23.], [0., 0., 1., 34.]];
+        for count in [1, 2] {
+            let mut model = json!({"product_definitions":[
+                {"id":"host", "storage":{"kind":"file"}, "occurrences":["insert"]},
+                {"id":"f3d:xref:product-definition#member.f3d",
+                 "storage":{"kind":"file", "source":{}, "document":{"path":"member.f3d"}},
+                 "occurrences":["left","right"]},
+                {"id":"left-part", "storage":{"kind":"embedded"}, "occurrences":[]},
+                {"id":"right-part", "storage":{"kind":"embedded"}, "occurrences":[]}
+            ], "occurrences":[
+                {"id":"insert", "prototype":"f3d:xref:product-definition#member.f3d",
+                 "native_ref":"f3d:xref:reference#insert", "transform":instance},
+                {"id":"left", "prototype":"left-part", "transform":IDENTITY},
+                {"id":"right", "prototype":"right-part", "transform":IDENTITY}
+            ]});
+            model["product_definitions"][1]["occurrences"] = json!(if count == 1 {
+                vec!["left"]
+            } else {
+                vec!["left", "right"]
+            });
+            model["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .truncate(count + 1);
+            project(&mut model).unwrap();
+            let mut worlds = BTreeMap::new();
+            for row in model["occurrences"].as_array().unwrap() {
+                let outer = row
+                    .pointer("/parent/occurrence")
+                    .and_then(Value::as_str)
+                    .map(|id| worlds[id])
+                    .unwrap_or(IDENTITY);
+                worlds.insert(
+                    row["id"].as_str().unwrap(),
+                    compose(&outer, &transform(row).unwrap()),
+                );
+            }
+            assert_eq!(worlds["left"], instance);
+            if count == 2 {
+                assert_eq!(worlds["right"], instance);
+            }
+            // Also exercise the geometry-free tree used by placement selection.
+            let positions = worlds
+                .iter()
+                .map(|(id, pose)| ((*id).to_owned(), *pose))
+                .collect();
+            let document = json!({"model":model});
+            let skeleton =
+                super::super::position_skeleton::Skeleton::build(&document, &positions).unwrap();
+            assert_eq!(skeleton.worlds()["left"], instance);
+            if count == 2 {
+                assert_eq!(skeleton.worlds()["right"], instance);
+            }
+        }
+    }
+
+    #[test]
     fn shared_definitions_expand_in_source_order_and_keep_external_identity() {
         let mut model = json!({"product_definitions":[
             {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["second","first"]},
