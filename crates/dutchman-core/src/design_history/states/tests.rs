@@ -960,6 +960,13 @@ fn large_multiscope_blend_samples_the_complete_selected_body() {
     // Store the checkpoint in the consumer's second scope, after its preceding member.
     wire["design"]["evaluations"][0]["scope"] = wire["design"]["scopes"][1]["definition"].clone();
     wire["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(2));
+    let checkpoint = &mut wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+    let mut inner = checkpoint["loops"][0].clone();
+    inner["id"] = json!("synthetic:earlier:inner-loop");
+    let outer = checkpoint["faces"][0]["loops"]["loops"][0].clone();
+    checkpoint["faces"][0]["loops"] =
+        json!({"kind":"classified","outer":outer,"inner":[inner["id"]]});
+    checkpoint["loops"].as_array_mut().unwrap().push(inner);
     let original = wire["design"]["evaluations"][0]["content"]["delta"]["records"].clone();
     let records = wire["design"]["evaluations"][0]["content"]["delta"]["records"]
         .as_object_mut()
@@ -1092,4 +1099,59 @@ fn selected_blend_follows_classified_face_boundaries() {
     .unwrap();
     assert_eq!(selected.faces.len(), cube.faces.len());
     assert_eq!(selected.coedges.len(), cube.coedges.len());
+}
+
+#[test]
+fn selected_closure_keeps_colliding_rows_and_inner_boundaries() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    for classified in [false, true] {
+        let mut rows = serde_json::to_value(&cube).unwrap();
+        let mut hole = rows["loops"][0].clone();
+        hole["id"] = json!("synthetic:hole:loop");
+        let outer = rows["faces"][0]["loops"]["loops"][0].clone();
+        rows["faces"][0]["loops"] = if classified {
+            json!({"kind":"classified","outer":outer,"inner":[hole["id"]]})
+        } else {
+            json!({"kind":rows["faces"][0]["loops"]["kind"],"loops":[outer,hole["id"]]})
+        };
+        // Geometry arenas can share an identity. Neither row may hide the other's
+        // dependencies when the selected topology retains both rows.
+        let mut carrier = rows["curves"][0].clone();
+        carrier["id"] = hole["id"].clone();
+        rows["loops"].as_array_mut().unwrap().push(hole);
+        rows["curves"].as_array_mut().unwrap().push(carrier);
+        let records = serde_json::from_value(rows.clone()).unwrap();
+        let selected = super::selected_operation_records(
+            &json!({"kind":"delete_faces","value":{"faces":{"target":{
+                "kind":"face","value":cube.faces[0].id.as_str()
+            }}}}),
+            &records,
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(selected).unwrap(), rows);
+    }
+}
+
+#[test]
+fn selected_targets_require_exact_checkpoint_identities() {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    for (kind, id) in [
+        ("face", cube.faces[0].id.as_str()),
+        ("edge", cube.edges[0].id.as_str()),
+        ("body", cube.bodies[0].id.as_str()),
+    ] {
+        let target = json!({"kind":kind,"value":id});
+        assert!(super::selected_operation_records(
+            &json!({"kind":"extrude","selection":{"target":target}}),
+            &cube
+        )
+        .is_some());
+        assert!(super::selected_operation_records(
+            &json!({"kind":"extrude","selection":{"target":target,"resolved":[]}}),
+            &cube
+        )
+        .is_none());
+    }
+    assert!(super::selected_operation_records(
+        &json!({"kind":"extrude","selection":{"target":{"kind":"face","value":"synthetic:other:face#0"}}}), &cube).is_none());
 }

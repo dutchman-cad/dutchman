@@ -974,20 +974,26 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
     ) {
         return None;
     }
+    fn seed_entity(entity: &Value, out: &mut BTreeSet<String>) {
+        if matches!(
+            entity.get("kind").and_then(Value::as_str),
+            Some("edge" | "face" | "body")
+        ) {
+            if let Some(id) = entity.get("value").and_then(Value::as_str) {
+                out.insert(id.to_owned());
+            }
+        }
+    }
     fn seeds(value: &Value, out: &mut BTreeSet<String>) {
         match value {
             Value::Object(fields) => {
-                if let Some(resolved) = fields.get("resolved").and_then(Value::as_array) {
-                    for entity in resolved {
-                        if matches!(
-                            entity.get("kind").and_then(Value::as_str),
-                            Some("edge" | "face")
-                        ) {
-                            if let Some(id) = entity.get("value").and_then(Value::as_str) {
-                                out.insert(id.to_owned());
-                            }
-                        }
+                let entities = fields.get("resolved").and_then(Value::as_array);
+                if let Some(entities) = entities {
+                    for entity in entities {
+                        seed_entity(entity, out);
                     }
+                } else if let Some(target) = fields.get("target") {
+                    seed_entity(target, out);
                 }
                 for child in fields.values() {
                     seeds(child, out);
@@ -1031,12 +1037,12 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
     }
     let rows = serde_json::to_value(records).ok()?;
     let arenas = rows.as_object()?;
-    let by_id: BTreeMap<&str, &Value> = arenas
-        .values()
-        .filter_map(Value::as_array)
-        .flatten()
-        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
-        .collect();
+    // A checkpoint may retain multiple rows for an identity. The output keeps all of
+    // them, so its dependency closure must visit all of them too.
+    let mut by_id: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for row in arenas.values().filter_map(Value::as_array).flatten() {
+        by_id.entry(row.get("id")?.as_str()?).or_default().push(row);
+    }
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (arena, parent) in [
         ("regions", "body"),
@@ -1050,7 +1056,7 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
                 .push(row.get("id")?.as_str()?);
         }
     }
-    fn references<'a>(value: &'a Value, ids: &BTreeMap<&str, &Value>, out: &mut Vec<&'a str>) {
+    fn references<'a>(value: &'a Value, ids: &BTreeMap<&str, Vec<&Value>>, out: &mut Vec<&'a str>) {
         match value {
             Value::String(id) if ids.contains_key(id.as_str()) => out.push(id),
             Value::Array(values) => {
@@ -1068,20 +1074,27 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
     }
     let mut bodies = BTreeSet::new();
     let mut found = BTreeSet::new();
+    for body in &records.bodies {
+        if edges.contains(body.id.as_str()) {
+            bodies.insert(body.id.as_str());
+            found.insert(body.id.as_str().to_owned());
+        }
+    }
     for face in &records.faces {
-        let row = by_id.get(face.id.as_str())?;
-        let mut queue = vec![*row];
+        let mut queue = by_id.get(face.id.as_str())?.clone();
         let mut visited = BTreeSet::new();
         while let Some(row) = queue.pop() {
             let id = row.get("id")?.as_str()?;
-            if !visited.insert(id) {
+            if !visited.insert(row as *const Value) {
                 continue;
             }
             if edges.contains(id) {
                 found.insert(id.to_owned());
-                let shell = by_id.get(face.shell.as_str())?;
-                let region = by_id.get(shell.get("region")?.as_str()?)?;
-                bodies.insert(region.get("body")?.as_str()?);
+                for shell in by_id.get(face.shell.as_str())? {
+                    for region in by_id.get(shell.get("region")?.as_str()?)? {
+                        bodies.insert(region.get("body")?.as_str()?);
+                    }
+                }
             }
             // Only follow the face boundary here, not its shell or surfaces.
             let mut refs = Vec::new();
@@ -1099,7 +1112,12 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
             if let Some(edge) = row.get("edge") {
                 references(edge, &by_id, &mut refs);
             }
-            queue.extend(refs.into_iter().filter_map(|id| by_id.get(id).copied()));
+            queue.extend(
+                refs.into_iter()
+                    .filter_map(|id| by_id.get(id))
+                    .flatten()
+                    .copied(),
+            );
         }
     }
     if found != edges {
@@ -1114,7 +1132,9 @@ fn selected_operation_records(operation: &Value, records: &Topology) -> Option<T
         if let Some(children) = children.get(id) {
             queue.extend(children);
         }
-        references(by_id.get(id)?, &by_id, &mut queue);
+        for row in by_id.get(id)? {
+            references(row, &by_id, &mut queue);
+        }
     }
     let mut subset = rows.clone();
     for arena in subset.as_object_mut()?.values_mut() {
