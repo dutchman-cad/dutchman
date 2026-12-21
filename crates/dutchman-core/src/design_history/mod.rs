@@ -345,9 +345,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     ) {
         outputs_index.disable_resolution();
         for id in &plan.order.members {
-            plan.order.refusals.entry(id.clone()).or_insert_with(|| {
-                "its input topology exceeds the face resolution limit".to_owned()
-            });
+            // Keep earlier sketches and geometry-independent operations projectable:
+            // refusing them would hide the input-topology limit behind their refusal.
+            if plan.reads_input_topology(id) {
+                plan.order.refusals.entry(id.clone()).or_insert_with(|| {
+                    "its input topology exceeds the face resolution limit".to_owned()
+                });
+            }
         }
     }
     plan.datum_inputs = plan
