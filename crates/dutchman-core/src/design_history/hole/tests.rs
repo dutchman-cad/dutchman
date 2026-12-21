@@ -244,6 +244,25 @@ fn a_tapped_hole_keeps_its_designation_hand_class_and_thread_length() {
 }
 
 #[test]
+fn a_full_tapped_length_stays_distinct_from_an_unstated_thread_length() {
+    for length in [None, Some(json!({"kind":"full"}))] {
+        let row = hole_row(hole(bore(5.0), |hole| {
+            hole["thread"] = json!({"standard":{"standard":"ISO","size":lit(json!("M6"))},
+                "modeled":lit(json!(false))});
+            if let Some(value) = &length {
+                hole["thread"]["length"] = value.clone();
+            }
+        }));
+        let spec = &row["value"]["shape"]["construction"]["value"]["specification"];
+        if length.is_some() {
+            assert_eq!(spec["depth"], json!({"kind":"hole_depth"}));
+        } else {
+            assert!(spec.get("depth").is_none());
+        }
+    }
+}
+
+#[test]
 fn tapped_holes_keep_the_selected_standard_and_its_designation_together() {
     for own_standard in [false, true] {
         let row = hole_row(hole(bore(5.0), |hole| {

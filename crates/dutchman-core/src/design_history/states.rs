@@ -573,13 +573,8 @@ impl<'a> StateIndex<'a> {
     /// Full records, shared weakly while callers hold them; projection uses compact summaries.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
         if let Some(saved) = self.full_records.borrow().get(id) {
-            match saved {
-                None => return None,
-                Some(weak) => {
-                    if let Some(records) = weak.upgrade() {
-                        return Some(records);
-                    }
-                }
+            if let Some(records) = saved.as_ref()?.upgrade() {
+                return Some(records);
             }
         }
         let evaluation = self.evaluations.ids.get(id)?;
@@ -1020,11 +1015,11 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-fn input_topology_in(
-    index: &StateIndex<'_>,
+fn input_evaluation<'a>(
+    index: &StateIndex<'a>,
     feature: &str,
     pinned: Option<&Position>,
-) -> Option<Value> {
+) -> Option<&'a Evaluation> {
     let place = index.outputs.places.get(feature)?;
     let rank = index.outputs.positions.get(&place.before)?;
     let evaluation = if let Some(position) = pinned {
@@ -1036,6 +1031,23 @@ fn input_topology_in(
         let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
         (*evaluation)?
     };
+    Some(evaluation)
+}
+
+/// Full topology from the same input evaluation used by blend selection projection.
+pub(super) fn blend_input(ir: &CadIr, feature: &str) -> Option<Value> {
+    let index = StateIndex::new(ir);
+    let evaluation = input_evaluation(&index, feature, None)?;
+    let records = index.records(evaluation.id.as_str())?;
+    serde_json::to_value(records.as_ref()).ok()
+}
+
+fn input_topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+) -> Option<Value> {
+    let evaluation = input_evaluation(index, feature, pinned)?;
     let state = index.resolve(evaluation)?;
     let mut topology = state.sampled.get()?.clone()?;
     let fields = topology.as_object_mut()?;

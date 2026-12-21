@@ -756,10 +756,10 @@ mod tests {
     fn fixture() -> (CadIr, EvaluationId) {
         let mut ir = CadIr::empty();
         let id: EvaluationId =
-            serde_json::from_value(serde_json::json!("test:evaluation#1")).unwrap();
+            serde_json::from_value(serde_json::json!("test:design:evaluation#1")).unwrap();
         ir.design.evaluations.push(serde_json::from_value(serde_json::json!({
-            "id": id, "scope":"test:definition#1", "status":"current",
-            "of":{"kind":"tool","value":"test:feature#1"},
+            "id": id, "scope":"test:design:product-definition#1", "status":"current",
+            "of":{"kind":"tool","value":"test:design:feature#1"},
             "content":{"base":{"kind":"empty"},"delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
         })).unwrap());
         (ir, id)
@@ -787,7 +787,7 @@ mod tests {
             for n in order {
                 cache
                     .read_bounded(
-                        (document, format!("test:evaluation#{n}"), 1),
+                        (document, format!("test:design:evaluation#{n}"), 1),
                         budget,
                         || Ok(Rc::clone(&state)),
                     )
@@ -814,7 +814,7 @@ mod tests {
         const COUNT: usize = 597;
         for _ in 0..2 {
             for n in 0..COUNT {
-                let name = format!("test:evaluation#{n}");
+                let name = format!("test:design:evaluation#{n}");
                 let key = ([0; 32], name.clone(), limits.max_state_chain_depth);
                 let miss = !cache.states.contains_key(&key);
                 probe.observe(&name, Some(key.clone()), miss);
@@ -845,7 +845,7 @@ mod tests {
         );
         let budget = state_bytes(&state).checked_mul(2).unwrap();
         let keys: Vec<_> = (0..3)
-            .map(|n| ([0; 32], format!("test:evaluation#{n}"), 1))
+            .map(|n| ([0; 32], format!("test:design:evaluation#{n}"), 1))
             .collect();
         let mut cache = Cache::default();
         for key in keys.iter().take(2) {
@@ -936,7 +936,7 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &second));
         assert_eq!((cache.hits, cache.misses), (1, 1));
         let missing: EvaluationId =
-            serde_json::from_value(serde_json::json!("test:missing#1")).unwrap();
+            serde_json::from_value(serde_json::json!("test:design:evaluation#2")).unwrap();
         let key = (
             [0; 32],
             missing.as_str().to_owned(),
@@ -969,14 +969,14 @@ mod tests {
         let mut cache = Cache::default();
         for n in 0..MAX_ENTRIES.saturating_add(4) {
             cache
-                .read(([0; 32], format!("test:evaluation#{n}"), 1), || {
+                .read(([0; 32], format!("test:design:evaluation#{n}"), 1), || {
                     Ok(Rc::clone(&state))
                 })
                 .unwrap();
         }
         assert_eq!(cache.peak, MAX_ENTRIES);
         assert!(cache.bytes <= MAX_BYTES);
-        let first = ([0; 32], "test:evaluation#0".to_owned(), 1);
+        let first = ([0; 32], "test:design:evaluation#0".to_owned(), 1);
         assert!(!cache.states.contains_key(&first));
         assert_eq!(cache.body_counts.get(&first), Some(&0));
     }

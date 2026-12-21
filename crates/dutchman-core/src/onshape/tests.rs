@@ -286,6 +286,63 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
     }
 }
 
+// Code-built container only: no downloaded document or stored CAD geometry.
+fn recovery_test_bundle(with_manifest: bool) -> Vec<u8> {
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let name = if with_manifest {
+        "manifest.json"
+    } else {
+        "attachment.txt"
+    };
+    output
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    output.write_all(b"{}").unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+fn assert_bundle_recovery(bytes: &[u8], missing: &str) {
+    for name in ["synthetic.onshape-bundle", "synthetic.zip"] {
+        let mut report = Report::default();
+        let result = crate::read_bytes(
+            Format::OnshapeBundle,
+            std::path::Path::new(name),
+            bytes,
+            &mut report,
+        );
+        let error = match result {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("an incomplete bundle must not convert"),
+        };
+        assert!(error.contains(missing), "{name}: {error}");
+        assert!(error.contains("download the bundle again"), "{error}");
+        assert!(error.contains("dutchman onshape fetch"), "{error}");
+        assert!(error.contains("same Part Studio link"), "{error}");
+        assert!(!error.to_lowercase().contains("invalid"), "{error}");
+        assert!(!error.to_lowercase().contains("panic"), "{error}");
+    }
+}
+
+#[test]
+fn truncated_bundle_names_missing_zip_structure_and_recovery() {
+    let bytes = recovery_test_bundle(true);
+    // Empty input, a partial header, a local header without its directory, and
+    // an almost complete archive missing the last byte of the end record.
+    for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
+        let missing = if length < 4 {
+            "ZIP bundle header is missing or incomplete"
+        } else {
+            "ZIP directory is missing, incomplete"
+        };
+        assert_bundle_recovery(&bytes[..length], missing);
+    }
+}
+
+#[test]
+fn missing_manifest_bundle_names_manifest_and_recovery() {
+    assert_bundle_recovery(&recovery_test_bundle(false), "manifest.json is missing");
+}
+
 #[test]
 fn compressed_queries_are_bounded_and_truncation_never_panics() {
     let mut query = Value::Null;
@@ -926,6 +983,7 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
             "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":selected_id}}]}}}},
         "direction":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}},
         "shape":{"kind":"bore","diameter":{"kind":"literal","value":1.0}},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}},
         "extent":{"kind":"through_all"},"series":[],"native_options":{},"source_settings":{}}});
     let ir = design_only(
         vec![
@@ -936,6 +994,18 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         vec![(sketch, entities)],
         None,
     );
+    // The hole reads the plate's historical input body, rather than relying on
+    // the unrelated final geometry arena as an implicit target.
+    let mut typed = crate::ir_wire::to_value(&ir).unwrap();
+    typed["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#plate", "scope":"test:design:product-definition#1",
+        "status":"current", "of":{"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature_id(2)}}},
+        "content":{"base":{"kind":"empty"},"delta":{
+            "records":ir.geometry,"removed":[],"names":[],"owners":{},"members":{},
+            "instance_bodies":[],"poses":[]}}
+    }]);
+    let ir = crate::ir_wire::from_value(typed).unwrap();
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
     assert!(
         validation.is_ok(),
@@ -1367,7 +1437,7 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
         ("(2 + 1) / 4 mm", 0.75),
     ] {
         // The codec resolves source units and expression precedence. Core consumes
-        // the canonical millimetre cache; the old REST numeric default has no role
+        // the canonical millimeter cache; the old REST numeric default has no role
         // in the typed design dimension.
         // Keep the numeric-default regression on the retained quantity adapter too.
         let resolved = super::features::quantity(
@@ -1994,8 +2064,10 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             let hole = holes[0].as_u64().unwrap() as usize;
             assert_ne!(outer, hole);
             let profiles = wire["model"]["sketches"][0]["profiles"].as_array().unwrap();
-            assert_eq!(profiles[outer].as_array().unwrap().len(), 4);
-            assert_eq!(profiles[hole].as_array().unwrap().len(), 4);
+            // Each source boundary is a whole circle, represented by one
+            // exact carrier rather than the legacy reader's four arcs.
+            assert_eq!(profiles[outer].as_array().unwrap().len(), 1);
+            assert_eq!(profiles[hole].as_array().unwrap().len(), 1);
         } else {
             assert!(result
                 .report()

@@ -14,6 +14,7 @@ use crate::{diagnostics, ConvertOptions};
 
 pub const SCHEMA: &str = crate::json::REPRO;
 const MAX_TRIALS: usize = 256;
+const KIT_README: &str = "# Local reproduction kit\n\nOnly kit/anonymous.json is safe to share. It contains categories, counts, and structure, not source names, paths, or dimensions.\n\nKeep this kit private. Never share kit/local-key.json, the original design, or the command response, which contains local paths. Do not upload the whole kit folder.\n\nFollow next-steps.md locally to rebuild a small synthetic candidate. Review any rebuilt design separately before sharing it.\n";
 
 struct Capture {
     diagnostic: Arc<dyn MemberObserver>,
@@ -57,7 +58,7 @@ pub fn run_from(
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create reproduction folder: {e}"))?;
     let kit = out.join("kit");
     std::fs::create_dir(&kit)
-        .map_err(|e| format!("cannot create kit; choose a fresh --out folder: {e}"))?;
+        .map_err(|e| format!("cannot create the kit; choose a fresh output folder: {e}"))?;
     let result = match &failing {
         Some(part) => build_part(input, &kit, include_local_key, part),
         None => build(input, out, &kit, include_local_key),
@@ -73,7 +74,10 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
     let scratch = tempfile::Builder::new()
         .prefix(".repro-")
         .tempdir_in(out)
-        .map_err(|e| format!("cannot create local working folder: {e}"))?;
+        .map_err(|_| {
+            "cannot create a working folder in the output folder; check its permissions and free \
+             space, then try again"
+        })?;
     let options = ConvertOptions::default();
     let mut log =
         diagnostics::Log::open(&scratch.path().join("diagnostics.jsonl"), input, &options)?;
@@ -102,7 +106,7 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
     let model = capture
         .model
         .lock()
-        .map_err(|_| "local model capture stopped")?
+        .map_err(|_| "the reproduction kit could not be finished; run it again")?
         .take();
     let source_document = model.as_ref().and_then(|m| m.source_file.clone());
     let mut narrowed = Narrowed::default();
@@ -293,6 +297,8 @@ fn finish_kit(
     write_json(&kit.join("local-key.json"), &local, true)?;
     std::fs::write(kit.join("next-steps.md"), next_steps(&anonymous))
         .map_err(|e| format!("cannot write reproduction instructions: {e}"))?;
+    std::fs::write(kit.join("README.md"), KIT_README)
+        .map_err(|e| format!("cannot write kit README: {e}"))?;
     let summary = if failure.is_null() {
         "Conversion succeeded: no failure to reproduce. Share only kit/anonymous.json. Do not share kit/local-key.json or the original file."
     } else {
