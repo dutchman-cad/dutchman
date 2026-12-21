@@ -225,6 +225,8 @@ impl Assembly {
 /// placements in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Joint {
+    /// Assigns an as-built group frame without moving descendants.
+    pub as_built_group: bool,
     /// The first side: the indices of the placements leading to it, from the top assembly's
     /// [`Assembly::placements`] down through each sub-assembly's; empty for the top assembly
     /// itself, which stays fixed.
@@ -2377,6 +2379,18 @@ fn place_by_joints_with(
         };
         let mut stay: Vec<Vec<usize>> =
             placed_by_outer.iter().chain(world_posed).cloned().collect();
+        if joint.as_built_group {
+            // Only immediate children need compensation: their subtrees follow them.
+            for path in [&joint.a, &joint.b] {
+                if let Some(inner) = assembly_at(assembly, path) {
+                    stay.extend((0..inner.placements.len()).map(|index| {
+                        let mut child = path.clone();
+                        child.push(index);
+                        child
+                    }));
+                }
+            }
+        }
         if recover_a {
             stay.push(joint.b.clone());
         }
@@ -3274,6 +3288,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                as_built_group: false,
                 a: Vec::new(),
                 b: located.path,
                 frame_a: world,
@@ -3437,6 +3452,10 @@ fn joint(
     };
     Ok((
         Joint {
+            as_built_group: row
+                .get("as_built_group")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             a,
             b,
             frame_a,
@@ -7491,6 +7510,7 @@ mod tests {
                 (vec![0], vec![0, 0])
             };
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a,
                 b,
                 frame_a: IDENTITY,
@@ -7696,6 +7716,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    as_built_group: false,
                     a: vec![0, 0],
                     b: vec![0, 1],
                     frame_a: at([7.0, 0.0, 0.0], 0.0),
@@ -7885,6 +7906,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -7934,6 +7956,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1],
             frame_a: at([-50.0, 0.0, 0.0], 0.0),
@@ -7976,6 +7999,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            as_built_group: false,
             a,
             b,
             frame_a,
@@ -8021,6 +8045,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            as_built_group: false,
             a: vec![],
             b: part,
             frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8066,6 +8091,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            as_built_group: false,
             a: vec![0, 0],
             b: vec![1],
             frame_a: IDENTITY,
@@ -8108,6 +8134,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![0],
                 b: vec![1],
                 frame_a: IDENTITY,
@@ -8174,6 +8201,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                as_built_group: false,
                 a: vec![1],
                 b: vec![0],
                 frame_a: IDENTITY,
@@ -8214,6 +8242,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                as_built_group: false,
                 a: vec![],
                 b: part,
                 frame_a: at([x, 0.0, 0.0], 0.0),
@@ -8258,6 +8287,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                as_built_group: false,
                 a,
                 b,
                 frame_a,
@@ -8579,6 +8609,37 @@ mod tests {
     fn posed_child(mut row: Value, native: &str) -> Value {
         row["native_ref"] = json!(native);
         row
+    }
+
+    #[test]
+    fn as_built_rigid_group_reframes_holder_without_moving_descendants() {
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 2.0),
+                placed(1, "mid", inside(0), 5.0),
+                placed(2, "block", inside(1), 3.0),
+            ])),
+        );
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        let child = world_at(&assembly, &[0, 0]).unwrap();
+        let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
+        let frame = at([17.0, 11.0, 4.0], 0.7);
+        assembly.joints = vec![Joint {
+            as_built_group: true,
+            a: vec![],
+            b: vec![0],
+            frame_a: frame,
+            frame_b: IDENTITY,
+            suppressed: false,
+            motion: Motion::Rigid,
+            flip: true,
+        }];
+        let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(near(&world_at(&assembly, &[0]).unwrap(), &frame));
+        assert!(near(&world_at(&assembly, &[0, 0]).unwrap(), &child));
+        assert!(near(&world_at(&assembly, &[0, 0, 0]).unwrap(), &descendant));
     }
 
     #[test]

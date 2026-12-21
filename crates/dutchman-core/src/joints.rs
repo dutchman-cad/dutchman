@@ -274,10 +274,15 @@ fn rigid_group(
     if out.len().saturating_add(rest.len()) > MAX_ROWS {
         return Err("too many joint rows".to_owned());
     }
+    // Locator-backed groups assign frames to parts already built in place.
+    let as_built_group = definition
+        .pointer("/operation/value/native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| options.keys().any(|key| key.starts_with("f3d:locator.")));
     for (number, member) in rest.iter().enumerate() {
         out.push(
             json!({"id":format!("{id}:member:{number}"),"name":feature.get("name"),
-            "suppressed":suppressed,"operands":{"kind":"pair","value":{
+            "suppressed":suppressed,"as_built_group":as_built_group,"operands":{"kind":"pair","value":{
                 "kind":{"kind":"fixed","angle":0.0,"translation_offset":[0.0,0.0,0.0]},
                 "frame_sense":"aligned","connectors":[first, member]}}}),
         );

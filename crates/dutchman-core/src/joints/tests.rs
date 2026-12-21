@@ -447,6 +447,7 @@ fn rigid_group_uses_locator_order_instead_of_sorted_members() {
     let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
     assert_eq!(result.source, Source::Design);
     assert_eq!(result.rows.len(), 2);
+    assert!(result.rows.iter().all(|row| row["as_built_group"] == true));
     for (row, target) in result.rows.iter().zip(["left", "right"]) {
         let connectors = &row["operands"]["value"]["connectors"];
         assert_eq!(
