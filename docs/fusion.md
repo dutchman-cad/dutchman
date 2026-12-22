@@ -417,6 +417,10 @@ replay before the hole contains exactly that face.
 Later features rebuild when the hole maps. A refused hole still stops body-building
 history; independently resolved reference sketches remain available.
 
+Holes placed at picked sketch points use the point that the pick names. Other details the file
+stores with the pick, such as the shapes it resolved to, do not stop the hole. A pick that also
+names a region is not supported yet and receives a named refusal.
+
 Closed-edge blends need an exact historical curve carrier in addition to their
 sample positions and adjacent face identities. When that carrier is missing, the
 conversion reports `its closed input edge has no resolved historical curve carrier, which is not supported yet`.
