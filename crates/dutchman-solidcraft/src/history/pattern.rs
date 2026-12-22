@@ -835,3 +835,33 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod multiple_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn patterns_and_mirrors_expand_the_complete_source_feature() {
+        for pattern in [
+            json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"spacing":4.0,"count":3,"symmetric":false,"omitted_instances":[]}),
+            json!({"kind":"mirror","plane_origin":{"x":0.0,"y":0.0,"z":0.0},"plane_normal":{"x":1.0,"y":0.0,"z":0.0}}),
+        ] {
+            let wire = Value::Null;
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("source".into(), "Sweep".into());
+            ctx.pattern_features
+                .insert("source".into(), vec!["First sweep".into(), "Sweep".into()]);
+            let result = map(
+                &json!({"id":"copies","name":"Copies"}),
+                &json!({"seeds":[{"kind":"feature","value":"source"}],"pattern":pattern}),
+                &mut ctx,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                result.get("features"),
+                Some(&json!(["First sweep", "Sweep"]))
+            );
+        }
+    }
+}

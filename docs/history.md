@@ -989,3 +989,18 @@ profile plane to the stored point, and the report says so. It is not rebuilt
 when the point lies on the profile plane or on the other side of it, when the
 limit names more than one point, or when the limit has an offset or a taper. An
 extrusion can run to the next face on one side or on both.
+
+### Profiles from several whole sketches
+
+A shared design-layer extrude or revolve can consume several earlier whole sketches
+on one plane with the same normal. Each sketch becomes an independent sweep with the
+same direction and limits. Join and cut retain their operation; for a new body, the
+first sweep creates it and subsequent sweeps join it. Bound depth parameters are
+shared by the generated extrudes. Reporting counts and names the source feature once.
+Feature patterns and mirrors select every generated sweep. Other dependents that
+cannot select the complete group receive a named refusal.
+
+Extrudes require blind, symmetric, or through-all limits. Intersections, thin outputs,
+sheet outputs, tapers, next limits, face limits, mixed selections, and sketches on
+different planes retain the original geometry with a reason. This is shared
+history projection and does not add native selection decoding.

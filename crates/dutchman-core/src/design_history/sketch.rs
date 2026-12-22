@@ -129,6 +129,11 @@ impl<'a> Sketches<'a> {
         vector(self.placement(sketch).pointer("/frame/origin")?)
     }
 
+    pub(super) fn profile_plane(&self, id: &str) -> Option<([f64; 3], [f64; 3])> {
+        let placed = self.placement(self.sketches.get(id)?);
+        Some((vector(placed.pointer("/frame/origin")?)?, self.normal(id)?))
+    }
+
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
@@ -336,6 +341,23 @@ impl<'a> Sketches<'a> {
         }
         Ok((row, rows, unstated))
     }
+}
+
+/// Parallel oriented normals and origins on the same plane, allowing roundoff only.
+pub(super) fn same_profile_plane(a: &([f64; 3], [f64; 3]), b: &([f64; 3], [f64; 3])) -> bool {
+    let dot = |x: [f64; 3], y: [f64; 3]| x.into_iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
+    let length = |x: [f64; 3]| dot(x, x).sqrt();
+    let al = length(a.1);
+    let bl = length(b.1);
+    let delta = std::array::from_fn(|i| {
+        b.0.get(i).copied().unwrap_or(0.0) - a.0.get(i).copied().unwrap_or(0.0)
+    });
+    al.is_finite()
+        && bl.is_finite()
+        && al > 0.0
+        && bl > 0.0
+        && dot(a.1, b.1) / al / bl >= 1.0 - 1e-12
+        && (dot(delta, a.1) / al).abs() <= 1e-9
 }
 
 /// The resolved frame of a placed sketch. A plane the design does not resolve stays
