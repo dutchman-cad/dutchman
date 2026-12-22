@@ -78,6 +78,10 @@ history, with no flattened-history warning.
 - Every conversion lists what it could not carry across, as Info, Degraded, or Dropped.
 
 When the rebuilt final shape differs, Dutchman retains the longest prefix accepted by the partial-history proof within its replay bound and uses the stored shape as the finished body; without a proven prefix, it keeps imported geometry.
+When no step can be named as the cause, a kept prefix must match every measure the source records at
+its end: the body centers, and the box size, volume, and face count where the file gives them. If
+SolidCraft can't replay the shorter history, its edits are not kept. A source that records only
+centers can't show an error that leaves the center in place.
 
 ## How a history is checked
 
@@ -508,6 +512,9 @@ A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and pat
 or mirrors of joins, cuts, or holes, as long as the history has one original solid
 body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
 that Dutchman cannot follow.
+
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet.
 
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
@@ -997,7 +1004,8 @@ extrusion can run to the next face on one side or on both.
 A simple hole that ends at the first face it meets gets a fixed depth when one stored
 cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
 face, and has two complete circular rims. The report says that the link to the face is not
-kept, and the replay must match the stored result. The sketch that holds a hole's places
+kept, and the replay must match the stored result. When later steps can change the body, the
+report also says that the depth assumes none of them shortened that wall. The sketch that holds a hole's places
 stays before the hole when the history stops at a later step.
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
@@ -1007,8 +1015,11 @@ keep the strip between them, and either stated side gives that strip. A spline m
 with equal weights, and its control points must prove that it stays clear of itself, of
 every other curve, and of the helper rectangle; an unproven spline is refused. Extension
 and boundary lines are helper lines, and the source curves are written unchanged.
+Points in the profile sketch, such as hole centers, are ignored.
 The helper region is rebuilt when the input body grows, with the same containment
-check as an outside cut. Where the file stores no result for the step, a cut that names no
+check as an outside cut. A cut that runs to both sides checks each half on its own region
+and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
+face is not rebuilt: the first face is proven only over the drawn profile. Where the file stores no result for the step, a cut that names no
 target body is refused when several bodies exist before it. Ambiguous chains retain the
 original geometry with a reason.
 

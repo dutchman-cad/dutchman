@@ -33761,3 +33761,83 @@ fn solidcraft_joins_an_open_profile_whose_ends_lie_on_the_edge_of_the_body() {
             .contains("join extension and boundary lines are helper lines")));
     }
 }
+
+/// Answers the whole replay with another volume, and no replay of a shorter history.
+struct UnansweredPrefix;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for UnansweredPrefix {
+    fn evaluate(&self, _: &[u8], _: std::time::Duration, label: &str) -> Result<Value, String> {
+        let volume = match label {
+            "history" => 900.0,
+            "original" => 1000.0,
+            _ => return Err("no answer in time".to_owned()),
+        };
+        Ok(
+            json!({"bodies": [{"volume_mm3": volume, "area_mm2": 600.0, "faces": 6,
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "timeline": [], "total": {"faces": 6}}),
+        )
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("no answer in time".to_owned())
+    }
+}
+
+#[test]
+fn a_shorter_history_that_cannot_be_checked_is_not_kept_after_a_final_difference() {
+    let _integration_test = crate::parallel_test();
+    let mut model = partial_history_model();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+    let rows = wire["model"]["features"].as_array_mut().unwrap();
+    rows.retain(|row| row["id"] == "f3d:model:feature#1");
+    for n in 0..3 {
+        let mut row = template.clone();
+        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+        row["ordinal"] = json!(n + 1);
+        row["name"] = json!(format!("Unchecked edit {}", n + 1));
+        row["source_properties"] = json!({});
+        rows.push(row);
+    }
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(UnansweredPrefix));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude"),
+        "{report:?}"
+    );
+    assert!(
+        format!("{report:?}").contains("replay differs"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_pattern_of_a_split_new_body_is_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    let mut model = patterned(json!({"kind": "linear",
+        "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 30.0, "count": 2,
+        "omitted_instances": [], "symmetric": false}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]["extent"] = json!({
+        "kind": "two_sided", "first": {"termination": {"kind": "blind", "length": 2.0}},
+        "second": {"termination": {"kind": "through_all"}}});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &two_sided_split_writer());
+    assert!(
+        history_line(&report).contains("two-sided extrude that makes a new body"),
+        "{}",
+        history_line(&report)
+    );
+}

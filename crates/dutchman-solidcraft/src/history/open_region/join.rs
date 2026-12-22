@@ -334,6 +334,8 @@ pub(in crate::history) fn enclose_join(
     let curves: Vec<Curve> = entities
         .iter()
         .filter(|r| r.get("construction").and_then(Value::as_bool) != Some(true))
+        // A point, such as a hole center in the same sketch, bounds no region.
+        .filter(|r| r.pointer("/geometry/kind").and_then(Value::as_str) != Some("point"))
         .map(Curve::read)
         .collect::<Result<_, _>>()?;
     if curves.is_empty() || curves.len() > 512 {
