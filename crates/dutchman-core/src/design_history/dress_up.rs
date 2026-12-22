@@ -266,6 +266,23 @@ fn single_set(op: &Value) -> Result<&Value, String> {
     }
 }
 
+/// The input face of one pick that states its source record or a surface witness.
+fn recorded_face(
+    pick: &Value,
+    selection: &Value,
+    topology: &Value,
+    feature: &str,
+) -> Result<String, String> {
+    let single = json!({"at": selection.get("at"), "picks": {"kind": "named", "value": [pick]}});
+    super::extent::input_faces(&single, feature, std::slice::from_ref(topology))
+        .ok()
+        .and_then(|faces| Some(faces.pointer("/value/faces/0")?.as_str()?.to_owned()))
+        .ok_or_else(|| {
+            "its face pick has neither a resolved input face nor a surface that only one input face has"
+                .to_owned()
+        })
+}
+
 /// Preserve selection order; reject instances, partial rules and picks at another state.
 fn selection_ids(
     selection: &Value,
@@ -304,8 +321,26 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
+        // The source record is provenance. The resolved face or the unique surface witness,
+        // both at the input state, identify the operand.
+        if target_kind == "face"
+            && (kind(target) == Some("native")
+                || ["witness", "native"]
+                    .iter()
+                    .any(|key| pick.get(*key).is_some_and(super::ops::stated)))
+        {
+            let id = recorded_face(pick, selection, topology, feature)?;
+            let id = members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|member| *member == id)
+                .filter(|id| seen.insert(*id))
+                .ok_or("its dress-up picks are not unique members of its input topology")?;
+            ids.push(id);
+            continue;
+        }
         let identity = if let Some(resolved) = pick.get("resolved") {
             let [identity] = resolved
                 .as_array()
@@ -314,7 +349,8 @@ fn selection_ids(
             else {
                 return Err("its dress-up selection needs one identity per pick".into());
             };
-            if !super::body::topology_target(target, target_kind) {
+            if kind(target) != Some("native") && !super::body::topology_target(target, target_kind)
+            {
                 return Err("its dress-up selection is not a feature result".into());
             }
             identity

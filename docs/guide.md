@@ -398,6 +398,11 @@ outward end cap can confirm the selection without a SolidCraft replay. This requ
 new-body extrude or a final body that every later operation provably leaves untouched. Holes,
 curved or disconnected edges, transforms, or several matching regions still require replay.
 
+When a history stops early, Dutchman compares the kept features with the bodies the source stores
+at that point. Many files store only the final shape, so the kept features can't be confirmed. The
+report then says for how many rebuilt features that holds: they replay, but could be in the wrong
+place or have the wrong shape. The imported final shape is not affected.
+
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
 candidate matches, the report gives the closest candidate's failure: the one that passed

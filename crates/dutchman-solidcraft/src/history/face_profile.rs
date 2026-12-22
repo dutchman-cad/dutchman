@@ -3376,6 +3376,7 @@ mod tests {
             ordinal: None,
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
