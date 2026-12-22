@@ -971,3 +971,9 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Stored vertex extrusion limits with one finite point witness become fixed lengths
+from the known profile plane, with a report note preserving the source intent.
+Points on the plane or opposite the stated side, multiple picks, and unplaced
+offsets or tapers retain a refusal. Two-sided first-face limits use the writer's
+existing per-side geometry proof and version gates.

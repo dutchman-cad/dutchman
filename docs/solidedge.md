@@ -127,3 +127,9 @@ same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
+
+Stored vertex extrusion limits with one finite point witness become fixed lengths
+from the known profile plane, with a report note preserving the source intent.
+Points on the plane or opposite the stated side, multiple picks, and unplaced
+offsets or tapers retain a refusal. Two-sided first-face limits use the writer's
+existing per-side geometry proof and version gates.
