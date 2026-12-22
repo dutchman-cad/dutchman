@@ -1369,9 +1369,18 @@ fn work(args: &WorkerArgs) -> ExitCode {
         emit(&json!({"dutchman_diagnose": "comparison", "report": comparison}));
     }
     if let Some(converted) = &args.converted {
+        // The original is turned as the conversion turned the design it is compared with.
+        let found = report
+            .up_axis()
+            .map(|up| up.found.clone())
+            .unwrap_or_default();
+        let stands_up = match args.options.stand_up_choice() {
+            Some(choice) => choice,
+            None => dutchman_core::Orientation::Auto.stands_up(&found),
+        };
         let comparison = std::fs::metadata(converted).ok().filter(|m| m.len() <= (512 << 20))
             .and_then(|_| std::fs::read(converted).ok()).map(|bytes| {
-                dutchman_solidcraft::compare::stored_output(&model, &bytes, args.options.choices().joints,
+                dutchman_solidcraft::compare::stored_output(&model, &bytes, args.options.choices().joints, stands_up,
                     &args.options.solidcraft.clone().map_or(dutchman_solidcraft::Verification::Auto, dutchman_solidcraft::Verification::With),
                     Duration::from_secs(args.options.verify_timeout),
                     &args.preview.clone().unwrap_or_else(|| converted.with_extension("preview")).join("geometry"))

@@ -79,7 +79,7 @@ fn sync(dir: &tempfile::TempDir, extra: &[&str]) -> Output {
 
 /// The same design in a different file: every entry copied, and one more that nothing reads, so
 /// the source's bytes change and what is converted from it does not.
-fn resave(from: &Path, to: &Path) {
+pub(crate) fn resave(from: &Path, to: &Path) {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(to).unwrap());
     for index in 0..archive.len() {
@@ -885,6 +885,47 @@ fn watcher_stress_50_serial_and_parallel() {
         });
         eprintln!("Sync parallel round {round}/50 passed");
     }
+}
+
+/// The first occurrence's placement in a design.
+pub(crate) fn root_transform(design: &Path) -> Value {
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(design).unwrap()).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    document["occurrences"][0]["transform"].clone()
+}
+
+#[test]
+fn an_update_keeps_the_orientation_the_design_has() {
+    let _integration_test = crate::parallel_test();
+    let (dir, input, output) = converted();
+    let record = dutchman::link::path_for(&output);
+    assert_eq!(read_record(&record)["options"]["stand_up"], false);
+    let before = root_transform(&output);
+    // Now the source states Y-up, as one read by an earlier Dutchman does today.
+    std::fs::write(
+        input.with_file_name("manifest.json"),
+        serde_json::to_vec(&serde_json::json!({"entries": [{
+            "id": "urn:x:part", "name": "Part", "version": 1, "up_axis": "y",
+            "files": [{"path": "part.f3d"}], "references": [],
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(saved, &input).unwrap();
+    let result = sync(&dir, &["--json"]);
+    assert!(result.status.success(), "{}", text(&result));
+    let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+    assert_eq!(event["event"], "updated");
+    let message = event["message"].as_str().unwrap();
+    assert!(message.contains("--stand-up --replace"), "{message}");
+    assert_eq!(event["report"]["up_axis"]["summary"], message);
+    assert_eq!(root_transform(&output), before);
+    let options = read_record(&record)["options"].clone();
+    assert_eq!(options["stand_up"], false);
+    assert_eq!(options["stand_up_asked"], Value::Null);
 }
 
 #[test]

@@ -131,25 +131,20 @@ pub fn models(
 /// Compare a written design with the original stored geometry, under one kernel.
 /// Preview files carry geometry and stay private. A partial-history design should not be
 /// passed here: its intentionally hidden editable bodies are included by CLI eval.
-/// `joints` must match the conversion choice so both sides use the same assembly pose.
+/// `joints` must match the conversion choice so both sides use the same assembly pose, and
+/// `stands_up` what the conversion did about the up axis so both have the same orientation.
 pub fn stored_output(
     source: &Model,
     design: &[u8],
     joints: bool,
+    stands_up: bool,
     verification: &Verification,
     timeout: Duration,
     preview: &Path,
 ) -> Value {
     let result = (|| {
         let cli = verify::usable_cli(verification).map_err(|_| ())?;
-        let mut original = Vec::new();
-        SolidCraftWriter::new()
-            .import_only(true)
-            .sketches(false)
-            .joints(joints)
-            .verification(Verification::Off)
-            .write(source, &mut original, &mut Report::default())
-            .map_err(|_| ())?;
+        let original = original_design(source, joints, stands_up)?;
         let dir = tempfile::tempdir().map_err(|_| ())?;
         let a = verify::evaluate_json(&cli, timeout, dir.path(), "original", &original)
             .map_err(|_| ())?;
@@ -186,6 +181,20 @@ pub fn stored_output(
     })();
     result.unwrap_or_else(|()| json!({"status": "unavailable", "parts": [],
         "reason": "Stored and converted geometry could not be measured. Install a current SolidCraft CLI and retry."}))
+}
+
+/// The stored geometry of `source` as a design, turned as the converted design was.
+fn original_design(source: &Model, joints: bool, stands_up: bool) -> Result<Vec<u8>, ()> {
+    let mut original = Vec::new();
+    SolidCraftWriter::new()
+        .import_only(true)
+        .sketches(false)
+        .joints(joints)
+        .stand_up(Some(stands_up))
+        .verification(Verification::Off)
+        .write(source, &mut original, &mut Report::default())
+        .map_err(|_| ())?;
+    Ok(original)
 }
 
 /// Render two stored models for local visual review. No path enters the anonymous report.
@@ -577,6 +586,40 @@ mod tests {
     }
 
     #[test]
+    fn the_original_is_turned_the_way_the_converted_design_was() {
+        let source = dutchman_core::read_in(
+            dutchman_core::Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d"),
+            &dutchman_core::PartSearch::default(),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let transform = |design: &[u8]| {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+            let document: Value =
+                serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+            document["occurrences"][0]["transform"].clone()
+        };
+        let mut turned = Vec::new();
+        for stands_up in [false, true] {
+            let mut converted = Vec::new();
+            SolidCraftWriter::new()
+                .import_only(true)
+                .sketches(false)
+                .joints(false)
+                .stand_up(Some(stands_up))
+                .verification(Verification::Off)
+                .write(&source, &mut converted, &mut Report::default())
+                .unwrap();
+            let original = original_design(&source, false, stands_up).unwrap();
+            assert_eq!(transform(&original), transform(&converted));
+            turned.push(transform(&original));
+        }
+        assert_ne!(turned.first(), turned.last());
+    }
+
+    #[test]
     fn kernel_comparison_detects_planted_assembly_moves() {
         let Some(cli) = std::env::var_os(crate::CLI_ENV) else {
             return;
@@ -651,6 +694,7 @@ mod tests {
                 &source,
                 &design,
                 joints,
+                false,
                 &Verification::With(cli.clone().into()),
                 Duration::from_secs(30),
                 preview.path(),

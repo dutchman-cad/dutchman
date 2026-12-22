@@ -174,8 +174,10 @@ The options are:
 
 - **Keep editable history** (on): keep the features Dutchman could map next to the original
   geometry. Turn it off for geometry only.
-- **Up axis**: **As in the file** keeps the file's coordinates. **Stand up (Y-up to Z-up)**
-  turns a Y-up design to Z-up.
+- **Up axis**: **Automatic** (the default) stands a design up only when its source states that
+  it is Y-up, as Fusion designs and SolidWorks files do, and keeps the file's axes when it is
+  Z-up or says nothing. **As in the file** keeps the file's coordinates. **Stand up (Y-up to
+  Z-up)** turns a Y-up design to Z-up.
 - **Include hidden bodies** (off): also bring in hidden or consumed bodies.
 - **Folder with the parts** (empty, optional; shown only for files that can have parts:
   `.iam`, `.sldasm`, `.f3d` and `.f3z`): for an assembly whose parts are not beside it, pick

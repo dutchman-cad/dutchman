@@ -547,6 +547,29 @@ fn a_published_design_gets_a_link_record_naming_its_inbox_file() {
         .all(|name| !name.to_string_lossy().starts_with(".tmp")));
 }
 
+#[test]
+fn a_saved_again_input_keeps_the_orientation_its_design_has() {
+    let _integration_test = crate::exclusive_test();
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir_all(&inbox).unwrap();
+    cube(&inbox.join("cube.f3d"));
+    assert!(watch(&inbox, &out, "0").status.success());
+    let lying = crate::sync::root_transform(&out.join("cube.sc"));
+    // As if the published design had been stood up.
+    let record_path = out.join("cube.link.json");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["options"]["stand_up"] = true.into();
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let saved = root.path().join("saved.f3d");
+    crate::sync::resave(&inbox.join("cube.f3d"), &saved);
+    std::fs::rename(saved, inbox.join("cube.f3d")).unwrap();
+    assert!(watch(&inbox, &out, "0").status.success());
+    assert_ne!(crate::sync::root_transform(&out.join("cube.sc")), lying);
+}
+
 // These inputs are built here; no external CAD files are needed for inbox lifecycle tests.
 fn small_design(path: &Path) {
     std::fs::write(path, b"cube([2, 3, 4]);\n").unwrap();

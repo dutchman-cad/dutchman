@@ -206,7 +206,7 @@ pub fn record(
 
 /// The options that change what is written, and the folders part files are searched in (named
 /// like the source: relative to `folder`, else absolute), so a later run can convert the same way.
-fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Result<Value, String> {
+fn options_json(options: &ConvertOptions, report: &Value, folder: &Path) -> Result<Value, String> {
     let choices = options.choices();
     let target = options
         .solidcraft_version
@@ -237,7 +237,10 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
         "sketches": choices.sketches,
         "joints": choices.joints,
         "part_positions": options.effective_part_positions().name(),
-        "stand_up": options.stand_up_choice(),
+        // What was done, so that an update (also by an older Dutchman) keeps it, and what
+        // was asked for.
+        "stand_up": applied_orientation(options, report),
+        "stand_up_asked": options.stand_up_choice(),
         "solidcraft_version": target,
         "part": options.part.map(|part| json!({
             "number": part.number,
@@ -248,6 +251,87 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
         "search": search,
         "layers": options.layers,
     }))
+}
+
+/// Whether the conversion that made `report` stood the design up. A writer that doesn't orient
+/// designs leaves what was asked.
+fn applied_orientation(options: &ConvertOptions, report: &Value) -> Option<bool> {
+    match report.pointer("/up_axis/applied").and_then(Value::as_str) {
+        Some("stood_up") => Some(true),
+        Some("kept_axes") => Some(false),
+        // A report says nothing only when nothing stated an axis and the choice was automatic.
+        _ => options
+            .stand_up_choice()
+            .or((options.to == OutputFormat::Solidcraft).then_some(false)),
+    }
+}
+
+/// For an update of a design: unless `options` ask for an orientation, gives them the one the
+/// design already has, as `record` says. A record that doesn't say was written when automatic
+/// orientation didn't read the file's own up axis, and its answer is the one repeated. `true`
+/// when `options` were changed.
+pub(crate) fn keep_orientation(
+    options: &mut ConvertOptions,
+    record: &Value,
+    source: &Path,
+) -> bool {
+    if options.stand_up_choice().is_some() || options.to != OutputFormat::Solidcraft {
+        return false;
+    }
+    let recorded = record.pointer("/options/stand_up").and_then(Value::as_bool);
+    let earlier = dutchman_core::earlier_auto_stands_up(source, options.project.as_deref());
+    let stands_up = match (recorded, earlier) {
+        (Some(true), _) => true,
+        // A format with no up axis: automatic keeps its axes, with nothing to report.
+        (_, None) => return false,
+        (Some(false), Some(_)) => false,
+        (None, Some(earlier)) => earlier,
+    };
+    options.stand_up = stands_up;
+    options.no_stand_up = !stands_up;
+    true
+}
+
+/// Rewrites the report of a conversion whose orientation [`keep_orientation`] chose: nobody
+/// asked for it with a flag, and a Y-up design left lying down needs to be told how to stand it.
+pub(crate) fn explain_kept_orientation(report: &mut Value) {
+    let Some(up) = report.get_mut("up_axis").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let stood_up = up.get("applied").and_then(Value::as_str) == Some("stood_up");
+    let found = up.get("found").and_then(Value::as_str);
+    let mut summary = if stood_up {
+        "Stood up, as this design already was".to_owned()
+    } else {
+        "Kept the file's axes, as this design already was".to_owned()
+    };
+    if found == Some("y") && !stood_up {
+        summary.push_str(
+            ". Its source says it is Y-up: to stand it up, convert the source again to this \
+             output with --stand-up --replace",
+        );
+    }
+    up.insert("mode".to_owned(), json!("auto"));
+    up.insert("summary".to_owned(), json!(summary));
+    let losses = report.get_mut("losses").and_then(Value::as_array_mut);
+    for loss in losses.into_iter().flatten() {
+        if loss.get("subject").and_then(Value::as_str) == Some("orientation") {
+            if let Some(fields) = loss.as_object_mut() {
+                fields.insert("message".to_owned(), json!(summary));
+                fields.insert("summary".to_owned(), json!(summary));
+            }
+        }
+    }
+}
+
+/// The report's explanation when an update left a Y-up design lying down.
+pub(crate) fn lying_down_note(report: &Value) -> Option<String> {
+    let up = report.get("up_axis")?;
+    let is = |key: &str, value: &str| up.get(key).and_then(Value::as_str) == Some(value);
+    (is("mode", "auto") && is("found", "y") && is("applied", "kept_axes"))
+        .then(|| up.get("summary").and_then(Value::as_str))
+        .flatten()
+        .map(str::to_owned)
 }
 
 /// The options `record` was converted with, to convert its source again the same way. Folders it
@@ -284,7 +368,12 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
     if let Some(name) = text("part_positions") {
         options.part_positions = name.parse()?;
     }
-    match flag("stand_up") {
+    // Older records hold only the choice, in `stand_up`.
+    let asked = match recorded.get("stand_up_asked") {
+        Some(asked) => asked.as_bool(),
+        None => flag("stand_up"),
+    };
+    match asked {
         Some(true) => options.stand_up = true,
         Some(false) => options.no_stand_up = true,
         None => {}
@@ -470,6 +559,67 @@ mod tests {
         assert_eq!(rel("/work/out", "/work/out/a.f3d").unwrap(), "a.f3d");
         assert_eq!(rel("/work/out", "/other/a.f3d"), None);
         assert_eq!(rel("/work/out", "/work/out/x/../a.f3d").unwrap(), "a.f3d");
+    }
+
+    fn stored(options: &ConvertOptions, applied: &str) -> Value {
+        let report = json!({"up_axis": {"applied": applied}});
+        json!({"options": options_json(options, &report, Path::new(".")).unwrap()})
+    }
+
+    #[test]
+    fn a_record_holds_what_was_done_and_what_was_asked() {
+        let record = stored(&ConvertOptions::default(), "stood_up");
+        assert_eq!(record["options"]["stand_up"], true);
+        assert_eq!(record["options"]["stand_up_asked"], Value::Null);
+        // Converting with the recorded choices stays automatic; an update keeps what was done.
+        let mut options = options_from_record(&record, Path::new(".")).unwrap();
+        assert_eq!(options.stand_up_choice(), None);
+        assert!(keep_orientation(&mut options, &record, Path::new("a.f3d")));
+        assert_eq!(options.stand_up_choice(), Some(true));
+    }
+
+    #[test]
+    fn an_update_of_an_older_record_does_not_start_reading_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = json!({"options": {"to": "solidcraft", "stand_up": null}});
+        for (name, expected) in [
+            ("part.f3d", Some(false)),
+            ("part.sldprt", Some(true)),
+            ("part.step", None),
+        ] {
+            let mut options = options_from_record(&record, dir.path()).unwrap();
+            keep_orientation(&mut options, &record, &dir.path().join(name));
+            assert_eq!(options.stand_up_choice(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_choice_wins_over_what_the_design_has() {
+        let record = json!({"options": {"stand_up": false}});
+        let mut options = ConvertOptions {
+            stand_up: true,
+            ..ConvertOptions::default()
+        };
+        assert!(!keep_orientation(&mut options, &record, Path::new("a.f3d")));
+        assert_eq!(options.stand_up_choice(), Some(true));
+        // An older record's bool was the choice.
+        let restored = options_from_record(&record, Path::new(".")).unwrap();
+        assert_eq!(restored.stand_up_choice(), Some(false));
+    }
+
+    #[test]
+    fn a_design_left_lying_down_is_told_how_to_stand_up() {
+        let mut report = json!({
+            "up_axis": {"found": "y", "applied": "kept_axes", "mode": "keep_axes",
+                        "summary": "Kept the file's axes as asked (--keep-axes)"},
+            "losses": [{"subject": "orientation", "message": "as asked"}],
+        });
+        assert_eq!(lying_down_note(&report), None);
+        explain_kept_orientation(&mut report);
+        let note = lying_down_note(&report).unwrap();
+        assert!(note.contains("--stand-up --replace"), "{note}");
+        assert!(!note.contains("as asked"), "{note}");
+        assert_eq!(report["losses"][0]["message"], note.as_str());
     }
 
     #[test]

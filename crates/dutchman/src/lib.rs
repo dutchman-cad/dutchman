@@ -291,7 +291,8 @@ pub struct ConvertOptions {
     pub verify_timeout: u64,
     /// Rotate the design so its +Y axis becomes SolidCraft's +Z axis, whatever its source says.
     /// By default a design is stood up only when its source states that it is Y-up (a Fusion
-    /// export's manifest does); one that is Z-up or says nothing keeps its axes.
+    /// design's settings do, and SolidWorks files are Y-up by convention); one that is Z-up or
+    /// says nothing keeps its axes. An update of a converted design keeps the orientation it has.
     #[arg(long, conflicts_with = "no_stand_up")]
     #[arg(verbatim_doc_comment)]
     pub stand_up: bool,

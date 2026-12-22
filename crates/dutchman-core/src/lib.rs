@@ -74,7 +74,9 @@ pub use refusal::{
     classify as classify_refusal, clean as clean_refusal, Refusal,
     GENERIC_CATEGORY as GENERIC_REFUSAL,
 };
-pub use up_axis::{Orientation, SourceUpAxis, UpAxisFinding, UpAxisOrigin, UpAxisReport};
+pub use up_axis::{
+    earlier_auto_stands_up, Orientation, SourceUpAxis, UpAxisFinding, UpAxisOrigin, UpAxisReport,
+};
 mod report;
 pub mod repro;
 
@@ -553,6 +555,8 @@ pub fn read_with_progress(
     } else {
         assembly::ExternalParts::new()
     };
+    // What the inserted designs' own files state, before the model takes them in.
+    let inserted_axes = assembly::inserted_up_axes(&model, input, search, &inserted);
     local_components_with(
         &mut model,
         &inserted,
@@ -562,17 +566,23 @@ pub fn read_with_progress(
     );
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
-        record_up_axis(&model, input, search, report);
+        record_up_axis(&model, &inserted_axes, input, search, report);
     } else {
         up_axis::record(format, &model, report);
     }
     Ok(model)
 }
 
-/// Records the up axis the export folder states for the Fusion design at `input`. An assembly
-/// is one frame: its root design's axis counts, and a design it inserts that states another
-/// is named.
-fn record_up_axis(model: &Model, input: &Path, search: &PartSearch, report: &mut Report) {
+/// Records the up axis of the Fusion design at `input`, from its file or else its export
+/// folder. An assembly is one frame: its root design's axis counts, and a design it inserts
+/// that states another is named. `inserted_axes` holds what the inserted files state.
+fn record_up_axis(
+    model: &Model,
+    inserted_axes: &assembly::InsertedUpAxes,
+    input: &Path,
+    search: &PartSearch,
+    report: &mut Report,
+) {
     let top = search.project.as_deref();
     let root = up_axis::resolve(
         up_axis::from_file(model),
@@ -581,7 +591,10 @@ fn record_up_axis(model: &Model, input: &Path, search: &PartSearch, report: &mut
     let mut differing: Vec<String> = Vec::new();
     if let Some(Ok(listing)) = export_folder::inserted(input, top) {
         for reference in &listing.references {
-            let part = export_folder::up_axis(&reference.file, top);
+            let part = up_axis::resolve(
+                inserted_axes.get(&reference.file).cloned(),
+                export_folder::up_axis(&reference.file, top),
+            );
             if part.axis != SourceUpAxis::Unknown && part.axis != root.axis {
                 let name = reference
                     .file

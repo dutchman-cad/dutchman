@@ -1189,6 +1189,8 @@ fn read_model(
     let model = crate::read_bytes(format, &name, &bytes, &mut scratch);
     // The package says where each part goes: a model read on its own is not placed by a guess.
     scratch.forget_part_positions();
+    // A part's model is turned by its placement: its file's up axis is not the board's.
+    scratch.forget_up_axis();
     report.append_prefixed(scratch, &subject);
     match model {
         Ok(mut model) => {
@@ -2849,7 +2851,9 @@ mod tests {
         manifest["parts"][1]["model"] = json!("model-1");
         manifest["parts"][2]["model"] = json!("model-1");
         assert!(manifest["models"][0].get("format").is_none());
-        let (model, _) = read(&dir, &manifest);
+        let (model, report) = read(&dir, &manifest);
+        // The SolidWorks part's Y-up convention must not stand the whole board up.
+        assert!(report.up_axis().is_none(), "{:?}", report.up_axis());
         let model = model.unwrap();
         let assembly = model.assembly.unwrap();
         assert_eq!(assembly.parts.len(), 2);

@@ -225,6 +225,8 @@ struct Pending {
     digest: String,
     stamp: Stamp,
     started: Instant,
+    /// Whether the conversion was given the orientation the published design has.
+    kept_orientation: bool,
 }
 
 struct Finished {
@@ -328,6 +330,9 @@ fn run_loop(
             let blocked = destinations
                 .iter()
                 .any(|path| !owned_or_absent(state, out, path, &pending.relative));
+            if success && pending.kept_orientation {
+                crate::link::explain_kept_orientation(&mut report);
+            }
             let outcome = if blocked {
                 "skipped"
             } else {
@@ -394,12 +399,14 @@ fn run_loop(
                 }
             }
             atomic_json(state_path, state)?;
+            let note = crate::link::lying_down_note(&report);
             let message = if blocked {
                 "destination already exists; choose another output folder"
             } else {
                 report
                     .pointer("/error/message")
                     .and_then(Value::as_str)
+                    .or(note.as_deref())
                     .unwrap_or("")
             };
             emit(
@@ -530,7 +537,15 @@ fn run_loop(
                 .path()
                 .join("result")
                 .with_extension(job.output.extension().unwrap_or_default());
+            // The record names the published output, so it is written after publishing.
+            let mut options = ConvertOptions {
+                no_link_record: true,
+                ..command.options.clone()
+            };
+            // A saved-again input updates its design, which keeps the orientation it has.
+            let kept_orientation = keep_published_orientation(&mut options, &job);
             let pending = Pending {
+                kept_orientation,
                 job: job.clone(),
                 relative,
                 digest,
@@ -540,11 +555,6 @@ fn run_loop(
             job.output = staged;
             job.replace = false;
             let program = program.clone();
-            // The record names the published output, so it is written after publishing.
-            let options = ConvertOptions {
-                no_link_record: true,
-                ..command.options.clone()
-            };
             let limits = settings.limits.clone();
             let sender = sender.clone();
             let stop = Arc::clone(&stop);
@@ -570,6 +580,19 @@ fn run_loop(
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Gives `options` the orientation of the design `job` would replace, from its link record.
+fn keep_published_orientation(options: &mut ConvertOptions, job: &batch::Job) -> bool {
+    if !job.output.is_file() {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(crate::link::path_for(&job.output))
+        .and_then(|file| file.take(1 << 20).read_to_end(&mut bytes));
+    read.is_ok()
+        && serde_json::from_slice::<Value>(&bytes)
+            .is_ok_and(|record| crate::link::keep_orientation(options, &record, &job.input))
 }
 
 fn key(out: &Path, path: &Path) -> Result<String, String> {

@@ -86,6 +86,19 @@ different output path. To use the source instead, back up the destination, then 
 source again to that destination path with `--replace`. Sync keeps its existing refusal to
 replace an edited design automatically.
 
+### Which way is up
+
+An update by `sync`, the desktop app's update of changed designs, Dutchman Sync, or a
+`watch` of an input that was saved again keeps the orientation the design already has, so a
+design that you placed does not turn. An explicit `--stand-up` or `--keep-axes` (`watch` has
+both) wins.
+
+A record written by an earlier Dutchman may not say how the design was turned. Its update does
+not use the up axis that the source file itself states: it follows the export folder's
+manifest and the SolidWorks Y-up convention, as that version did. When this leaves a Y-up
+design lying down, the report says so. To stand it up, convert the source again to the same
+output with `--stand-up --replace`.
+
 ## Boards built from more than one file
 
 A tscircuit `.tsx` board is built from more than the file you chose: the module reports the

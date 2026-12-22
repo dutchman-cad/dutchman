@@ -21,6 +21,7 @@ mod stored_states;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
+pub(crate) use export::{inserted_up_axes, InsertedUpAxes};
 pub(crate) use poses::flattened_completeness;
 
 use std::collections::{BTreeMap, BTreeSet};

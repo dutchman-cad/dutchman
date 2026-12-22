@@ -166,6 +166,35 @@ fn choose<'a>(insert: &Insert, references: &'a [Reference]) -> Option<&'a Refere
     }
 }
 
+/// The up axis each inserted design's own file states, by that file.
+pub(crate) type InsertedUpAxes = BTreeMap<PathBuf, crate::UpAxisFinding>;
+
+/// What the designs [`resolve`] read for `model` state about their up axis. A design whose
+/// file states none, or that no insertion matched, is left out.
+pub(crate) fn inserted_up_axes(
+    model: &Model,
+    input: &Path,
+    search: &crate::PartSearch,
+    external: &ExternalParts,
+) -> InsertedUpAxes {
+    if external.is_empty() {
+        return InsertedUpAxes::new();
+    }
+    let Some(Ok(listing)) = export_folder::inserted(input, search.project.as_deref()) else {
+        return InsertedUpAxes::new();
+    };
+    unresolved_inserts(model)
+        .iter()
+        .filter_map(|insert| {
+            let reference = choose(insert, &listing.references)?;
+            let Ok((_, part)) = external.get(&insert.id)? else {
+                return None;
+            };
+            Some((reference.file.clone(), crate::up_axis::from_file(part)?))
+        })
+        .collect()
+}
+
 type Loaded = Result<(usize, std::rc::Rc<Model>), (Stage, String)>;
 
 /// The most inserted design files read for one assembly, all levels together.
@@ -653,6 +682,36 @@ mod tests {
         assert_eq!(screw("Screw v2:1"), screw("Screw v2:2"));
         assert_ne!(screw("Screw v2:1"), screw("Plate v1:1"));
         assert_eq!(assembly.parts[screw("Screw v2:1")].name, "Screw");
+    }
+
+    #[test]
+    fn an_inserted_design_that_states_another_up_axis_is_named() {
+        let dir = export_folder();
+        let input = dir.path().join("Asm v1.f3d");
+        let mut parent = inserting(vec![insertion(1, "Screw v2:1", 10.0)]);
+        parent.ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Z);
+        let decode = |_: Format, _: &Path, _: &mut Report| -> Result<Model, Error> {
+            let mut part = cube();
+            part.ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Y);
+            Ok(part)
+        };
+        let mut report = Report::default();
+        let external = resolve(
+            &parent,
+            &input,
+            None,
+            &mut report,
+            &decode,
+            &Finder::default(),
+            &mut Vec::new(),
+        );
+        let search = crate::PartSearch::default();
+        // The manifest states no axis: only the inserted file does.
+        let axes = inserted_up_axes(&parent, &input, &search, &external);
+        crate::record_up_axis(&parent, &axes, &input, &search, &mut report);
+        let note = report.up_axis().unwrap().disagreement.as_deref().unwrap();
+        assert!(note.contains("Screw v2.f3d is Y-up"), "{note}");
+        assert!(note.contains("root's axis (z)"), "{note}");
     }
 
     #[test]

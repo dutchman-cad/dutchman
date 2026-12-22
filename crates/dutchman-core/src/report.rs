@@ -1125,6 +1125,10 @@ impl Report {
         self.placement_assumptions.clear();
         self.losses.retain(|loss| loss.subject != "part positions");
     }
+    /// Drops the up axis a model read for part of a design stated: it is not the design's.
+    pub(crate) fn forget_up_axis(&mut self) {
+        self.up_axis = None;
+    }
     /// Records a part placed by an assumption, by the names the design gives it.
     pub(crate) fn assume_placement(&mut self, part: String, why: crate::PlacementAssumption) {
         self.placement_assumptions.push((part, why));

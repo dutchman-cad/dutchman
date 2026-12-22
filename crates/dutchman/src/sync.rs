@@ -391,7 +391,7 @@ fn check_record(
             match reconvert(&design, &source, context, stop, progress) {
                 Ok(report) => Outcome {
                     event: Event::Updated,
-                    message: String::new(),
+                    message: link::lying_down_note(&report).unwrap_or_default(),
                     report: Some(report),
                 },
                 Err((message, report)) => Outcome {
@@ -548,6 +548,9 @@ fn reconvert(
         )));
     }
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
+    // The record keeps what was asked; the conversion also keeps what the design has.
+    let asked = (options.stand_up, options.no_stand_up);
+    let kept = link::keep_orientation(&mut options, &design.record, &design.source);
     options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
     options.no_verify = context.no_verify;
     options.solidcraft.clone_from(&context.solidcraft);
@@ -618,9 +621,13 @@ fn reconvert(
                 Some(report.clone()),
             )
         })?;
+    (options.stand_up, options.no_stand_up) = asked;
     let written = link::record(&design.source, &design.output, &options, &report, source)
         .and_then(|record| link::write_file(&link::path_for(&design.output), &record));
     let mut report = report;
+    if kept {
+        link::explain_kept_orientation(&mut report);
+    }
     // The conversion wrote to its staging file; the design is where the record says.
     if let Some(path) = report.pointer_mut("/output/path") {
         *path = Value::String(design.output.display().to_string());

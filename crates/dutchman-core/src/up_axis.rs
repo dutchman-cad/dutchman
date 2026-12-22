@@ -120,6 +120,26 @@ pub(crate) fn record(format: crate::Format, model: &crate::Model, report: &mut c
     }
 }
 
+/// Whether automatic orientation stood the design at `source` up before Dutchman read the up
+/// axis from the file itself: the export manifest or the format convention only. `None` for a
+/// format with no up axis to state. An update of a design converted then keeps this answer.
+pub fn earlier_auto_stands_up(
+    source: &std::path::Path,
+    project: Option<&std::path::Path>,
+) -> Option<bool> {
+    let format = crate::Format::from_path(source)?;
+    let found = match format {
+        crate::Format::FusionArchive | crate::Format::FusionMultiDocument => {
+            crate::export_folder::up_axis(source, project)
+        }
+        crate::Format::SolidWorksPart | crate::Format::SolidWorksAssembly => {
+            for_format(format, None)
+        }
+        _ => return None,
+    };
+    Some(Orientation::Auto.stands_up(&found))
+}
+
 /// Prefer a recorded axis to the SolidWorks coordinate convention.
 pub(crate) fn for_format(format: crate::Format, file: Option<UpAxisFinding>) -> UpAxisFinding {
     let fallback = if matches!(
@@ -333,6 +353,16 @@ mod tests {
             resolve(from_file(&model), manifest),
             UpAxisFinding::stated(SourceUpAxis::Y, UpAxisOrigin::File)
         );
+    }
+
+    #[test]
+    fn earlier_automatic_orientation_never_asked_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = |name: &str| earlier_auto_stands_up(&dir.path().join(name), None);
+        // No export manifest covers it, whatever the file itself states.
+        assert_eq!(earlier("part.f3d"), Some(false));
+        assert_eq!(earlier("part.sldprt"), Some(true));
+        assert_eq!(earlier("part.step"), None);
     }
 
     #[test]
