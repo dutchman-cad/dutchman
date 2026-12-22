@@ -1292,3 +1292,16 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Open circular blend edges can match a complete measured partition on one rebuilt
+body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
+history; path, trimmed and unequal chamfer selections retain their existing rules.
+
+A parallel displaced start on a one-sided blind drafted extrusion uses a translated
+fixed profile sketch. The helper preserves local curves and region selection but
+does not copy source constraints or external links. Slanted drafted starts and
+non-blind displaced draft are not supported yet. Reversed blind face starts also
+use the translated plane. These constructions require one stored source result
+checkpoint, and every stored edge sample must lie on the rebuilt result within
+the existing position tolerance. Missing or differing checks keep the original
+geometry; no alternative taper reference or sign is tried.

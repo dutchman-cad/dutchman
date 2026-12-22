@@ -13287,6 +13287,333 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
     model
 }
 
+/// Synthetic source checkpoint supplied as the next suppressed feature's input.
+fn start_section_witnesses(
+    wire: &mut Value,
+    height: f64,
+    travel: f64,
+    draft: f64,
+    include_start: bool,
+) -> Vec<Value> {
+    let mut probe = wire["model"]["features"][2].clone();
+    probe["id"] = json!("test:start-result-probe");
+    probe["ordinal"] = json!(3);
+    probe["suppressed"] = json!(true);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(probe);
+    let mut samples = Vec::new();
+    let mut replayed = Vec::new();
+    for (z, inset) in [(height, 0.0), (height + travel * 2.0, -draft.tan() * 2.0)] {
+        if !include_start && z == height {
+            continue;
+        }
+        let corners = [
+            [inset, inset, z],
+            [10.0 - inset, inset, z],
+            [10.0 - inset, 10.0 - inset, z],
+            [inset, 10.0 - inset, z],
+        ];
+        for k in 0..4 {
+            let a = corners[k];
+            let b = corners[(k + 1) % 4];
+            let mid = std::array::from_fn::<_, 3, _>(|n| (a[n] + b[n]) * 0.5);
+            let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+            samples.push(json!({"edge":format!("test:section:{}", samples.len()),
+                "start":point(a), "interior":point(mid), "end":point(b),
+                "faces":[], "supports":[], "tangent":point([1.0,0.0,0.0])}));
+            let length = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            replayed.push(json!({"start":a,"mid":mid,"end":b,"length":length}));
+        }
+    }
+    let mut inputs = wire["model"]["feature_input_topologies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let edge_ids: Vec<Value> = samples
+        .iter()
+        .map(|sample| sample["edge"].clone())
+        .collect();
+    inputs.push(json!({"id":"test:start-result-state", "input_of":"test:start-result-probe",
+        "edge_geometry":samples,"edges":edge_ids,"faces":[],"bodies":[],"vertices":[],"face_owners":[],"face_geometry":[],"body_writers":[]}));
+    wire["model"]["feature_input_topologies"] = json!(inputs);
+    replayed
+}
+
+#[derive(Debug)]
+struct StartSectionEvaluator(Vec<Value>);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for StartSectionEvaluator {
+    fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        Err("this synthetic evaluator supplies edge witnesses only".to_owned())
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Ok(commands
+            .iter()
+            .map(|command| match command["command"].as_str() {
+                Some("document.inspect") => json!({"bodies":[{"name":"Body"}],"timeline":[]}),
+                Some("model.edges") => json!({"body":"Body","edges":self.0}),
+                _ => json!({}),
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn port_edge_midpoint_face_started_draft_translates_the_untapered_profile_without_moving_its_curves(
+) {
+    // Existing synthetic cube fixture only; these dimensions are unrelated to
+    // native examples. The top face is displaced from the profile's sketch.
+    for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
+        for start in [
+            json!({"kind":"from_face", "face":{"kind":"resolved", "value":{
+                "faces":["synthetic:cube:face#top"]}}, "offset":0.0}),
+            json!({"kind":"offset_profile_plane", "offset":7.0}),
+        ] {
+            let mut model = face_ended_extrude(true, 0.0, true);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+            definition["op"] = json!("join");
+            definition["start"] = start;
+            definition["extent"]["side"]["draft"] = json!(draft);
+            let height = if definition["start"]["kind"] == "from_face" {
+                10.0
+            } else {
+                7.0
+            };
+            let witnesses = start_section_witnesses(&mut wire, height, 1.0, draft, true);
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let writer = trim_extent_writer()
+                .evaluator(std::sync::Arc::new(StartSectionEvaluator(witnesses)));
+            let (document, report) = convert(&model, &writer);
+            let features = document["features"].as_array().unwrap();
+            let helper = features
+                .iter()
+                .find(|f| f["name"] == "Face extent start profile")
+                .unwrap();
+            let extrude = features
+                .iter()
+                .find(|f| f["name"] == "Face extent")
+                .unwrap();
+            let original = features
+                .iter()
+                .find(|f| f["id"] == document["features"][1]["sketch"])
+                .unwrap();
+            assert_eq!(
+                helper["plane"]["plane"]["origin"],
+                json!([0.0, 0.0, height])
+            );
+            let mut fixed_curves = original["sketch"]["curves"].clone();
+            for curve in fixed_curves.as_array_mut().unwrap() {
+                curve["fixed"] = json!(true);
+            }
+            assert_eq!(helper["sketch"]["curves"], fixed_curves);
+            for (copied, source) in helper["sketch"]["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(original["sketch"]["points"].as_array().unwrap())
+            {
+                assert_eq!(copied["pos"], source["pos"]);
+                assert_eq!(copied["fixed"], true);
+            }
+            assert_eq!(helper["sketch"]["constraints"], json!([]));
+            assert_eq!(extrude["sketch"], helper["id"]);
+            assert_eq!(extrude["operation"], "join");
+            assert_eq!(extrude["extent"]["distance"], "2 mm");
+            assert_eq!(extrude["extent"]["direction"], "positive");
+            assert_eq!(
+                extrude["extent"]["taper"],
+                format!("{} deg", draft.to_degrees())
+            );
+            assert!(extrude["extent"].get("from").is_none());
+            assert!(extrude["extent"].get("start_offset").is_none());
+            assert!(helper.get("_start_profile").is_none());
+            assert!(features
+                .iter()
+                .all(|f| f.get("_extrude_result_samples").is_none()));
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/extrude-start-profile")));
+        }
+    }
+}
+
+#[test]
+fn port_edge_midpoint_face_started_inward_draft_replays_the_projected_start_and_tapered_far_section(
+) {
+    use dutchman_solidcraft::{CliEvaluator, SolidCraftEvaluator};
+    let Some(cli) = solidcraft() else {
+        return;
+    };
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["op"] = json!("join");
+    definition["extent"]["side"]["draft"] = json!(-0.2_f64.atan());
+    start_section_witnesses(&mut wire, 10.0, 1.0, -0.2_f64.atan(), true);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = trim_extent_writer().replay(Verification::With(cli.clone()));
+    let (document, _) = convert(&model, &writer);
+    let id = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Face extent")
+        .unwrap()["id"]
+        .clone();
+    let mut bytes = Vec::new();
+    writer
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap();
+    let evaluator = CliEvaluator::new(cli);
+    let roll = json!({"command":"timeline.roll_to", "params":{"feature":id}});
+    let inspect = evaluator
+        .run(
+            &bytes,
+            &[
+                roll.clone(),
+                json!({"command":"document.inspect", "params":{}}),
+            ],
+            std::time::Duration::from_secs(60),
+            "start profile caps",
+        )
+        .unwrap();
+    let bodies = inspect[1]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let edges = evaluator
+        .run(
+            &bytes,
+            &[
+                roll,
+                json!({"command":"model.edges", "params":{"body":bodies[0]["name"]}}),
+            ],
+            std::time::Duration::from_secs(60),
+            "start profile edges",
+        )
+        .unwrap();
+    let points: Vec<[f64; 3]> = edges[1]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|edge| {
+            ["start", "end"].map(|key| {
+                let p = edge[key].as_array().unwrap();
+                [
+                    p[0].as_f64().unwrap(),
+                    p[1].as_f64().unwrap(),
+                    p[2].as_f64().unwrap(),
+                ]
+            })
+        })
+        .collect();
+    // Generic square 0..10, start z=10, length 2, inward taper tan(angle)=-0.2.
+    // At the start the square stays 0..10; each far-cap side moves inward by 0.4.
+    for (height, low, high) in [(10.0, 0.0, 10.0), (12.0, 0.4, 9.6)] {
+        let cap: Vec<_> = points
+            .iter()
+            .filter(|p| (p[2] - height).abs() < 1e-6)
+            .collect();
+        assert!(cap.len() >= 4, "missing cap at {height}");
+        for axis in [0, 1] {
+            let min = cap.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let max = cap
+                .iter()
+                .map(|p| p[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (min - low).abs() < 1e-6 && (max - high).abs() < 1e-6,
+                "cap {height} axis {axis}: {min}..{max}"
+            );
+        }
+    }
+}
+
+#[test]
+fn port_edge_midpoint_drafted_face_start_refuses_a_replay_with_a_shifted_start_section() {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["draft"] =
+        json!(-0.2_f64.atan());
+    let mut edges = start_section_witnesses(&mut wire, 10.0, 1.0, -0.2_f64.atan(), true);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    for edge in &mut edges {
+        if edge["start"][2] == 10.0 {
+            for key in ["start", "mid", "end"] {
+                edge[key][0] = json!(edge[key][0].as_f64().unwrap() + 1.0);
+            }
+        }
+    }
+    let writer = trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+    let (_, report) = convert(&model, &writer);
+    assert!(history_line(&report).contains("stored result edge samples"));
+}
+
+#[test]
+fn port_edge_midpoint_reverse_face_start_uses_the_start_plane_and_rejects_a_wrong_far_cap() {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["direction"] = json!({"kind":"reversed_profile_normal"});
+    definition["op"] = json!("cut");
+    let witnesses = start_section_witnesses(&mut wire, 10.0, -1.0, 0.0, false);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    for displaced in [false, true] {
+        let mut edges = witnesses.clone();
+        if displaced {
+            for edge in &mut edges {
+                for key in ["start", "mid", "end"] {
+                    edge[key][2] = json!(edge[key][2].as_f64().unwrap() + 0.5);
+                }
+            }
+        }
+        let writer =
+            trim_extent_writer().evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let (document, report) = convert(&model, &writer);
+        if displaced {
+            assert!(history_line(&report).contains("stored result edge samples"));
+        } else {
+            let extrusion = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "Face extent")
+                .unwrap();
+            assert_eq!(extrusion["extent"]["direction"], "negative");
+            assert_eq!(extrusion["extent"]["distance"], "2 mm");
+            assert!(extrusion["extent"].get("from").is_none());
+            let helper = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == extrusion["sketch"])
+                .unwrap();
+            assert_eq!(helper["plane"]["plane"]["origin"][2], 10.0);
+            // Fixed start z=10, length 2 against normal: the far cap must be z=8.
+            assert_eq!(10.0 - 2.0, witnesses[0]["start"][2].as_f64().unwrap());
+        }
+    }
+}
+
+#[test]
+fn port_edge_midpoint_displaced_draft_requires_a_source_checkpoint() {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["draft"] =
+        json!(-0.2_f64.atan());
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &trim_extent_writer());
+    assert!(history_line(&report).contains("stored source result edge checkpoint"));
+}
+
 fn trim_extent_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
