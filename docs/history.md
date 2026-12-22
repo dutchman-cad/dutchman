@@ -1012,3 +1012,12 @@ counterparts and differing options stop history with the option's name. This
 check does not establish edge identity or bend equivalence: all existing input
 edge, construction, target-version, replay, and geometry checks still apply.
 Native `inventor:SheetMetalCorner` operations remain unsupported.
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles, growth taper, and flat spirals remain unsupported. Flat start and end
+options must be off and their angles zero. A join with unread input targets
+joins the one body that a stored input state holds. It can make a new body only when its scope has no earlier possible body-producing step
+and no stored input state holds a body. Earlier unread steps or imported
+bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
