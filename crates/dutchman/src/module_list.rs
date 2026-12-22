@@ -78,6 +78,9 @@ const RESERVED: [&str; 12] = [
     "module",
 ];
 
+/// A module's version, as the list and `info` give it (SemVer).
+pub type Version = semver::Version;
+
 /// What the list says about who stands behind a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
@@ -862,6 +865,44 @@ fn write_records(folder: &Path, records: &[Record]) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The modules in `folder` that we installed and that have not changed since: a record, and a
+/// regular file (not a link) whose SHA-256 is the recorded one. These are the ones `remove`
+/// takes out without `force` and `prepare` replaces without it.
+pub fn ours(folder: &Path) -> BTreeSet<String> {
+    read_records(folder)
+        .into_iter()
+        .filter(|record| {
+            let target = folder.join(program_file(&record.name));
+            std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
+                && module_package::sha256_file(&target, MAX_PROGRAM)
+                    .is_ok_and(|(hash, _)| hash == record.sha256)
+        })
+        .map(|record| record.name)
+        .collect()
+}
+
+/// The unit of an age in plain words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgeUnit {
+    Minute,
+    Hour,
+    Day,
+}
+
+/// An age in seconds as a count of whole minutes, hours, or days; `None` under a minute. The
+/// command line and the app both word it from this.
+pub fn age_parts(seconds: u64) -> Option<(u64, AgeUnit)> {
+    if seconds < 60 {
+        None
+    } else if seconds < 3600 {
+        Some((seconds / 60, AgeUnit::Minute))
+    } else if seconds < 86_400 {
+        Some((seconds / 3600, AgeUnit::Hour))
+    } else {
+        Some((seconds / 86_400, AgeUnit::Day))
+    }
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` for seconds since 1970.
 pub fn iso_time(seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap_or(0);
@@ -1240,6 +1281,42 @@ fn sweep(folder: &Path) {
         } else if kind.is_file() && name.starts_with(PROGRAM_PREFIX) {
             let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+/// Why a message of this file's is what it is, for front ends that word it themselves. The
+/// command line prints the messages as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The server could not be reached.
+    NoConnection,
+    /// A download is not what the list says, or the program is not what the list says.
+    Mismatch,
+    /// The program in the modules folder changed, so it was left alone.
+    Changed,
+    /// A program of that name is there and we did not install it.
+    NotOurs,
+}
+
+/// The reason behind one of this file's messages, when it is one of the four above. It reads the
+/// phrases the messages are made with, and a test keeps the two together.
+pub fn reason(message: &str) -> Option<Reason> {
+    let has = |part: &str| message.contains(part);
+    if has("there is no connection") {
+        Some(Reason::NoConnection)
+    } else if has("has changed since we installed it") || has("changed while this was going on") {
+        Some(Reason::Changed)
+    } else if has("and we did not install it (or")
+        || (has("We did not install ") && has("so we left it"))
+    {
+        Some(Reason::NotOurs)
+    } else if has("does not match the list")
+        || has("and the list says")
+        || has("larger than the list says")
+    {
+        Some(Reason::Mismatch)
+    } else {
+        None
     }
 }
 

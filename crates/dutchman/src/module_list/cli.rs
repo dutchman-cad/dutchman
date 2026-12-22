@@ -8,8 +8,8 @@ use dutchman_core::module_package;
 use serde_json::{json, Value};
 
 use super::{
-    cache_file, downloads_off, found_in, install, load, overview, prepare, remove, Entry,
-    Installed, Listing, Live, Overview, Plan, Prepared, Seen, World, NO_DOWNLOADS,
+    age_parts, cache_file, downloads_off, found_in, install, load, overview, prepare, remove,
+    AgeUnit, Entry, Installed, Listing, Live, Overview, Plan, Prepared, Seen, World, NO_DOWNLOADS,
 };
 
 /// Show the community modules and which of them are installed.
@@ -216,14 +216,13 @@ pub(super) fn notice(plan: &Plan) -> String {
 }
 
 pub(super) fn age_words(seconds: u64) -> String {
-    let (count, unit) = if seconds < 60 {
+    let Some((count, unit)) = age_parts(seconds) else {
         return "less than a minute".into();
-    } else if seconds < 3600 {
-        (seconds / 60, "minute")
-    } else if seconds < 86_400 {
-        (seconds / 3600, "hour")
-    } else {
-        (seconds / 86_400, "day")
+    };
+    let unit = match unit {
+        AgeUnit::Minute => "minute",
+        AgeUnit::Hour => "hour",
+        AgeUnit::Day => "day",
     };
     format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }

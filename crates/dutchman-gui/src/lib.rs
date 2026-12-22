@@ -8,6 +8,7 @@ mod batch_summary;
 mod doctor;
 #[doc(hidden)]
 pub mod fusion_export;
+pub mod modules_panel;
 #[doc(hidden)]
 pub mod native_paste;
 mod onshape;

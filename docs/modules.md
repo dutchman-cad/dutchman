@@ -161,6 +161,12 @@ version, SHA-256 of the program, repository, and time).
 why and needs `--force`. It never removes the Electronics module (it has its own updater), never
 follows a link, and never touches anything outside your modules folder.
 
+The desktop app does the same from **Settings > Community modules** (see
+[The desktop app](desktop.md#community-modules)): the same list, the same checks, and the same
+warning in a question before **Install** or **Update**, which you answer before anything is
+downloaded. It offers no `--force`; for a program of the same name that we did not install, the
+row names the command to run.
+
 The list is untrusted input. Dutchman refuses a list over 4 MiB or with more than 2,000 modules,
 leaves out an entry that breaks the format (with a note) and keeps the rest, leaves out both of
 two entries with one name, and refuses text with control characters. A download must be an
