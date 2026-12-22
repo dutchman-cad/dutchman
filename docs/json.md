@@ -3301,7 +3301,7 @@ step's name. The step's own status says whether the finished shape confirmed it.
 Assembly feature totals retain projected source steps that no part reports. Each has a
 `reason` and no output ids. A shape step has `status: "blocked"`, and its presence prevents
 a complete-history verdict. A sketch or datum that no rebuilt step uses has `"not_needed"`,
-and a step suppressed in the source has `"left_out"`; neither changes the verdict.
+and a step suppressed in the source or changing no geometry has `"left_out"`; neither changes the verdict.
 
 The `history/extrude-start-profile` informational loss code reports a translated
 fixed profile helper sketch. Source sketch constraints are not copied. Internal
@@ -3315,3 +3315,7 @@ builds a solid. This adds no report fields.
 Decoded geometric sheet boundaries retain trimmed parameter ranges after bounded
 line/arc carrier and loop closure proofs. Failure remains a blocked feature with
 its reason; no report schema fields change.
+Fragment split-count failures use the existing feature `reason` field. The reason
+names the sketch and the curve's one-based position in its decoded entity list,
+then states the expected and found split-point counts. Internal curve identifiers
+and archive paths are omitted. No report fields are added.

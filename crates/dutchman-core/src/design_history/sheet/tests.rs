@@ -810,3 +810,93 @@ fn sheet_geometric_profile_keeps_trimmed_boundary_and_history_dependency() {
     );
     assert_eq!(dependencies, vec![feature_id(1)]);
 }
+
+/// `selection` with a label and a witness on its first pick, and `field` beside them.
+fn annotated(mut selection: Value, field: Option<&str>) -> Value {
+    let pick = &mut selection["picks"]["value"][0];
+    pick["native"] = json!({"codec":"f3d","value":{"kind":"text","value":"source name"}});
+    pick["witness"] = json!({"point":{"x":1.0,"y":2.0,"z":0.0},"curves":[]});
+    if let Some(field) = field {
+        pick[field] = json!({});
+    }
+    selection
+}
+
+#[test]
+fn labeled_sheet_profiles_keep_their_target_and_qualifiers_still_refuse() {
+    let wall = |profile: Value| {
+        run(sheet(
+            "wall",
+            json!({"profile":profile,"thickness":{"kind":"literal","value":1.25},"side":"against"}),
+        ))
+    };
+    let contour = |profile: Value| {
+        run(sheet(
+            "contour_flange",
+            json!({"profile":profile,
+            "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":12.0}}},
+            "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+            "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"},"vertex_bends":[]}),
+        ))
+    };
+    let whole = selection(json!({"kind":"sketch","value":sketch_id(1)}));
+    let curve = selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    assert_eq!(
+        wall(annotated(whole.clone(), None)).unwrap(),
+        wall(whole.clone()).unwrap()
+    );
+    assert_eq!(
+        contour(annotated(curve.clone(), None)).unwrap(),
+        contour(curve.clone()).unwrap()
+    );
+    for field in ["context", "domain", "resolved", "resolution", "other"] {
+        assert_eq!(
+            profile(&annotated(whole.clone(), Some(field))).unwrap_err(),
+            "its sheet profile is not one whole sketch",
+            "{field}"
+        );
+        assert_eq!(
+            contour(annotated(curve.clone(), Some(field))).unwrap_err(),
+            "its contour profile is not an ordered sketch-entity chain",
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn labeled_flange_edges_keep_their_identity_and_qualifiers_still_refuse() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["e"]}));
+    let read = |edges: Value| {
+        project(
+            &sheet(
+                "flange",
+                json!({"edges":edges,"bend":{"radius_side":"inside"}}),
+            ),
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    let edge = selection(json!({"kind":"edge","value":"e"}));
+    assert_eq!(
+        read(annotated(edge.clone(), None)).unwrap(),
+        read(edge.clone()).unwrap()
+    );
+    for field in ["context", "domain", "resolution", "other"] {
+        assert_eq!(
+            read(annotated(edge.clone(), Some(field))).unwrap_err(),
+            "its flange does not select whole named input edges",
+            "{field}"
+        );
+    }
+    // A label cannot stand in for membership in the feature's own input state.
+    let other = selection(json!({"kind":"edge","value":"later"}));
+    assert_eq!(
+        read(annotated(other, None)).unwrap_err(),
+        "its selected flange edge does not belong to its input body"
+    );
+}

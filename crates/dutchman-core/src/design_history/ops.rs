@@ -458,10 +458,12 @@ pub(super) fn profile<'a>(
                 .sketch_of(id)
                 .ok_or("its profile entity does not resolve to one sketch")?
         }
-        _ => {
-            return Err(
-                "its profile target is not a sketch, sketch region, or sketch entity".into(),
-            )
+        Some("feature_result") => feature_sketch(target, plan)?,
+        other => {
+            return Err(format!(
+                "its profile target kind {} is not supported yet",
+                other.unwrap_or("unstated")
+            ))
         }
     };
     let entity_profile = named
@@ -483,6 +485,7 @@ pub(super) fn profile<'a>(
                     .and_then(|id| sketches.sketch_of(id))
                     == Some(sketch)
             }
+            Some("feature_result") => feature_sketch(target, plan)? == sketch,
             Some("native") => {
                 super::json::native_pick_text(pick).is_some()
                     && named
@@ -493,12 +496,8 @@ pub(super) fn profile<'a>(
             }
             _ => false,
         };
-        if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
-        {
+        // A pick's own native name and witnessed geometry do not change the entity it names.
+        if !same || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -509,6 +508,24 @@ pub(super) fn profile<'a>(
         .get_key_value(sketch)
         .ok_or("its profile sketch is not part of the history")?;
     Ok((sketch.as_str(), carrier))
+}
+
+/// A feature reference is a sketch only when exactly one sketch names it as carrier.
+fn feature_sketch<'a>(target: &Value, plan: &'a Plan) -> Result<&'a str, String> {
+    let producer = payload(target)
+        .as_str()
+        .ok_or("its feature_result profile identity is missing")?;
+    let mut held = plan
+        .sketch_features
+        .iter()
+        .filter(|(_, carrier)| carrier.as_str() == producer);
+    let (sketch, _) = held
+        .next()
+        .ok_or("its feature_result profile is not exactly one sketch")?;
+    if held.next().is_some() {
+        return Err("its feature_result profile is not exactly one sketch".into());
+    }
+    Ok(sketch)
 }
 
 /// The feature row that carries `sketch`, once it is proven available before `feature`.
@@ -600,7 +617,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut inputs = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -628,7 +645,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;
@@ -852,7 +869,7 @@ pub(super) fn extrude_op(
                 let mut inputs = plan
                     .input_topologies
                     .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
+                    .filter(|state| super::implicit_input_of(state, feature));
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -972,6 +989,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "native_options",
     "source_settings",
     "outside",
+    "native",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -982,6 +1000,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
@@ -1050,7 +1069,7 @@ fn feature_profile(selection: &Value) -> Option<&str> {
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
-    if pick.as_object()?.len() != 1 {
+    if !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
         return None;
     }
     let target = pick.get("target")?;
@@ -1059,11 +1078,50 @@ fn feature_profile(selection: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// Whether the picks are faces known only by their stored surface. A list with a sketch pick
+/// is not: the sketch reader takes it as a whole, or refuses it as a whole.
+fn witnessed_faces(selection: &Value) -> bool {
+    selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks
+                .iter()
+                .any(|pick| pick.pointer("/witness/surface").is_some())
+                && !picks.iter().any(|pick| {
+                    pick.pointer("/target/kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind.starts_with("sketch"))
+                })
+        })
+}
+
+fn profile_target_reason(selection: &Value, reason: String) -> String {
+    let kinds: std::collections::BTreeSet<_> = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|pick| {
+            pick.pointer("/target/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("unstated")
+        })
+        .collect();
+    format!(
+        "its profile targets ({}) are not supported yet: {reason}",
+        kinds.into_iter().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// A feature's profile. `several` says that it takes one stated boundary that is several
+/// regions side by side.
 pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
+    several: bool,
 ) -> Result<(Value, Vec<String>), String> {
     if let Some(selected) = plan.spatial_profiles.selection(feature, plan) {
         return selected;
@@ -1087,9 +1145,14 @@ pub(super) fn swept_profile(
             Vec::new(),
         ));
     }
+    if let Some(selection) = selection.filter(|selection| witnessed_faces(selection)) {
+        let faces = extent::plan_input_faces(selection, feature, plan)
+            .map_err(|reason| profile_target_reason(selection, reason))?;
+        return Ok((faces, Vec::new()));
+    }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     let selection = sketches.profile_selection(selection.unwrap_or(&Value::Null), sketch)?;
-    let mut selected = sketches.selected(&selection, sketch);
+    let mut selected = sketches.selected_regions(&selection, sketch, several);
     // A failed boundary proof is not an editable sweep operand. Retain its
     // specific refusal instead of counting the feature as successfully projected.
     if let Some(region) = selected
@@ -1291,7 +1354,7 @@ fn extrude(
                 }
                 (face, Vec::new())
             }
-            None => swept_profile(profile, feature, plan, sketches)?,
+            None => swept_profile(profile, feature, plan, sketches, true)?,
         },
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
@@ -1467,7 +1530,7 @@ fn revolve(
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
         {
-            swept_profile(Some(profile), feature, plan, sketches)?
+            swept_profile(Some(profile), feature, plan, sketches, true)?
         }
         _ => (json!({"kind":"unresolved"}), Vec::new()),
     };
@@ -1531,6 +1594,17 @@ fn revolve(
                         .map_err(|reason| {
                             format!("its revolve axis sketch reference is not projected: {reason}")
                         })?;
+                        let axis_picks = selection
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .ok_or("its revolve axis picks are missing")?;
+                        for pick in axis_picks {
+                            let id = pick
+                                .pointer("/target/value")
+                                .and_then(Value::as_str)
+                                .ok_or("its revolve axis identity is missing")?;
+                            sketches.check_axis(sketch, id, origin, direction)?;
+                        }
                         if !dependencies.iter().any(|id| id == carrier) {
                             dependencies.push(carrier.to_owned());
                         }
@@ -3364,9 +3438,58 @@ mod face_extent_tests {
         let sketches = Sketches::new(&d);
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":entity}}]}});
         let (selected, dependencies) =
-            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+        let mut feature_pick = selection.clone();
+        feature_pick["picks"]["value"] =
+            json!([{"target":{"kind":"feature_result","value":feature_id(1)}}]);
+        assert_eq!(
+            profile(Some(&feature_pick), &feature_id(2), &plan, &sketches).unwrap(),
+            (sketch_id(1).as_str(), feature_id(1).as_str())
+        );
+        feature_pick["picks"]["value"][0]["target"]["value"] = json!(feature_id(2));
+        assert!(
+            profile(Some(&feature_pick), &feature_id(2), &plan, &sketches)
+                .unwrap_err()
+                .contains("feature_result")
+        );
+        for target_kind in ["unresolved", "body", "curve", "edge", "vertex"] {
+            feature_pick["picks"]["value"][0]["target"] =
+                json!({"kind":target_kind,"value":"generic"});
+            assert!(
+                profile(Some(&feature_pick), &feature_id(2), &plan, &sketches)
+                    .unwrap_err()
+                    .contains(target_kind)
+            );
+        }
+    }
+
+    #[test]
+    fn a_profile_of_disjoint_loops_depends_on_the_feature() {
+        let (sketch, _) = square_sketch(1, 1);
+        let round = |id: &str, u: f64| {
+            json!({"id":id,"sketch":sketch_id(1),"construction":false,"definition":{"kind":"free",
+                "value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":1.0}}}})
+        };
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                "region":{"outer":[{"entity":"a"},{"entity":"b"}],"holes":[]}}}}]}});
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{"profile":selection}}}}],
+            "sketches":[sketch],"sketch_entities":[round("a", 0.0), round("b", 4.0)]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let read =
+            |several| swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, several);
+        let (selected, _) = read(true).unwrap();
+        assert_eq!(selected["value"]["profiles"], json!([0, 1]));
+        assert!(read(false)
+            .unwrap_err()
+            .contains("this feature takes one region"));
     }
 
     #[test]
@@ -3384,14 +3507,14 @@ mod face_extent_tests {
             {"target":{"kind":"sketch","value":sketch_id(1)}},
             {"target":{"kind":"native","value":{"codec":"f3d","value":{"kind":"text","value":"synthetic-region"}}}}]}});
         let (selected, dependencies) =
-            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).unwrap();
         assert_eq!(
             selected,
             json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":["synthetic-region"]}})
         );
         assert_eq!(dependencies, [feature_id(1)]);
         selection["picks"]["value"][1]["target"]["value"]["value"]["kind"] = json!("bytes");
-        assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
+        assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches, true).is_err());
     }
 
     #[test]
@@ -3417,6 +3540,8 @@ mod face_extent_tests {
         let mut plan = Plan::new(&d).unwrap();
         plan.input_topologies =
             vec![json!({"id":"input","input_of":feature_id(2),"faces":["test:brep:face#1"]})];
+        plan.input_topologies_by_feature
+            .insert(feature_id(2), vec![0]);
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":feature_id(1),"index":0}}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
         let operation = json!({"profile":super::super::tests::whole_sketch(1),
             "direction":{"kind":"profile_normal"},
@@ -3460,6 +3585,33 @@ mod face_extent_tests {
         let (row, dependencies) = run(&face_profile, &plan).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
         assert!(dependencies.is_empty());
+        // A planar witness without a resolved ID used to fall through to sketch refusal.
+        face_profile["profile"]["picks"]["value"] = json!([{
+            "target":{"kind":"native"}, "witness":{"surface":surface}}]);
+        let (row, _) = run(&face_profile, &plan).unwrap();
+        assert_eq!(
+            row["value"]["profile"]["value"]["value"]["faces"],
+            json!(["test:brep:face#1"])
+        );
+        let mut mixed = face_profile.clone();
+        mixed["profile"]["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "target":{"kind":"sketch","value":sketch_id(1)}}));
+        assert!(run(&mixed, &plan).is_err());
+        plan.input_topologies[0]["face_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "face":"other-face", "surface":surface}));
+        plan.input_topologies[0]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("other-face"));
+        assert!(run(&face_profile, &plan)
+            .unwrap_err()
+            .contains("more than one"));
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));
@@ -3605,6 +3757,39 @@ mod boolean_target_tests {
 mod feature_profile_tests {
     use super::*;
     #[test]
+    fn annotated_feature_profiles_keep_the_producer_and_dependency() {
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+            "native":{"codec":"f3d","integers":[17]},
+            "witness":{"curve":{"kind":"line"}}}]}});
+        assert_eq!(
+            feature_profile(&source),
+            Some("test:design:feature#producer")
+        );
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let (profile, dependencies) = swept_profile(
+            Some(&source),
+            "test:design:feature#consumer",
+            &plan,
+            &Sketches::new(&design),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            profile,
+            json!({"kind":"feature","value":"test:design:feature#producer"})
+        );
+        assert_eq!(dependencies, vec!["test:design:feature#producer"]);
+        for field in ["context", "domain", "resolved", "unknown"] {
+            let mut selection = source.clone();
+            selection["picks"]["value"][0][field] = json!({});
+            assert_eq!(feature_profile(&selection), None, "{field}");
+        }
+    }
+
+    #[test]
     fn bare_feature_results_keep_identity_and_contextual_picks_do_not_collapse() {
         let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":"test:design:feature#1"}}]}});
@@ -3622,6 +3807,61 @@ mod feature_profile_tests {
                 }
             }
             assert_eq!(feature_profile(&pick), None, "{case}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod annotated_profile_pick_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    #[test]
+    fn labels_and_witnesses_keep_the_profile_and_qualifiers_still_refuse() {
+        let (mut sketch, entities) = square_sketch(1, 1);
+        let boundary: Vec<_> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+        sketch["loops"] = json!([{"kind":"boundary","value":boundary}]);
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        let read = |pick: &Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            profile(Some(&selection), &feature_id(2), &plan, &sketches)
+                .map(|(sketch, carrier)| (sketch.to_owned(), carrier.to_owned()))
+        };
+        for target in [
+            json!({"kind":"sketch","value":sketch_id(1)}),
+            json!({"kind":"sketch_entity","value":entities[0]["id"]}),
+            json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                "region":{"outer":boundary,"holes":[]}}}),
+            json!({"kind":"sketch_loop_region","value":{"sketch":sketch_id(1),"outer":0,"holes":[]}}),
+        ] {
+            let expected = (sketch_id(1), feature_id(1));
+            assert_eq!(read(&json!({"target":target})).unwrap(), expected);
+            for label in [
+                json!({"kind":"text","value":"source name"}),
+                json!({"kind":"integers","value":[42]}),
+                json!({"kind":"bytes","value":"AQI="}),
+            ] {
+                let pick = json!({"target":target,"native":{"codec":"f3d","value":label},
+                    "witness":{"point":{"x":1.0,"y":2.0,"z":0.0},"curves":[]}});
+                assert_eq!(read(&pick).unwrap(), expected);
+                for field in ["context", "domain", "resolution", "orientation"] {
+                    let mut qualified = pick.clone();
+                    qualified[field] = json!({"kind":"unresolved"});
+                    assert_eq!(
+                        read(&qualified).unwrap_err(),
+                        "its profile picks are not boundaries of one sketch",
+                        "{field}"
+                    );
+                }
+            }
         }
     }
 }
@@ -3675,6 +3915,99 @@ mod revolve_axis_boundary_tests {
                 &Binder::new(&Value::Null),
             )
             .unwrap();
+            for native in [false, true] {
+                for sense in [-1.0, 1.0] {
+                    let mut labeled = operation.clone();
+                    if native {
+                        labeled["axis"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+                            ["native"] =
+                            json!({"codec":"f3d","value":{"kind":"integers","value":[42]}});
+                    }
+                    labeled["axis"]["resolved"]["direction"]["y"] = json!(sense);
+                    let result = revolve(
+                        &labeled,
+                        &feature_id(2),
+                        &plan,
+                        &sketches,
+                        &Binder::new(&Value::Null),
+                    )
+                    .unwrap()
+                    .0;
+                    assert_eq!(
+                        result["value"]["construction"]["value"]["axis"]["direction"]["y"],
+                        sense
+                    );
+                    labeled["axis"]["resolved"]["origin"]["x"] = json!(8.0);
+                    assert!(revolve(
+                        &labeled,
+                        &feature_id(2),
+                        &plan,
+                        &sketches,
+                        &Binder::new(&Value::Null)
+                    )
+                    .unwrap_err()
+                    .contains("contradicts"));
+                }
+            }
+            let mut other = design.clone();
+            let (other_sketch, mut other_entities) = square_sketch(2, 3);
+            for e in &mut other_entities {
+                e["construction"] = json!(false);
+            }
+            other["sketches"].as_array_mut().unwrap().push(other_sketch);
+            other["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .extend(other_entities.clone());
+            other["features"].as_array_mut().unwrap().insert(1, json!({"id":feature_id(3),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}}));
+            other["containers"][0]["value"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .insert(1, json!({"kind":"feature","value":feature_id(3)}));
+            let mut other_operation = operation.clone();
+            other_operation["axis"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+                ["target"]["value"] = other_entities[3]["id"].clone();
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(0.0);
+            let (other_row, other_dependencies) = revolve(
+                &other_operation,
+                &feature_id(2),
+                &Plan::new(&other).unwrap(),
+                &Sketches::new(&other),
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                other_row["value"]["construction"]["value"]["axis"]["reference"]["value"],
+                json!({"sketch":sketch_id(2),"curves":[other_entities[3]["id"]]})
+            );
+            assert_eq!(other_dependencies, [feature_id(1), feature_id(3)]);
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(8.0);
+            assert!(revolve(
+                &other_operation,
+                &feature_id(2),
+                &Plan::new(&other).unwrap(),
+                &Sketches::new(&other),
+                &Binder::new(&Value::Null)
+            )
+            .unwrap_err()
+            .contains("contradicts"));
+            let mut circular = design.clone();
+            let axis_entity = circular["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["id"] == axis_id)
+                .unwrap();
+            axis_entity["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":2.0}}});
+            assert!(Sketches::new(&circular)
+                .check_axis(
+                    &sketch_id(1),
+                    axis_id.as_str().unwrap(),
+                    [0.0; 3],
+                    [0.0, 1.0, 0.0]
+                )
+                .unwrap_err()
+                .contains("straight line"));
             assert_eq!(dependencies, [feature_id(1)]);
             assert_eq!(
                 row["value"]["construction"]["value"]["profile"]["kind"],

@@ -1098,14 +1098,35 @@ impl<'a> StateIndex<'a> {
         }) {
             return None;
         }
-        let mut topology = state
-            .sampled_input
-            .get_or_init(|| sample_input(&state))
-            .clone()?;
+        let mut topology = self.sampled_input(&state)?;
         let fields = topology.as_object_mut()?;
         fields.insert("id".into(), json!(format!("design-result:{feature}")));
         fields.insert("output_of".into(), json!(feature));
         Some(topology)
+    }
+
+    /// Complete sampled geometry at the shell's own stored endpoint. Never use
+    /// the final model as a substitute for a missing evaluation.
+    pub(super) fn shell_result(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let mut evaluations = self.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.of == Evaluated::State(place.after.clone())
+        });
+        let evaluation = evaluations.next()?;
+        if evaluations.next().is_some()
+            || evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        {
+            return None;
+        }
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.len() != 1 || records.faces.len() > SAMPLED_EDGES {
+            return None;
+        }
+        let sampled = sample_input(&state)?;
+        (sampled.get("faces")?.as_array()?.len() == records.faces.len()).then_some(sampled)
     }
 
     /// A pinned selection names an exact position, never a nearest-state fallback.
@@ -1332,6 +1353,10 @@ fn input_evaluation<'a>(
             return None;
         }
         (*index.pinned_evaluations.get(position)?)?
+    } else if let Some(evaluation) = index.pinned_evaluations.get(&place.before) {
+        // Adjacent container boundaries can share a traversal rank. The exact
+        // position before this consumer is stronger evidence than that rank.
+        (*evaluation)?
     } else {
         // A scope that states its own evaluations has its input among them: the nearest
         // earlier one of another component is that component's shape. Streams that state
@@ -1387,8 +1412,20 @@ fn input_topology_in(
             return None;
         }
     }
+    let proven_shell_input = evaluation.scope == place.scope.definition
+        && evaluation.configuration == place.scope.active_configuration
+        && evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        && (evaluation.of == Evaluated::State(place.before.clone())
+            || place.input_after.as_ref().is_some_and(|previous| {
+                evaluation.of
+                    == Evaluated::State(Position::After(Member::Feature(previous.clone())))
+            }));
+    let complete_face_count = state.state.records().faces.len();
     let mut state = index.sampled_input(&state)?;
+    let complete =
+        proven_shell_input && state.get("faces")?.as_array()?.len() == complete_face_count;
     let fields = state.as_object_mut()?;
+    fields.insert("shell_complete".into(), json!(complete));
     fields.insert(
         "id".to_owned(),
         json!(if pinned.is_some() {

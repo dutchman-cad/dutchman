@@ -495,6 +495,150 @@ pub(super) fn sweep_samples(
     super::sketch::source_points(row, &points)
 }
 
+/// Preserve established next-face proofs, including their original overbounds.
+pub(super) fn through_next_enclosure(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Result<Vec<super::sketch::V3>, String> {
+    if let Some(points) = sweep_enclosure(profile, ctx) {
+        return Ok(points);
+    }
+    sweep_enclosure_extended(profile, ctx)
+}
+
+fn sweep_enclosure_extended(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Result<Vec<super::sketch::V3>, String> {
+    let missing = || {
+        "through-next extrude needs a resolved finite profile enclosure; this profile is not supported yet".to_owned()
+    };
+    let profile = profile.ok_or_else(missing)?;
+    let value = profile.get("value").ok_or_else(missing)?;
+    let sketch = match profile.get("kind").and_then(Value::as_str) {
+        Some("sketch") => value.as_str(),
+        Some("sketch_profiles" | "sketch_regions") => value.get("sketch").and_then(Value::as_str),
+        _ => None,
+    }
+    .ok_or_else(missing)?;
+    let row = ctx.row("sketches", sketch).ok_or_else(missing)?;
+    let entities = sketch_entities(ctx, sketch);
+    if entities.is_empty() || entities.len() > 10_000 {
+        return Err(missing());
+    }
+    let (mut x, mut y, mut xx, mut yy) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for entity in entities {
+        let g = entity.get("geometry").ok_or_else(missing)?;
+        let kind = g.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        let points = curve_enclosure(g).ok_or_else(|| format!("through-next extrude is not supported yet without a proven finite enclosure for {kind} sketch curves; supply resolved bounded geometry"))?;
+        for [u, v] in points {
+            if !u.is_finite() || !v.is_finite() {
+                return Err(format!("through-next extrude is not supported yet without a finite enclosure for {kind} sketch curves"));
+            }
+            x = x.min(u);
+            y = y.min(v);
+            xx = xx.max(u);
+            yy = yy.max(v);
+        }
+    }
+    super::sketch::source_points(row, &[[x, y], [xx, y], [xx, yy], [x, yy]]).ok_or_else(missing)
+}
+
+/// Analytic extrema or the convex hull of positive-weight spline control points.
+fn curve_enclosure(g: &Value) -> Option<Vec<P2>> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let number = |field| super::sketch::number(g.get(field));
+    match g.get("kind")?.as_str()? {
+        "line" => Some(vec![
+            super::sketch::p2(g.get("start"))?,
+            super::sketch::p2(g.get("end"))?,
+        ]),
+        kind @ ("circle" | "arc" | "ellipse") => {
+            let [u, v] = super::sketch::p2(g.get("center"))?;
+            if kind == "ellipse" {
+                let a = number("major_radius")?;
+                let b = number("minor_radius")?;
+                let angle = number("major_angle")?;
+                if a <= 0.0 || b <= 0.0 {
+                    return None;
+                }
+                let x = (a * angle.cos()).hypot(b * angle.sin());
+                let y = (a * angle.sin()).hypot(b * angle.cos());
+                return Some(vec![[u - x, v - y], [u + x, v + y]]);
+            }
+            let r = number("radius")?;
+            if r <= 0.0 {
+                return None;
+            }
+            if kind == "circle" {
+                return Some(vec![[u - r, v - r], [u + r, v + r]]);
+            }
+            let start = number("start_angle")?;
+            let end = number("end_angle")?;
+            let lo = start.min(end);
+            let hi = start.max(end);
+            if start.abs() > TAU || end.abs() > TAU || hi - lo <= 0.0 || hi - lo >= TAU {
+                return None;
+            }
+            let at = |t: f64| [u + r * t.cos(), v + r * t.sin()];
+            let mut points = vec![at(start), at(end)];
+            for i in 0..4 {
+                let angle = f64::from(i) * FRAC_PI_2;
+                if (angle - lo).rem_euclid(TAU) <= hi - lo {
+                    points.push(at(angle));
+                }
+            }
+            Some(points)
+        }
+        "nurbs" => {
+            let curve = g.get("curve")?;
+            let poles = curve.get("poles")?;
+            let rational = match poles.get("kind")?.as_str()? {
+                "rational" => true,
+                "polynomial" | "non_rational" => false,
+                _ => return None,
+            };
+            let points = poles.get("points")?.as_array()?;
+            let degree = usize::try_from(curve.get("degree")?.as_u64()?).ok()?;
+            if degree == 0 || degree > 9 || points.len() <= degree || points.len() > 500 {
+                return None;
+            }
+            let knots = curve.get("knots")?.as_array()?;
+            if knots.len() != points.len().checked_add(degree)?.checked_add(1)? {
+                return None;
+            }
+            let knots = knots
+                .iter()
+                .map(|k| super::sketch::number(Some(k)))
+                .collect::<Option<Vec<_>>>()?;
+            if knots.windows(2).any(|w| w.first() > w.get(1))
+                || knots.get(degree)? >= knots.get(points.len())?
+            {
+                return None;
+            }
+            points
+                .iter()
+                .map(|p| {
+                    if rational {
+                        if super::sketch::number(p.get("weight"))? <= 0.0 {
+                            return None;
+                        }
+                        super::sketch::p2(p.get("point"))
+                    } else {
+                        super::sketch::p2(Some(p))
+                    }
+                })
+                .collect()
+        }
+        _ => None,
+    }
+}
+
 /// An enclosure of every primitive curve in the source sketch. Whole carriers
 /// deliberately overbound selected or trimmed regions; they never underbound an
 /// arc bulge between samples. The caller uses this only as a conservative proof.
@@ -2633,5 +2777,86 @@ mod tests {
             super::profile(Some(&inner), &ctx).unwrap().1,
             json!({"type": "curves", "loops": [["c1"]]})
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod through_next_bounds_tests {
+    use super::*;
+    fn arc() -> Value {
+        json!({"kind":"arc","center":{"u":0.0,"v":0.0},"radius":2.0,"start_angle":0.0,"end_angle":std::f64::consts::PI})
+    }
+    fn spline() -> Value {
+        json!({"kind":"nurbs","curve":{"degree":2,"periodic":false,"knots":[0,0,0,1,1,1],"poles":{"kind":"polynomial","points":[{"u":0,"v":0},{"u":1,"v":3},{"u":2,"v":0}]}}})
+    }
+    #[test]
+    fn through_next_arc_extrema_include_the_bulge() {
+        let points = curve_enclosure(&arc()).unwrap();
+        assert!(
+            points.contains(&[0.0, 2.0])
+                || points.iter().any(|p| p[0].abs() < 1e-12 && p[1] == 2.0)
+        );
+        assert!(points.iter().all(|p| p[1] >= -1e-12));
+        // A face boundary at v=1 crosses the bulge, although neither endpoint reaches it.
+        assert!(points[0][1] < 1.0 && points[1][1] < 1.0);
+        assert!(points.iter().any(|p| p[1] > 1.0));
+    }
+    #[test]
+    fn through_next_ellipse_uses_rotated_extrema() {
+        let g = json!({"kind":"ellipse","center":{"u":0,"v":0},"major_radius":4,"minor_radius":2,"major_angle":std::f64::consts::FRAC_PI_2});
+        let points = curve_enclosure(&g).unwrap();
+        assert!((points[1][0] - 2.0).abs() < 1e-12);
+        assert!((points[1][1] - 4.0).abs() < 1e-12);
+    }
+    #[test]
+    fn through_next_spline_uses_control_polygon() {
+        assert_eq!(
+            curve_enclosure(&spline()).unwrap(),
+            vec![[0.0, 0.0], [1.0, 3.0], [2.0, 0.0]]
+        );
+    }
+    #[test]
+    fn through_next_rational_spline_requires_positive_weights() {
+        let mut g = spline();
+        g["curve"]["poles"] = json!({"kind":"rational","points":[{"point":{"u":0,"v":0},"weight":1},{"point":{"u":1,"v":3},"weight":0.5},{"point":{"u":2,"v":0},"weight":1}]});
+        assert!(curve_enclosure(&g).is_some());
+        for weight in [0.0, -1.0] {
+            g["curve"]["poles"]["points"][1]["weight"] = json!(weight);
+            assert!(curve_enclosure(&g).is_none());
+        }
+    }
+    fn enclosure(geometries: Vec<Value>) -> Result<Vec<super::super::sketch::V3>, String> {
+        let entities: Vec<_> = geometries
+            .into_iter()
+            .map(|g| json!({"sketch":"s","geometry":g}))
+            .collect();
+        let model = json!({"sketches":[{"id":"s","placement":{"kind":"resolved","frame":{"origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}}}],"sketch_entities":entities});
+        through_next_enclosure(
+            Some(&json!({"kind":"sketch","value":"s"})),
+            &Context::testing(&model),
+        )
+    }
+    #[test]
+    fn through_next_projected_curve_names_its_refusal() {
+        assert!(enclosure(vec![json!({"kind":"projected"})])
+            .unwrap_err()
+            .contains("projected"));
+    }
+    #[test]
+    fn through_next_text_names_its_refusal() {
+        assert!(enclosure(vec![json!({"kind":"text"})])
+            .unwrap_err()
+            .contains("text"));
+    }
+    #[test]
+    fn through_next_mixed_curves_enclose_all_extremes() {
+        let points=enclosure(vec![arc(),spline(),json!({"kind":"ellipse","center":{"u":0,"v":0},"major_radius":4,"minor_radius":2,"major_angle":0})]).unwrap();
+        assert!(points.iter().any(|p| p[0] == 4.0 && p[1] == 3.0));
+    }
+    #[test]
+    fn through_next_existing_arc_keeps_original_enclosure() {
+        let points = enclosure(vec![arc()]).unwrap();
+        assert!(points.iter().any(|p| p[1] == -2.0));
     }
 }

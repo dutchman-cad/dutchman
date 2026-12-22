@@ -28,6 +28,7 @@ const KEYS: &[&str] = &[
     "instances",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 pub(super) fn project(
@@ -189,7 +190,7 @@ pub(super) fn generated_seeds(
             std::borrow::Cow::Borrowed(pick)
         };
         let pick = pick.as_ref();
-        super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "native", "witness"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick
@@ -250,7 +251,7 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         if kind(target) != Some("feature_result")
-            || !pick.as_object().is_some_and(|pick| pick.len() == 1)
+            || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS)
         {
             return Err(
                 "its seeds are not whole feature results, which is all that is projected yet"
@@ -376,7 +377,11 @@ enum Placed {
 }
 
 fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
-    refuse_stated(run, &["spacing", "sides", "seed", "increments"], &[])?;
+    refuse_stated(
+        run,
+        &["spacing", "sides", "seed", "increments", "native"],
+        &[],
+    )?;
     if run
         .get("increments")
         .and_then(Value::as_array)
@@ -598,7 +603,7 @@ fn difference(start: &Value, end: &Value) -> Option<[f64; 3]> {
 }
 
 fn linear(layout: &Value, omitted: Vec<Value>, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["first", "second", "seed_only"], &[])?;
+    refuse_stated(layout, &["first", "second", "seed_only", "native"], &[])?;
     if let Some(flag) = layout.get("seed_only").filter(|flag| !flag.is_null()) {
         if super::json::literal(flag).and_then(Value::as_bool) != Some(false) {
             return Err(
@@ -674,7 +679,7 @@ enum Run {
 }
 
 fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
-    refuse_stated(run_value, &["direction", "run"], &[])?;
+    refuse_stated(run_value, &["direction", "run", "native"], &[])?;
     let direction = resolved(run_value.get("direction"), "", "direction").or_else(|reason| {
         run_value
             .get("direction")
@@ -714,7 +719,11 @@ fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
 }
 
 fn circular(layout: &Value, binder: &Binder<'_>) -> Result<Value, String> {
-    refuse_stated(layout, &["axis", "angular", "radial", "orientation"], &[])?;
+    refuse_stated(
+        layout,
+        &["axis", "angular", "radial", "orientation", "native"],
+        &[],
+    )?;
     if layout.get("radial").is_some_and(|radial| !radial.is_null()) {
         return Err(
             "its radial run is not projected: SolidCraft circular patterns have none".to_owned(),
@@ -774,7 +783,7 @@ fn path(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<Value, String> {
-    refuse_stated(layout, &["path", "run", "orientation"], &[])?;
+    refuse_stated(layout, &["path", "run", "orientation", "native"], &[])?;
     match layout.get("orientation").map(kind) {
         None | Some(Some("fixed")) => {}
         Some(_) => {
@@ -821,7 +830,7 @@ fn path(
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {
-    refuse_stated(layout, &["plane", "stitch_tolerance"], &[])?;
+    refuse_stated(layout, &["plane", "stitch_tolerance", "native"], &[])?;
     let plane = layout.get("plane");
     let origin = resolved(plane, "origin", "mirror plane")?;
     let normal = resolved(plane, "normal", "mirror plane")?;
@@ -1231,6 +1240,37 @@ mod tests {
         assert!(project_seeds(unknown, layout)
             .unwrap_err()
             .contains("not part of the history"));
+    }
+
+    #[test]
+    fn a_seed_may_carry_its_own_native_name_but_not_a_domain_or_context() {
+        let layout = json!({"kind": "linear", "value": {
+            "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0))}});
+        let seed = |extra: Value| {
+            let mut pick = json!({"target": {"kind": "feature_result", "value": feature_id(1)}});
+            pick.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"kind": "features", "features":
+                {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}}})
+        };
+        let named =
+            json!({"native": {"codec": "test", "value": {"kind": "integers", "value": [4]}}});
+        let value = project_seeds(seed(named), layout.clone()).unwrap();
+        assert_eq!(value["seeds"][0]["kind"], "feature");
+        let why = project_seeds(
+            seed(json!({"domain": {"kind": "fragment", "value": {"index": 0, "count": 2}}})),
+            layout,
+        )
+        .unwrap_err();
+        assert!(why.contains("whole feature results"), "{why}");
+    }
+
+    #[test]
+    fn the_sources_record_name_for_a_pattern_has_no_design_effect() {
+        let native = json!({"codec": "test", "value": {"kind": "integers", "value": [325]}});
+        assert!(super::refuse_stated(&json!({"native": native}), super::KEYS, &[]).is_ok());
+        assert!(super::refuse_stated(&json!({"twist": true}), super::KEYS, &[]).is_err());
     }
 }
 

@@ -571,9 +571,9 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
     assert!(check(targets(&[body]), vec![state(json!([body, other]))])
         .unwrap_err()
         .contains("some input bodies"));
-    assert!(check(targets(&[body, body]), vec![state(json!([body]))])
-        .unwrap_err()
-        .contains("repeats"));
+    // Two picks of one body are one target.
+    let (repeated, _) = check(targets(&[body, body]), vec![state(json!([body]))]).unwrap();
+    assert_eq!(repeated, projected);
     assert!(
         check(targets(&[body, other]), vec![state(json!([body, body]))])
             .unwrap_err()
@@ -728,6 +728,54 @@ fn native_start_annotation_does_not_resolve_a_target_or_trim() {
         }]}});
         selection["picks"]["value"][0][field] = json!({});
         assert!(super::start_face(&selection, "hole", &plan).is_err());
+    }
+}
+
+#[test]
+fn labeled_and_witnessed_points_keep_the_positions_and_qualifiers_still_refuse() {
+    let annotate = |target: Value| {
+        json!({"target": target, "native": {"codec": "f3d", "value": {"kind": "integers", "value": [42]}},
+            "witness": {"point": xyz([5.0, 5.0, 10.0]), "curves": []}})
+    };
+    let selected =
+        |pick: Value| json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}});
+    for target in [
+        json!({"kind": "sketch", "value": sketch_id(2)}),
+        json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}),
+    ] {
+        let row = |pick: Value| {
+            hole_row(hole(bore(4.0), |hole| {
+                hole["positions"]["value"]["points"] = selected(pick);
+            }))
+        };
+        let plain = row(json!({"target": target}));
+        assert_eq!(plain["kind"], "hole");
+        assert_eq!(row(annotate(target)), plain);
+    }
+
+    let (sketch, entities) = hole_sketch();
+    let design = json!({"sketches": [sketch], "sketch_entities": entities});
+    let sketches = super::Sketches::new(&design);
+    let plan = super::Plan::new(&json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": []}}]}))
+    .unwrap();
+    for field in ["context", "domain", "resolved", "resolution", "other"] {
+        let mut pick =
+            annotate(json!({"kind": "sketch_entity", "value": "test:design:sketch-entity#21"}));
+        pick[field] = json!({});
+        let positions = json!({"points": selected(pick), "centers": ["points"]});
+        assert_eq!(
+            super::points(
+                &positions,
+                &feature_id(2),
+                &plan,
+                &sketches,
+                &mut serde_json::Map::new()
+            )
+            .unwrap_err(),
+            "a point pick states more than its target, which is not projected yet",
+            "{field}"
+        );
     }
 }
 

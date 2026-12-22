@@ -15,12 +15,21 @@ fn boolean_options_cannot_disappear() {
         ("tools_after", json!("absorbed")),
         ("new_component", json!({"occurrence":"synthetic"})),
         ("native_options", json!({"unknown":true})),
-        ("source_settings", json!({"unknown":true})),
     ] {
         let mut op = json!({"kind":"combine","value":{"tools_after":"kept","native_options":{},"source_settings":{}}});
         op["value"][key] = value;
         assert!(normalize(&op).is_err());
     }
+}
+#[test]
+fn source_settings_have_no_design_effect() {
+    let mut op = json!({"kind":"split","value":{"native_options":{},"source_settings":{"unknown":true},
+        "mode":{"kind":"mutual"}}});
+    // The settings are not what stops this split: its mode is.
+    let why = normalize(&op).unwrap_err();
+    assert!(!why.contains("source_settings"), "{why}");
+    op["value"]["native_options"] = json!({"unknown":true});
+    assert!(normalize(&op).unwrap_err().contains("native_options"));
 }
 #[test]
 fn unresolved_motion_is_refused() {
@@ -48,6 +57,13 @@ fn resolved_picks_preserve_identity_and_refuse_instance_options() {
         ["test:model:body#1"]
     );
     assert!(named(Some(&selection), "face").is_err());
+    // The source's own name for the pick does not change the identity.
+    selection["picks"]["value"][0]["native"] =
+        json!({"codec":"test","value":{"kind":"integers","value":[4]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:model:body#1"]
+    );
     selection["picks"]["value"][0]["context"] = json!({"occurrence":"instance"});
     assert!(named(Some(&selection), "body").is_err());
 }
@@ -231,6 +247,9 @@ fn native_body_face_witness_uses_the_extent_resolver() {
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
         "bodies":["body"],"faces":["face"],"face_owners":[{"face":"face","body":"body"}],
         "face_geometry":[{"face":"face","surface":surface,"reversed":false}]})];
+    // Match the index built alongside stored topologies by project_design.
+    plan.input_topologies_by_feature
+        .insert("consumer".to_owned(), vec![0]);
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"native","value":{}},"witness":{"surface":surface}}]}});
     assert_eq!(
@@ -261,6 +280,31 @@ fn native_body_edge_witness_requires_unique_input_ownership() {
     );
     plan.input_topologies[0]["face_owners"] = json!([]);
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
+}
+
+#[test]
+fn a_pinned_selection_state_leaves_the_input_bodies_unambiguous() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let pin = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"earlier"}}});
+    plan.input_topologies = vec![
+        json!({"id":"input","input_of":"consumer","bodies":["test:model:body#1"]}),
+        json!({"id":"pinned","input_of":"consumer","bodies":["test:model:body#1"],"selection_at":pin}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"body","value":"test:model:body#1"}}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:model:body#1"]
+    );
+    let boolean = crate::design_history::ops::all_input_bodies(&selection, "consumer", &plan);
+    assert!(!boolean.is_err_and(|e| e.contains("ambiguous")));
+    plan.input_topologies
+        .push(json!({"id":"second","input_of":"consumer","bodies":[]}));
+    assert!(input_bodies(&selection, "consumer", &plan)
+        .unwrap_err()
+        .contains("ambiguous"));
 }
 
 #[test]
@@ -299,6 +343,83 @@ fn split_face_normalization_preserves_sketch_tools() {
             );
         }
     }
+}
+
+#[test]
+fn a_witnessed_combine_pick_needs_its_body_in_the_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions.insert("maker".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#a"}]})];
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#b"]})];
+    let pick = |target: Value, witness: bool| {
+        let mut one =
+            json!({"target":target,"resolved":[{"kind":"body","value":"test:model:body#a"}]});
+        if witness {
+            one["witness"] = json!({"point":{"x":0,"y":0,"z":0}});
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[one]}})
+    };
+    let native = json!({"kind":"native","value":{}});
+    let result = json!({"kind":"feature_result","value":"test:design:feature#1"});
+    // An earlier step made the body, but the Combine's own input does not hold it.
+    for target in [&native, &result] {
+        assert!(
+            combine_selection(Some(&pick(target.clone(), true)), "consumer", &plan)
+                .unwrap_err()
+                .contains("not in this step's input")
+        );
+        assert!(combine_selection(Some(&pick(target.clone(), false)), "consumer", &plan).is_ok());
+    }
+    // Once the input holds it, the witness changes nothing.
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#a"]})];
+    for target in [native, result] {
+        let (row, _) = combine_selection(Some(&pick(target, true)), "consumer", &plan).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"historical","value":{"state":"before","bodies":["test:model:body#a"]}})
+        );
+    }
+}
+
+#[test]
+fn repeated_resolved_body_picks_form_one_operand() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![
+        json!({"input_of":"consumer","bodies":["test:geometry:body#a","test:geometry:body#b"]}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
+    ]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    let mut ambiguous = selection.clone();
+    ambiguous["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#b"}]);
+    assert!(named(Some(&ambiguous), "body").is_err());
+    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
+    let mut absent = selection;
+    absent["picks"]["value"][1]["resolved"] =
+        json!([{"kind":"body","value":"test:geometry:body#absent"}]);
+    assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
 
 #[test]

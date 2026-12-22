@@ -310,3 +310,205 @@ fn a_shell_body_pick_needs_its_resolved_input_body() {
         assert!(project("shell", &op, "f", &[state()], &binder).is_err());
     }
 }
+
+/// The surface moved out along its normal, stated from another origin as a source would.
+fn offset_surface(surface: &Value, distance: f64) -> Value {
+    let mut offset = surface.clone();
+    if surface["kind"] == "cylinder" {
+        offset["radius"] = json!(surface["radius"].as_f64().unwrap() + distance);
+        offset["origin"]["z"] = json!(5.);
+        offset["axis"]["z"] = json!(-1.);
+        return offset;
+    }
+    let normal = super::super::json::vector(&surface["normal"]).unwrap();
+    let mut origin = super::super::json::vector(&surface["origin"]).unwrap();
+    for (i, n) in normal.iter().enumerate() {
+        origin[i] += n * distance + if *n == 0. { 3. } else { 1e-10 };
+    }
+    offset["origin"] = super::super::json::xyz(origin);
+    offset
+}
+
+// Synthetic analytic boxes and a cylinder; coordinates have no external origin.
+fn shell_geometry(cylinder: bool, removed: usize, outward: bool) -> (Value, Value) {
+    let surfaces = if cylinder {
+        vec![
+            json!({"kind":"cylinder","origin":{"x":0.,"y":0.,"z":0.},"axis":{"x":0.,"y":0.,"z":1.},"radius":8.}),
+            json!({"kind":"plane","origin":{"x":0.,"y":0.,"z":0.},"normal":{"x":0.,"y":0.,"z":-1.}}),
+            json!({"kind":"plane","origin":{"x":0.,"y":0.,"z":12.},"normal":{"x":0.,"y":0.,"z":1.}}),
+        ]
+    } else {
+        (0..3).flat_map(|axis| [-1., 1.].map(move |sign| {
+            let mut normal = [0.; 3]; normal[axis] = sign;
+            let mut origin = [0.; 3]; origin[axis] = sign * 8.;
+            json!({"kind":"plane","origin":super::super::json::xyz(origin),"normal":super::super::json::xyz(normal)})
+        })).collect()
+    };
+    let faces: Vec<_> = (0..surfaces.len())
+        .map(|i| json!(format!("face{i}")))
+        .collect();
+    let before: Vec<_> = surfaces
+        .iter()
+        .zip(&faces)
+        .map(|(surface, face)| json!({"face":face,"surface":surface,"reversed":false}))
+        .collect();
+    let mut after = Vec::new();
+    for (i, surface) in surfaces.iter().enumerate() {
+        if i >= surfaces.len() - removed {
+            continue;
+        }
+        after.push(json!({"face":format!("old{i}"),"surface":surface,"reversed":outward}));
+        after.push(json!({"face":format!("new{i}"),"surface":offset_surface(surface, if outward {2.} else {-2.}),"reversed":!outward}));
+    }
+    let result_faces: Vec<_> = after.iter().map(|g| g["face"].clone()).collect();
+    let result = json!({"bodies":["body"],"faces":result_faces,"face_geometry":after});
+    let state = json!({"id":"f:design-input","input_of":"f","shell_complete":true,"bodies":["body"],"faces":faces,"face_geometry":before,"shell_result":result});
+    let mut op = operands("shell");
+    op["thickness"]["value"]["side"] =
+        json!({"kind":"native","value":"source side not established"});
+    op["removed"]["picks"]["value"] = json!(faces
+        .iter()
+        .skip(faces.len() - removed)
+        .map(|f| json!({"target":{"kind":"face","value":f}}))
+        .collect::<Vec<_>>());
+    (state, op)
+}
+
+#[test]
+fn shell_proves_box_inside_outside_cylinder_two_removed_and_closed() {
+    for (cylinder, removed, outward) in [
+        (false, 1, false),
+        (false, 1, true),
+        (true, 1, false),
+        (true, 1, true),
+        (false, 2, false),
+        (false, 0, false),
+    ] {
+        let (state, op) = shell_geometry(cylinder, removed, outward);
+        let (row, _) = project("shell", &op, "f", &[state], &Binder::new(&json!({}))).unwrap();
+        assert_eq!(row["value"]["outward"], outward);
+    }
+}
+
+#[test]
+fn shell_refuses_neither_missing_partial_and_conflicting_walls() {
+    let (state, op) = shell_geometry(false, 1, false);
+    for mode in 0..4 {
+        let mut state = state.clone();
+        match mode {
+            0 => {
+                state.as_object_mut().unwrap().remove("shell_result");
+            }
+            1 => state["shell_result"]["face_geometry"][1]["surface"]["origin"]["x"] = json!(50.),
+            2 => state["shell_complete"] = json!(false),
+            _ => state["shell_result"]["face_geometry"][1]["reversed"] = json!(false),
+        }
+        assert!(project("shell", &op, "f", &[state], &Binder::new(&json!({}))).is_err());
+    }
+}
+
+#[test]
+fn shell_absent_side_can_be_proven_but_directional_rules_cannot() {
+    let (state, mut op) = shell_geometry(false, 1, false);
+    op["thickness"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("side");
+    assert!(project(
+        "shell",
+        &op,
+        "f",
+        &[state.clone()],
+        &Binder::new(&json!({}))
+    )
+    .is_ok());
+    for side in ["left", "right", "unresolved"] {
+        op["thickness"]["value"]["side"] = json!({"kind":side});
+        assert!(project(
+            "shell",
+            &op,
+            "f",
+            &[state.clone()],
+            &Binder::new(&json!({}))
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn shell_side_holds_for_slanted_walls_and_for_a_rounding_that_vanishes() {
+    let h = 0.5_f64.sqrt();
+    let plane = |face: &str, n: [f64; 3], d: f64, reversed: bool| {
+        json!({"face":face,"reversed":reversed,"surface":{"kind":"plane",
+            "origin":super::super::json::xyz(n.map(|x| x * d)),"normal":super::super::json::xyz(n)}})
+    };
+    let round = |face: &str, r: f64, reversed: bool| {
+        json!({"face":face,"reversed":reversed,"surface":{"kind":"cylinder","radius":r,
+            "origin":{"x":0.,"y":0.,"z":0.},"axis":{"x":0.,"y":0.,"z":1.}}})
+    };
+    for (radius, inner) in [(5., true), (1.5, false)] {
+        let before = vec![
+            plane("slant", [h, h, 0.], 9., false),
+            plane("side", [-1., 0., 0.], 9., false),
+            round("round", radius, false),
+            plane("open", [0., 0., 1.], 4., false),
+        ];
+        let mut after = before.clone();
+        after.push(plane("slant2", [h, h, 0.], 7., true));
+        after.push(plane("side2", [-1., 0., 0.], 7., true));
+        if inner {
+            after.push(round("round2", radius - 2., true));
+        }
+        let names = |rows: &[Value]| rows.iter().map(|g| g["face"].clone()).collect::<Vec<_>>();
+        let state = json!({"id":"f:design-input","input_of":"f","shell_complete":true,
+            "bodies":["body"],"faces":names(&before),"face_geometry":before,
+            "shell_result":{"bodies":["body"],"faces":names(&after),"face_geometry":after}});
+        let removed = json!({"value":{"faces":["open"]}});
+        assert_eq!(shell_side(&state, &removed, 2.), Ok(false));
+        assert!(shell_side(&state, &removed, 2.5).is_err());
+    }
+}
+
+fn explicit_rule(propagation: Option<Value>, excluded: Value) -> Value {
+    let mut term = json!({"rule":{"kind":"explicit"},"seeds":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"test","value":{"kind":"integers","value":[3]}},
+        "resolved":[{"kind":"face","value":"face"}]}]});
+    if let Some(propagation) = propagation {
+        term["propagation"] = propagation;
+    }
+    json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[term],"excluded":excluded}}})
+}
+
+#[test]
+fn an_explicit_rule_of_named_seeds_selects_exactly_its_resolved_faces() {
+    for propagation in [None, Some(json!({"kind":"off"}))] {
+        let rule = explicit_rule(propagation, json!([]));
+        let ids = selection_ids(&rule, "face", &state(), "f").unwrap();
+        assert_eq!(ids["value"]["faces"], json!(["face"]));
+    }
+}
+
+#[test]
+fn a_rule_that_grows_or_excludes_picks_is_still_not_resolved() {
+    for rule in [
+        explicit_rule(Some(json!({"kind":"tangent"})), json!([])),
+        explicit_rule(None, json!([{"kind":"face","value":"x"}])),
+    ] {
+        let why = selection_ids(&rule, "face", &state(), "f").unwrap_err();
+        assert!(why.contains("not completely resolved"), "{why}");
+    }
+    let mut rule = explicit_rule(None, json!([]));
+    rule["picks"]["value"]["terms"][0]["rule"] = json!({"kind":"all"});
+    assert!(selection_ids(&rule, "face", &state(), "f").is_err());
+}
+
+#[test]
+fn a_native_seed_without_a_resolved_face_is_refused() {
+    let mut rule = explicit_rule(None, json!([]));
+    rule["picks"]["value"]["terms"][0]["seeds"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert!(selection_ids(&rule, "face", &state(), "f").is_err());
+}

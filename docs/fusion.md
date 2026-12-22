@@ -692,6 +692,12 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Profile fragments with stated ends use those ends to trim their analytic carrier,
+including across a closed curve's seam. Dutchman checks that both ends lie on the
+carrier and preserves a stated traversal direction. Without ends, the sketch
+arrangement must still prove the fragment numbering. Coincident ends remain
+unsupported because they do not distinguish an empty span from a complete turn.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.
@@ -1431,3 +1437,15 @@ start offset measured along the profile normal: the signed distance to the input
 plane plus the stated offset in the extrusion's travel direction. Opposite face
 normals do not change that sign. Curved input faces and planes not parallel to the
 profile keep the original geometry with a named reason.
+
+Repeated picks that resolve to the same body form one body operand. Different
+resolved bodies remain separate operands; picks with several possible identities
+remain unsupported. An exact stored input position takes precedence when several
+container boundaries share a timeline traversal position.
+
+Fragment split-count refusals identify the sketch by name and the curve by its
+one-based position in the decoded entity list, without archive paths or internal
+identifiers. Line–circle touches within the arrangement's positional tolerance
+count once; distinct crossings still count twice. Bounded carrier checks, stated
+fragment counts, and unique boundary closure remain required. Explicit fragment
+ends continue to select their stated spans and traversal direction.

@@ -1771,3 +1771,6 @@ mod missing_links_tests {
 
 mod plurals;
 pub use plurals::counted_text;
+
+#[doc(hidden)]
+pub mod spline;

@@ -330,7 +330,7 @@ pub(crate) fn map(
                 );
             }
             let samples = if through_next {
-                super::profile::sweep_enclosure(reference, ctx).ok_or("through-next extrude is not supported yet without a finite enclosure of its stored primitive sketch curves")?
+                super::profile::through_next_enclosure(reference, ctx)?
             } else {
                 super::profile::sweep_samples(reference, ctx)
                     .ok_or("a to-shape sweep needs resolved profile boundary samples")?
@@ -1468,6 +1468,14 @@ fn side(
                         };
                         return Err(why);
                     };
+                    if let Some(point) =
+                        super::face_profile::axial_cylinder_end(feature, value, ctx, travel)
+                            .inspect_err(|_| {
+                                ctx.curved_end = true;
+                            })?
+                    {
+                        return Ok(Side::ToPlane(point));
+                    }
                     super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
                         |_| {
                             ctx.curved_end = true;

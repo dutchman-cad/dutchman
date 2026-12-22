@@ -45,7 +45,7 @@ pub(super) fn project(
             == Some("named")
     {
         let (selected, _) =
-            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
+            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches, true)?;
         if let Some(map) = normalized.as_object_mut() {
             map.insert("section".into(), json!({"kind":"generated"}));
         }
@@ -247,7 +247,7 @@ impl Selections<'_> {
         let mut curves = Vec::new();
         let mut spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));

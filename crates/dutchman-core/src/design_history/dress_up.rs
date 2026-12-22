@@ -29,7 +29,7 @@ pub(super) fn project(
     }
     let mut states = topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     // A design that stores no state may still state each face's plane, for the writer to find
     // the face by. A draft also needs its neutral face's outward side, which only a state gives.
     let carried = |selection: Option<&Value>| super::carrier::faces(selection?);
@@ -57,6 +57,25 @@ pub(super) fn project(
     let select = |selection: Option<&Value>| {
         if let Some(faces) = by_plane.then(|| carried(selection)).flatten() {
             return faces;
+        }
+        if family == "shell"
+            && selection.is_some_and(|s| {
+                s.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+                    && s.pointer("/picks/value")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                    && s.get("at")
+                        .is_some_and(|at| at_input(at, state_input_after(state)))
+            })
+        {
+            refuse_stated(
+                selection.ok_or("its input faces are not given")?,
+                &["at", "picks"],
+                &[],
+            )?;
+            return Ok(
+                json!({"kind":"historical","value":{"state":format!("{feature}:design-input"),"faces":[],"native":"design input faces"}}),
+            );
         }
         selection_ids(
             selection.ok_or("its input faces are not given")?,
@@ -103,7 +122,16 @@ pub(super) fn project(
                     let outward = match thickness.get("side").and_then(kind) {
                         Some("inside") => false,
                         Some("outside") => true,
-                        _ => return Err("its shell direction is not resolved".into()),
+                        None | Some("native") => shell_side(
+                            state,
+                            &select(op.get("removed"))?,
+                            binder.number(
+                                thickness
+                                    .get("value")
+                                    .ok_or("its shell thickness is not resolved")?,
+                            )?,
+                        )?,
+                        _ => return Err("this shell side rule is not supported yet".into()),
                     };
                     json!({"removed_faces": select(op.get("removed"))?, "thickness": binder.number(thickness.get("value").ok_or("its shell thickness is not resolved")?)?, "outward": outward})
                 }
@@ -322,9 +350,16 @@ fn selection_ids(
     let picks = selection
         .get("picks")
         .ok_or("its dress-up picks are missing")?;
+    let seeds;
     let picks = match kind(picks) {
         Some("named") => payload(picks).as_array(),
-        Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+        Some("rule") => match payload(picks).get("resolved").and_then(Value::as_array) {
+            Some(resolved) => Some(resolved),
+            None => {
+                seeds = explicit_seeds(payload(picks));
+                seeds.as_ref()
+            }
+        },
         _ => None,
     }
     .filter(|p| !p.is_empty() && p.len() <= 10_000)
@@ -341,7 +376,7 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        super::ops::refuse_stated(pick, super::pick::WITH_RESOLVED, &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
         // The source record is provenance. The resolved face or the unique surface witness,
         // both at the input state, identify the operand.
@@ -395,6 +430,30 @@ fn selection_ids(
             json!({"kind":"historical","value":{"state":format!("{feature}:design-input"),"faces":ids,"native":"design input faces"}}),
         )
     }
+}
+
+/// The seed picks of a rule that lists its seeds and takes nothing else: every term is an explicit
+/// list with no propagation (or propagation off), and nothing is excluded. Such a rule selects
+/// exactly its seeds, in order.
+fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
+    if rule
+        .get("excluded")
+        .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
+    {
+        return None;
+    }
+    let mut seeds = Vec::new();
+    for term in rule.get("terms")?.as_array()? {
+        if term.get("rule").and_then(kind) != Some("explicit")
+            || term
+                .get("propagation")
+                .is_some_and(|p| kind(p) != Some("off"))
+        {
+            return None;
+        }
+        seeds.extend(term.get("seeds")?.as_array()?.iter().cloned());
+    }
+    Some(seeds)
 }
 
 #[cfg(test)]
@@ -467,4 +526,244 @@ pub(super) fn thin_operands(
             json!({"kind":"planar","value":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}}}),
         ),
     ))
+}
+
+/// Every retained surface needs both an unchanged wall and an oppositely
+/// oriented offset wall. Analytic surfaces only; volume is no evidence.
+fn shell_side(state: &Value, removed: &Value, thickness: f64) -> Result<bool, String> {
+    if state.get("shell_complete").and_then(Value::as_bool) != Some(true) {
+        return Err("its shell input surfaces are incomplete".into());
+    }
+    let result = state
+        .get("shell_result")
+        .ok_or("its shell direction is not resolved: no complete stored result at this step")?;
+    let read = |s: &Value| -> Result<Vec<Value>, String> {
+        let faces = s
+            .get("faces")
+            .and_then(Value::as_array)
+            .ok_or("its shell face inventory is missing")?;
+        let geometry = s
+            .get("face_geometry")
+            .and_then(Value::as_array)
+            .ok_or("its shell surfaces are missing")?;
+        if faces.is_empty()
+            || faces.len() > 2000
+            || geometry.len() != faces.len()
+            || s.get("bodies").and_then(Value::as_array).map(Vec::len) != Some(1)
+        {
+            return Err("its shell needs complete geometry for one body".into());
+        }
+        for face in faces {
+            if geometry
+                .iter()
+                .filter(|g| g.get("face") == Some(face))
+                .count()
+                != 1
+            {
+                return Err("its shell face surfaces are missing or ambiguous".into());
+            }
+        }
+        Ok(geometry.clone())
+    };
+    let before = read(state)?;
+    let after = read(result)?;
+    let removed = removed
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .ok_or("its removed shell faces are missing")?;
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return Err("its shell needs a positive finite thickness to prove its side".into());
+    }
+    let retained: Vec<_> = before
+        .iter()
+        .filter(|g| !removed.contains(g.get("face").unwrap_or(&Value::Null)))
+        .collect();
+    if retained.is_empty() {
+        return Err("its shell has no retained faces to prove its side".into());
+    }
+    // Thinner than this, both walls of a face are the same surface to the comparison below.
+    if thickness < 1e3 * WALL_TOLERANCE {
+        return Err("its shell is too thin to prove its side".into());
+    }
+    let walls: Vec<Option<Wall>> = after.iter().map(Wall::read).collect();
+    let fits = |outward: bool| -> bool {
+        let mut used = BTreeSet::new();
+        let mut offsets = 0;
+        for face in &retained {
+            let Some(wall) = Wall::read(face) else {
+                return false;
+            };
+            let mut find = |wanted: &Wall| {
+                let found: Vec<usize> = walls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| g.as_ref().is_some_and(|g| g.matches(wanted)))
+                    .map(|(index, _)| index)
+                    .collect();
+                used.extend(found.iter().copied());
+                !found.is_empty()
+            };
+            // The stated face is the outer wall of an inside shell and the inner wall, facing
+            // the hollow, of an outside one.
+            if !find(&if outward { wall.flipped() } else { wall }) {
+                return false;
+            }
+            // A rounding no larger than the wall has no second wall: its corner is sharp.
+            if let Some(moved) = wall.moved(if outward { thickness } else { -thickness }) {
+                if !find(&if outward { moved } else { moved.flipped() }) {
+                    return false;
+                }
+                offsets += 1;
+            }
+        }
+        // Remaining walls can only be the planar rims at removed faces.
+        offsets > 0
+            && walls.iter().enumerate().all(|(i, wall)| {
+                used.contains(&i)
+                    || wall.as_ref().is_some_and(|wall| {
+                        matches!(wall.shape, Shape::Plane)
+                            && before
+                                .iter()
+                                .filter(|old| {
+                                    removed.contains(old.get("face").unwrap_or(&Value::Null))
+                                })
+                                .filter_map(Wall::read)
+                                .any(|old| old.matches(wall))
+                    })
+            })
+    };
+    match (fits(false), fits(true)) {
+        (true, false) => Ok(false),
+        (false, true) => Ok(true),
+        (false, false) => Err("its shell direction is not resolved: retained surfaces and offset wall sides do not prove either side".into()),
+        (true, true) => Err("its shell direction is not resolved: both wall sides fit the stored geometry".into()),
+    }
+}
+
+/// Millimeters two stored walls may differ by and still be one surface. Rounding in the source
+/// stays far below it.
+const WALL_TOLERANCE: f64 = 1e-6;
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Plane,
+    Cylinder,
+    Sphere,
+    /// With its major radius.
+    Torus(f64),
+}
+
+/// An analytic face as geometry, without the way its source happens to state it.
+#[derive(Clone, Copy)]
+struct Wall {
+    shape: Shape,
+    /// A point of a plane, a point of a cylinder's axis, or a center.
+    point: [f64; 3],
+    /// A plane's normal out of the material, or an axis, of length one.
+    direction: [f64; 3],
+    /// The radius of a cylinder, a sphere, or a torus's tube.
+    radius: f64,
+    /// Whether the material lies inside that radius.
+    convex: bool,
+}
+
+impl Wall {
+    fn read(face: &Value) -> Option<Self> {
+        let reversed = face.get("reversed")?.as_bool()?;
+        let surface = face.get("surface")?;
+        // An offset wall can be stated by its construction with its solved form beside it.
+        let surface = surface.get("cache").unwrap_or(surface);
+        let vector = |key: &str| super::json::vector(surface.get(key)?);
+        let unit = |key: &str| {
+            let v = vector(key)?;
+            let length = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            ((length - 1.0).abs() < 1e-6).then(|| v.map(|x| x / length))
+        };
+        let number = |key: &str| surface.get(key)?.as_f64().filter(|r| r.is_finite());
+        let radius = |key: &str| number(key).filter(|r| *r > 0.0);
+        let (shape, point, direction, radius) = match kind(surface)? {
+            "plane" => {
+                let normal = unit("normal")?;
+                let out = if reversed { normal.map(|x| -x) } else { normal };
+                (Shape::Plane, vector("origin")?, out, 0.0)
+            }
+            "cylinder" => (
+                Shape::Cylinder,
+                vector("origin")?,
+                unit("axis")?,
+                radius("radius")?,
+            ),
+            "sphere" => (
+                Shape::Sphere,
+                vector("center")?,
+                [0.0; 3],
+                radius("radius")?,
+            ),
+            "torus" => {
+                let (major, minor) = (radius("major_radius")?, radius("minor_radius")?);
+                if minor >= major {
+                    return None;
+                }
+                (Shape::Torus(major), vector("center")?, unit("axis")?, minor)
+            }
+            _ => return None,
+        };
+        point.iter().all(|x| x.is_finite()).then_some(Self {
+            shape,
+            point,
+            direction,
+            radius,
+            convex: !reversed,
+        })
+    }
+
+    /// The same surface with the material on its other side.
+    fn flipped(mut self) -> Self {
+        match self.shape {
+            Shape::Plane => self.direction = self.direction.map(|x| -x),
+            _ => self.convex = !self.convex,
+        }
+        self
+    }
+
+    /// The surface `distance` further out of the material, or `None` where none is left.
+    fn moved(mut self, distance: f64) -> Option<Self> {
+        if matches!(self.shape, Shape::Plane) {
+            for (at, along) in self.point.iter_mut().zip(self.direction) {
+                *at += along * distance;
+            }
+            return Some(self);
+        }
+        self.radius += if self.convex { distance } else { -distance };
+        (self.radius > WALL_TOLERANCE).then_some(self)
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let near = |a: f64, b: f64| (a - b).abs() <= WALL_TOLERANCE;
+        let mut between = other.point;
+        for (to, from) in between.iter_mut().zip(self.point) {
+            *to -= from;
+        }
+        let along = dot(between, self.direction);
+        let apart = dot(between, between).sqrt();
+        let across = (dot(between, between) - along * along).max(0.0).sqrt();
+        // How far the two directions lean apart, whichever way an axis is stated.
+        let cosine = dot(self.direction, other.direction);
+        let mut lean = other.direction;
+        for (to, from) in lean.iter_mut().zip(self.direction) {
+            *to -= from * cosine;
+        }
+        let parallel = dot(lean, lean).sqrt() <= 1e-9;
+        let round = self.convex == other.convex && near(self.radius, other.radius);
+        match (self.shape, other.shape) {
+            (Shape::Plane, Shape::Plane) => parallel && cosine > 0.0 && near(along, 0.0),
+            (Shape::Cylinder, Shape::Cylinder) => round && parallel && near(across, 0.0),
+            (Shape::Sphere, Shape::Sphere) => round && near(apart, 0.0),
+            (Shape::Torus(a), Shape::Torus(b)) => {
+                round && parallel && near(apart, 0.0) && near(a, b)
+            }
+            _ => false,
+        }
+    }
 }

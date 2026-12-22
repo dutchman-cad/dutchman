@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
 use super::parameters::Binder;
+use super::pick::{states_only, NAME_AND_WITNESS};
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -446,9 +447,7 @@ fn operation(
                     sketch = Some(owner);
                     continue;
                 }
-                if kind(target) != Some("sketch_entity")
-                    || pick.as_object().is_none_or(|v| v.len() != 1)
-                {
+                if kind(target) != Some("sketch_entity") || !states_only(pick, NAME_AND_WITNESS) {
                     return Err("its contour profile is not an ordered sketch-entity chain".into());
                 }
                 let id = payload(target)
@@ -644,7 +643,7 @@ fn profile(
             "its sheet sketch has curves without solved geometry; this is not supported yet".into(),
         );
     }
-    let (selected, _) = super::ops::swept_profile(Some(value), feature, plan, sketches)?;
+    let (selected, _) = super::ops::swept_profile(Some(value), feature, plan, sketches, false)?;
     Ok(selected)
 }
 
@@ -724,7 +723,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             }
             payload(identity)
         } else {
-            if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+            if kind(target) != Some("edge") || !states_only(pick, NAME_AND_WITNESS) {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(target)
@@ -739,7 +738,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states
         .next()
         .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
