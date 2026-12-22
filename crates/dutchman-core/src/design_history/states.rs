@@ -606,6 +606,34 @@ impl<'a> StateIndex<'a> {
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)
     }
+    /// A decoded body at the exact input position of a feature. This establishes
+    /// its shape there; callers must prove it was unchanged at an earlier position.
+    pub fn captured_input_body(&self, feature: &str, body: &str) -> Option<StateBody> {
+        let place = self.outputs.places.get(feature)?;
+        let mut captures = self.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.of == Evaluated::State(place.before.clone())
+        });
+        let capture = captures.next()?;
+        if captures.next().is_some()
+            || capture.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        {
+            return None;
+        }
+        let (evaluation, held, records) = bodies(self, place.scope, &place.before)?;
+        let name = held.get(body)?.clone();
+        if records.faces(body).is_empty() {
+            return None;
+        }
+        Some(StateBody {
+            id: body.to_owned(),
+            name,
+            evaluation,
+            state_of: Some(body.to_owned()),
+        })
+    }
+
     /// Records of a stored evaluation, resolved once for this index.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
         let evaluation = self.evaluations.ids.get(id)?;
