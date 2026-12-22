@@ -472,6 +472,10 @@ are synthetic inputs from cadmpeg's test suite, or generated with cadmpeg's own 
 none is a real design. Their README records where each came from. Expected results are kept
 as golden files in `crates/dutchman-solidcraft/tests/golden/`.
 
+To create or intentionally refresh a golden file, run the relevant test with
+`DUTCHMAN_UPDATE_GOLDEN=1`. Without it, missing files fail with creation instructions,
+and mismatches show a line diff. Review every golden change before committing it.
+
 ## Moving the cadmpeg pin
 
 Dutchman pins cadmpeg to one commit of its `main` (the `rev` in the workspace `Cargo.toml`).

@@ -789,6 +789,9 @@ explicitly requested. Read the actual output path from the report.
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |
 
+External commands launched through Dutchman forward the external tool's exit code;
+those codes are defined by that tool.
+
 `dutchman --version` prints the build version. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),
 `report_schemas` (an array of supported schema identifiers), and `formats`

@@ -526,6 +526,16 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The CLI test `sync_json_shape_matches_golden` in `crates/dutchman/tests/all/sync.rs`
+links the synthetic `generated_unit_cube.f3d` above, moves it away, and resaves
+it with an unused text ZIP entry. No external design is used; its event golden
+is `crates/dutchman/tests/golden/sync.json`.
+
+The CLI golden test `crates/dutchman/tests/all/inspect_json.rs` builds
+`cadmpeg_ir::examples::unit_cube()` in code and encodes it with cadmpeg’s STEP
+encoder at test time. No native input file is checked in;
+`crates/dutchman/tests/inspect/cube.golden.json` records the inspection report.
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

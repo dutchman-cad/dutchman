@@ -74,6 +74,7 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
         )
     };
     let first = run();
+    assert_documented_fields(&first, "doctor");
     assert_eq!(first["files"][0]["converted"], true);
     assert_eq!(first["files"][0]["check_status"], "complete");
     assert!(!first.to_string().contains("private-"));
@@ -92,6 +93,7 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
     );
     std::fs::copy(fixture(), input.join("second.f3d")).unwrap();
     let changed = run();
+    assert_documented_fields(&changed, "doctor");
     assert_eq!(changed["files"].as_array().unwrap().len(), 2);
     assert_eq!(
         std::fs::metadata(&checkpoint).unwrap().modified().unwrap(),
@@ -239,5 +241,113 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
                 "{text}"
             );
         }
+    }
+}
+
+// Walk objects and array elements so new nested fields need documentation too.
+fn assert_documented_fields(value: &Value, path: &str) {
+    let docs = include_str!("../../../../docs/json.md");
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let field_path = format!("{path}.{key}");
+                assert!(
+                    docs.split('`').skip(1).step_by(2).any(|field| {
+                        field == key || field.ends_with(&format!(".{key}"))
+                    }),
+                    "Document {field_path} in docs/json.md"
+                );
+                assert_documented_fields(value, &field_path);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                assert_documented_fields(row, &format!("{path}[]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+
+
+/// Refresh deliberately with DUTCHMAN_UPDATE_GOLDEN=1; review the JSON diff.
+#[test]
+#[cfg(feature = "freecad")]
+fn doctor_json_matches_golden() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("private-project");
+    let out = dir.path().join("checked");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::copy(fixture(), input.join("private-cube.f3d")).unwrap();
+    // An explicit nonexistent CLI prevents discovery of an installed evaluator.
+    // FreeCAD macro output needs no external program, and doctor never sends data.
+    let fake_cli = dir.path().join("missing-solidcraft-cli");
+    let result = report(
+        command()
+            .arg("doctor")
+            .arg(&input)
+            .arg("--out")
+            .arg(&out)
+            .args([
+                "--jobs",
+                "1",
+                "--memory-mb",
+                "2048",
+                "--to",
+                "freecad",
+                "--preset",
+                "fast",
+                "--solidcraft",
+            ])
+            .arg(&fake_cli)
+            .args(["--json"])
+            .env("SOLIDCRAFT_CLI", &fake_cli)
+            .output()
+            .unwrap(),
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(result, saved);
+    assert!(!result.to_string().contains("private-"));
+    let mut normalized = result;
+    // Only build/platform identity varies; preserve every key and its type.
+    for key in ["version", "commit", "os", "arch"] {
+        assert!(normalized[key].is_string(), "{key}");
+        normalized[key] = Value::String(format!("<{key}>"));
+    }
+    let docs = include_str!("../../../../docs/json.md");
+    assert_documented(&normalized, docs);
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/doctor.golden.json");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(
+            &golden,
+            format!("{}\n", serde_json::to_string_pretty(&normalized).unwrap()),
+        )
+        .unwrap();
+    }
+    let expected: Value = serde_json::from_slice(&std::fs::read(&golden).unwrap()).unwrap();
+    assert_eq!(normalized, expected, "refresh with DUTCHMAN_UPDATE_GOLDEN=1");
+}
+
+#[cfg(feature = "freecad")]
+fn assert_documented(value: &Value, docs: &str) {
+    match value {
+        Value::Object(fields) => {
+            for (name, child) in fields {
+                assert!(
+                    docs.contains(&format!("`{name}`")),
+                    "undocumented field: {name}"
+                );
+                assert_documented(child, docs);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                assert_documented(row, docs);
+            }
+        }
+        _ => {}
     }
 }

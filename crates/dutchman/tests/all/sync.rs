@@ -1003,3 +1003,88 @@ fn link_records_sharing_a_source_both_update() {
         );
     }
 }
+
+/// Keep every conversion-report key and JSON type, ignoring run-specific values.
+fn json_shape(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| (key.clone(), json_shape(value)))
+            .collect(),
+        Value::Array(items) => Value::Array(items.iter().map(json_shape).collect()),
+        Value::Null => Value::Null,
+        Value::Bool(_) => "boolean".into(),
+        Value::Number(_) => "number".into(),
+        Value::String(_) => "string".into(),
+    }
+}
+
+#[test]
+fn sync_json_shape_matches_golden() {
+    let _integration_test = crate::parallel_test();
+    let (dir, input, output) = converted();
+    // The nested report uses the conversion contract, including all nested keys and types.
+    let reference = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        "--solidcraft-version",
+        "0.44.1",
+        input.to_str().unwrap(),
+        dir.path().join("reference.sc").to_str().unwrap(),
+    ]);
+    assert!(reference.status.success(), "{}", text(&reference));
+    let reference: Value = serde_json::from_slice(&reference.stdout).unwrap();
+    let mut events = Vec::new();
+    let moved = dir.path().join("moved.f3d");
+    for state in ["unchanged", "moved", "changed"] {
+        match state {
+            "moved" => std::fs::rename(&input, &moved).unwrap(),
+            "changed" => {
+                resave(&moved, &input);
+            }
+            _ => {}
+        }
+        let result = sync(&dir, &["--json"]);
+        assert!(result.status.success(), "{}", text(&result));
+        assert_eq!(text(&result).lines().count(), 1);
+        let mut event: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(event["elapsed_ms"].is_u64());
+        event["elapsed_ms"] = "<milliseconds>".into();
+        if state == "moved" {
+            let message = event["message"].as_str().unwrap();
+            let source = output.parent().unwrap().join("../in/part.f3d");
+            assert!(message.contains(&source.display().to_string()));
+            event["message"] = message
+                .replace(&source.display().to_string(), "<source>")
+                .into();
+        }
+        if state == "changed" {
+            assert_eq!(event["report"]["schema"], "dutchman.convert/1");
+            assert_eq!(event["report"]["ok"], true);
+            assert_eq!(json_shape(&event["report"]), json_shape(&reference));
+            // Snapshot the sync envelope; the complete nested shape was checked above.
+            event["report"] = "<dutchman.convert/1>".into();
+        }
+        let docs = include_str!("../../../../docs/json.md")
+            .split("## Sync events:")
+            .nth(1)
+            .unwrap()
+            .split("## Watch events:")
+            .next()
+            .unwrap();
+        for field in event.as_object().unwrap().keys() {
+            assert!(
+                docs.contains(&format!("| `{field}` |")),
+                "undocumented {field}"
+            );
+        }
+        events.push(event);
+    }
+    let actual = serde_json::to_string_pretty(&events).unwrap() + "\n";
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/sync.json");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &actual).unwrap();
+    }
+    assert_eq!(actual, std::fs::read_to_string(&golden).unwrap());
+}

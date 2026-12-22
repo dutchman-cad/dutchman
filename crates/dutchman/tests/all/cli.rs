@@ -4301,6 +4301,59 @@ fn dutchman_without_solidcraft(args: &[&str], env: &[(&str, &str)]) -> Output {
     command.test_output().unwrap()
 }
 
+/// Keep every key and array entry, but normalize scalar values to JSON types.
+/// This is a shape contract: timings, memory, paths, and build identity vary by run.
+fn diagnose_json_shape(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), diagnose_json_shape(value)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(diagnose_json_shape).collect()),
+        Value::Null => Value::Null,
+        Value::Bool(_) => Value::from("boolean"),
+        Value::Number(_) => Value::from("number"),
+        Value::String(_) => Value::from("string"),
+    }
+}
+
+#[test]
+fn diagnose_json_cube_report_shape_matches_golden() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let output = dutchman(&[
+        "diagnose",
+        &fixture("generated_unit_cube.f3d"),
+        "--out",
+        dir.path().to_str().unwrap(),
+        "--memory-limit",
+        "8",
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json_of(&output);
+    assert_eq!(result["schema"], "dutchman.diagnose/1");
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["report"]["summary"]["ok"], 1);
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["report"], saved);
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../golden/diagnose_cube_shape.json")).unwrap();
+    // Review field changes against docs/json.md before updating the golden.
+    assert_eq!(diagnose_json_shape(&result), expected);
+}
+
 #[cfg(feature = "freecad")]
 fn diagnose_report(out: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(out.join("diagnose/report.json")).unwrap()).unwrap()
@@ -6147,6 +6200,50 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .any(|f| f["type"] == "import"));
 }
 
+mod exit_code_docs {
+    include!("../support/exit_codes.rs");
+}
+
+#[test]
+fn documented_exit_codes_match_synthetic_cli_cases() {
+    let _integration_test = crate::parallel_test();
+    let codes = exit_code_docs::documented_exit_codes();
+    let dir = tempfile::tempdir().unwrap();
+    let unsupported = dir.path().join("unsupported.txt");
+    std::fs::write(&unsupported, "synthetic unsupported input").unwrap();
+    let missing = dir.path().join("missing.f3d");
+    let output = dir.path().join("cube.sc");
+    let cube = fixture("generated_unit_cube.f3d");
+    let output = output.to_str().unwrap();
+    for (name, code, args) in [
+        ("success", 0, vec!["convert", "--no-verify", &cube, output]),
+        (
+            "unsupported input",
+            1,
+            vec!["convert", unsupported.to_str().unwrap(), output],
+        ),
+        (
+            "missing file",
+            1,
+            vec!["convert", missing.to_str().unwrap(), output],
+        ),
+        (
+            "bad option",
+            2,
+            vec!["convert", "--not-a-dutchman-option"],
+        ),
+    ] {
+        assert!(codes.contains_key(&code), "document {name}: exit {code}");
+        let result = dutchman(&args);
+        assert_eq!(
+            result.status.code(),
+            Some(i32::from(code)),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
 // Set temp variables only on the child; parallel tests retain their own temp roots.
 fn conversion_temp_cleanup(batch: bool, broken: bool) {
     let root = tempfile::tempdir().unwrap();
@@ -7133,4 +7230,76 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
         }
     }
+}
+
+/// Keep this contract in sync with the version discovery table in docs/json.md.
+#[test]
+fn version_json_matches_the_documented_contract() {
+    let _integration_test = crate::parallel_test();
+    let out = dutchman(&["version", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let version = json_of(&out);
+    let keys: Vec<_> = version
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["commit", "formats", "report_schemas", "version"]);
+    assert!(version["version"].is_string());
+    assert!(version["commit"].is_string());
+    let schemas = version["report_schemas"].as_array().unwrap();
+    assert!(!schemas.is_empty());
+    assert!(schemas.iter().all(serde_json::Value::is_string));
+
+    let out = dutchman(&["formats", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let formats = json_of(&out);
+    let entries = version["formats"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    assert_eq!(version["formats"], formats["formats"]);
+    for entry in entries {
+        let keys: Vec<_> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "converts",
+                "extension",
+                "extensions",
+                "id",
+                "level",
+                "name",
+                "status",
+                "words"
+            ]
+        );
+        for field in ["id", "name", "extension", "words", "status", "converts"] {
+            assert!(entry[field].is_string(), "{field}: {entry}");
+        }
+        assert!(entry["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(serde_json::Value::is_string));
+        assert!(entry["level"].is_null() || entry["level"].is_string());
+    }
+
+    // Compare with an emitted report, rather than repeating a schema literal.
+    let output = scratch("version-contract.solidcraft");
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        &fixture("generated_unit_cube.f3d"),
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = json_of(&out);
+    assert!(report["schema"].is_string());
+    assert!(schemas.contains(&report["schema"]));
 }

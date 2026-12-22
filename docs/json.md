@@ -1426,7 +1426,7 @@ one that crashes the converter. `--report-anon FILE` also writes the anonymous r
 ]}
 ```
 
-`status` is `converts`, `coming` (in progress) or `not_supported`; `converts` says, for people,
+`status` is `converts`, `reports` (drawing reports), or `not_supported`; `converts` says, for people,
 what carries across.
 `words` is `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`, or
 `open it in SolidCraft directly` (IGES).
@@ -1483,6 +1483,26 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
   "losses": []
 }
 ```
+
+The synthetic cube golden test checks these fields, including the shared report fields.
+Optional fields retain the definitions in `dutchman.convert/1` above.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok` | Schema identifier and whether reading left any assembly parts unplaced. |
+| `version`, `commit`, `os`, `arch` | Build version, short build hash (or `unknown`), operating system, and architecture. |
+| `solidcraft_target` | Target version, or `null` when inspection has not chosen one. |
+| `input`, `input.path`, `input.format`, `input.format_name`, `input.program`, `input.extension`, `input.words` | Input path, stable format identifier, display name, format family, suffix, and reader capability, as in `convert`. |
+| `geometry`, `geometry.bodies`, `geometry.faces` | Counts of decoded bodies and faces. |
+| `conversion`, `conversion.reason` | Conversion forecast and the reason it cannot convert, or `null` when it can. |
+| `assembly`, `assembly.parts`, `assembly.placements` | For assemblies only: part files read and top-level placements. |
+| `history`, `history.features` | Feature counts and per-feature verdicts, as in `convert`; empty when no history was decoded. |
+| `verification`, `verification.status`, `verification.reason` | Check status and explanation; inspection does not run SolidCraft. |
+| `part_positions`, `part_positions.mode`, `part_positions.total`, `part_positions.displayed`, `part_positions.current`, `part_positions.first_placed` | Placement policy and disjoint source occurrence counts, as in `convert`; all counts are zero for a standalone cube. |
+| `part_positions.bound_displayed`, `part_positions.derived_holders`, `part_positions.holder_conflicts` | Directly bound displayed poses, inferred holders, and disagreements between holder estimates. |
+| `part_positions.fallbacks`, `part_positions.fallbacks.no_current_pose`, `part_positions.fallbacks.ambiguous`, `part_positions.fallbacks.unsupported`, `part_positions.fallbacks.joints`, `part_positions.fallbacks.bounds`, `part_positions.fallbacks.instances` | Overlapping counts of reasons to retain first placements. |
+| `part_positions.assumed` | Parts with unconfirmed placements, as in `convert`; empty for a standalone cube. |
+| `losses[].level`, `losses[].code`, `losses[].subject`, `losses[].message`, `losses[].stage`, `losses[].upstream`, `losses[].summary`, `losses[].shown_by_default` | Loss severity, stable code or `null`, subject, full message, originating stage, upstream project or `null`, plain summary, and default visibility, as in `convert`. Zero-count placement notes remain in JSON. |
 
 `conversion.possible` is `false` when converting the file would fail, with `reason` saying
 why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
@@ -1692,6 +1712,13 @@ With `--watch`, subsequent checks emit events as sources change.
 `changed` means the source changed but automatic updating is off. Missing sources
 leave the previous design and record in place. Paths and messages can contain private
 local locations; these events are not anonymous reports.
+
+The synthetic linked-design golden in `crates/dutchman/tests/golden/sync.json`
+covers unchanged, moved-away, and changed sources. Refresh it by setting
+`DUTCHMAN_UPDATE_GOLDEN=1` when running `sync_json_shape_matches_golden`.
+It normalizes elapsed time and the temporary source path, and checks the nested
+conversion report's complete JSON shape against a direct conversion before replacing
+it with a schema marker in the event golden.
 
 ## Watch events: `dutchman.watch-event/1`
 
@@ -1964,6 +1991,7 @@ in their sections below and in the [guide](guide.md).
 |---|---|
 | `schema` | `dutchman.diagnose/1`. |
 | `versions` | `dutchman` release and `cadmpeg` version. |
+| `version`, `commit`, `solidcraft_target`, `os`, `arch` | Dutchman build version, short build hash (or `unknown`), SolidCraft target (or null before one is chosen), operating system, and architecture. |
 | `input` | `format` (Dutchman's format id) and `size_class` (as in `dutchman.repro/1`). |
 | `status` | `running` (in progress, or interrupted), `complete`, or `read_failed` (the design could not be read, so no part was tried). |
 | `limits` | `time_limit_s` per part and `memory_limit_mb` (null for none). |
@@ -1971,6 +1999,11 @@ in their sections below and in the [guide](guide.md).
 | `summary` | Counts: `parts`, `finished`, `ok`, `failed`, `timed_out`, `out_of_memory`, `container`, `not_run`, `restarts` (how often the design was read again after a part stopped the converter) and `elapsed_ms`. |
 | `parts` | Every part, ranked: failures first (slowest first), then parts not run, then parts that converted (slowest first, biggest first among equals), then sub-assemblies with nothing of their own. |
 | `advice` | Fixed next steps: `{"code": "convert_part", "part": N}`, `{"code": "repro", "part": N}`, `every_part_converts` or `read_failed`. |
+| `target_part` | Requested one-based part number, or null when no part was targeted. |
+| `placement_checks` | Advisory placement checks, or null before the worker reports them; see the placement check fields below. |
+| `step_comparison` | Matching STEP comparison, or null when no matching export was used; see the comparison fields below. |
+| `geometry_checks` | Stored-source versus converted-design comparison used by doctor, or null when no converted design was supplied. Uses the comparison structure below. |
+| `bundle` | Reproduction bundle preview, unavailable result, or null when no bundle was attempted; see reproduction bundles below. |
 
 Each of `parts`:
 
@@ -1995,7 +2028,13 @@ is written readable by its owner only.
 
 The `--json` result also uses `dutchman.diagnose/1` with `ok`, `summary` (text), `status`,
 `paths` (`report`, `text`, `local_key`), `share`, and `private` (which files are which) and
-`report` (the content of `report.json`). It holds local paths and stays local.
+`report` (the content of `report.json`). It holds local paths and stays local. Its nullable `bundle` repeats `report.bundle`.
+
+The CLI shape is guarded by `crates/dutchman/tests/golden/diagnose_cube_shape.json`,
+using the synthetic `generated_unit_cube.f3d` fixture. Scalar values become JSON type
+markers (null stays null); keys and array entries remain intact. This normalizes
+paths, timings, memory measurements, and build identity. Review golden changes
+alongside this schema documentation; the golden covers a successful single-part run.
 
 `dutchman convert --part N` and the part-stop message of a conversion that cannot fit in memory
 use the same numbers.
@@ -2249,6 +2288,54 @@ and `step_comparison`. `planning_failed` counts planning errors without names.
 suggests related failures. Checkpoints contain private conversion results and paths;
 only the top-level `report.json` is intended for sharing.
 
+The complete doctor report fields are:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.doctor/1`. |
+| `ok` | Whether planning and checkpoint orchestration completed successfully. |
+| `advisory` | Always true; review the findings. |
+| `files` | Per-file checks, in numbered input order; see below. |
+| `planning_failed` | Number of planning errors. |
+| `budget` | Worker limits: `jobs`, `memory_bytes` (total bytes), and `per_worker_bytes`. |
+| `findings` | Grouped failures or degradation: `signature`, `count`, and `occurrences`. Each occurrence has `file` and nullable `part` numbers. The signature's `error` object contains `outcome`, `stage`, `kind`, and `codes`; see `dutchman.signature/1`. |
+| `summary` | Human-readable completion and privacy guidance. |
+| `version` | Dutchman build version. |
+| `commit` | Short build hash, or `unknown`. |
+| `solidcraft_target` | Target version string, or null before a target is chosen. |
+| `os` | Operating system identifier. |
+| `arch` | CPU architecture identifier. |
+
+The last five fields describe the environment at the top level. Doctor does not
+currently emit an `environment` object or `network_checks`; it performs local checks
+without network requests.
+
+Each object in `files` has these fields, including nullable checks:
+
+| Field | Meaning |
+|---|---|
+| `file` | One-based anonymous file number. |
+| `converted` | Whether conversion succeeded. |
+| `check_status` | Diagnostic status, `unavailable` without a diagnostic report, or `checkpoint_write_failed` on a checkpoint error. |
+| `completeness` | Placement counts described below, or null. |
+| `target_part` | Selected one-based part number, or null. |
+| `placement_checks` | Placement sanity checks described below, or null. |
+| `geometry_checks` | Source-to-output geometry comparison described below, or null. |
+| `step_comparison` | Matching STEP comparison described below, or null. |
+| `solidcraft_notice` | Compatibility advisory string, or null when none applies. |
+| `history_replay` | Conversion verification status, or null when unavailable. |
+
+The top-level `schema` identifies this report, and `summary` is a fixed human-readable
+privacy and review reminder. File `check_status` is the diagnose status (`complete`,
+`read_failed`, or `running`), `unavailable` when no diagnose status exists, or
+`checkpoint_write_failed` when the private checkpoint could not be saved.
+`target_part` is nullable; null means no individual part was requested.
+The check names are `placement_checks`, `history_replay`, `step_comparison`, and
+`geometry_checks`; each is null when it was not run or no result was recorded.
+A placement check uses `status: checked`. An unavailable STEP or geometry comparison
+has `status: unavailable`, empty `parts`, and a fixed `reason` explaining recovery.
+Non-SolidCraft output leaves `geometry_checks` and `history_replay` null.
+
 Each doctor file also has nullable `completeness`, containing numeric `placed`,
 `placed_empty`, `placements`, and `left_out` (the number left out, without names or
 reasons). Empty placements add a finding with outcome `degraded`, stage `map`, kind
@@ -2283,7 +2370,7 @@ distance between bbox centers. Matching is one-to-one, by geometry with placemen
 order breaking ties; it is a heuristic, not proof of identical topology. Evaluated
 body numbers differ from diagnose part numbers in assemblies. No names, paths,
 CLI messages or geometry bytes are returned. Missing kernel support gives a fixed
-recovery message and `unavailable`. A null comparison means no matching export was used.
+recovery message in `reason` and `unavailable`. A null comparison means no matching export was used.
 
 MCP `compare_step` wraps this as `schema: dutchman.compare-step/1`, `ok`, `comparison`.
 MCP diagnose omits local paths; errors from these three local-check tools are anonymous.
@@ -2710,6 +2797,22 @@ not add a verification claim. Partial N of M uses `history.rebuilt` and
 `history.needing`, falling back to `history.mapped` and `history.total` for older
 reports. Flattened verification always gives Geometry only.
 
+There is no `batch-report --json` form. The CSV starts with the build identity
+line (version, commit, SolidCraft target, OS, and architecture), followed by these
+four columns in order:
+
+| Column | Value |
+|---|---|
+| Input path | `input.path`, relative to the common input parent. |
+| Output path | `output.path`, relative to the output folder when beneath it; empty when absent. |
+| Outcome | Full history, Partial N of M, Geometry only, or Failed, as described above. |
+| First reason | The first applicable explanation, using the precedence below; empty when absent. |
+
+CSV records end with CRLF. Every data cell is double-quoted, embedded quotes
+are doubled, and line breaks inside cells are preserved. The header cells are
+unquoted. The synthetic CSV golden and its refresh instructions live in
+`crates/dutchman/tests/batch_report/README.md`.
+
 First reason uses the failure message, otherwise the first `blocked` or
 `left_out` feature reason, excluding downstream notes (including “after the
 first” and “follows … blocker”), then the verification reason or first loss.
@@ -2984,8 +3087,20 @@ their meanings. No blanket promise that all enums are open is implied.
 | --- | --- |
 | `dutchman.convert/1` | Initial conversion report contract; subsequent fields are additive as documented above. |
 
-`version --json` returns build identity (`version`, `commit`), `report_schemas`
-as an array of strings, and `formats` as an array of format descriptor objects.
+`dutchman version --json` returns an object with exactly these fields:
+
+| Field | JSON type | Meaning |
+|---|---|---|
+| `version` | string | Build version. |
+| `commit` | string | Build commit, or `unknown` when none was embedded. |
+| `report_schemas` | array of strings | Supported report schema identifiers, including the schema emitted by `convert --json`. |
+| `formats` | array of objects | The same complete, ordered format descriptors as the `formats` array in `dutchman formats --json`. |
+
+Each format descriptor has `id`, `name`, `extension`, `words`, `status`, and
+`converts` strings, an `extensions` array of strings, and a `level` string or
+`null`, as described under [`dutchman.formats/1`](#dutchmanformats1).
+Build identity and format capabilities depend on the build; discovery has no
+`schema` or `ok` field.
 CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved

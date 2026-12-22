@@ -233,40 +233,16 @@ fn synthetic_histories_match_macro_goldens() {
     let (pad, report) = written(&pad()).unwrap();
     assert_eq!(report.outcome().unwrap().mode, Mode::History);
     assert_eq!(report.outcome().unwrap().features.len(), 2);
-    for (kind, script, golden) in [
-        ("pad", pad, include_str!("../tests/golden/pad.swb")),
-        (
-            "extents",
-            generated(&extent_rows()).unwrap(),
-            include_str!("../tests/golden/extents.swb"),
-        ),
-        (
-            "planes",
-            generated(&plane_rows()).unwrap(),
-            include_str!("../tests/golden/planes.swb"),
-        ),
-        (
-            "pockets",
-            generated(&pocket_rows()).unwrap(),
-            include_str!("../tests/golden/pockets.swb"),
-        ),
-        (
-            "revolve",
-            generated(&revolve_rows()).unwrap(),
-            include_str!("../tests/golden/revolve.swb"),
-        ),
-        (
-            "slot",
-            generated(&slot_rows()).unwrap(),
-            include_str!("../tests/golden/slot.swb"),
-        ),
+    for (kind, script) in [
+        ("pad", pad),
+        ("extents", generated(&extent_rows()).unwrap()),
+        ("planes", generated(&plane_rows()).unwrap()),
+        ("pockets", generated(&pocket_rows()).unwrap()),
+        ("revolve", generated(&revolve_rows()).unwrap()),
+        ("slot", generated(&slot_rows()).unwrap()),
     ] {
-        if std::env::var_os("DUTCHMAN_SOLIDWORKS_BLESS").is_some() {
-            let path = format!("{}/tests/golden/{kind}.swb", env!("CARGO_MANIFEST_DIR"));
-            std::fs::write(path, &script).unwrap();
-            continue;
-        }
-        assert_eq!(script, golden, "{kind}");
+        let path = format!("{}/tests/golden/{kind}.swb", env!("CARGO_MANIFEST_DIR"));
+        golden_check::check(std::path::Path::new(&path), &script).unwrap();
     }
 }
 
@@ -921,4 +897,11 @@ fn symmetric_and_two_sided_cadir_extrusions_reach_the_macro() {
         let (script, _) = written(&pad_with(extent)).unwrap();
         assert!(script.contains(call), "{script}");
     }
+}
+
+mod golden_check {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-support/golden.rs"
+    ));
 }

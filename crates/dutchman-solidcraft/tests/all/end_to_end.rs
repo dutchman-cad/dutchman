@@ -1,10 +1,17 @@
 //! A native file converted end to end, checked against SolidCraft's design container layout
 //! and a golden copy of the design document.
 //!
-//! Set `UPDATE_GOLDEN=1` to rewrite the golden file after an intended change.
+//! See CONTRIBUTING.md for refreshing golden files.
 
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod golden_check {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-support/golden.rs"
+    ));
+}
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -120,16 +127,7 @@ fn converts_to_an_import(file: &str) {
     let pretty = (serde_json::to_string_pretty(&document).unwrap() + "\n")
         .replace(blob.as_str(), "blobs/<sha256>.step");
     let golden = golden(&format!("{stem}.document.json"));
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&golden, &pretty).unwrap();
-    }
-    let expected = std::fs::read_to_string(&golden).unwrap();
-    assert_eq!(
-        pretty,
-        expected,
-        "document.json differs from {}",
-        golden.display()
-    );
+    golden_check::check(&golden, &pretty).unwrap();
 }
 
 #[test]

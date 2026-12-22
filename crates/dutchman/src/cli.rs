@@ -3361,6 +3361,29 @@ mod target_alias_tests {
 
 #[cfg(test)]
 mod integration_exit_contract {
+    mod docs {
+        include!("../tests/support/exit_codes.rs");
+    }
+
+    #[test]
+    fn documented_exit_codes_match_synthetic_reports() {
+        let codes = docs::documented_exit_codes();
+        for (code, report) in [
+            (
+                0,
+                serde_json::json!({"ok": true, "losses": [{"level": "Degraded"}]}),
+            ),
+            (1, serde_json::json!({"ok": false})),
+            (
+                3,
+                serde_json::json!({"ok": false, "verification": {"status": "partial"}}),
+            ),
+        ] {
+            assert!(codes.contains_key(&code), "document exit {code}");
+            assert_eq!(super::exit(&report), std::process::ExitCode::from(code));
+        }
+    }
+
     #[test]
     fn partial_output_has_a_distinct_exit() {
         assert_eq!(

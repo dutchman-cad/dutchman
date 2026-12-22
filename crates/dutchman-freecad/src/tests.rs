@@ -107,12 +107,7 @@ fn written(model: &Model, writer: FreeCadWriter) -> (String, Report) {
 
 #[test]
 fn synthetic_histories_match_macro_goldens() {
-    for (kind, golden) in [
-        ("pad", include_str!("../tests/golden/pad.FCMacro")),
-        ("revolve", include_str!("../tests/golden/revolve.FCMacro")),
-        ("pattern", include_str!("../tests/golden/pattern.FCMacro")),
-        ("partial", include_str!("../tests/golden/partial.FCMacro")),
-    ] {
+    for kind in ["pad", "revolve", "pattern", "partial"] {
         let (script, report) = written(&model(kind), FreeCadWriter::new());
         // A kept prefix with a later stop is a partial history; the macro text is the same.
         let mode = if kind == "partial" {
@@ -133,12 +128,8 @@ fn synthetic_histories_match_macro_goldens() {
                 }
             })
             .collect();
-        if std::env::var_os("DUTCHMAN_FREECAD_BLESS").is_some() {
-            let path = format!("{}/tests/golden/{kind}.FCMacro", env!("CARGO_MANIFEST_DIR"));
-            std::fs::write(path, &normalized).unwrap();
-            continue;
-        }
-        assert_eq!(normalized, golden, "{kind}");
+        let path = format!("{}/tests/golden/{kind}.FCMacro", env!("CARGO_MANIFEST_DIR"));
+        golden_check::check(std::path::Path::new(&path), &normalized).unwrap();
     }
 }
 
@@ -832,10 +823,9 @@ fn hinge_macro_matches_joint_golden_and_infers_one_anchor() {
     let (script, report) = written(&joint_model(), FreeCadWriter::new());
     let data = assembly_data(&script);
     let normalized = format!("{}\n", serde_json::to_string_pretty(&data).unwrap());
-    assert_eq!(
-        normalized,
-        include_str!("../tests/golden/hinge.joints.json")
-    );
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/hinge.joints.json");
+    golden_check::check(&path, &normalized).unwrap();
     assert!(script.contains("JointObject.GroundedJoint(ground, children[path[0]])"));
     assert!(script.contains("joint.Reference1 = joint_reference(children, row['a'])"));
     assert!(script.contains("joint.Detach1 = True"));
@@ -1518,4 +1508,11 @@ fn a_join_after_several_bodies_is_placed_by_the_macro() {
 fn single_body_macros_do_not_carry_the_multi_body_helpers() {
     let (script, _) = written(&model("pad"), FreeCadWriter::new());
     assert!(!script.contains("rebuild_bodies"));
+}
+
+mod golden_check {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-support/golden.rs"
+    ));
 }
