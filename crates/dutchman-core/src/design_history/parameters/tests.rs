@@ -598,6 +598,150 @@ fn round_trip_parameter_diagnostics() {
     }
 }
 
+fn neutral_parameter(id: &str, expression: &str, refs: Value) -> Value {
+    let mut row = parameter(id, 0, None);
+    row["name"] = json!(id);
+    row.as_object_mut().unwrap().remove("position");
+    row.as_object_mut().unwrap().remove("value");
+    row["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":expression,"refs":refs,"measures":[]}}});
+    row
+}
+
+#[test]
+fn evaluates_neutral_length_and_angle_units() {
+    for (unit, expected, angle) in [
+        ("nm", 1e-6, false),
+        ("um", 1e-3, false),
+        ("mm", 1.0, false),
+        ("cm", 10.0, false),
+        ("m", 1000.0, false),
+        ("km", 1e6, false),
+        ("in", 25.4, false),
+        ("ft", 304.8, false),
+        ("yd", 914.4, false),
+        ("mi", 1609344.0, false),
+        ("rad", 1.0, true),
+        ("deg", std::f64::consts::PI / 180.0, true),
+        ("grad", std::f64::consts::PI / 200.0, true),
+        ("arcmin", std::f64::consts::PI / 10800.0, true),
+        ("arcsec", std::f64::consts::PI / 648000.0, true),
+        ("rev", std::f64::consts::TAU, true),
+    ] {
+        let mut row = neutral_parameter("p", &format!("1 {unit}"), json!([]));
+        if angle {
+            row["kind"]["value"] = json!({"length":0,"mass":0,"angle":1,"time":0});
+            row["unit"] = json!([{"symbol":"rad","power":1}]);
+        }
+        let design = json!({"parameters":[row]});
+        let binder = Binder::new(&design);
+        let value = binder
+            .number(&json!({"kind":"parameter","value":"p"}))
+            .unwrap();
+        assert!((value - expected).abs() < 1e-10, "{unit}");
+        assert_eq!(binder.evaluated(), vec!["p"]);
+        assert!(design["parameters"][0].get("value").is_none());
+    }
+}
+
+#[test]
+fn evaluates_variable_chain_and_integer_count() {
+    let reference = |id| json!([{"target":{"kind":"parameter","value":id}}]);
+    let mut count = neutral_parameter("count", "2 + 3", json!([]));
+    count["kind"] = json!({"kind":"integer"});
+    count.as_object_mut().unwrap().remove("unit");
+    let design = json!({"parameters":[
+        neutral_parameter("a", "20 mm", json!([])),
+        neutral_parameter("b", "$0 / 2", reference("a")),
+        neutral_parameter("c", "$0 / 2", reference("b")), count
+    ]});
+    let binder = Binder::new(&design);
+    for (id, expected) in [("b", 10.0), ("c", 5.0), ("count", 5.0)] {
+        assert_eq!(
+            binder
+                .number(&json!({"kind":"parameter","value":id}))
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn refuses_unresolved_expressions_without_replacing_stored_values() {
+    let mut source = parameter("source", 0, None);
+    source.as_object_mut().unwrap().remove("value");
+    let mut driven = neutral_parameter("driven", "1 mm", json!([]));
+    driven["definition"] = json!({"kind":"driven"});
+    let reference = |id| json!([{"target":{"kind":"parameter","value":id}}]);
+    let design = json!({"parameters":[source, driven,
+        neutral_parameter("missing", "$0", reference("absent")),
+        neutral_parameter("cycle", "$0", reference("cycle")),
+        neutral_parameter("domain", "1 mm / 0", json!([])),
+        neutral_parameter("overflow", "1e300 mm * 1e300", json!([])),
+        neutral_parameter("kind", "1 rad", json!([])),
+        parameter("stored", 0, None)]});
+    let binder = Binder::new(&design);
+    for id in [
+        "source", "driven", "missing", "cycle", "domain", "overflow", "kind",
+    ] {
+        assert!(
+            binder
+                .number(&json!({"kind":"parameter","value":id}))
+                .is_err(),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        binder
+            .number(&json!({"kind":"parameter","value":"stored"}))
+            .unwrap(),
+        7.0
+    );
+}
+
+#[test]
+fn evaluated_reassignment_uses_the_bound_assignment_identity() {
+    // The decoder binds each use to an assignment identity, rather than a spelling.
+    let old = neutral_parameter("old", "4 mm", json!([]));
+    let mut latest = neutral_parameter("latest", "12 mm", json!([]));
+    latest["name"] = json!("width");
+    let depth = neutral_parameter(
+        "depth",
+        "$0 / 2",
+        json!([{"target":{"kind":"parameter","value":"latest"}}]),
+    );
+    let design = json!({"parameters":[old, latest, depth]});
+    assert_eq!(
+        Binder::new(&design)
+            .number(&json!({"kind":"parameter","value":"depth"}))
+            .unwrap(),
+        6.0
+    );
+}
+
+#[test]
+fn measures_and_suppressed_variables_keep_the_named_refusal() {
+    let mut measure = neutral_parameter("measure", "1 mm", json!([]));
+    measure["definition"]["value"]["value"]["measures"] = json!([{}]);
+    let mut variable = neutral_parameter("variable", "2 mm", json!([]));
+    variable["owner"] = json!({"kind":"feature","value":"suppressed"});
+    let depth = neutral_parameter(
+        "depth",
+        "$0",
+        json!([{"target":{"kind":"parameter","value":"variable"}}]),
+    );
+    let design = json!({"parameters":[measure, variable, depth],
+        "features":[{"id":"suppressed","suppressed":{"kind":"literal","value":true}}]});
+    let binder = Binder::new(&design);
+    for name in ["measure", "depth"] {
+        let reason = binder
+            .number(&json!({"kind":"parameter","value":name}))
+            .unwrap_err();
+        assert!(reason.contains(name), "{reason}");
+        assert!(reason.contains("no resolved value"), "{reason}");
+    }
+}
+
 #[test]
 fn a_zero_beside_an_onshape_expression_is_not_a_value() {
     let count = |id: &str| {
@@ -641,4 +785,24 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("2 in", None));
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
+}
+
+#[test]
+fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
+    let id = "onshape:model:parameter#depth";
+    let design = |expression: &str| {
+        let mut row = neutral_parameter(id, expression, json!([]));
+        row["value"] = parameter(id, 0, None)["value"].clone();
+        row["value"]["value"] = json!(0.0);
+        json!({"parameters":[row]})
+    };
+    for (expression, expected) in [("12 mm / 2", 6.0), ("0 mm", 0.0)] {
+        let design = design(expression);
+        let binder = Binder::new(&design);
+        for (kind, sign) in [("parameter", 1.0), ("negated", -1.0)] {
+            let value = binder.number(&json!({"kind":kind,"value":id})).unwrap();
+            assert!((value - sign * expected).abs() < 1e-12, "{expression}");
+        }
+        assert_eq!(binder.evaluated(), vec![id]);
+    }
 }

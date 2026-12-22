@@ -2401,18 +2401,11 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
     (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
 }
 
-/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
-/// table) under even-odd nesting: a selected loop inside an odd number of other selected
-/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
-/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
-/// cross or cannot be followed, so no unique nesting tree exists.
-pub(super) fn nesting(
-    sketch: &Value,
-    entities: &[&Value],
-    wanted: &[usize],
-) -> Option<Vec<(usize, Vec<usize>)>> {
+/// For each of the loops `wanted`, the other wanted loops around it. `None` when the loops
+/// touch, cross or cannot be followed, so no unique nesting tree exists.
+fn containment(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<Vec<Vec<usize>>> {
     let loops = loops(sketch);
-    if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
     let boundaries = wanted
@@ -2461,6 +2454,30 @@ pub(super) fn nesting(
                 .collect()
         })
         .collect();
+    Some(around)
+}
+
+/// Whether the sketch has profile loops and none of them lies inside, touches or crosses
+/// another.
+pub(super) fn apart(sketch: &Value, entities: &[&Value]) -> bool {
+    let wanted: Vec<usize> = (0..loops(sketch).len()).collect();
+    containment(sketch, entities, &wanted).is_some_and(|around| around.iter().all(Vec::is_empty))
+}
+
+/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
+/// table) under even-odd nesting: a selected loop inside an odd number of other selected
+/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
+/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
+/// cross or cannot be followed, so no unique nesting tree exists.
+pub(super) fn nesting(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    if wanted.len() < 2 {
+        return None;
+    }
+    let around = containment(sketch, entities, wanted)?;
     if around.iter().all(Vec::is_empty) {
         return None;
     }

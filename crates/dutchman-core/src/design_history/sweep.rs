@@ -50,6 +50,8 @@ pub(super) fn project(
             map.insert("section".into(), json!({"kind":"generated"}));
         }
         Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else if operation.get("section").and_then(kind) == Some("generated") {
+        Some(generated_section(operation, _binder)?)
     } else {
         None
     };
@@ -245,7 +247,11 @@ impl Selections<'_> {
         }
         let mut sketch_id = None;
         let mut curves = Vec::new();
+        // The sketch of each picked curve, for a path that joins the curves of several.
+        let mut owners = Vec::new();
+        let mut several = false;
         let mut spatial = false;
+        let mut any_spatial = false;
         for pick in picks {
             if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
@@ -265,21 +271,58 @@ impl Selections<'_> {
                 Some("sketch") if picks.len() == 1 => id,
                 Some("sketch_entity" | "spatial_sketch_entity") => {
                     spatial = kind(target) == Some("spatial_sketch_entity");
+                    any_spatial |= spatial;
                     let entity = self
                         .entities
                         .get(id)
                         .ok_or_else(|| format!("its {what} curve is missing"))?;
+                    let sketch = text(entity, "sketch").ok_or("a sweep curve has no sketch")?;
                     curves.push(id);
-                    text(entity, "sketch").ok_or("a sweep curve has no sketch")?
+                    owners.push(sketch);
+                    sketch
                 }
                 _ => return Err(format!("its {what} selection is not supported yet")),
             };
-            if sketch_id.is_some_and(|s| s != sketch) {
-                return Err(format!("its {what} spans several sketches"));
-            }
+            several |= sketch_id.is_some_and(|s| s != sketch);
             sketch_id = Some(sketch);
         }
         let id = sketch_id.ok_or_else(|| format!("its {what} is not resolved"))?;
+        if several {
+            // Only a sweep's path holds a sketch per curve in SolidCraft, and the writer proves
+            // the chain from planar sketch geometry.
+            if what != "path" {
+                return Err(format!(
+                    "its {what} spans several sketches, which is not mapped yet"
+                ));
+            }
+            if any_spatial || owners.len() != picks.len() {
+                return Err(
+                    "its path spans several sketches and is not made of planar sketch curves alone, which is not mapped yet"
+                        .into(),
+                );
+            }
+            for sketch in &owners {
+                self.available(sketch, what)?;
+            }
+            let entries: Vec<Value> = owners
+                .iter()
+                .zip(&curves)
+                .map(|(sketch, curve)| json!({"sketch":sketch,"curve":curve}))
+                .collect();
+            return Ok(json!({"kind":"sketch_chain","value":entries}));
+        }
+        self.available(id, what)?;
+        if curves.is_empty() {
+            return Ok(json!({"kind":"sketch","value":id}));
+        }
+        Ok(
+            json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
+            "value":{"sketch":id,"curves":curves}}),
+        )
+    }
+
+    /// Refuses a sketch that the sweep cannot see at its input.
+    fn available(&self, id: &str, what: &str) -> Result<(), String> {
         let sketch = self
             .sketches
             .get(id)
@@ -296,14 +339,32 @@ impl Selections<'_> {
         if producer >= consumer {
             return Err(format!("its {what} sketch is not available at input"));
         }
-        if curves.is_empty() {
-            return Ok(json!({"kind":"sketch","value":id}));
-        }
-        Ok(
-            json!({"kind":if spatial {"spatial_sketch_curves"} else {"sketch_curves"},
-            "value":{"sketch":id,"curves":curves}}),
-        )
+        Ok(())
     }
+}
+
+/// A section stated by size: a circle and its diameter. The other shapes are named.
+fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let shape = operation
+        .pointer("/section/shape")
+        .ok_or("its sweep section is not resolved")?;
+    match kind(shape) {
+        Some("circle") => {}
+        Some("square") => {
+            return Err("sweeps with generated square sections are not mapped yet".into())
+        }
+        Some("triangle") => {
+            return Err("sweeps with generated triangular sections are not mapped yet".into())
+        }
+        _ => return Err("its sweep section is not supported yet".into()),
+    }
+    if payload(shape).get("inner_diameter").is_some() {
+        return Err("sweeps with hollow circular sections are not mapped yet".into());
+    }
+    let diameter = payload(shape)
+        .get("diameter")
+        .ok_or("the diameter of its circular section is not stated")?;
+    Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
 }
 
 fn native_options(op: &Value) -> Result<(), String> {

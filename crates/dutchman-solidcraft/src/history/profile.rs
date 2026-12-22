@@ -111,6 +111,30 @@ fn profile_curve(entity: &Value) -> bool {
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
 }
 
+/// Proves that no region of the sketch has a hole: its profile loops hold every solid curve,
+/// and none of them lies inside, touches or crosses another.
+pub(super) fn without_inner_loops(ctx: &Context, sketch: &str) -> bool {
+    let Some(row) = ctx.row("sketches", sketch) else {
+        return false;
+    };
+    let entities = sketch_entities(ctx, sketch);
+    let listed: BTreeSet<&str> = super::crossing::loops(row)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    entities
+        .iter()
+        .filter(|entity| profile_curve(entity))
+        .all(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| listed.contains(id))
+        })
+        && super::crossing::apart(row, &entities)
+}
+
 /// Prove that all stated solid curves form exactly one simple line region.
 /// This replaces no ambiguous selection: several rings and incomplete proofs fail.
 fn only_line_region(entities: &[&Value]) -> bool {

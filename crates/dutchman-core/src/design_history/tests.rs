@@ -1294,6 +1294,37 @@ fn a_parameter_bound_depth_projects_its_value_and_names_the_parameter() {
 }
 
 #[test]
+fn an_extrude_depth_uses_a_neutral_variable_expression() {
+    let mut depth = length_parameter(1, "Depth", None);
+    depth["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"$0 / 2","refs":[{"target":{"kind":"parameter",
+            "value":"test:design:parameter#2"}}],"measures":[]}}});
+    let mut width = length_parameter(2, "Width", None);
+    width["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":"15 mm","refs":[],"measures":[]}}});
+    let mut ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+        vec![width, depth],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let rows = rows(&ir);
+    assert_eq!(
+        operation(&rows[1])["value"]["extent"]["side"]["termination"]["length"],
+        7.5
+    );
+    assert_eq!(rows[1]["source_properties"]["bound_parameter"], "Depth");
+    assert!(codes(&report).contains(&"design-history/expression-evaluated".to_owned()));
+}
+
+#[test]
 fn a_parameter_without_a_resolved_value_declines_naming_it() {
     let mut ir = design_with_parameters(
         vec![feature(
@@ -3194,6 +3225,61 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .as_str()
         .unwrap()
         .contains("neutral plane"));
+}
+
+/// The extrude row projected for a taper of 0.1 on a feature with the given id.
+fn tapered_row(id: &str, draft: Value) -> Value {
+    let mut op = extrude(1, Some(blind(3.0)), new_body());
+    op["value"]["draft"] = draft;
+    let mut tapered = feature(2, "Tapered", op);
+    tapered["id"] = json!(id);
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            tapered,
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let row = rows.iter().find(|row| row["id"] == id).unwrap();
+    operation(row).clone()
+}
+
+#[test]
+fn an_onshape_taper_that_omits_inner_loops_leaves_the_proof_to_the_writer() {
+    let draft = json!({"end":lit(json!(0.1)),"neutral":"origin"});
+    let row = tapered_row("onshape:model:feature#Tapered", draft.clone());
+    assert_eq!(row["kind"], "extrude");
+    assert_eq!(row["value"]["inner_wire_taper"], "unstated");
+    assert_eq!(row["value"]["extent"]["side"]["draft"], -0.1);
+
+    let row = tapered_row(&feature_id(2), draft);
+    assert_eq!(row["kind"], "native");
+    assert!(row["value"]["projection_reason"]
+        .as_str()
+        .unwrap()
+        .contains("does not state how inner loops taper"));
+}
+
+#[test]
+fn each_remaining_taper_refusal_names_what_is_missing() {
+    for (draft, reason) in [
+        (
+            json!({"end":lit(json!(0.1)),"holes":{"kind":"with_region"}}),
+            "does not state a neutral plane",
+        ),
+        (
+            json!({"end":lit(json!(0.1)),"neutral":"origin",
+                "holes":{"kind":"angles","value":{"end":lit(json!(0.2))}}}),
+            "inner loops their own angles",
+        ),
+    ] {
+        let row = tapered_row("onshape:model:feature#Tapered", draft);
+        assert_eq!(row["kind"], "native");
+        let stated = row["value"]["projection_reason"].as_str().unwrap();
+        assert!(stated.contains(reason), "{stated}");
+    }
 }
 
 #[test]

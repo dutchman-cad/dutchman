@@ -3332,3 +3332,7 @@ Fragment split-count failures use the existing feature `reason` field. The reaso
 names the sketch and the curve's one-based position in its decoded entity list,
 then states the expected and found split-point counts. Internal curve identifiers
 and archive paths are omitted. No report fields are added.
+
+`design-history/expression-evaluated` is an informational diagnostic naming a bound parameter
+whose missing number the consumer evaluated from a neutral expression. It does not indicate a
+stored source value; `bound_parameter` continues to name the editable binding.

@@ -289,3 +289,60 @@ fn loft_region_inner_loop_survives_projection() {
         json!([1])
     );
 }
+#[test]
+fn a_loft_that_ends_at_its_sections_is_projected() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["shape"] = json!({
+        "closed":{"kind":"literal","value":false},"relimit":{"kind":"literal","value":true}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["closed"], false);
+    assert!(row.get("relimit").is_none());
+}
+
+#[test]
+fn each_remaining_loft_control_is_refused_by_name() {
+    let literal = |value: bool| json!({"kind":"literal","value":value});
+    for (pointer, value, reason) in [
+        (
+            "/shape",
+            json!({"relimit":literal(false)}),
+            "extended past its end sections",
+        ),
+        (
+            "/shape",
+            json!({"style":{"kind":"normal"}}),
+            "its loft shape style control is not supported yet",
+        ),
+        (
+            "/correspondence",
+            json!({}),
+            "its loft vertex correspondence control is not supported yet",
+        ),
+        (
+            "/sections/0/condition",
+            json!({"kind":"default"}),
+            "its loft section condition control is not supported yet",
+        ),
+    ] {
+        let mut doc = document();
+        let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+        match pointer {
+            "/shape" => op["shape"] = value,
+            "/correspondence" => op["correspondence"] = value,
+            _ => op["sections"][0]["condition"] = value,
+        }
+        let stated = operand(&doc).unwrap_err();
+        assert!(stated.contains(reason), "{stated}");
+    }
+}
+
+#[test]
+fn only_a_default_section_condition_is_dropped() {
+    let mut operation = json!({"sections":[
+        {"condition":{"kind":"default"}},{"condition":{"kind":"free"}}]});
+    drop_default_conditions(&mut operation);
+    assert_eq!(
+        operation,
+        json!({"sections":[{},{"condition":{"kind":"free"}}]})
+    );
+}

@@ -1433,12 +1433,21 @@ impl<'a> Plan<'a> {
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
+        let evaluated = binder.evaluated();
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
+            }
+            for name in evaluated {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    "design-history/expression-evaluated",
+                    format!("the parameter {name} was worked out from its neutral expression"),
+                );
             }
             for option in ignored {
                 report.push_coded(
