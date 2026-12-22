@@ -36,18 +36,77 @@ pub(super) fn project(
                 let targets = if label == "split_face" {
                     historical(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
-                } else if row
+                } else if row.get("kept").is_none_or(Value::is_null)
+                    && row.pointer("/targets/picks/value").and_then(Value::as_array).is_some_and(|picks| {
+                        matches!(picks.as_slice(), [pick] if kind(pick.get("target").unwrap_or(&Value::Null)) == Some("native") && pick.get("resolved").is_none())
+                    })
+                {
+                    json!({"kind":"native"})
+                } else if row.get("kept").is_some_and(|kept| !kept.is_null())
+                    && row
                     .pointer("/targets/picks/value")
                     .and_then(Value::as_array)
                     .is_some_and(|picks| {
                         matches!(picks.as_slice(), [pick]
                         if kind(pick.get("target").unwrap_or(&Value::Null)) == Some("native")
-                            && pick.get("resolved").is_none())
+                            && pick.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "target" | "resolved" | "native" | "witness"))))
                     })
                 {
-                    // Keep the unresolved target for the mapper's unique consumed
-                    // body proof. It must not be guessed from the final geometry.
-                    json!({"kind":"native"})
+                    // Even a resolved native pick needs the shared timeline proof.
+                    // Never infer an input body's existence from final geometry.
+                    super::ops::refuse_stated(row.get("targets").ok_or("its split targets are missing")?, &["at", "picks"], &[])?;
+                    if row.pointer("/targets/at") != Some(&json!({"kind":"input"})) {
+                        return Err("its split target is not selected at input".into());
+                    }
+                    if plan.input_topologies.iter().any(|state| {
+                        text(state, "input_of") == Some(feature)
+                            && state
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|bodies| bodies.len() != 1)
+                    }) || !super::ops::single_body_proof(feature, plan)?
+                    {
+                        return Err(
+                            "its split target is unread and one input body is not proven".into(),
+                        );
+                    }
+                    json!({"kind":"only_body"})
+                } else if row.pointer("/targets/picks/kind").and_then(Value::as_str)
+                    == Some("unread")
+                {
+                    if row.get("targets") != Some(&json!({"at":{"kind":"input"},"picks":{"kind":"unread"}})) {
+                        return Err("its unread split target has unsupported selection settings".into());
+                    }
+                    if plan.input_topologies.iter().any(|state| {
+                        text(state, "input_of") == Some(feature)
+                            && state
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|bodies| bodies.len() != 1)
+                    }) || !super::ops::single_body_proof(feature, plan)?
+                    {
+                        return Err(
+                            "its split target is unread and one input body is not proven".into(),
+                        );
+                    }
+                    json!({"kind":"only_body"})
+                } else if row.get("kept").is_some_and(|kept| !kept.is_null())
+                    && row
+                    .pointer("/targets/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        picks.iter().any(|pick| {
+                            pick.pointer("/target/kind").and_then(Value::as_str)
+                                == Some("feature_result")
+                        })
+                    })
+                {
+                    let selection = row.get("targets").ok_or("its split targets are missing")?;
+                    let resolved = producer_bodies(selection, feature, plan)
+                        .ok_or("its split producer target has no unique earlier stored body")?;
+                    let (targets, deps) = combine_selection(Some(&resolved), feature, plan)?;
+                    dependencies.extend(deps);
+                    targets
                 } else {
                     let bodies = row
                         .get("targets")
@@ -77,6 +136,15 @@ pub(super) fn project(
                             .pointer("/value/plane")
                             .and_then(Value::as_str)
                             .ok_or("its splitting datum identity is missing")?;
+                        if row.get("kept").is_some_and(|kept| !kept.is_null())
+                            && !plan
+                                .positions
+                                .get(id)
+                                .zip(plan.positions.get(feature))
+                                .is_some_and(|(a, b)| a < b)
+                        {
+                            return Err("its splitting plane is not an earlier datum".into());
+                        }
                         let datum = plan
                             .features
                             .get(id)
@@ -417,6 +485,8 @@ pub(super) fn input_bodies(
     feature: &str,
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
+    let resolved = producer_bodies(value, feature, plan);
+    let value = resolved.as_ref().unwrap_or(value);
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let mut states = plan
         .input_topologies
@@ -637,8 +707,60 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
     }
 }
 
+/// Consume the understood Inventor control before any unread-options handling.
+fn normalize_inventor_options(operation: &Value) -> Result<Value, String> {
+    let mut result = operation.clone();
+    let Some(control) = payload(operation).pointer("/native_options/inventor:property_6_boolean")
+    else {
+        return Ok(result);
+    };
+    let refusal = "its Inventor split side control is not supported yet";
+    if kind(operation) != Some("split")
+        || payload(operation)
+            .pointer("/mode/kind")
+            .and_then(Value::as_str)
+            != Some("by_tools")
+    {
+        return Err(refusal.into());
+    }
+    let flag = [false, true]
+        .into_iter()
+        .find(|flag| control == &json!({"kind":"bool","value":{"kind":"literal","value":flag}}))
+        .ok_or(refusal)?;
+    let kept = payload(operation)
+        .pointer("/mode/kept")
+        .ok_or("its Inventor split kept pieces are not stated")?;
+    match kind(kept) {
+        Some("all") => {}
+        Some("side") => {
+            let side = kept
+                .pointer("/value/side/value")
+                .and_then(Value::as_bool)
+                .filter(|_| {
+                    kept.pointer("/value/side/kind").and_then(Value::as_str) == Some("literal")
+                })
+                .ok_or(refusal)?;
+            if side == flag {
+                return Err("its Inventor split Boolean contradicts the stated kept side".into());
+            }
+        }
+        _ => return Err(refusal.into()),
+    }
+    if let Some(options) = result
+        .pointer_mut("/value/native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.remove("inventor:property_6_boolean");
+    }
+    Ok(result)
+}
+
 fn normalize(operation: &Value) -> Result<Value, String> {
-    let value = payload(operation);
+    let inventor = payload(operation)
+        .pointer("/native_options/inventor:property_6_boolean")
+        .is_some();
+    let operation = normalize_inventor_options(operation)?;
+    let value = payload(&operation);
     // Split replay does not prove kept-side semantics. The writer uses stored
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts. The source's
@@ -649,7 +771,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     {
         return Err("split native_options is not supported yet".to_owned());
     }
-    if kind(operation) == Some("combine") {
+    if kind(&operation) == Some("combine") {
         if value.get("new_component").is_some() {
             return Err("a Boolean destination is not supported yet".into());
         }
@@ -663,25 +785,86 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         );
     }
     let mode = value.get("mode").ok_or("its split mode is missing")?;
-    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
+    if kind(mode) != Some("by_tools") || (!inventor && mode.get("kept").is_some()) {
         return Err("its split mode or kept pieces are not supported yet".into());
     }
     let targets = mode.get("targets").ok_or("its split targets are missing")?;
     let picks = targets
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .ok_or("its split targets are not named")?;
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let target_kind = picks
         .first()
         .and_then(selection_kind)
         .and_then(Value::as_str)
+        .or_else(|| {
+            (inventor && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("unread"))
+                .then_some("native")
+        })
         .ok_or("its split target kind is missing")?;
     let label = match target_kind {
         "body" | "native" => "split_body",
+        "feature_result" if inventor => "split_body",
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };
+    if let Some(kept) = mode.get("kept") {
+        let all = kept == &json!({"kind":"all","value":{}})
+            || kept == &json!({"kind":"all","value":{"form":"bodies"}});
+        let side = [false, true].into_iter().any(|flag| {
+            kept == &json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}})
+        });
+        if label != "split_body" || !(all || side) {
+            return Err("its split kept pieces or piece form are not supported yet".into());
+        }
+    }
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
+    if inventor && kind(tools) == Some("plane") {
+        let mut construction = tools.clone();
+        if let Some(fields) = construction.as_object_mut() {
+            fields.remove("kind");
+        }
+        let id = construction
+            .pointer("/inputs/0/reference/value/picks/value/0/target/value/feature")
+            .and_then(Value::as_str)
+            .ok_or("its splitting datum identity is missing")?;
+        let expected = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"datum","value":{"feature":id}}}]}}}}],"after":[],"resolved_in":{}});
+        // Deserialize and serialize to normalize omitted empty/default construction fields.
+        type Plane = cadmpeg_ir::design::construction::Construction<
+            cadmpeg_ir::design::construction::kinds::Plane,
+        >;
+        let canonical = |v: &Value| -> Result<Value, String> {
+            let plane: Plane = serde_json::from_value(v.clone())
+                .map_err(|_| "its splitting plane construction is not supported yet".to_owned())?;
+            serde_json::to_value(plane)
+                .map_err(|_| "its splitting plane cannot be represented".to_owned())
+        };
+        if canonical(&construction)? != canonical(&expected)? {
+            return Err("its splitting plane construction is not supported yet".into());
+        }
+        if mode.get("method") != Some(&json!({"kind":"intersect"})) {
+            return Err("its split method is not supported yet".into());
+        }
+        let mut row = json!({"targets":targets,"tool":{"kind":"plane","value":{"plane":id}},"kept":mode.get("kept")});
+        if label == "split_face" {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert(
+                    "method".into(),
+                    json!({"kind":"surface_intersection","extend":false}),
+                );
+            }
+        }
+        return Ok(json!({"kind":label,"value":row}));
+    }
+    if mode
+        .get("kept")
+        .is_some_and(|kept| kind(kept) == Some("side"))
+    {
+        return Err("keeping one split side requires a resolved datum plane".into());
+    }
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
     }
@@ -732,7 +915,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     if mode.get("method") != Some(&json!({"kind":"intersect"})) {
         return Err("its split method is not supported yet".into());
     }
-    let mut mapped = json!({"targets":targets,"tool":tool});
+    let mut mapped = json!({"targets":targets,"tool":tool,"kept":mode.get("kept")});
     if label == "split_face" {
         if let Some(fields) = mapped.as_object_mut() {
             fields.insert(
@@ -966,4 +1149,65 @@ fn combine_selection(
         json!({"kind":"generated","value":{"bodies":references}}),
         dependencies,
     ))
+}
+
+/// Resolve an earlier producer to its unique stored body.
+pub(super) fn producer_bodies(
+    selection: &Value,
+    feature: &str,
+    plan: &super::Plan,
+) -> Option<Value> {
+    let position = plan.positions.get(feature)?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let mut result = selection.clone();
+    let picks = result.pointer_mut("/picks/value")?.as_array_mut()?;
+    if picks.is_empty() || picks.len() > 256 {
+        return None;
+    }
+    for pick in picks {
+        let fields = pick.as_object()?;
+        if fields
+            .keys()
+            .any(|key| !matches!(key.as_str(), "target" | "resolved"))
+            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+        {
+            return None;
+        }
+        let producer = pick.pointer("/target/value")?.as_str()?;
+        if plan.positions.get(producer)? >= position
+            || plan.owners.get(producer) != plan.owners.get(feature)
+        {
+            return None;
+        }
+        let mut states = plan
+            .result_topologies
+            .iter()
+            .filter(|state| text(state, "output_of") == Some(producer));
+        let state = states.next()?;
+        if states.next().is_some() {
+            return None;
+        }
+        let members = state.get("members")?.as_array()?;
+        if members.len() > 10_000 {
+            return None;
+        }
+        let mut bodies = members.iter().filter(|member| kind(member) == Some("body"));
+        let body = bodies.next()?.get("id")?.as_str()?;
+        if body.is_empty() || bodies.next().is_some() {
+            return None;
+        }
+        let resolved = json!([{"kind":"body","value":body}]);
+        if pick
+            .get("resolved")
+            .is_some_and(|stated| stated != &resolved)
+        {
+            return None;
+        }
+        pick.as_object_mut()?.insert("resolved".into(), resolved);
+    }
+    Some(result)
 }

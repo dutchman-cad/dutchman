@@ -66,7 +66,14 @@ pub(super) fn project(
     } else {
         None
     };
-    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let mut row = normalize(operation, &sketches, &earlier, binder, resolved)?;
+    let output = operation
+        .get("output")
+        .ok_or("its helix operation is unresolved")?;
+    let op = super::ops::scoped_op(output, feature, plan)?;
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("op".into(), json!(op));
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
@@ -78,6 +85,28 @@ fn normalize(
     resolved: Option<&str>,
 ) -> Result<Value, String> {
     readable(operation)?;
+    if let Some(options) = operation.get("native_options").and_then(Value::as_object) {
+        for (key, option) in options {
+            let local = key.rsplit(':').next().unwrap_or(key);
+            if matches!(local, "flat_start" | "flat_end") {
+                if kind(option) != Some("bool")
+                    || payload(option).get("kind").and_then(Value::as_str) != Some("literal")
+                    || payload(option).get("value").and_then(Value::as_bool) != Some(false)
+                {
+                    return Err(format!(
+                        "helix {local} is on or unread and is not supported yet"
+                    ));
+                }
+            } else if local.contains("angle") && (local.contains("start") || local.contains("end"))
+            {
+                if kind(option) != Some("angle") || binder.number(payload(option)) != Ok(0.0) {
+                    return Err(format!(
+                        "helix {local} is non-zero or unread and is not supported yet"
+                    ));
+                }
+            }
+        }
+    }
     let section = operation
         .get("section")
         .ok_or("its helix section is unresolved")?;
@@ -151,8 +180,23 @@ fn normalize(
         .and_then(vector)
         .ok_or("its helix axis direction is malformed")?;
     let shape = helix.get("shape").ok_or("its helix travel is missing")?;
-    if kind(shape) != Some("helix") || payload(shape).get("taper").is_some() {
-        return Err("conical and spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth or cone angle".into());
+    let spiral = kind(shape) == Some("spiral");
+    if !matches!(kind(shape), Some("helix" | "spiral")) {
+        return Err("its helix shape kind is not supported yet".into());
+    }
+    if let Some(taper) = payload(shape).get("taper") {
+        if kind(taper) != Some("angle") {
+            return Err(format!(
+                "its helix taper kind {} is not supported yet; an angle is required",
+                kind(taper).unwrap_or("unread")
+            ));
+        }
+        let angle = binder
+            .number(payload(taper))
+            .map_err(|reason| format!("its helix taper angle is unread: {reason}"))?;
+        if angle != 0.0 {
+            return Err("a non-zero helix taper angle is not supported yet: SolidCraft's sketch-profile coil has no cone angle".into());
+        }
     }
     let law = payload(shape)
         .get("law")
@@ -214,7 +258,7 @@ fn normalize(
         .ok_or("its helix operation is unresolved")?;
     let op = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => boolean
+        Some("apply") => boolean
             .get("op")
             .and_then(kind)
             .filter(|op| matches!(*op, "join" | "cut" | "intersect"))
@@ -224,7 +268,7 @@ fn normalize(
     Ok(
         json!({"op":op,"construction":{"profile":{"kind":"sketch","value":sketch_id},
         "axis_origin":xyz(origin),"axis_direction":xyz(axis),"law":label,"pitch":pitch,
-        "travel":{"kind":"axial","height":height},"turns":turns,"cone_angle":0.0,
+        "travel":{"kind":if spiral { "radial" } else { "axial" },"height":height},"turns":turns,"cone_angle":0.0,
         "left_handed":hand == "left","reversed":false}}),
     )
 }

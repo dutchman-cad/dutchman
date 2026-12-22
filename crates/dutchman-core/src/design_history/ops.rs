@@ -647,6 +647,24 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
+/// it joins the one body a stored input state holds, and it makes a new body only when the
+/// timeline has no earlier possible body producer and no stored input state holds a body. A source without stored states has no empty state to show.
+pub(super) fn scoped_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if boolean.get("targets").is_none() {
+        return required_op(output);
+    }
+    if boolean.get("op").and_then(kind) != Some("join") {
+        return Err("its helix target bodies are not supported yet for cut or intersect".into());
+    }
+    extrude_op(output, feature, plan)
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -4038,4 +4056,101 @@ mod native_sketch_profile_tests {
             .push(circle("unused-closed", 20.0));
         assert!(run(&d, &selection(None)).is_err());
     }
+
+pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
+    let Some(position) = plan.positions.get(feature) else {
+        return Ok(false);
+    };
+    let mut count = 0usize;
+    let mut earlier: Vec<_> = plan
+        .positions
+        .iter()
+        .filter(|(id, p)| *p < position && plan.owners.get(*id) == plan.owners.get(feature))
+        .collect();
+    earlier.sort_by_key(|(_, position)| **position);
+    for (id, _) in earlier {
+        let row = plan
+            .features
+            .get(id)
+            .ok_or("its earlier feature is missing from the plan")?;
+        let Some(operation) = plan
+            .features
+            .get(id)
+            .and_then(|f| f.pointer("/definition/operation"))
+        else {
+            return Ok(false);
+        };
+        // Sketches and datums cannot add a body, regardless of suppression.
+        if matches!(kind(operation), Some("sketch" | "datum")) {
+            continue;
+        }
+        match super::suppressed(row)? {
+            Some(false) => {},
+            Some(true) => continue,
+            None => return Err("unread Boolean targets are not supported yet when an earlier feature's suppression is not stated".into()),
+        }
+        match kind(operation) {
+            Some("sketch" | "datum") => continue,
+            Some("extrude" | "revolve") => {
+                match operation.pointer("/value/output/boolean").and_then(kind) {
+                    Some("new_body") if operation.pointer("/value/profile").is_some() => {
+                        count = count
+                            .checked_add(1)
+                            .ok_or("its body count exceeds the limit")?
+                    }
+                    Some("apply")
+                        if count == 1
+                            && operation.pointer("/value/profile").is_some()
+                            && matches!(
+                                operation.pointer("/value/output/boolean/op").and_then(kind),
+                                Some("join" | "cut" | "intersect")
+                            ) => {}
+                    _ => return Ok(false),
+                }
+            }
+            Some("fillet" | "chamfer" | "hole") if count == 1 => {}
+            Some("pattern" | "mirror") if count == 1 && additive_seeds(operation, id, plan) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(count == 1)
+}
+
+fn additive_seeds(operation: &Value, feature: &str, plan: &Plan) -> bool {
+    let Some(selection) = operation.pointer("/value/seeds/features") else {
+        return false;
+    };
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return false;
+    }
+    let Some(picks) = selection.pointer("/picks/value").and_then(Value::as_array) else {
+        return false;
+    };
+    !picks.is_empty()
+        && picks.iter().all(|pick| {
+            if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result") {
+                return false;
+            }
+            let Some(id) = pick.pointer("/target/value").and_then(Value::as_str) else {
+                return false;
+            };
+            plan.positions
+                .get(id)
+                .zip(plan.positions.get(feature))
+                .is_some_and(|(a, b)| a < b)
+                && plan.features.get(id).is_some_and(|row| {
+                    super::suppressed(row) == Ok(Some(false))
+                        && matches!(
+                            row.pointer("/definition/operation/value/output/boolean/op")
+                                .and_then(kind),
+                            Some("join" | "cut")
+                        )
+                        && row
+                            .pointer("/definition/operation/value/output/boolean")
+                            .and_then(kind)
+                            == Some("apply")
+                })
+        })
 }

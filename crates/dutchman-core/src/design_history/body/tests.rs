@@ -435,3 +435,89 @@ fn repeated_resolved_body_picks_form_one_operand() {
         json!([{"kind":"body","value":"test:geometry:body#absent"}]);
     assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
+
+fn inventor_split(kept: Value, flag: bool) -> Value {
+    json!({"kind":"split","value":{"native_options":{"inventor:property_6_boolean":{"kind":"bool","value":{"kind":"literal","value":flag}}},"source_settings":{},"mode":{"kind":"by_tools","kept":kept,"targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}},"tools":{"kind":"plane","inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":"test:design:feature#1"}}}]}}}}],"after":[],"resolved_in":{}},"method":{"kind":"intersect"}}}})
+}
+
+#[test]
+fn inventor_all_accepts_both_controls_and_keeps_the_plane() {
+    for flag in [false, true] {
+        let op = inventor_split(json!({"kind":"all","value":{"form":"bodies"}}), flag);
+        let row = normalize(&op).unwrap();
+        assert_eq!(row["value"]["kept"], op["value"]["mode"]["kept"]);
+        assert_eq!(row["value"]["tool"]["kind"], "plane");
+    }
+}
+
+#[test]
+fn inventor_side_requires_a_complementary_control() {
+    for side in [false, true] {
+        let kept = json!({"kind":"side","value":{"side":{"kind":"literal","value":side}}});
+        let row = normalize(&inventor_split(kept.clone(), !side)).unwrap();
+        assert_eq!(row["value"]["kept"], kept);
+        assert!(normalize(&inventor_split(kept, side))
+            .unwrap_err()
+            .contains("contradicts"));
+    }
+}
+
+#[test]
+fn inventor_unread_tool_stays_refused() {
+    let mut op = inventor_split(json!({"kind":"all","value":{}}), false);
+    op["value"]["mode"]["tools"] = json!({"kind":"unread"});
+    assert!(normalize(&op).unwrap_err().contains("splitting tool"));
+    op["value"]["mode"].as_object_mut().unwrap().remove("kept");
+    assert!(normalize(&op).unwrap_err().contains("not stated"));
+}
+
+#[test]
+fn split_one_body_proof_refuses_two_body_timeline() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    for (id, position) in [("seed", 0), ("second", 1), ("split", 2)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
+    plan.features.insert("seed".into(), seed.clone());
+    plan.features.insert("second".into(), seed);
+    assert!(!super::super::ops::single_body_proof("split", &plan).unwrap());
+    plan.positions.remove("second");
+    assert!(super::super::ops::single_body_proof("split", &plan).unwrap());
+}
+
+#[test]
+fn split_producer_target_requires_one_earlier_stored_body() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    plan.positions.insert("producer".into(), 0);
+    plan.positions.insert("split".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"producer","members":[{"kind":"body","id":"body"}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"producer"}}]}});
+    let resolved = producer_bodies(&selection, "split", &plan).unwrap();
+    assert_eq!(
+        resolved["picks"]["value"][0]["resolved"],
+        json!([{"kind":"body","value":"body"}])
+    );
+    assert!(combine_selection(Some(&resolved), "split", &plan).is_ok());
+    plan.input_topologies = vec![json!({"input_of":"split","bodies":["body"]})];
+    assert_eq!(
+        input_bodies(&selection, "split", &plan).unwrap(),
+        vec!["body"]
+    );
+    plan.positions.insert("producer".into(), 2);
+    assert!(producer_bodies(&selection, "split", &plan).is_none());
+    plan.positions.insert("producer".into(), 0);
+    plan.result_topologies[0]["members"] =
+        json!([{"kind":"body","id":"a"},{"kind":"body","id":"b"}]);
+    assert!(producer_bodies(&selection, "split", &plan).is_none());
+}
+
+#[test]
+fn known_control_is_checked_before_unread_options_and_other_sources_stay_refused() {
+    let kept = json!({"kind":"side","value":{"side":{"kind":"literal","value":true}}});
+    let mut op = inventor_split(kept, true);
+    op["value"]["native_options"]["synthetic:unread"] = json!({"kind":"unread"});
+    assert!(normalize(&op).unwrap_err().contains("contradicts"));
+    op["value"]["native_options"] = json!({});
+    assert!(normalize(&op).unwrap_err().contains("kept pieces"));
+}
