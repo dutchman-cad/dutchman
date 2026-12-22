@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dutchman_core::{Error, Report, Severity};
 use dutchman_freecad::FreeCadWriter;
+use dutchman_fusion::FusionWriter;
 use dutchman_solidcraft::saved::{self, Finished};
 use serde_json::Value;
 
@@ -29,6 +30,11 @@ pub(crate) fn is_design(input: &Path) -> bool {
 fn refusal(options: &ConvertOptions) -> Option<&'static str> {
     match options.to {
         OutputFormat::Freecad => {}
+        OutputFormat::Fusion => {
+            if !crate::features::fusion_script() {
+                return Some("converting a SolidCraft design to Fusion is not supported yet");
+            }
+        }
         OutputFormat::Solidcraft => {
             return Some(
                 "this is already a SolidCraft design; choose --to freecad to convert it out of SolidCraft",
@@ -89,11 +95,11 @@ fn written(
     if !output
         .extension()
         .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("FCMacro"))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(options.to.extension()))
     {
         return Err(Error::WrongOutputExtension {
             path: output.to_path_buf(),
-            expected: "FCMacro",
+            expected: options.to.extension(),
         });
     }
     if !replace && output.exists() {
@@ -126,16 +132,29 @@ fn written(
         }
     };
     let mut script = Vec::new();
-    FreeCadWriter::new()
-        .import_only(options.import_only)
-        .write_history(
-            &design.name,
-            &mapping,
-            &parameters,
-            finished.as_ref(),
-            &mut script,
-            &mut report,
-        )?;
+    if options.to == OutputFormat::Fusion {
+        FusionWriter::new()
+            .import_only(options.import_only)
+            .write_history(
+                &design.name,
+                &mapping,
+                &parameters,
+                finished.as_ref(),
+                &mut script,
+                &mut report,
+            )?;
+    } else {
+        FreeCadWriter::new()
+            .import_only(options.import_only)
+            .write_history(
+                &design.name,
+                &mapping,
+                &parameters,
+                finished.as_ref(),
+                &mut script,
+                &mut report,
+            )?;
+    }
     dutchman_core::safe_output::set_retire(crate::retire_to_trash);
     let path =
         dutchman_core::safe_output::write_new(output, &script, replace).map_err(io(output))?;
@@ -155,7 +174,7 @@ mod tests {
     use dutchman_core::PartSearch;
 
     use super::*;
-    use crate::features::with_sc_input;
+    use crate::features::{with_fusion_script, with_sc_input};
 
     fn options(to: OutputFormat) -> ConvertOptions {
         ConvertOptions {
@@ -213,5 +232,15 @@ mod tests {
             assert_eq!(report["output"]["format"], dutchman_freecad::FORMAT);
         });
         assert!(std::fs::read_to_string(&output).unwrap().contains("Ball"));
+
+        let script = dir.path().join("block.py");
+        let to_fusion = || run(&input, &script, OutputFormat::Fusion);
+        with_sc_input(true, || {
+            assert_eq!(with_fusion_script(false, to_fusion)["ok"], false);
+            assert!(!script.exists());
+            let report = with_fusion_script(true, to_fusion);
+            assert_eq!(report["output"]["format"], dutchman_fusion::FORMAT);
+        });
+        assert!(std::fs::read_to_string(&script).unwrap().contains("Ball"));
     }
 }
