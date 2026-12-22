@@ -40,6 +40,7 @@ mod profile;
 mod reference;
 mod refusal;
 mod revolve;
+mod several_sketches;
 mod sheet;
 mod shell;
 mod sketch;
@@ -1269,6 +1270,8 @@ pub(crate) struct Context<'a> {
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
     feature_ids: BTreeMap<String, u64>,
+    /// Source features written as one sweep for each of their sketches.
+    composite_sweeps: BTreeSet<String>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -1375,6 +1378,7 @@ impl<'a> Context<'a> {
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
+            composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -2635,6 +2639,10 @@ fn map_into(
                     );
                 }
                 history.features.push(mapped);
+                if operation(feature).get("additional_sweeps").is_some() {
+                    let written = history.features.get(before..).unwrap_or_default();
+                    several_sketches::note(feature, written, &mut ctx);
+                }
                 let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
                 kept.output.ids = history
                     .features
@@ -4705,6 +4713,10 @@ fn map_feature(
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    several_sketches::refuse_dependent(feature, ctx)?;
+    if operation(feature).get("additional_sweeps").is_some() {
+        return several_sketches::map(feature, ctx, preceding).map(Mapped::Feature);
+    }
     if operation(feature)
         .get("unread_sheet_options")
         .and_then(Value::as_bool)

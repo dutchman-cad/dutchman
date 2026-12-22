@@ -3061,6 +3061,10 @@ It also records a Solid Edge reference plane that names how it was made (its con
 method, the object that selects the method, or its parent objects): the plane keeps its
 stored position, and the link to what it was made from is not kept.
 
+The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
+that an extrude ends at a plane made from other geometry or placement steps. The plane
+keeps its stored position; the link to what it was made from is not kept.
+
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
 Those rebuilt features require a successful geometry comparison with the original;

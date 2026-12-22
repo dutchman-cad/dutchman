@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use super::ops::{refuse_stated, EXTRUDE_KEYS, REVOLVE_KEYS};
 use super::{
-    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PROJECTED, CODE_ROLLED_BACK,
+    Projected, CODE_CONSTRUCTION, CODE_DECLINED, CODE_FEATURE, CODE_PLANE_LIMIT_FIXED,
+    CODE_PROJECTED, CODE_ROLLED_BACK,
 };
 use crate::Report;
 
@@ -1145,6 +1146,43 @@ fn creo_datum_provenance_converts_with_an_info_note() {
     assert!(notes[0].detail.contains("creo:parents"));
     assert!(notes[0].detail.contains("creo:parent_feature_ids"));
     assert!(notes[0].detail.contains("creo:schema_class"));
+}
+
+#[test]
+fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
+    let plane = |after: Value| {
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_plane","value":{
+            "inputs":[],"after":after,"resolved_in":{},"resolved":{"origin":xyz([0.0, 0.0, 8.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"x_axis":xyz([1.0, 0.0, 0.0])}}}})
+    };
+    let moved = json!([{"kind":"translate","value":{"axis":"z",
+        "distance":{"kind":"literal","value":2.0}}}]);
+    for (after, noted) in [(moved, true), (json!([]), false)] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Block",
+                extrude(1, Some(plane(after)), new_body()),
+            )],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let row = rows
+            .iter()
+            .find(|row| operation(row)["kind"] == "extrude")
+            .unwrap();
+        assert_eq!(
+            operation(row)["value"]["extent"]["side"]["termination"]["plane"]["origin"]["z"],
+            8.0
+        );
+        assert_eq!(
+            codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()),
+            noted
+        );
+    }
 }
 
 #[test]
