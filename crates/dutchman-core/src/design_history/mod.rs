@@ -465,21 +465,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             let Ok(projected) = datum::project_in(feature, &plan) else {
                 continue;
             };
-            if projected.get("kind").and_then(Value::as_str) != Some("datum_plane") {
-                continue;
-            }
-            if let (Some(frame), Some(construction)) = (
-                projected.pointer("/value/frame"),
-                feature
-                    .pointer_mut("/definition/operation/value/element/value")
-                    .and_then(Value::as_object_mut),
-            ) {
-                construction.insert(
-                    "resolved".into(),
-                    json!({"origin":frame.get("origin"),
-                    "normal":frame.get("normal"),"x_axis":frame.get("u_axis")}),
-                );
-            }
+            datum::state_plane(feature, &projected);
         }
     }
     let sketches = sketch::Sketches::new(&design);
@@ -1272,6 +1258,15 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 
 /// A refusal for what a feature states outside its operation that changes its result.
 fn unsupported_envelope(feature: &Value) -> Option<String> {
+    // Datums validate provenance and apply their own fully resolved placement.
+    if feature
+        .pointer("/definition/operation/kind")
+        .and_then(Value::as_str)
+        == Some("datum")
+    {
+        return None;
+    }
+
     if feature.get("unstated").is_some()
         && feature
             .pointer("/definition/operation/kind")

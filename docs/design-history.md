@@ -326,3 +326,11 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+Datum history accepts a driving feature as provenance only when the datum's own
+construction has a complete resolved value. A feature's resolved result placement
+is applied once after its operation; the placement construction's stored steps are
+already included in its resolved frame. Unread operands, assembly participants,
+configured placements, and placements without a complete finite rigid frame are
+not supported yet. Existing datum construction steps remain part of the datum's
+resolved value and are not replayed on that value.
