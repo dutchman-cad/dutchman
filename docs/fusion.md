@@ -679,6 +679,18 @@ features need usable stored source bodies at that same state. Unknown or failed 
 feature. Every accepted inference adds `history/profile-region-inferred`; the original geometry
 remains available as before.
 
+A solid, blind, undrafted new-body extrude can also confirm a straight-sided region
+without a SolidCraft replay: its boundary must match the unique outward stored end cap,
+including vertex positions within the cap-plane tolerance. It must be the sole body builder,
+or its own final body must be provably untouched by every later operation. Body identity
+or equal area alone is insufficient. Curved or disconnected boundaries, transformed bodies,
+holes in the cap, multiple matching candidates, and missing end caps keep the existing replay
+requirement. Unknown later effects and implicit Boolean targets cannot establish that a body
+survives unchanged. Selections that choose a point in a divided sketch region still need
+replay to establish their emitted boundary. Component slices retain each selected scope's evaluation
+caches, including their predecessor states, so stored results remain available to the shared
+state resolver.
+
 When neither candidate is confirmed, measured inference takes over. The regions of the carrier
 sketch come from its loops, each loop with the loops directly inside it as holes (a ring and the
 disc inside it are two regions); a selection of one native pick tries each region, a selection of

@@ -23715,7 +23715,10 @@ fn an_inferred_native_profile_is_kept_only_when_the_body_check_confirms_it() {
                 .iter()
                 .filter(
                     |loss| loss.code.as_deref() == Some("history/profile-region-inferred")
-                        && loss.detail.contains("check confirmed it")
+                        && (loss.detail.contains("check confirmed it")
+                            || loss
+                                .detail
+                                .contains("straight boundary matches the stored end cap"))
                 )
                 .count(),
             1
@@ -33261,4 +33264,111 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         "{}",
         history_line(&report)
     );
+}
+
+#[test]
+fn inferred_profile_requires_its_exact_stored_cap_boundary() {
+    let _integration_test = crate::parallel_test();
+    let opaque = json!({"kind": "sketch_selection", "value": {
+        "sketch": SKETCH, "selections": ["synthetic:opaque:region"]
+    }});
+    let mut model = cube_with_circle_profile(10.0, opaque.clone(), 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Two disjoint regions; the square alone matches the stored cube cap.
+    wire["model"]["sketch_entities"][4]["geometry"]["center"] = json!({"u": 25.0, "v": 5.0});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let feature = &report.outcome().unwrap().features[1];
+    assert_eq!(
+        feature.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{report:?}"
+    );
+    assert!(!feature.profile_unverified);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("straight boundary matches the stored end cap")));
+    // With no cap at the sweep end, the same selection remains unconfirmed.
+    let mut missing = cube_with_circle_profile(5.0, opaque, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&missing.ir).unwrap();
+    wire["model"]["sketch_entities"][4]["geometry"]["center"] = json!({"u": 25.0, "v": 5.0});
+    missing.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &missing,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn inferred_profile_cap_confirmation_keeps_equal_area_and_intermediate_refusals() {
+    let _integration_test = crate::parallel_test();
+    let opaque = json!({"kind":"sketch_selection","value":{
+        "sketch":SKETCH,"selections":["synthetic:opaque:region"]
+    }});
+    let model = cube_with_circle_profile(10.0, opaque, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_entities"][4]["geometry"]["center"] = json!({"u":25.0,"v":5.0});
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    // Equal cap area does not confirm a translated boundary.
+    let mut translated = wire.clone();
+    for entity in translated["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .take(4)
+    {
+        for end in ["start", "end"] {
+            let point = &mut entity["geometry"][end]["u"];
+            *point = json!(point.as_f64().unwrap() + 2.0);
+        }
+    }
+    let mut changed = model.clone();
+    changed.ir = common::legacy::from_str(&translated.to_string()).unwrap();
+    let (_, report) = convert(&changed, &writer);
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    // Even a suppressed later builder prevents borrowing final faces as a sole-sweep proof.
+    wire["model"]["features"].as_array_mut().unwrap().push(json!({
+        "id":"synthetic:later:feature#1","ordinal":2,"suppressed":true,
+        "definition":{"kind":"operation","value":{"kind":"native","value":{"kind":"Synthetic later builder","parameters":{}}}},
+        "dependencies":[],"source_properties":{},"source_content":[],"outputs":[]
+    }));
+    changed.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&changed, &writer);
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn inferred_profile_confirms_current_linear_carriers_without_stored_loop_tables() {
+    let _integration_test = crate::parallel_test();
+    let model = unresolved_square_selection(&[]);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let feature = &report.outcome().unwrap().features[1];
+    assert_eq!(
+        feature.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{report:?}"
+    );
+    assert!(!feature.profile_unverified);
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("straight boundary matches the stored end cap")));
 }
