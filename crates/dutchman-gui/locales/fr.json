@@ -4570,5 +4570,53 @@
   "report_github.help": {
     "source": "Opens a prefilled GitHub issue under your GitHub username.",
     "text": "Ouvre un ticket GitHub prérempli sous votre nom d’utilisateur GitHub."
+  },
+  "onshape_fetch.approval_needs": {
+    "source": "This document needs about {calls} of your yearly Onshape API calls ({yearly} on Free plans). Continue?",
+    "text": "Ce document nécessite environ {calls} de vos appels API Onshape annuels ({yearly} avec l’offre Free). Continuer ?"
+  },
+  "onshape_fetch.approval_rest": {
+    "source": "Fetching the rest needs about {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "La suite nécessite environ {calls} appels de plus sur vos appels API Onshape annuels ({yearly} avec l’offre Free) ; les réponses déjà reçues ne coûtent rien. Continuer ?"
+  },
+  "onshape_fetch.approval_rest_at_most": {
+    "source": "Fetching the rest may use up to {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "La suite peut utiliser jusqu’à {calls} appels de plus sur vos appels API Onshape annuels ({yearly} avec l’offre Free) ; les réponses déjà reçues ne coûtent rien. Continuer ?"
+  },
+  "onshape_fetch.stopped": {
+    "source": "Stopped after {calls} Onshape API calls.",
+    "text": "Arrêté après {calls} appels API Onshape."
+  },
+  "onshape_fetch.stopped_more": {
+    "source": "About {more} more needed, {total} in all; choose Continue fetching to confirm them against your yearly allowance.",
+    "text": "Il en faut encore environ {more}, {total} au total ; choisissez « Poursuivre la récupération » pour les confirmer sur votre quota annuel."
+  },
+  "onshape_fetch.stopped_unknown": {
+    "source": "Choose Continue fetching to use more of your yearly allowance, after the app shows how many.",
+    "text": "Choisissez « Poursuivre la récupération » pour utiliser une plus grande part de votre quota annuel, après que l’application a indiqué combien."
+  },
+  "onshape_fetch.stopped_kept": {
+    "source": "What's fetched so far is kept.",
+    "text": "Ce qui a déjà été récupéré est conservé."
+  },
+  "onshape_fetch.not_fetched": {
+    "source": "Onshape could not be fetched; check the link and retry.",
+    "text": "Impossible de récupérer depuis Onshape ; vérifiez le lien et réessayez."
+  },
+  "onshape_fetch.link_not_saved": {
+    "source": "Could not save the source link: {reason}. Fetch the link again to retry.",
+    "text": "Impossible d’enregistrer le lien source : {reason}. Récupérez de nouveau le lien pour réessayer."
+  },
+  "onshape_fetch.bundle_unread": {
+    "source": "Could not read the Onshape bundle; check that it is still in the output folder and retry.",
+    "text": "Impossible de lire le paquet Onshape ; vérifiez qu’il est toujours dans le dossier de sortie et réessayez."
+  },
+  "onshape_fetch.step_unread": {
+    "source": "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.",
+    "text": "Impossible de lire la pièce jointe STEP dans les limites du paquet. Récupérez un nouveau paquet et réessayez."
+  },
+  "onshape_fetch.step_not_saved": {
+    "source": "Could not save the STEP file: {reason}. Choose a writable folder and retry.",
+    "text": "Impossible d’enregistrer le fichier STEP : {reason}. Choisissez un dossier accessible en écriture et réessayez."
   }
 }

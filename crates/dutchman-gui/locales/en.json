@@ -1141,5 +1141,17 @@
   "solidcraft_notice.older_default": "SolidCraft {installed} is older than {target}, which Dutchman writes for by default; update SolidCraft, or choose a target no newer than {found} to write for it.",
   "solidcraft_notice.older_chosen": "SolidCraft {installed} is older than {target}, which Dutchman is writing for; update SolidCraft, or choose a target no newer than {found} to write for it.",
   "report_github.button": "File a GitHub issue ↗",
-  "report_github.help": "Opens a prefilled GitHub issue under your GitHub username."
+  "report_github.help": "Opens a prefilled GitHub issue under your GitHub username.",
+  "onshape_fetch.approval_needs": "This document needs about {calls} of your yearly Onshape API calls ({yearly} on Free plans). Continue?",
+  "onshape_fetch.approval_rest": "Fetching the rest needs about {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+  "onshape_fetch.approval_rest_at_most": "Fetching the rest may use up to {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+  "onshape_fetch.stopped": "Stopped after {calls} Onshape API calls.",
+  "onshape_fetch.stopped_more": "About {more} more needed, {total} in all; choose Continue fetching to confirm them against your yearly allowance.",
+  "onshape_fetch.stopped_unknown": "Choose Continue fetching to use more of your yearly allowance, after the app shows how many.",
+  "onshape_fetch.stopped_kept": "What's fetched so far is kept.",
+  "onshape_fetch.not_fetched": "Onshape could not be fetched; check the link and retry.",
+  "onshape_fetch.link_not_saved": "Could not save the source link: {reason}. Fetch the link again to retry.",
+  "onshape_fetch.bundle_unread": "Could not read the Onshape bundle; check that it is still in the output folder and retry.",
+  "onshape_fetch.step_unread": "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.",
+  "onshape_fetch.step_not_saved": "Could not save the STEP file: {reason}. Choose a writable folder and retry."
 }

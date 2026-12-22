@@ -1365,6 +1365,18 @@ texts! {
     NoticeSolidCraftOlderChosen => "solidcraft_notice.older_chosen" [installed, target, found],
     ReportFileIssue => "report_github.button",
     ReportFileIssueHelp => "report_github.help",
+    OnshapeApprovalNeeds => "onshape_fetch.approval_needs" [calls, yearly],
+    OnshapeApprovalRest => "onshape_fetch.approval_rest" [calls, yearly],
+    OnshapeApprovalRestAtMost => "onshape_fetch.approval_rest_at_most" [calls, yearly],
+    OnshapeStopped => "onshape_fetch.stopped" [calls],
+    OnshapeStoppedMore => "onshape_fetch.stopped_more" [more, total],
+    OnshapeStoppedUnknown => "onshape_fetch.stopped_unknown",
+    OnshapeStoppedKept => "onshape_fetch.stopped_kept",
+    OnshapeNotFetched => "onshape_fetch.not_fetched",
+    OnshapeLinkNotSaved => "onshape_fetch.link_not_saved" [reason],
+    OnshapeBundleUnread => "onshape_fetch.bundle_unread",
+    OnshapeStepUnread => "onshape_fetch.step_unread",
+    OnshapeStepNotSaved => "onshape_fetch.step_not_saved" [reason],
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -1928,6 +1940,9 @@ fn result_text_in(locale: Locale, source: &str) -> String {
             return format(locale, id, &[(arg, value)]);
         }
     }
+    if let Some(translated) = budget_stop_in(locale, source) {
+        return translated;
+    }
     if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
         return std::format!(
             "{subject}{}{}",
@@ -1956,6 +1971,33 @@ fn result_text_in(locale: Locale, source: &str) -> String {
         }
     }
     board_text_in(locale, source)
+}
+
+/// The stop of an Onshape fetch at its request limit. The fetch words it in English, which
+/// the app reads back to offer "Continue fetching", so it is translated where it is drawn.
+fn budget_stop_in(locale: Locale, source: &str) -> Option<String> {
+    let (made, more) = crate::onshape::parse_budget_stop(source)?;
+    if crate::onshape::budget_stop_text(made, more) != source {
+        return None;
+    }
+    let stopped = format(
+        locale,
+        Text::OnshapeStopped,
+        &[("calls", &calls_text(locale, made))],
+    );
+    let rest = match more {
+        Some(more) => format(
+            locale,
+            Text::OnshapeStoppedMore,
+            &[
+                ("more", &calls_text(locale, more)),
+                ("total", &calls_text(locale, made.saturating_add(more))),
+            ],
+        ),
+        None => text(locale, Text::OnshapeStoppedUnknown).to_owned(),
+    };
+    let kept = text(locale, Text::OnshapeStoppedKept);
+    Some(std::format!("{stopped} {rest} {kept}"))
 }
 
 /// Matches `source` against the start of an English catalog template, returning the values its

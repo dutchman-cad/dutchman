@@ -1593,7 +1593,7 @@ impl App {
                     ));
                 } else {
                     let (before, number, after) =
-                        crate::onshape::approval_parts(approval.estimate, approval.resume);
+                        crate::onshape::approval_parts(approval.estimate, approval.resume, locale);
                     let mut text = egui::text::LayoutJob::default();
                     let plain = egui::TextStyle::Body.resolve(ui.style());
                     let bold = egui::FontId::new(

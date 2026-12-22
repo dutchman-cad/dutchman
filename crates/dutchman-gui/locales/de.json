@@ -4570,5 +4570,53 @@
   "report_github.help": {
     "source": "Opens a prefilled GitHub issue under your GitHub username.",
     "text": "Öffnet ein vorausgefülltes GitHub-Issue unter deinem GitHub-Benutzernamen."
+  },
+  "onshape_fetch.approval_needs": {
+    "source": "This document needs about {calls} of your yearly Onshape API calls ({yearly} on Free plans). Continue?",
+    "text": "Dieses Dokument benötigt etwa {calls} deiner jährlichen Onshape-API-Aufrufe ({yearly} im Free-Tarif). Fortfahren?"
+  },
+  "onshape_fetch.approval_rest": {
+    "source": "Fetching the rest needs about {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "Der Rest benötigt etwa {calls} weitere deiner jährlichen Onshape-API-Aufrufe ({yearly} im Free-Tarif); bereits abgerufene Antworten kosten keine. Fortfahren?"
+  },
+  "onshape_fetch.approval_rest_at_most": {
+    "source": "Fetching the rest may use up to {calls} more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?",
+    "text": "Der Rest kann bis zu {calls} weitere deiner jährlichen Onshape-API-Aufrufe verbrauchen ({yearly} im Free-Tarif); bereits abgerufene Antworten kosten keine. Fortfahren?"
+  },
+  "onshape_fetch.stopped": {
+    "source": "Stopped after {calls} Onshape API calls.",
+    "text": "Nach {calls} Onshape-API-Aufrufen gestoppt."
+  },
+  "onshape_fetch.stopped_more": {
+    "source": "About {more} more needed, {total} in all; choose Continue fetching to confirm them against your yearly allowance.",
+    "text": "Etwa {more} weitere sind nötig, insgesamt {total}; wähle „Abruf fortsetzen“, um sie für dein Jahreskontingent zu bestätigen."
+  },
+  "onshape_fetch.stopped_unknown": {
+    "source": "Choose Continue fetching to use more of your yearly allowance, after the app shows how many.",
+    "text": "Wähle „Abruf fortsetzen“, um mehr von deinem Jahreskontingent zu nutzen; die App zeigt vorher an, wie viel."
+  },
+  "onshape_fetch.stopped_kept": {
+    "source": "What's fetched so far is kept.",
+    "text": "Das bisher Abgerufene bleibt erhalten."
+  },
+  "onshape_fetch.not_fetched": {
+    "source": "Onshape could not be fetched; check the link and retry.",
+    "text": "Onshape konnte nicht abgerufen werden; prüfe den Link und versuche es erneut."
+  },
+  "onshape_fetch.link_not_saved": {
+    "source": "Could not save the source link: {reason}. Fetch the link again to retry.",
+    "text": "Der Quelllink konnte nicht gespeichert werden: {reason}. Rufe den Link erneut ab."
+  },
+  "onshape_fetch.bundle_unread": {
+    "source": "Could not read the Onshape bundle; check that it is still in the output folder and retry.",
+    "text": "Das Onshape-Paket konnte nicht gelesen werden; prüfe, ob es noch im Ausgabeordner liegt, und versuche es erneut."
+  },
+  "onshape_fetch.step_unread": {
+    "source": "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.",
+    "text": "Der STEP-Anhang konnte innerhalb der Paketgrenzen nicht gelesen werden. Rufe ein neues Paket ab und versuche es erneut."
+  },
+  "onshape_fetch.step_not_saved": {
+    "source": "Could not save the STEP file: {reason}. Choose a writable folder and retry.",
+    "text": "Die STEP-Datei konnte nicht gespeichert werden: {reason}. Wähle einen beschreibbaren Ordner und versuche es erneut."
   }
 }

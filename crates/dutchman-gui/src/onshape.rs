@@ -738,32 +738,34 @@ pub(crate) const CONTINUE_CALLS: u32 = 2000;
 /// What the confirmation asks, in three parts so the call count can be drawn bold: the text
 /// before it, the number, and the text after it. `estimate` is the calls needed. `resume`
 /// is a continued fetch; with no estimate it says how many more calls it may use at most.
-pub(crate) fn approval_parts(estimate: Option<u32>, resume: bool) -> (String, String, String) {
-    use dutchman::onshape::{calls_text, FREE_PLAN_YEARLY_CALLS};
-    let yearly = calls_text(FREE_PLAN_YEARLY_CALLS);
-    match (estimate, resume) {
-        (Some(calls), false) => (
-            "This document needs about ".to_owned(),
-            calls_text(calls),
-            format!(" of your yearly Onshape API calls ({yearly} on Free plans). Continue?"),
-        ),
-        (Some(calls), true) => (
-            "Fetching the rest needs about ".to_owned(),
-            calls_text(calls),
-            format!(" more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?"),
-        ),
-        (None, _) => (
-            "Fetching the rest may use up to ".to_owned(),
-            calls_text(CONTINUE_CALLS),
-            format!(" more of your yearly Onshape API calls ({yearly} on Free plans); replies already fetched cost none. Continue?"),
-        ),
-    }
+pub(crate) fn approval_parts(
+    estimate: Option<u32>,
+    resume: bool,
+    locale: crate::i18n::Locale,
+) -> (String, String, String) {
+    use dutchman::onshape::FREE_PLAN_YEARLY_CALLS;
+    let (question, calls) = match (estimate, resume) {
+        (Some(calls), false) => (Text::OnshapeApprovalNeeds, calls),
+        (Some(calls), true) => (Text::OnshapeApprovalRest, calls),
+        (None, _) => (Text::OnshapeApprovalRestAtMost, CONTINUE_CALLS),
+    };
+    // The call count stays a placeholder here, to split the sentence around it.
+    let yearly = crate::i18n::calls_text(locale, FREE_PLAN_YEARLY_CALLS);
+    let question = crate::i18n::format(locale, question, &[("yearly", &yearly)]);
+    let (before, after) = question
+        .split_once("{calls}")
+        .unwrap_or((question.as_str(), ""));
+    (
+        before.to_owned(),
+        crate::i18n::calls_text(locale, calls),
+        after.to_owned(),
+    )
 }
 
 /// The whole confirmation as one string.
 #[cfg(test)]
 pub(crate) fn approval_question(estimate: Option<u32>, resume: bool) -> String {
-    let (before, number, after) = approval_parts(estimate, resume);
+    let (before, number, after) = approval_parts(estimate, resume, crate::i18n::Locale::En); // English on purpose
     format!("{before}{number}{after}")
 }
 
@@ -972,7 +974,11 @@ pub(crate) fn fetch_paced(
             options.document_url.as_bytes(),
         )
         .map_err(|e| {
-            format!("Could not save the source link: {e}. Fetch the link again to retry.")
+            i18n::format(
+                i18n::current_locale(),
+                Text::OnshapeLinkNotSaved,
+                &[("reason", &e.to_string())],
+            )
         })?;
         Ok(final_path)
     } else {
@@ -1022,7 +1028,7 @@ fn failure_message(report: &serde_json::Value) -> String {
     report
         .pointer("/error/message")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("Onshape could not be fetched; check the link and retry.")
+        .unwrap_or(i18n::current_text(Text::OnshapeNotFetched))
         .to_owned()
 }
 
@@ -1043,7 +1049,7 @@ impl ReportBundle {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(CAP + 1).read_to_end(&mut bytes))
-            .map_err(|_| "Could not read the Onshape bundle; check that it is still in the output folder and retry.".to_owned())?;
+            .map_err(|_| i18n::current_text(Text::OnshapeBundleUnread).to_owned())?;
         // The review still offers the original file through the private-send card.
         Ok((bytes.len() as u64 <= CAP).then_some(Self(bytes)))
     }
@@ -1149,14 +1155,14 @@ pub(crate) mod tests {
 
     #[test]
     fn the_approval_text_groups_thousands_and_keeps_the_number_apart() {
-        let (before, number, after) = approval_parts(Some(1234), false);
+        let (before, number, after) = approval_parts(Some(1234), false, i18n::Locale::En);
         assert_eq!(number, "1,234");
         assert_eq!(
             format!("{before}{number}{after}"),
             "This document needs about 1,234 of your yearly Onshape API calls (2,500 on Free plans). Continue?"
         );
-        assert_eq!(approval_parts(Some(120), false).1, "120");
-        assert_eq!(approval_parts(None, true).1, "2,000");
+        assert_eq!(approval_parts(Some(120), false, i18n::Locale::En).1, "120");
+        assert_eq!(approval_parts(None, true, i18n::Locale::En).1, "2,000");
         assert!(approval_question(Some(900), true).contains("needs about 900 more"));
     }
 
@@ -1564,7 +1570,7 @@ pub(crate) fn step_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>, Stri
         }
         Ok(Some(bytes))
     };
-    read().map_err(|_| "Could not read the STEP attachment within the bundle limits. Fetch a new bundle and retry.".to_owned())
+    read().map_err(|_| i18n::current_text(Text::OnshapeStepUnread).to_owned())
 }
 
 /// Keep an opaque captured reference alive for a local matching-STEP check.
@@ -1611,7 +1617,11 @@ fn write_step_mode(path: &std::path::Path, bytes: &[u8], replace: bool) -> Resul
         Ok(())
     };
     write().map_err(|e| {
-        format!("Could not save the STEP file: {e}. Choose a writable folder and retry.")
+        i18n::format(
+            i18n::current_locale(),
+            Text::OnshapeStepNotSaved,
+            &[("reason", &e.to_string())],
+        )
     })
 }
 
@@ -1722,6 +1732,25 @@ mod language_tests {
         assert_eq!(
             super::Panel::new(&eframe::egui::Context::default()).locale,
             Locale::De
+        );
+        assert_eq!(
+            super::approval_parts(Some(1234), false, Locale::De),
+            (
+                "Dieses Dokument benötigt etwa ".to_owned(),
+                "1.234".to_owned(),
+                " deiner jährlichen Onshape-API-Aufrufe (2.500 im Free-Tarif). Fortfahren?"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            crate::i18n::result_text(&super::budget_stop_text(50, None)),
+            "Nach 50 Onshape-API-Aufrufen gestoppt. Wähle „Abruf fortsetzen“, um mehr von \
+             deinem Jahreskontingent zu nutzen; die App zeigt vorher an, wie viel. Das bisher \
+             Abgerufene bleibt erhalten."
+        );
+        assert_eq!(
+            super::failure_message(&serde_json::Value::Null),
+            i18n::text(Locale::De, Text::OnshapeNotFetched)
         );
     }
 }
