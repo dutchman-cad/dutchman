@@ -458,32 +458,52 @@ pub(crate) fn map(
     let mut slanted_start = false;
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face") {
         let start = definition.get("start").ok_or("its start is malformed")?;
-        let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
-        let (point, tilted) =
-            super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted).or_else(
-                |reason| {
-                    let (point, normal) =
-                        super::faces::start_plane(ctx, feature, start.get("face"))
-                            .map_err(|_| reason.clone())?;
-                    if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
-                        return Err(reason);
-                    }
-                    Ok((point, false))
-                },
+        // Historical object starts with a stated offset require a single parallel
+        // plane. Like ToFace ends, the signed offset follows travel, not the
+        // selected face's orientation. SolidCraft start_offset follows the profile
+        // normal, so reverse only the stated offset for reversed travel.
+        let object_offset = number(start.get("offset")).unwrap_or(0.0);
+        if object_offset != 0.0
+            && start.pointer("/face/kind").and_then(Value::as_str) == Some("historical")
+        {
+            let (point, normal) = super::faces::start_plane(ctx, feature, start.get("face"))?;
+            let height = object_start_height(
+                point,
+                normal,
+                sketch.origin,
+                sketch.normal,
+                object_offset,
+                forward,
             )?;
-        // A slanted start has no single height: no flat-cap proof applies to its far end.
-        slanted_start = tilted;
-        start_height = point
-            .iter()
-            .zip(sketch.origin)
-            .zip(sketch.normal)
-            .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
-            .sum();
-        extent.insert("from".to_owned(), json!(point));
-        if let Some(offset) = number(start.get("offset")) {
-            let offset = if forward { offset } else { -offset };
-            start_height += offset;
-            extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            start_height = height;
+            extent.insert("start_offset".to_owned(), json!(mm(height)));
+        } else {
+            let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
+            let (point, tilted) =
+                super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted)
+                    .or_else(|reason| {
+                        let (point, normal) =
+                            super::faces::start_plane(ctx, feature, start.get("face"))
+                                .map_err(|_| reason.clone())?;
+                        if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
+                            return Err(reason);
+                        }
+                        Ok((point, false))
+                    })?;
+            // A slanted start has no single height: no flat-cap proof applies to its far end.
+            slanted_start = tilted;
+            start_height = point
+                .iter()
+                .zip(sketch.origin)
+                .zip(sketch.normal)
+                .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+                .sum();
+            extent.insert("from".to_owned(), json!(point));
+            if let Some(offset) = number(start.get("offset")) {
+                let offset = if forward { offset } else { -offset };
+                start_height += offset;
+                extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            }
         }
     }
     let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
@@ -891,6 +911,33 @@ fn sole_unnamed_seed(preceding: &[Value]) -> bool {
     producers.next().is_none()
         && seed.get("type").and_then(Value::as_str) == Some("extrude")
         && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+}
+
+/// Reduce a parallel object start to SolidCraft's profile-normal start offset.
+fn object_start_height(
+    point: [f64; 3],
+    normal: [f64; 3],
+    profile_origin: [f64; 3],
+    profile_normal: [f64; 3],
+    offset: f64,
+    forward: bool,
+) -> Result<f64, String> {
+    if dot(normal, profile_normal).abs() < ALONG_NORMAL {
+        return Err(
+            "an object start plane not parallel to the extrude profile is not supported yet".into(),
+        );
+    }
+    let height: f64 = point
+        .iter()
+        .zip(profile_origin)
+        .zip(profile_normal)
+        .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+        .sum();
+    let height = height + if forward { offset } else { -offset };
+    if !height.is_finite() {
+        return Err("its object start offset is too large; not supported yet".into());
+    }
+    Ok(height)
 }
 
 fn coincident_face_start(definition: &Value) -> bool {
@@ -2315,5 +2362,59 @@ mod measured_outside_tests {
         let before = history.features.clone();
         assert!(rebuild_outside(&mut history, 1, &[oversized]).is_err());
         assert_eq!(history.features, before);
+    }
+}
+
+#[cfg(test)]
+mod object_start_tests {
+    use super::*;
+
+    #[test]
+    fn port_slice_offset_extrude_parallel_object_start_preserves_signed_offset_and_direction() {
+        for forward in [false, true] {
+            for offset in [-3.0, 3.0] {
+                for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+                    assert_eq!(
+                        object_start_height(
+                            [4.0, 6.0, 11.0],
+                            normal,
+                            [2.0, 1.0, 4.0],
+                            [0.0, 0.0, 1.0],
+                            offset,
+                            forward,
+                        )
+                        .unwrap(),
+                        7.0 + if forward { offset } else { -offset }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn port_slice_offset_extrude_object_start_refuses_nonfinite_height() {
+        assert!(object_start_height(
+            [0.0, 0.0, f64::MAX],
+            [0.0, 0.0, 1.0],
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            f64::MAX,
+            true,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn port_slice_offset_extrude_nonparallel_object_start_is_refused() {
+        assert!(object_start_height(
+            [0.0, 0.0, 9.0],
+            [1.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            2.0,
+            true,
+        )
+        .unwrap_err()
+        .contains("not parallel"));
     }
 }
