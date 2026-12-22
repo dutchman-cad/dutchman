@@ -266,7 +266,7 @@ pub(super) fn mapped(rows: Vec<Value>) -> MappedHistory {
 }
 
 /// A 20 x 10 mm plate whose width is a parameter and whose depth follows it. Volume 1000 mm³.
-fn related() -> (String, Report) {
+pub(super) fn related() -> (String, Report) {
     let mut plate = rectangle(1, "Plate sketch", [0.0, 0.0], [20.0, 10.0]);
     plate["sketch"]["constraints"] = json!([
         {"type": "horizontal", "l": 0},

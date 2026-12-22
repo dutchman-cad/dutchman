@@ -9,7 +9,9 @@ use dutchman_solidcraft::saved::{Finished, StepMeasure};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::tests_more::{block, circle, finished, generated, mapped, origin, sketch, step};
+use super::tests_more::{
+    block, circle, finished, generated, mapped, origin, related, sketch, step,
+};
 use super::{generate, SolidWorksWriter};
 
 /// A 40 x 30 x 10 mm box, centered on the XY origin and standing on it.
@@ -180,8 +182,8 @@ fn a_hole_stops_where_its_start_is_off_every_face() {
 
 #[test]
 fn countersink_and_drill_point_angles_are_angles() {
-    let countersink = json!({"cs_angle": "90", "cs_diameter": "10", "type": "countersink"});
-    let drilled = json!({"tip_angle": "118", "type": "drilled"});
+    let countersink = json!({"cs_angle": "90 deg", "cs_diameter": "10", "type": "countersink"});
+    let drilled = json!({"tip_angle": "118 deg", "type": "drilled"});
     for row in [
         saved_hole(countersink, None),
         saved_hole(drilled, Some("6")),
@@ -241,6 +243,22 @@ fn saved_combines_drafts_and_world_axes_are_accepted() {
         "operation": "new_body", "param_names": ["d1"], "profiles": {"type": "all"},
         "sketch": 1, "suppressed": false, "type": "revolve"});
     assert!(generated(&[section, turn]).contains("Revolve(Made(0), Axes(0), Title, 0, 360"));
+}
+
+#[test]
+fn a_refused_or_moving_relation_is_taken_back_and_counted() {
+    let script = related().0;
+    for head in ["Private Sub Relate(", "Private Sub SizeSketch("] {
+        let start = script.find(head).unwrap();
+        let body = &script[start..];
+        let body = &body[..body.find("\nEnd Sub").unwrap()];
+        for part in ["Moved()", "Part.EditUndo2 1", "Dropped = Dropped + 1"] {
+            assert!(body.contains(part), "{head}: {part}");
+        }
+        assert!(!body.contains("Fail "), "{head}");
+    }
+    // A macro without sketch constraints has none of this.
+    assert_eq!(count(&generated(&[saved_block()]), "StartRelations"), 0);
 }
 
 /// The history macro of `rows`, checked against `finished`.
