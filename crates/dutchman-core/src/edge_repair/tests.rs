@@ -3,7 +3,8 @@
 
 use cadmpeg_core::decode::DecodeDepth;
 use cadmpeg_ir::examples::unit_cube;
-use cadmpeg_ir::geometry::analytic::{CircleCurve, CylinderSurface, LineCurve};
+use cadmpeg_ir::geometry::analytic::{CircleCurve, CylinderSurface, LineCurve, PlaneSurface};
+use cadmpeg_ir::geometry::nurbs::{NurbsCurve, NurbsPoles3};
 use cadmpeg_ir::geometry::pcurve::{LinePcurve, Pcurve, PcurveGeometry, PcurveMetadata};
 use cadmpeg_ir::geometry::{CurveGeometry, SolvedSurfaceGeometry, Surface, SurfaceGeometry};
 use cadmpeg_ir::ids::{CoedgeId, DeclaredMeasureId, PcurveId};
@@ -660,6 +661,206 @@ fn a_stated_volume_must_match_the_repaired_solid() {
         state_volume(&mut unknown, DeclaredTarget::Unresolved, 1000.0);
         assert_refused(unknown);
     }
+}
+
+/// The circle arc from the start of `EDGE` to its end, bulging out in the bottom face's plane.
+fn arc() -> (CurveGeometry, [f64; 2]) {
+    let turn = std::f64::consts::TAU;
+    let circle = CircleCurve::try_new(
+        Point3::new(5.0, -5.0, 0.0),
+        Vector3::new(0.0, 0.0, -1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        50.0_f64.sqrt(),
+    )
+    .unwrap();
+    (
+        CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
+        [turn * 0.625, turn * 0.875],
+    )
+}
+
+#[test]
+fn a_face_surface_that_leaves_the_3d_curves_is_refused() {
+    let mut ir = unit_cube().unwrap();
+    for side in 0..4 {
+        add_face_curve(&mut ir, &format!("synthetic:cube:coedge#front:{side}"), 0.0);
+    }
+    assert!(errors(&ir).is_empty(), "{:?}", errors(&ir));
+    let surface = ir
+        .geometry
+        .surfaces
+        .iter_mut()
+        .find(|row| row.id.as_str() == "synthetic:cube:surface#front")
+        .unwrap();
+    let frame = match surface.geometry.solved() {
+        Some(SolvedSurfaceGeometry::Plane(plane)) => Some((
+            plane.origin().get(),
+            *plane.frame().axis().as_raw(),
+            *plane.frame().reference().as_raw(),
+        )),
+        _ => None,
+    };
+    let (origin, normal, reference) = frame.unwrap();
+    let moved = Point3::new(
+        origin.x + 0.8 * normal.x,
+        origin.y + 0.8 * normal.y,
+        origin.z + 0.8 * normal.z,
+    );
+    surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(
+        PlaneSurface::try_new(moved, normal, reference).unwrap(),
+    ));
+    assert_eq!(rules(&ir), [FACE_CURVE_MISSES; 4]);
+    assert_refused(ir);
+}
+
+#[test]
+fn a_3d_curve_that_is_right_only_at_the_vertices_is_refused() {
+    let mut ir = unit_cube().unwrap();
+    add_face_curve(&mut ir, BOTTOM, 0.0);
+    let (geometry, range) = arc();
+    let curve = ir
+        .geometry
+        .curves
+        .iter_mut()
+        .find(|row| row.id.as_str() == "synthetic:cube:curve#0")
+        .unwrap();
+    curve.geometry = geometry;
+    let id = curve.id.clone();
+    edge(&mut ir, EDGE).carrier = EdgeCarrier::new(Some(id), Some(range)).unwrap();
+    add_face_curve(&mut ir, FRONT, 0.8);
+    assert_eq!(rules(&ir), [FACE_CURVE_MISSES]);
+    assert_refused(ir);
+}
+
+#[test]
+fn a_kept_copy_that_leaves_the_3d_curve_refuses_the_repair() {
+    let mut ir = unit_cube().unwrap();
+    // The same arc, running as the bottom face does: from the edge's end to its start.
+    let turn = std::f64::consts::TAU;
+    let circle = CircleCurve::try_new(
+        Point3::new(5.0, -5.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        50.0_f64.sqrt(),
+    )
+    .unwrap();
+    let curve = new_curve(
+        "synthetic:cube:curve#use",
+        CurveGeometry::Solved(SolvedCurveGeometry::Circle(circle)),
+    );
+    coedge(&mut ir, BOTTOM).use_curve = Some(CoedgeUseCurve {
+        curve: curve.id.clone(),
+        parameter_range: ParameterInterval::new([turn * 0.125, turn * 0.375]).unwrap(),
+    });
+    ir.geometry.curves.push(curve);
+    ir.finalize();
+    assert!(errors(&ir).is_empty(), "{:?}", errors(&ir));
+    add_face_curve(&mut ir, FRONT, 0.8);
+    assert_eq!(rules(&ir), [FACE_CURVE_MISSES]);
+    assert_refused(ir);
+}
+
+/// Give the bottom use of `EDGE` its own B-spline along the edge, through `x` from the edge's end
+/// to its start, as the bottom face runs.
+fn add_bottom_spline(ir: &mut CadIr, degree: u32, knots: &[f64], x: &[f64]) {
+    let spline = NurbsCurve::new(
+        degree,
+        knots.to_vec(),
+        NurbsPoles3::Polynomial {
+            points: x.iter().map(|x| Point3::new(*x, 0.0, 0.0)).collect(),
+        },
+        false,
+    )
+    .unwrap();
+    let curve = new_curve(
+        "synthetic:cube:curve#use",
+        CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(spline)),
+    );
+    coedge(ir, BOTTOM).use_curve = Some(CoedgeUseCurve {
+        curve: curve.id.clone(),
+        parameter_range: ParameterInterval::new([0.0, knots[knots.len() - 1]]).unwrap(),
+    });
+    ir.geometry.curves.push(curve);
+    ir.finalize();
+}
+
+#[test]
+fn a_kept_copy_at_another_pace_does_not_stop_the_repair() {
+    let mut ir = unit_cube().unwrap();
+    add_bottom_spline(
+        &mut ir,
+        2,
+        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        &[10.0, 9.0, 0.0],
+    );
+    assert!(errors(&ir).is_empty(), "{:?}", errors(&ir));
+    let expected = ir.clone();
+    add_face_curve(&mut ir, FRONT, 0.8);
+    assert_repaired(
+        ir,
+        &expected,
+        "its curve on face front missed the edge's ends by 0.8 mm and was dropped; the edge's 3D curve is used (check geometry_consistency.pcurve-mapped-through-face-surface-misses)",
+    );
+}
+
+#[test]
+fn a_kept_copy_that_goes_back_and_forth_refuses_the_repair() {
+    let mut ir = unit_cube().unwrap();
+    // On the edge all the way, but from the end it goes to 3, back to 7, then to the start.
+    add_bottom_spline(
+        &mut ir,
+        1,
+        &[0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+        &[10.0, 3.0, 7.0, 0.0],
+    );
+    assert!(errors(&ir).is_empty(), "{:?}", errors(&ir));
+    add_face_curve(&mut ir, FRONT, 0.8);
+    assert_eq!(rules(&ir), [FACE_CURVE_MISSES]);
+    assert_refused(ir);
+}
+
+#[test]
+fn a_3d_curve_that_stops_short_of_the_vertices_is_refused() {
+    let mut ir = unit_cube().unwrap();
+    // On both faces of the edge, but only from 2 to 8, and the edge states no range.
+    let short = NurbsCurve::new(
+        1,
+        vec![0.0, 0.0, 1.0, 1.0],
+        NurbsPoles3::Polynomial {
+            points: vec![Point3::new(2.0, 0.0, 0.0), Point3::new(8.0, 0.0, 0.0)],
+        },
+        false,
+    )
+    .unwrap();
+    let curve = ir
+        .geometry
+        .curves
+        .iter_mut()
+        .find(|row| row.id.as_str() == "synthetic:cube:curve#0")
+        .unwrap();
+    curve.geometry = CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(short));
+    let id = curve.id.clone();
+    edge(&mut ir, EDGE).carrier = EdgeCarrier::Curve(id);
+    add_face_curve(&mut ir, FRONT, 0.8);
+    assert_eq!(rules(&ir), [FACE_CURVE_MISSES]);
+    assert_refused(ir);
+}
+
+#[test]
+fn a_repair_the_stated_volume_refuses_leaves_out_only_its_body() {
+    let mut ir = with_second_cube(unit_cube().unwrap());
+    add_face_curve(&mut ir, FRONT, 0.8);
+    add_face_curve(&mut ir, "synthetic:second:coedge#front:0", 0.8);
+    let second = DeclaredTarget::Bodies {
+        bodies: vec![id("synthetic:second:body#0")],
+    };
+    state_volume(&mut ir, second, 900.0);
+    let (result, report) = check(&mut ir);
+    result.unwrap();
+    assert_eq!(ir.geometry.bodies.len(), 1);
+    assert_eq!(ir.geometry.bodies[0].id.as_str(), "synthetic:cube:body#0");
+    assert_eq!(lines(&report, EDGE_CHECK_FAILED).len(), 1);
+    assert_eq!(lines(&report, "body.check-failed").len(), 1);
 }
 
 #[test]

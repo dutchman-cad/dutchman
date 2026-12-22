@@ -12,10 +12,12 @@ use cadmpeg_ir::codec::write::edge_recovery::recover_edge_curves;
 use cadmpeg_ir::declared_measures::{DeclaredMeasure, DeclaredQuantity, DeclaredTarget};
 use cadmpeg_ir::eval::admission::EvaluationAdmission;
 use cadmpeg_ir::eval::{
-    decode::pcurve_uv, model_curve_parameter_near_point_in_index_with_tolerance,
-    model_curve_point_by_id, model_surface_point_by_id, nurbs_curve_parameter_domain,
+    analytic_surface_parameters, decode::pcurve_uv,
+    model_curve_parameter_near_point_in_index_with_tolerance, model_curve_point_by_id,
+    model_surface_point_by_id, nurbs_curve_parameter_domain,
+    nurbs_surface_parameter_within_tolerance,
 };
-use cadmpeg_ir::geometry::{Curve, SolvedCurveGeometry};
+use cadmpeg_ir::geometry::{Curve, SolvedCurveGeometry, SolvedSurfaceGeometry};
 use cadmpeg_ir::ids::{CurveId, SurfaceId};
 use cadmpeg_ir::index::{ModelIndex, StandardIndex};
 use cadmpeg_ir::math::Point3;
@@ -36,7 +38,7 @@ const USE_CURVE_MISSES: &str = "geometry_consistency.coedge-use-curve-endpoints-
 const CURVE_MISSES: &str = "geometry_consistency.edge-curve-endpoints-miss-edge-vertex";
 const RUNS_AGAINST: &str = "geometry_consistency.edge-runs-against-curve-start-vertex";
 
-/// How many intervals two face curves are compared over along their edge.
+/// How many intervals two copies of an edge are compared over along it.
 const AGREEMENT_STEPS: u32 = 32;
 
 /// The checks a left-out body failed, by body id.
@@ -244,18 +246,27 @@ fn worse(first: f64, second: f64) -> f64 {
     }
 }
 
+fn curve_point(
+    ctx: &DecodeContext<'_>,
+    index: &ModelIndex<'_>,
+    curve: &CurveId,
+    parameter: f64,
+) -> Option<Point3> {
+    model_curve_point_by_id(EvaluationAdmission::Decode(ctx), index, curve, parameter)
+        .ok()
+        .map(|point| point.get())
+}
+
 fn curve_at(
     ctx: &DecodeContext<'_>,
     index: &ModelIndex<'_>,
     curve: &CurveId,
     [first, last]: [f64; 2],
 ) -> Option<[Point3; 2]> {
-    let at = |parameter| {
-        model_curve_point_by_id(EvaluationAdmission::Decode(ctx), index, curve, parameter)
-            .ok()
-            .map(|point| point.get())
-    };
-    Some([at(first)?, at(last)?])
+    Some([
+        curve_point(ctx, index, curve, first)?,
+        curve_point(ctx, index, curve, last)?,
+    ])
 }
 
 /// The interval a curve states for itself, as cadmpeg's direction check reads it.
@@ -271,25 +282,21 @@ fn own_domain(curve: &Curve) -> Option<[f64; 2]> {
     }
 }
 
-/// Whether the edge's 3D curve is shown to meet both of its vertices.
-fn curve_meets_vertices(ctx: &DecodeContext<'_>, lookup: &Lookup<'_>, edge: &Edge) -> bool {
-    let meets = || {
+/// The intervals of the edge's 3D curve that may run from its start vertex to its end vertex.
+/// [`along_edge`] tells whether one does.
+fn curve_intervals(ctx: &DecodeContext<'_>, lookup: &Lookup<'_>, edge: &Edge) -> Vec<[f64; 2]> {
+    if let Some(range) = edge.param_range() {
+        return vec![range.get()];
+    }
+    let found = || {
         let id = edge.curve()?;
         let ends = Ends::of(lookup, edge, Some(id))?;
-        if let Some(range) = edge.param_range() {
-            let at = curve_at(ctx, &lookup.index, id, range.get())?;
-            return Some(ends.meets(ends.miss(at)));
-        }
         let curve = lookup.index.curves(id.as_str(), StandardIndex)?;
         let domain = own_domain(curve);
-        if let Some(at) = domain.and_then(|domain| curve_at(ctx, &lookup.index, id, domain)) {
-            if ends.meets(ends.miss(at)) {
-                return Some(true);
-            }
-        }
+        let mut intervals: Vec<[f64; 2]> = domain.into_iter().collect();
         // An edge without a range uses the part of the curve between its vertices.
         let seed = domain.map_or(0.0, |[first, last]| f64::midpoint(first, last));
-        let on_curve = |point| {
+        let at = |point| {
             model_curve_parameter_near_point_in_index_with_tolerance(
                 ctx,
                 &lookup.index,
@@ -298,11 +305,226 @@ fn curve_meets_vertices(ctx: &DecodeContext<'_>, lookup: &Lookup<'_>, edge: &Edg
                 seed,
                 ends.allowance,
             )
-            .is_ok_and(|parameter| parameter.is_some())
+            .ok()
+            .flatten()
+            .map(|parameter| parameter.get())
         };
-        Some(on_curve(ends.start) && on_curve(ends.end))
+        if let (Some(start), Some(end)) = (at(ends.start), at(ends.end)) {
+            // Two points of a circle or ellipse bound an arc either way around it.
+            let turns: &[f64] = match curve.geometry.solved() {
+                Some(SolvedCurveGeometry::Circle(_) | SolvedCurveGeometry::Ellipse(_)) => {
+                    &[0.0, std::f64::consts::TAU, -std::f64::consts::TAU]
+                }
+                _ => &[0.0],
+            };
+            // An interval of no length would prove only its one point.
+            intervals.extend(
+                turns
+                    .iter()
+                    .map(|turn| [start, end + turn])
+                    .filter(|[start, end]| (end - start).abs() > f64::EPSILON),
+            );
+        }
+        Some(intervals)
     };
-    meets().unwrap_or(false)
+    found().unwrap_or_default()
+}
+
+/// The points of one copy of an edge at equal fractions of `interval`, ordered from the edge's
+/// start vertex to its end vertex; nothing when the copy does not run between them.
+fn along_edge(
+    ends: &Ends,
+    [mut from, mut to]: [f64; 2],
+    point: impl Fn(f64) -> Option<Point3>,
+) -> Option<Vec<Point3>> {
+    let at = [point(from)?, point(to)?];
+    if !ends.meets(ends.miss(at)) {
+        if !ends.meets(ends.miss_reversed(at)) {
+            return None;
+        }
+        std::mem::swap(&mut from, &mut to);
+    }
+    (0..=AGREEMENT_STEPS)
+        .map(|step| {
+            let fraction = f64::from(step) / f64::from(AGREEMENT_STEPS);
+            point(from * (1.0 - fraction) + to * fraction)
+        })
+        .collect()
+}
+
+/// The one curve a face holds for an edge, along the edge.
+fn face_curve_along(
+    ctx: &DecodeContext<'_>,
+    lookup: &Lookup<'_>,
+    ends: &Ends,
+    coedge: &Coedge,
+) -> Option<Vec<Point3>> {
+    let [used] = coedge.pcurves.as_slice() else {
+        return None;
+    };
+    let surface = &lookup.face(coedge)?.surface;
+    let pcurve = lookup.index.pcurves(used.pcurve.as_str(), StandardIndex)?;
+    let range = used
+        .parameter_range
+        .map(|range| range.endpoints())
+        .or_else(|| pcurve_extremes(ctx, pcurve))?;
+    along_edge(ends, range, |parameter| {
+        on_surface(ctx, &lookup.index, surface, &pcurve.geometry, parameter)
+    })
+}
+
+/// Whether two copies, each along the edge, stay together all the way.
+fn agree(ends: &Ends, first: &[Point3], second: &[Point3]) -> bool {
+    first
+        .iter()
+        .zip(second)
+        .all(|(first, second)| ends.meets(first.distance(*second)))
+}
+
+/// Whether the points of a kept copy, from the edge's start to its end, lie on the 3D curve within
+/// `interval` and never run back along it. The two may run at any pace.
+fn runs_along(
+    ctx: &DecodeContext<'_>,
+    lookup: &Lookup<'_>,
+    ends: &Ends,
+    curve: &CurveId,
+    [from, to]: [f64; 2],
+    points: &[Point3],
+) -> bool {
+    let turn = match lookup
+        .index
+        .curves(curve.as_str(), StandardIndex)
+        .and_then(|curve| curve.geometry.solved())
+    {
+        Some(SolvedCurveGeometry::Circle(_) | SolvedCurveGeometry::Ellipse(_)) => {
+            Some(std::f64::consts::TAU)
+        }
+        _ => None,
+    };
+    let way = if to < from { -1.0 } else { 1.0 };
+    let length = (to - from).abs();
+    let mut travelled = 0.0_f64;
+    let mut seed = from;
+    points.iter().all(|&point| {
+        let Some(found) = model_curve_parameter_near_point_in_index_with_tolerance(
+            ctx,
+            &lookup.index,
+            curve,
+            point,
+            seed,
+            ends.allowance,
+        )
+        .ok()
+        .flatten() else {
+            return false;
+        };
+        seed = found.get();
+        let mut along = (seed - from) * way;
+        if let Some(turn) = turn {
+            along -= turn * ((along - travelled) / turn).round();
+        }
+        if along > travelled {
+            travelled = along.min(length);
+        }
+        // Past the interval or behind the last point, the curve is read where it got to, so only
+        // a step within the tolerance passes.
+        curve_point(ctx, &lookup.index, curve, from + way * travelled)
+            .is_some_and(|near| ends.meets(near.distance(point)))
+    })
+}
+
+/// Whether `point` is shown to lie on the surface. A surface whose nearest point cannot be found
+/// shows nothing.
+fn lies_on(
+    ctx: &DecodeContext<'_>,
+    lookup: &Lookup<'_>,
+    ends: &Ends,
+    surface: &SurfaceId,
+    point: Point3,
+) -> bool {
+    let near = || {
+        let geometry = &lookup
+            .index
+            .surfaces(surface.as_str(), StandardIndex)?
+            .geometry;
+        let uv = match geometry.solved() {
+            Some(SolvedSurfaceGeometry::Nurbs(nurbs)) => {
+                nurbs_surface_parameter_within_tolerance(ctx, nurbs, point, None, ends.allowance)
+                    .ok()
+                    .flatten()?
+            }
+            _ => analytic_surface_parameters(geometry, point)?,
+        }
+        .get();
+        model_surface_point_by_id(
+            EvaluationAdmission::Decode(ctx),
+            &lookup.index,
+            surface,
+            uv.u,
+            uv.v,
+        )
+        .ok()
+        .map(|near| near.get())
+    };
+    near().is_some_and(|near| ends.meets(near.distance(point)))
+}
+
+/// Whether the edge's 3D curve is shown to be right where `dropped` copies are not: all along the
+/// edge it runs between the vertices, lies on every face of the edge, and agrees with every copy
+/// that stays.
+fn curve_is_proven(
+    ctx: &DecodeContext<'_>,
+    lookup: &Lookup<'_>,
+    edge: &Edge,
+    dropped: &BTreeSet<Wrong>,
+) -> bool {
+    let Some(id) = edge.curve() else {
+        return false;
+    };
+    let Some(ends) = Ends::of(lookup, edge, Some(id)) else {
+        return false;
+    };
+    let proven = |interval: [f64; 2], along: &[Point3], at: usize| -> Option<bool> {
+        let coedge = lookup.ir.geometry.coedges.get(at)?;
+        let surface = &lookup.face(coedge)?.surface;
+        if !along
+            .iter()
+            .all(|point| lies_on(ctx, lookup, &ends, surface, *point))
+        {
+            return Some(false);
+        }
+        if !coedge.pcurves.is_empty() && !dropped.contains(&Wrong::FaceCurve(at)) {
+            let kept = face_curve_along(ctx, lookup, &ends, coedge)?;
+            if !runs_along(ctx, lookup, &ends, id, interval, &kept) {
+                return Some(false);
+            }
+        }
+        if let Some(own) = &coedge.use_curve {
+            if !dropped.contains(&Wrong::UseCurve(at)) {
+                let range = own.parameter_range.endpoints();
+                let kept = along_edge(&ends, range, |parameter| {
+                    curve_point(ctx, &lookup.index, &own.curve, parameter)
+                })?;
+                if !runs_along(ctx, lookup, &ends, id, interval, &kept) {
+                    return Some(false);
+                }
+            }
+        }
+        Some(true)
+    };
+    curve_intervals(ctx, lookup, edge)
+        .into_iter()
+        .any(|interval| {
+            let along = along_edge(&ends, interval, |parameter| {
+                curve_point(ctx, &lookup.index, id, parameter)
+            });
+            along.is_some_and(|along| {
+                lookup
+                    .uses(edge)
+                    .iter()
+                    .all(|at| proven(interval, &along, *at) == Some(true))
+            })
+        })
 }
 
 /// A finite distance, or none when it could not be measured.
@@ -465,7 +687,7 @@ fn plan_edge(
         };
         return Some(vec![Fix { copy, miss }]);
     }
-    if !curve_meets_vertices(ctx, lookup, edge) {
+    if !curve_is_proven(ctx, lookup, edge, copies) {
         return None;
     }
     copies
@@ -507,36 +729,11 @@ fn rebuilt_from_faces(
             return None;
         };
         let ends = Ends::of(&lookup, edge, None)?;
-        // Each face curve as a function of the fraction along the edge, from start to end.
         let side = |at: usize| {
             let coedge = document.geometry.coedges.get(at)?;
-            let surface = &lookup.face(coedge)?.surface;
-            let used = coedge.pcurves.first()?;
-            let pcurve = lookup.index.pcurves(used.pcurve.as_str(), StandardIndex)?;
-            let [mut from, mut to] = used.parameter_range?.endpoints();
-            let point =
-                |parameter| on_surface(ctx, &lookup.index, surface, &pcurve.geometry, parameter);
-            let at = [point(from)?, point(to)?];
-            if !ends.meets(ends.miss(at)) {
-                if !ends.meets(ends.miss_reversed(at)) {
-                    return None;
-                }
-                std::mem::swap(&mut from, &mut to);
-            }
-            (0..=AGREEMENT_STEPS)
-                .map(|step| {
-                    let fraction = f64::from(step) / f64::from(AGREEMENT_STEPS);
-                    point(from * (1.0 - fraction) + to * fraction)
-                })
-                .collect::<Option<Vec<_>>>()
+            face_curve_along(ctx, &lookup, &ends, coedge)
         };
-        let (first, second) = (side(*first)?, side(*second)?);
-        Some(
-            first
-                .iter()
-                .zip(&second)
-                .all(|(first, second)| ends.meets(first.distance(*second))),
-        )
+        Some(agree(&ends, &side(*first)?, &side(*second)?))
     };
     Some(
         dropped
@@ -628,43 +825,45 @@ fn drop_unused_carriers(ir: &mut CadIr, mut unused: BTreeSet<String>) -> Option<
     Some(())
 }
 
-/// The faces of `body` when it is one closed solid: a solid body of one region, every part of it
-/// stated, whose faces share each edge.
-fn closed_solid_faces(index: &ModelIndex<'_>, body: &str) -> Option<usize> {
-    let body = index.bodies(body, StandardIndex)?;
-    if body.kind != BodyKind::Solid {
-        return None;
-    }
-    let children = index.child_lists();
-    let [region] = children.complete_body_regions(&body.id)? else {
-        return None;
-    };
-    let shells = children.complete_shells(region)?;
-    let mut faces = BTreeSet::new();
-    for shell in shells {
-        let of_shell = children.complete_shell_faces(shell)?;
-        if of_shell.is_empty() {
+/// Whether `body` is one closed solid: a solid body of one region, every part of it stated,
+/// whose faces share each edge.
+fn is_closed_solid(index: &ModelIndex<'_>, body: &str) -> bool {
+    let closed = || {
+        let body = index.bodies(body, StandardIndex)?;
+        if body.kind != BodyKind::Solid {
             return None;
         }
-        faces.extend(of_shell.iter().map(|face| face.id.as_str()));
-    }
-    if faces.is_empty() {
-        return None;
-    }
-    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-    for coedge in &index.ir().geometry.coedges {
-        let boundary = index.loops(coedge.owner_loop.as_str(), StandardIndex)?;
-        if faces.contains(boundary.face.as_str()) {
-            *uses.entry(coedge.edge.as_str()).or_default() += 1;
+        let children = index.child_lists();
+        let [region] = children.complete_body_regions(&body.id)? else {
+            return None;
+        };
+        let shells = children.complete_shells(region)?;
+        let mut faces = BTreeSet::new();
+        for shell in shells {
+            let of_shell = children.complete_shell_faces(shell)?;
+            if of_shell.is_empty() {
+                return None;
+            }
+            faces.extend(of_shell.iter().map(|face| face.id.as_str()));
         }
-    }
-    let closed = uses.iter().all(|(edge, uses)| {
-        uses % 2 == 0
-            || index
-                .edges(edge, StandardIndex)
-                .is_some_and(|edge| is_point(index, edge))
-    });
-    closed.then_some(faces.len())
+        if faces.is_empty() {
+            return None;
+        }
+        let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+        for coedge in &index.ir().geometry.coedges {
+            let boundary = index.loops(coedge.owner_loop.as_str(), StandardIndex)?;
+            if faces.contains(boundary.face.as_str()) {
+                *uses.entry(coedge.edge.as_str()).or_default() += 1;
+            }
+        }
+        Some(uses.iter().all(|(edge, uses)| {
+            uses % 2 == 0
+                || index
+                    .edges(edge, StandardIndex)
+                    .is_some_and(|edge| is_point(index, edge))
+        }))
+    };
+    closed() == Some(true)
 }
 
 /// An edge drawn at a surface's pole, which one face uses alone.
@@ -813,29 +1012,65 @@ pub(crate) fn repair(
         planned.extend(edge_bodies(*at)?);
     }
     for body in planned {
-        if closed_solid_faces(&lookup.index, &body).is_none() {
+        if !is_closed_solid(&lookup.index, &body) {
             if !several {
                 return None;
             }
             failed.insert(body);
         }
     }
-    // A body with one failure left is left out whole, so its edges need no repair.
-    let mut repaired_bodies = BTreeSet::new();
-    let mut kept = BTreeMap::new();
-    for (at, fixes) in plan {
-        let bodies = edge_bodies(at)?;
-        if bodies.is_disjoint(&failed) {
-            repaired_bodies.extend(bodies);
-            kept.insert(at, fixes);
+    // A body with one failure left is left out whole, so its edges need no repair. A repair the
+    // full check or a stated volume refuses adds its body, and the others are checked again.
+    let (candidate, validation) = loop {
+        plan.retain(|at, _| edge_bodies(*at).is_some_and(|bodies| bodies.is_disjoint(&failed)));
+        let repaired: BTreeSet<String> = plan
+            .keys()
+            .filter_map(|at| edge_bodies(*at))
+            .flatten()
+            .collect();
+        if repaired.is_empty() {
+            return None;
         }
-    }
-    if kept.is_empty() || repaired_bodies.is_empty() {
-        return None;
-    }
-
-    let mut candidate = ir.clone();
-    apply(&mut candidate, &lookup, &kept)?;
+        let mut candidate = ir.clone();
+        apply(&mut candidate, &lookup, &plan)?;
+        if !failed.is_empty() {
+            crate::decode::omit_bodies(&mut candidate, &owners, &failed);
+        }
+        let arena = DecodeArena::new();
+        let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
+        let validation = validate_neutral_for_decode(&ctx, &candidate).ok()?;
+        let mut wrong = BTreeSet::new();
+        if !validation.is_ok() {
+            for finding in &validation.findings {
+                if finding.severity >= CadmpegSeverity::Error {
+                    wrong.extend(bodies_of(finding.entity.as_deref()?)?);
+                }
+            }
+            if wrong.is_empty() {
+                return None;
+            }
+        } else if !volumes_match(&ctx, &candidate, measures, &repaired) {
+            wrong = repaired
+                .iter()
+                .filter(|body| {
+                    let body = BTreeSet::from([(*body).clone()]);
+                    !volumes_match(&ctx, &candidate, measures, &body)
+                })
+                .cloned()
+                .collect();
+            if wrong.is_empty() {
+                return None;
+            }
+        }
+        ctx.finish_session().ok()?;
+        if wrong.is_empty() {
+            break (candidate, validation);
+        }
+        if !several || !wrong.is_subset(&repaired) {
+            return None;
+        }
+        failed.extend(wrong);
+    };
     let mut left_out = FailedBodies::new();
     if !failed.is_empty() {
         for finding in &errors {
@@ -848,23 +1083,8 @@ pub(crate) fn repair(
                 }
             }
         }
-        crate::decode::omit_bodies(&mut candidate, &owners, &failed);
     }
-    let index = ModelIndex::build(&candidate);
-    for body in &repaired_bodies {
-        if closed_solid_faces(&index, body)? != closed_solid_faces(&lookup.index, body)? {
-            return None;
-        }
-    }
-    drop(index);
-    let arena = DecodeArena::new();
-    let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
-    let validation = validate_neutral_for_decode(&ctx, &candidate).ok()?;
-    if !validation.is_ok() || !volumes_match(&ctx, &candidate, measures, &repaired_bodies) {
-        return None;
-    }
-    ctx.finish_session().ok()?;
-    let edges = kept
+    let edges = plan
         .iter()
         .map(|(at, fixes)| edge_line(&lookup, *at, fixes))
         .collect::<Option<Vec<_>>>()?;
