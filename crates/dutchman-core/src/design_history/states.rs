@@ -723,6 +723,7 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The bodies that exist right after `feature` and not right before it, final or not.
+    /// Without a readable state before it, every body after it counts as new.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
         let (_, after, _) = bodies(self, place.scope, &place.after)?;

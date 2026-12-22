@@ -680,7 +680,7 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     proven_joins: BTreeMap<String, String>,
-    /// The bodies each feature made, for the features a Boolean target names.
+    /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
@@ -717,15 +717,18 @@ impl Plan {
             .collect();
     }
 
-    /// Reads the stored result of every feature that a Boolean target names.
+    /// Reads the stored result of every feature that a Boolean or hole target names.
     fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
         let named: BTreeSet<&str> = self
             .features
             .values()
-            .filter_map(|feature| {
-                feature
-                    .pointer("/definition/operation/value/output/boolean/targets/picks/value")
-                    .and_then(Value::as_array)
+            .flat_map(|feature| {
+                [
+                    "/definition/operation/value/output/boolean/targets/picks/value",
+                    "/definition/operation/value/targets/picks/value",
+                ]
+                .into_iter()
+                .filter_map(|path| feature.pointer(path)?.as_array())
             })
             .flatten()
             .filter_map(body::named_feature)
