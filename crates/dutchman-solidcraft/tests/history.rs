@@ -6840,6 +6840,176 @@ fn a_rectangle_whose_corners_were_read_out_of_order_stops_whatever_follows() {
     }
 }
 
+/// Holds the outline's lines with SolidWorks relations: 4 is horizontal, 5 vertical.
+fn held_by(model: Model, relations: &[u32]) -> Model {
+    let mut model = model;
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["sketch_constraints"] = relations
+        .iter()
+        .enumerate()
+        .map(|(row, relation)| {
+            json!({"id": format!("sldprt:model:sketch-constraint#relation-row:9:{row}"),
+                "sketch": SKETCH, "definition": {"kind": "native",
+                    "native_kind": format!("sldprt:sketch-relation:{relation}"),
+                    "entities": [], "native_properties": {}, "operands": []}})
+        })
+        .collect();
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// Changes the wire model of `model`.
+fn changed(mut model: Model, change: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    change(&mut wire["model"]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// Both ends of each curve of the first written sketch.
+fn written_ends(document: &Value) -> Vec<[[f64; 2]; 2]> {
+    let sketch = &document["features"][0]["sketch"];
+    let place = |id: &Value| {
+        let point = sketch["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|point| point["id"] == *id)
+            .unwrap();
+        [0, 1].map(|axis| point["pos"][axis].as_f64().unwrap())
+    };
+    let curves = sketch["curves"].as_array().unwrap();
+    curves
+        .iter()
+        .map(|curve| [place(&curve["a"]), place(&curve["b"])])
+        .collect()
+}
+
+const PUT_BACK: &str = "were read out of order";
+
+/// The other order whose lines cross.
+const ALSO_OUT_OF_ORDER: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]];
+
+#[test]
+fn a_rectangle_its_relations_state_gets_its_corners_back_in_order() {
+    // The tilted plane's axes are the world's Y and Z.
+    let tilted = json!({"kind": "resolved", "frame": {
+        "origin": {"x": 1.0, "y": 2.0, "z": 3.0},
+        "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
+        "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
+    }});
+    for corners in [OUT_OF_ORDER, ALSO_OUT_OF_ORDER] {
+        for tilt in [false, true] {
+            let model = changed(
+                held_by(outline_history(&corners, true, &[]), &[5, 4, 5, 4]),
+                |m| {
+                    if tilt {
+                        m["sketches"][0]["placement"] = tilted.clone();
+                    }
+                },
+            );
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(PUT_BACK)));
+            let ends = written_ends(&document);
+            assert_eq!(ends.len(), 4);
+            for [a, b] in ends {
+                // Every side runs along one axis; a diagonal runs along neither.
+                assert!((a[0] == b[0]) != (a[1] == b[1]), "{a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rectangle_already_in_order_is_left_as_it_is() {
+    let relations = &[5, 4, 5, 4];
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(
+        &held_by(outline_history(&RECTANGLE, true, &[]), relations),
+        &writer,
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains(PUT_BACK)));
+    let (plain, _) = convert(
+        &held_by(outline_history(&RECTANGLE, false, &[]), relations),
+        &writer,
+    );
+    assert_eq!(written_ends(&document), written_ends(&plain));
+}
+
+#[test]
+fn solidcraft_proves_the_rectangle_its_relations_state_against_the_original() {
+    let Some(cli) = solidcraft() else { return };
+    let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), &[5, 4, 5, 4]);
+    let volume: f64 = volumes(&cli, &written(&model).0).iter().sum();
+    assert!((volume - 1000.0).abs() < 1e-6, "{volume}");
+    let (document, report) = convert(&model, &replaying(&cli));
+    assert!(
+        types(&document).contains(&("extrude".to_owned(), false)),
+        "{:?} {}",
+        types(&document),
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_crossed_outline_that_is_not_stated_as_one_rectangle_stops() {
+    let crossed = |corners: &[[f64; 2]], relations: &[u32]| {
+        held_by(outline_history(corners, true, &[]), relations)
+    };
+    let uneven = [[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [12.0, 0.0]];
+    let slanted = [[0.0, 0.0], [7.0, 11.0], [-4.0, 8.0], [11.0, 3.0]];
+    let construction = changed(crossed(&OUT_OF_ORDER, &[5, 4, 5, 4]), |m| {
+        m["sketch_entities"][1]["construction"] = json!(true);
+    });
+    // A second rectangle of the reader's, in order, with its own relations.
+    let two = changed(crossed(&OUT_OF_ORDER, &[5, 4, 5, 4, 5, 4, 5, 4]), |m| {
+        let corners = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0]];
+        let mut ring = Vec::new();
+        for (key, (a, b)) in (5..).zip(corners.iter().zip(corners.iter().cycle().skip(1))) {
+            let mut side = line(key, *a, *b);
+            side["id"] = json!(format!("sldprt:model:sketch-entity#compact:9:1:{key}"));
+            ring.push(json!({"entity": side["id"], "reversed": false}));
+            m["sketch_entities"].as_array_mut().unwrap().push(side);
+        }
+        m["sketches"][0]["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(ring));
+    });
+    for (case, model) in [
+        ("three relations", crossed(&OUT_OF_ORDER, &[4, 5, 4])),
+        ("three of one kind", crossed(&OUT_OF_ORDER, &[4, 5, 4, 4])),
+        ("uneven", crossed(&uneven, &[5, 4, 5, 4])),
+        ("slanted", crossed(&slanted, &[5, 4, 5, 4])),
+        ("a construction side", construction),
+        ("two rectangles", two),
+    ] {
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).contains("its corners were read in the wrong order"),
+            "{case}: {}",
+            history_line(&report)
+        );
+    }
+}
+
 #[test]
 fn a_rectangle_joined_in_order_and_an_outline_that_touches_itself_stay() {
     // The second outline comes back to the middle of its own bottom line.

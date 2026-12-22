@@ -1648,6 +1648,14 @@ fn map_into(
     check_version(&document)?;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
+        for name in crossing::restore_rectangles(model) {
+            report.push(
+                Severity::Info,
+                format!("sketch \"{name}\""),
+                "the corners of its rectangle were read out of order; they are back in the order \
+                 its horizontal and vertical lines state",
+            );
+        }
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);

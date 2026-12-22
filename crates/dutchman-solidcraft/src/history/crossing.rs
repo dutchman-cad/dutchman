@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
@@ -1469,20 +1469,22 @@ pub(super) fn crossed_loop(members: &[Value], entities: &[&Value]) -> bool {
 /// are named otherwise.
 const JOINED_IN_STORED_ORDER: &str = ":sketch-entity#compact:";
 
+fn joined_in_stored_order(entity: &Value) -> bool {
+    entity
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.contains(JOINED_IN_STORED_ORDER))
+}
+
 /// Whether lines the reader joined in stored order cross between their ends. A file can store
 /// the corners of a rectangle in another order than its outline runs, which turns the rectangle
 /// into a bow tie. Lines that only touch, an end on another line included, are left alone, and
-/// so are crossing lines whose ends the file states: those were drawn that way.
+/// so are crossing lines whose ends the file states: those were drawn that way. Construction
+/// counts too: a side joined to the wrong corner is wrong whatever it is drawn as.
 pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
     let lines: Vec<(P2, P2)> = entities
         .iter()
-        .filter(|entity| {
-            entity.get("construction").and_then(Value::as_bool) != Some(true)
-                && entity
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| id.contains(JOINED_IN_STORED_ORDER))
-        })
+        .filter(|entity| joined_in_stored_order(entity))
         .filter_map(|entity| {
             let geometry = entity.get("geometry")?;
             (geometry.get("kind")?.as_str()? == "line").then_some(())?;
@@ -1491,6 +1493,7 @@ pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
                 super::sketch::p2(geometry.get("end"))?,
             ))
         })
+        .take(MAX_EDGES)
         .collect();
     let between_ends = |t: f64| (BETWEEN_ENDS..=1.0 - BETWEEN_ENDS).contains(&t);
     lines.iter().enumerate().any(|(index, &(a, b))| {
@@ -1498,6 +1501,155 @@ pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
             matches!(intersection(a, b, c, d), Ok(Some((t, s))) if between_ends(t) && between_ends(s))
         })
     })
+}
+
+/// The native kinds of SolidWorks relations that hold one line horizontal or vertical.
+const HORIZONTAL: &str = "sldprt:sketch-relation:4";
+const VERTICAL: &str = "sldprt:sketch-relation:5";
+
+/// Puts the corners of rectangles the reader joined in stored order (see
+/// [`corners_out_of_order`]) back in the order their outline runs, and names those sketches.
+/// Nothing is guessed: the sketch must be one loop of four such lines that cross, whose corners
+/// span exactly two positions each way, and the file must hold exactly two lines horizontal and
+/// two vertical. Only the rectangle through those corners has such sides. Any other crossed
+/// outline is left as it is, and refused later.
+pub(super) fn restore_rectangles(model: &mut Value) -> Vec<String> {
+    let restored: Vec<(String, [(String, P2, P2); 4])> = rows(model, "sketches")
+        .filter_map(|sketch| {
+            let id = sketch.get("id")?.as_str()?;
+            let lines = restored_rectangle(sketch, id, model)?;
+            Some((
+                sketch
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_owned(),
+                lines,
+            ))
+        })
+        .collect();
+    let mut names = Vec::with_capacity(restored.len());
+    let Some(entities) = model
+        .get_mut("sketch_entities")
+        .and_then(Value::as_array_mut)
+    else {
+        return names;
+    };
+    for (name, lines) in restored {
+        for (id, start, end) in lines {
+            let Some(entity) = entities
+                .iter_mut()
+                .find(|entity| entity.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let Some(fields) = entity.as_object_mut() else {
+                continue;
+            };
+            // The points it named were the ends of the line as it was joined.
+            fields.remove("endpoint_refs");
+            fields.insert(
+                "geometry".to_owned(),
+                json!({"kind": "line", "start": {"u": start[0], "v": start[1]},
+                    "end": {"u": end[0], "v": end[1]}}),
+            );
+        }
+        names.push(name);
+    }
+    names
+}
+
+fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
+    model
+        .get(arena)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn restored_rectangle(sketch: &Value, id: &str, model: &Value) -> Option<[(String, P2, P2); 4]> {
+    let [ring] = *loops(sketch).as_slice() else {
+        return None;
+    };
+    let members: [&str; 4] = ring
+        .iter()
+        .map(|member| {
+            let forward = member.get("reversed").and_then(Value::as_bool) != Some(true);
+            member
+                .get("entity")
+                .and_then(Value::as_str)
+                .filter(|_| forward)
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    let of_sketch = |row: &&Value| row.get("sketch").and_then(Value::as_str) == Some(id);
+    let entities: Vec<&Value> = rows(model, "sketch_entities").filter(of_sketch).collect();
+    let joined: Vec<&Value> = members
+        .iter()
+        .map(|member| entity_named(&entities, member))
+        .collect::<Option<_>>()?;
+    let drawn = |entity: &&&Value| {
+        joined_in_stored_order(entity)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+    };
+    // The loop is all the reader joined in this sketch, and every side of it is solid.
+    if joined.iter().filter(drawn).count() != 4
+        || entities
+            .iter()
+            .filter(|e| joined_in_stored_order(e))
+            .count()
+            != 4
+        || !corners_out_of_order(&joined)
+    {
+        return None;
+    }
+    let held = |kind: &str| {
+        rows(model, "sketch_constraints")
+            .filter(of_sketch)
+            .filter(|row| {
+                row.pointer("/definition/native_kind")
+                    .and_then(Value::as_str)
+                    == Some(kind)
+            })
+            .count()
+    };
+    if held(HORIZONTAL) != 2 || held(VERTICAL) != 2 {
+        return None;
+    }
+    let corners: Vec<P2> = joined
+        .iter()
+        .map(|entity| super::sketch::p2(entity.pointer("/geometry/start")))
+        .collect::<Option<_>>()?;
+    let [u, v] = [0, 1].map(|axis| {
+        let mut values: Vec<f64> = corners
+            .iter()
+            .filter_map(|corner| corner.get(axis).copied())
+            .collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup_by(|a, b| (*a - *b).abs() <= EPS);
+        values
+    });
+    let ([left, right], [low, high]) = (u.as_slice(), v.as_slice()) else {
+        return None;
+    };
+    let outline = [
+        [*left, *low],
+        [*right, *low],
+        [*right, *high],
+        [*left, *high],
+    ];
+    // Each of the four must be one of the stored corners.
+    if !outline.iter().all(|corner| {
+        corners
+            .iter()
+            .any(|stored| super::sketch::distance(*corner, *stored) <= 2.0 * EPS)
+    }) {
+        return None;
+    }
+    let [a, b, c, d] = outline;
+    let [first, second, third, fourth] = members.map(str::to_owned);
+    Some([(first, a, b), (second, b, c), (third, c, d), (fourth, d, a)])
 }
 
 /// Whether two closed rings cross or run along each other: some edge of one meets an edge of
