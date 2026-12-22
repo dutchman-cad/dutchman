@@ -6931,6 +6931,10 @@ fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
 pub(crate) const OUTSIDE_TOO_SMALL: &str =
     "the outside cut region is too small for a measured input body";
 
+/// Past a meeting point inside the body, the file does not say which extension goes on.
+pub(crate) const MEETS_INSIDE: &str =
+    "the extensions of an open profile meet inside the body, and no stored result shows which one goes on";
+
 /// An estimated outside-cut rectangle is sufficient only when it encloses every
 /// measured input box, with the same positional clearance as profile proofs.
 pub(crate) fn outside_contained(
@@ -7025,6 +7029,32 @@ pub(crate) fn outside_contained(
             }
         }
     }
+    if let Some(meeting) = bounds.get("meeting") {
+        let meeting: [f64; 2] =
+            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+        for body in bodies {
+            let center = body.center.ok_or(unmeasured)?;
+            let lengths = body.lengths.ok_or(unmeasured)?;
+            // The box of the body along each sketch axis.
+            let inside = [x, y].iter().zip(meeting).all(|(axis, at)| {
+                let middle: f64 = center
+                    .iter()
+                    .zip(origin)
+                    .zip(axis)
+                    .map(|((c, o), a)| (c - o) * a)
+                    .sum();
+                let half: f64 = lengths
+                    .iter()
+                    .zip(axis)
+                    .map(|(l, a)| (l * a).abs() / 2.0)
+                    .sum();
+                (at - middle).abs() <= half + crate::tolerances::FACE_POSITION_MM
+            });
+            if inside {
+                return Err(MEETS_INSIDE.to_owned());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -7064,6 +7094,14 @@ mod outside_containment_tests {
             outside_contained(&bounds, None, None, None),
             Err("the outside cut has no measured input body".to_owned())
         );
+        for (meeting, proof) in [
+            ([3.0, 0.0], Ok(())),
+            ([0.5, 0.5], Err(MEETS_INSIDE.to_owned())),
+        ] {
+            let mut closed = bounds.clone();
+            closed["meeting"] = serde_json::json!(meeting);
+            assert_eq!(outside_contained(&closed, None, Some(&[body]), None), proof);
+        }
         let unmeasured = Placed {
             lengths: None,
             ..body

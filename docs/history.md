@@ -1011,3 +1011,9 @@ records construction inputs or placement steps. The report then carries the Info
 Configuration overrides still stop
 mapping. A resolved datum plane keeps its placement when a native option only names
 its construction method; the report notes that method.
+
+When the two tangent extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.
