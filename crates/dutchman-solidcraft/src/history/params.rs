@@ -254,8 +254,11 @@ fn inventor_model_parameter(parameter: &DesignParameter) -> bool {
 fn display_unit(parameter: &DesignParameter) -> Option<&str> {
     let unit = parameter.properties.get("display_unit")?.as_str();
     match (&parameter.value, unit) {
-        (Some(ParameterValue::Length(_)), "mm" | "cm" | "m" | "in" | "ft")
-        | (Some(ParameterValue::Angle(_)), "deg" | "rad") => Some(unit),
+        (Some(ParameterValue::Length(_)), "mm" | "cm" | "m" | "in" | "ft") => Some(unit),
+        // The floor returns angular parameter values in the display unit;
+        // newer engines return degrees. A degree display makes both comparable
+        // without guessing which numeric convention an evaluator uses.
+        (Some(ParameterValue::Angle(_)), "deg" | "rad") => Some("deg"),
         _ => None,
     }
 }
@@ -1018,6 +1021,24 @@ mod map_tests {
             row["owner"] = json!("f3d:model:feature#1");
         }
         row
+    }
+
+    #[test]
+    fn angular_display_units_are_degrees_on_every_engine() {
+        let model = with(
+            cube(),
+            json!([]),
+            json!([parameter(
+                1,
+                "slope",
+                "90 deg",
+                json!({"kind":"angle","value":std::f64::consts::FRAC_PI_2}),
+                false,
+            )]),
+        );
+        let (params, _) = map(&model, &mut Report::default());
+        assert_eq!(params[0]["unit"], "deg");
+        assert_eq!(params[0]["expr"], "90 deg");
     }
 
     #[test]

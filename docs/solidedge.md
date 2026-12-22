@@ -132,3 +132,7 @@ A blend whose input topology is not stored can use its two finite, distinct
 edge endpoints and parallel direction. Dutchman proves exactly one straight edge
 with those endpoints on the replayed input body before keeping the blend. A
 longer collinear edge or an ambiguous match is refused; verification still applies.
+
+Extrudes that start at an offset measure it along the stated direction, also when the design
+reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
+direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
