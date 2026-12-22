@@ -34,7 +34,11 @@ pub(crate) fn map(
     let travel = construction
         .get("travel")
         .ok_or("its helix travel is missing")?;
-    if travel.get("kind").and_then(Value::as_str) != Some("axial") {
+    let kind = travel.get("kind").and_then(Value::as_str);
+    if kind == Some("conical") {
+        return Err("conical helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth or cone angle".into());
+    }
+    if kind != Some("axial") {
         return Err("spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth".into());
     }
     if number(construction.get("cone_angle")) != Some(0.0) {
