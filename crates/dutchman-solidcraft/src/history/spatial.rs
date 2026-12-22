@@ -223,6 +223,39 @@ pub(crate) fn map(
     Ok(out)
 }
 
+/// The two ends of an open curve, each with the direction the curve runs there when it states
+/// it exactly (a line or an arc), or `None` for a closed one.
+pub(super) fn ends(geometry: &Value) -> Result<Option<[super::circular_section::End; 2]>, String> {
+    use super::circular_section::End;
+    let mut builder = Builder::default();
+    entity_geometry("path", geometry, &mut builder)?;
+    let [wire] = builder.wires.as_slice() else {
+        return Ok(None);
+    };
+    let points = wire
+        .get("pts")
+        .and_then(Value::as_array)
+        .ok_or("a path curve without points")?;
+    let at = |point: Option<&Value>| {
+        point.and_then(|point| serde_json::from_value::<V3>(point.clone()).ok())
+    };
+    let (Some(start), Some(end)) = (at(points.first()), at(points.last())) else {
+        return Err("its path has a curve without ends".to_owned());
+    };
+    let sub = |[a0, a1, a2]: V3, [b0, b1, b2]: V3| [a0 - b0, a1 - b1, a2 - b2];
+    let along = |p: V3| match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => Some(sub(end, start)),
+        Some("arc") => Circle::read(geometry)
+            .ok()
+            .map(|circle| cross(circle.normal, sub(p, circle.center))),
+        _ => None,
+    };
+    Ok(Some([start, end].map(|p| End {
+        at: p,
+        along: along(p),
+    })))
+}
+
 /// The wires one entity's `geometry` becomes, or why none.
 fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Result<(), String> {
     let kind = geometry

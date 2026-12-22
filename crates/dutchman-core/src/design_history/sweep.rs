@@ -50,6 +50,8 @@ pub(super) fn project(
             map.insert("section".into(), json!({"kind":"generated"}));
         }
         Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else if operation.get("section").and_then(kind) == Some("generated") {
+        Some(generated_section(operation, _binder)?)
     } else {
         None
     };
@@ -304,6 +306,30 @@ impl Selections<'_> {
             "value":{"sketch":id,"curves":curves}}),
         )
     }
+}
+
+/// A section stated by size: a circle and its diameter. The other shapes are named.
+fn generated_section(operation: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let shape = operation
+        .pointer("/section/shape")
+        .ok_or("its sweep section is not resolved")?;
+    match kind(shape) {
+        Some("circle") => {}
+        Some("square") => {
+            return Err("sweeps with generated square sections are not mapped yet".into())
+        }
+        Some("triangle") => {
+            return Err("sweeps with generated triangular sections are not mapped yet".into())
+        }
+        _ => return Err("its sweep section is not supported yet".into()),
+    }
+    if payload(shape).get("inner_diameter").is_some() {
+        return Err("sweeps with hollow circular sections are not mapped yet".into());
+    }
+    let diameter = payload(shape)
+        .get("diameter")
+        .ok_or("the diameter of its circular section is not stated")?;
+    Ok(json!({"kind":"generated","value":{"kind":"circle","diameter":binder.number(diameter)?}}))
 }
 
 fn native_options(op: &Value) -> Result<(), String> {
