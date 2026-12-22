@@ -1641,9 +1641,10 @@ fn blend(
                     &["edges", "size", "flip", "reference", "measure"],
                     &[],
                 )?;
-                if set.get("measure").is_some_and(|measure| {
-                    measure != &json!("offset") && measure != &json!({"kind":"offset"})
-                }) {
+                if set
+                    .get("measure")
+                    .is_some_and(|measure| super::json::kind(measure) != Some("offset_faces"))
+                {
                     return Err(
                         "chamfer measurements other than face offsets are not supported yet".into(),
                     );
@@ -2491,21 +2492,32 @@ mod blend_tests {
 
     #[test]
     fn chamfer_offset_measure_preserves_face_distances() {
-        for measure in [json!("offset"), json!({"kind":"offset"})] {
+        use cadmpeg_ir::design::ops::dressup::ChamferMeasure;
+        let chamfer = |measure: Option<ChamferMeasure>| {
             let mut operation = json!({"sets":[{
                 "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-                "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
-                "measure":measure
+                "size":{"kind":"distance","value":{"kind":"literal","value":0.4}}
             }]});
-            let binder = Binder::new(&Value::Null);
-            let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
+            if let Some(measure) = measure {
+                operation["sets"][0]["measure"] = serde_json::to_value(measure).unwrap();
+            }
+            blend(
+                "chamfer",
+                &operation,
+                "f",
+                &[],
+                false,
+                &Binder::new(&Value::Null),
+            )
+        };
+        for measure in [None, Some(ChamferMeasure::OffsetFaces)] {
+            let (row, _) = chamfer(measure).unwrap();
             assert_eq!(
                 row["value"]["groups"][0]["spec"],
                 json!({"kind":"distance","distance":0.4})
             );
-            operation["sets"][0]["measure"] = json!("chord");
-            assert!(blend("chamfer", &operation, "f", &[], false, &binder).is_err());
         }
+        assert!(chamfer(Some(ChamferMeasure::AlongFaces)).is_err());
     }
 
     #[test]
