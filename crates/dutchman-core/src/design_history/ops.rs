@@ -635,6 +635,14 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+// Keep proof collection and its sole reader on the same exact output contract.
+pub(super) fn reads_join_proof(output: &Value) -> bool {
+    output
+        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"unread"}}}})
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -699,12 +707,7 @@ pub(super) fn extrude_op(
     {
         return required_op(output);
     }
-    if output
-        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
-        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
-        "picks":{"kind":"unread"}}}})
-        && plan.proven_joins.contains_key(feature)
-    {
+    if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
@@ -1184,6 +1187,15 @@ fn extrude(
         }
         Some(origin) if kind(origin) == Some("offset") => {
             let offset = binder.number(payload(origin))?;
+            // CADIR measures the origin along the stated direction; the model view
+            // measures it along the sketch normal. Do this before a span against
+            // the direction reverses travel: that does not move the origin.
+            let offset = match reversed {
+                Some(true) => -offset,
+                Some(false) => offset,
+                // Preserve the existing unresolved-direction refusal in the mapper.
+                None => offset,
+            };
             row.insert(
                 "start".to_owned(),
                 json!({"kind": "offset_profile_plane", "offset": offset}),
