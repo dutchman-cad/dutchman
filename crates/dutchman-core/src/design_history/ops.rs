@@ -1060,6 +1060,29 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     Ok(scaled.map(|part| part / length))
 }
 
+/// Material side, viewed along the stored chain with its normal toward the viewer.
+const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
+
+/// Never discard a stated material side while mapping an extrusion as closed loops.
+fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
+    let Some(side) = operation
+        .get("native_options")
+        .and_then(|options| options.get(OPEN_PROFILE_SIDE))
+    else {
+        return Ok(None);
+    };
+    if !matches!(side.as_str(), Some("left" | "right")) {
+        return Err(
+            "its open profile material side is not resolved; keep the original geometry".into(),
+        );
+    }
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if operation_of(output)? != Some("cut") {
+        return Err("an open profile join or new body is not supported yet: it needs the body surface as a boundary; keep the original geometry".into());
+    }
+    Ok(side.as_str())
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -1067,6 +1090,7 @@ fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    let open_side = open_profile_side(operation)?.map(str::to_owned);
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
     if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
@@ -1103,6 +1127,9 @@ fn extrude(
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
+    if let Some(side) = open_side {
+        row.insert("open_side".to_owned(), json!(side));
+    }
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
     }
@@ -3568,5 +3595,54 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+}
+#[cfg(test)]
+mod open_profile_side_tests {
+    use super::*;
+
+    #[test]
+    fn stated_cut_sides_are_never_silently_discarded() {
+        for side in ["left", "right"] {
+            let mut operation = json!({"output":{"boolean":{
+                "kind":"apply","op":{"kind":"cut"}}}});
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), json!(side));
+            operation
+                .as_object_mut()
+                .unwrap()
+                .insert("native_options".into(), json!(options));
+            assert_eq!(open_profile_side(&operation).unwrap(), Some(side));
+        }
+    }
+
+    #[test]
+    fn joins_and_new_bodies_need_a_surface_boundary() {
+        for boolean in [
+            json!({"kind":"new_body"}),
+            json!({"kind":"apply","op":{"kind":"join"}}),
+        ] {
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), json!("left"));
+            let operation = json!({"output":{"boolean":boolean},"native_options":options});
+            assert!(open_profile_side(&operation)
+                .unwrap_err()
+                .contains("body surface"));
+        }
+    }
+
+    #[test]
+    fn unresolved_material_sides_are_refused() {
+        for side in [json!(null), json!("both"), json!(false)] {
+            let operation = json!({"native_options":{OPEN_PROFILE_SIDE:side}});
+            assert!(open_profile_side(&operation)
+                .unwrap_err()
+                .contains("not resolved"));
+        }
+    }
+
+    #[test]
+    fn ordinary_profiles_keep_the_existing_mapping() {
+        assert!(open_profile_side(&json!({})).is_ok());
     }
 }
