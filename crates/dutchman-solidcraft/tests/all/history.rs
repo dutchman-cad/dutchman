@@ -13753,21 +13753,6 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     let _integration_test = crate::parallel_test();
-    // Ten thousand state positions once made the fixture builder quadratic, and this test
-    // spun for most of an hour in CI. Fail fast instead of holding a runner.
-    let (done, finished) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let outcome = std::panic::catch_unwind(curved_end_state_and_membership_limits);
-        let _ = done.send(outcome);
-    });
-    match finished.recv_timeout(std::time::Duration::from_secs(300)) {
-        Ok(Ok(())) => {}
-        Ok(Err(panic)) => std::panic::resume_unwind(panic),
-        Err(_) => panic!("the state and membership limit checks took over 5 minutes"),
-    }
-}
-
-fn curved_end_state_and_membership_limits() {
     for case in ["too many states", "absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -13838,6 +13823,14 @@ fn curved_end_state_and_membership_limits() {
                         .is_none_or(|index| index < original_states)
                 });
             model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+            // Ten thousand positions, but only a few states for the conversion to resolve.
+            // Count them rather than timing the run, which depends on the machine.
+            assert!(model.ir.design.features.len() > 10_000);
+            assert!(
+                model.ir.design.evaluations.len() < 100,
+                "{} stored states",
+                model.ir.design.evaluations.len()
+            );
         }
         eprintln!("historical state limits: {case}: converting fixture");
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
