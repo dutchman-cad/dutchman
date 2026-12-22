@@ -38,6 +38,7 @@ pub mod report_policy;
 pub mod report_send;
 pub mod repro;
 pub mod saved_report;
+mod sc_input;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod shutdown;
@@ -913,6 +914,9 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if features::sc_input() && sc_input::is_design(input) {
+        return sc_input::convert(input, output, options, replace);
+    }
     if let Err(message) = check_output_is_not_input(input, output) {
         return json::failure(json::CONVERT, json::input(input), &message);
     }

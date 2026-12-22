@@ -1487,7 +1487,7 @@ fn blocked_failure(cli: &Path) -> Option<String> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn launch_failure(cli: &Path, err: std::io::Error) -> String {
+pub(crate) fn launch_failure(cli: &Path, err: std::io::Error) -> String {
     blocked_failure(cli).unwrap_or_else(|| format!("cannot run {}: {err}", cli.display()))
 }
 
@@ -3785,7 +3785,7 @@ fn check_must_stop() -> bool {
 
 /// Waits for `child` until `deadline`, killing it then.
 #[cfg(not(target_family = "wasm"))]
-fn wait(
+pub(crate) fn wait(
     child: &mut Process,
     cli: &Path,
     deadline: Option<Instant>,
