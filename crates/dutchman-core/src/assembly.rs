@@ -4753,12 +4753,12 @@ fn slice(
             }
             // Only the design of a step that isn't projected names the sketch, so the walk
             // above has not reached it or what it holds.
-            let mut reached: Vec<&str> = rows
-                .get_key_value(sketch)
-                .map(|(id, _)| id.as_str())
-                .into_iter()
-                .filter(|id| keep.insert(id, ()).is_none())
-                .collect();
+            let mut reached: Vec<&str> = Vec::new();
+            if let Some((id, _)) = rows.get_key_value(sketch) {
+                if keep.insert(id.as_str(), ()).is_none() {
+                    reached.push(id.as_str());
+                }
+            }
             while let Some(id) = reached.pop() {
                 let Some(entry) = rows.get(id) else {
                     continue;
