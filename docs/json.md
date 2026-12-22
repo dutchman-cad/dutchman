@@ -1364,7 +1364,7 @@ Unavailable checks never strengthen the existing overall verification status.
 Results with missing linked parts, parts left out, unplaced parts, or missing geometry have
 `ok: false` even when their output was written. `incomplete` counts them; `failed` counts them
 too, as it always has, so `converted` plus `failed` is still every file, and `failed` minus
-`incomplete` is the files with no usable report of a design. Their individual reports retain the
+`incomplete` is the files that gave no design. Their individual reports retain the
 partial verification and completeness counts.
 
 `dutchman convert-all --json --out-dir DIR <files and folders>…` converts every file named, and
