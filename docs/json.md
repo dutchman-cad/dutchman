@@ -2597,7 +2597,7 @@ file was written. See [Modules that write](modules.md#modules-that-write).
   "module": {"name": "summary", "version": "0.6.2"},
   "input": "plate.FCStd",
   "output": "plate.txt",
-  "history": "none",
+  "history": "partly",
   "counts": {"mapped": 2, "frozen": 0, "dropped": 1, "not_reported": 0},
   "steps": [
     {"id": "s1", "name": "Sketch", "outcome": "mapped"},
@@ -2607,6 +2607,38 @@ file was written. See [Modules that write](modules.md#modules-that-write).
   "notes": [{"severity": "Info", "message": "A summary is plain text and holds no geometry."}]
 }
 ```
+
+## Community modules: `dutchman.modules/1`
+
+`dutchman module list --json` prints one document:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.modules/1`. |
+| `source.saved_copy` | True when the list shown is the copy saved earlier, because a fresh one could not be fetched or used. |
+| `source.age_seconds` | How old the saved copy is; null for a fresh list. |
+| `source.problem` | Why a fresh list was not used; null when it was. |
+| `modules[]` | Every module the list holds, in the list's order. |
+| `modules[].name`, `display_name`, `description`, `author`, `repository`, `license` | As in the list. |
+| `modules[].standing` | `official`, `community`, or `unverified`. |
+| `modules[].reads`, `writes` | The extensions, without the dot. |
+| `modules[].interface`, `version` | The module interface and the version the list holds. |
+| `modules[].installed` | True when a program of this name is installed. |
+| `modules[].installed_version` | Its version; null when it is not installed or did not answer `info`. |
+| `modules[].update_available` | True when a newer version is listed and can be installed on this computer. |
+| `modules[].available_here` | True when the list has a download for this computer and this Dutchman's interface. |
+| `modules[].withdrawn` | `{"reason"}` when the module was withdrawn; otherwise null. |
+| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why `info` failed). |
+| `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. |
+| `notes[]` | One sentence for each entry that was left out of the list, and why. |
+
+The list itself is `dutchman.module-list/1`, described by
+[dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json). What
+`dutchman module install` installed is recorded in `modules-installed.json` in the per-user
+modules folder as `dutchman.modules-installed/1`: `modules[]` with `name`, `version`, `sha256` (of
+the installed program), `repository`, and `time` (UTC, `YYYY-MM-DDTHH:MM:SSZ`). Dutchman keeps
+the last good list in its cache folder as `module-list.json` (`dutchman.module-list-cache/1`) for
+use without a connection.
 
 ## Preflight
 

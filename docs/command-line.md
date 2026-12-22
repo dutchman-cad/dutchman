@@ -790,6 +790,33 @@ On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
 
+## Community modules: list, install, remove
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+`list` shows the [list of community modules](modules.md#community-modules): each module's
+version, author, standing, the extensions it reads and writes, whether you have it, and whether an
+update is listed; then the modules you have that are not on the list, and a warning for each one
+that was withdrawn. `--json` prints `dutchman.modules/1` (see [Machine-readable reports](json.md#community-modules-dutchmanmodules1)).
+Without a connection it shows the copy saved last time and says how old it is.
+
+`install` prints who made the module, its repository, license, standing, and version, and warns
+that a module is a full program made by someone else that can do anything you can do on this
+computer, that we do not maintain it, and that we have not done a security review. It asks before
+it goes on (the default is no). Without a terminal it needs `--yes`, which still prints the
+warning. It checks the download's size and SHA-256 before it opens anything, runs the program once
+to ask `info`, and replaces the old file only when everything matches. A program of the same name
+that we did not install is not replaced without `--force`. `remove` removes only a program we
+installed and that has not changed since; `--force` removes another one. Neither command touches
+the Electronics module, follows a link, or leaves your per-user modules folder.
+
+A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
+turns the downloads off.
+
 ## Dutchman's own folders
 
 Dutchman keeps settings, caches, logs, and installed modules in your user folders (for example
@@ -862,6 +889,9 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman module` | Work with modules: separate programs that add a file format. |
 | `dutchman module export` | Write the folder a module gets for a design. |
 | `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module list` | Show the community modules and which you have. |
+| `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

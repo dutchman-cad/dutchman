@@ -29,6 +29,7 @@ pub mod json;
 pub mod link;
 pub mod mark;
 pub mod mcp;
+pub mod module_list;
 pub mod modules;
 pub mod numeric_options;
 pub mod onshape;

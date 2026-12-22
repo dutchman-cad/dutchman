@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs};
 use dutchman_core::design_history::handover;
 use dutchman_core::module_host::{self, Outcome, Written};
 use dutchman_core::{Error, Format, Report, Severity};
@@ -61,6 +62,12 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Show the community modules: programs other people made, and which of them you have.
+    List(ListArgs),
+    /// Download a community module, check it, and install it.
+    Install(InstallArgs),
+    /// Remove a module that `dutchman module install` installed.
+    Remove(RemoveArgs),
 }
 
 /// Why a command failed: what to say, and the JSON to print instead when `--json` was asked for.
@@ -86,6 +93,9 @@ const LISTED: usize = 20;
 /// Runs the command and returns what to print.
 pub fn run(command: &Command) -> Result<String, Failure> {
     match &command.action {
+        Action::List(args) => module_list::run_list(args).map_err(Failure::from),
+        Action::Install(args) => module_list::run_install(args).map_err(Failure::from),
+        Action::Remove(args) => module_list::run_remove(args).map_err(Failure::from),
         Action::Export { input, out } => {
             let manifest = export(input, out)?;
             let count = |state: &str| manifest.pointer(state).and_then(Value::as_u64).unwrap_or(0);

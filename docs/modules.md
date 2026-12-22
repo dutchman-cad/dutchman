@@ -106,6 +106,63 @@ The conversion then goes on like any other: Results card, report, `--json`.
   100,000 files in its folder, and Dutchman keeps at most 16 MiB of its output on stdout and
   64 KiB on stderr. The package itself is limited as described below.
 
+## Community modules
+
+Other people make modules too. The **list of community modules** is one public file on GitHub,
+`https://raw.githubusercontent.com/dutchman-cad/modules/main/index.json`, with one entry per
+module. There is no website. Three commands read it:
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+**A module is a full program made by someone else.** It runs with all of your rights: it can do
+anything you can do on this computer, there is no sandbox, we do not maintain it, and we have not
+done a security review of it. Install only modules whose author you trust.
+
+`list` shows every module on the list with its version, author, standing (`official`,
+`community`, or `unverified`), the extensions it reads and writes, whether you have it, and
+whether a newer version is listed. Then it shows the modules you have that are not on the list,
+and a warning, with the reason given, for each one you have that was withdrawn. When there is no
+connection, it shows the copy of the list saved last time and says how old it is.
+
+`install` shows who made the module, its repository, license, standing, and version, and the
+warning above, then asks (the answer is no unless you type `y`). Without a terminal it needs
+`--yes`; `--yes` still prints the warning. Then it:
+
+1. downloads the file into a temporary folder inside your modules folder;
+2. checks its size and SHA-256 against the list before it opens anything;
+3. takes out only the one program (a `.zip` or `.tar.gz` must hold exactly that program, named
+   `dutchman-NAME` (`dutchman-NAME.exe` for Windows), and nothing else; no folders, links, or other
+   files, also not the hidden `._` files macOS adds or a `./` before the name);
+4. runs the program once to ask `info`, and checks its name, version, and interface against the
+   list;
+5. moves it into your modules folder in one step. If anything fails, the old version stays.
+
+It refuses a module that was withdrawn, has no download for this computer, or uses a module
+interface this Dutchman does not. Installing a name again updates it; the same or an older
+version says so and changes nothing. A program of the same name that we did not install (or that
+changed since we installed it) is not replaced without `--force`, even when `list` shows an update. What we installed is recorded
+in `modules-installed.json` in your modules folder (`dutchman.modules-installed/1`: name,
+version, SHA-256 of the program, repository, and time).
+
+`remove` removes only a program we recorded and whose SHA-256 still matches; otherwise it says
+why and needs `--force`. It never removes the Electronics module (it has its own updater), never
+follows a link, and never touches anything outside your modules folder.
+
+The list is untrusted input. Dutchman refuses a list over 4 MiB or with more than 2,000 modules,
+leaves out an entry that breaks the format (with a note) and keeps the rest, leaves out both of
+two entries with one name, and refuses text with control characters. A download must be an
+`https` release file of the entry's own repository. The format is
+[dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json); how to get a
+module listed, and what we check before we list it, is in the list's own README (its starting
+content is `packaging/module-list/` in the Dutchman repository). The list and the saved copy
+are fetched only when you run these commands; see [Privacy](privacy.md). Set
+`DUTCHMAN_NO_DOWNLOADS=1` to turn the downloads off: `list` then shows the saved copy, and
+`install` is refused.
+
 ## tscircuit boards
 
 The electronics module reads [tscircuit](https://tscircuit.com) boards from two kinds of file:
