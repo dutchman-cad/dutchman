@@ -290,10 +290,11 @@ fn pinned_plane(
     let mut first: Option<StatedPlane> = None;
     let mut ids = Vec::new();
     for pick in picks {
-        if pick.get("occurrence").is_some_and(super::ops::stated) {
+        // A pick states a context when it resolves outside the extrude's own definition.
+        if pick.get("context").is_some_and(super::ops::stated) {
             return Err(
-                "its pinned extent face is picked in a component occurrence, which is not \
-                 supported yet"
+                "its pinned extent face is picked in a component occurrence or another \
+                 component, which is not supported yet"
                     .into(),
             );
         }
@@ -1172,7 +1173,7 @@ mod pinned_plane_tests {
         let mut tilted = plane_at(7.0);
         tilted["normal"] = json!({"x":0.0,"y":0.6,"z":0.8});
         let mut occurrence = pick(Some("a"), None);
-        occurrence["occurrence"] = json!("synthetic:occurrence");
+        occurrence["context"] = json!({"kind":"occurrence","value":{}});
         let mut two = pick(Some("a"), Some(plane_at(7.0)));
         two["resolved"] = json!([{"kind":"face","value":"a"},{"kind":"face","value":"high"}]);
         let mut bounded = pick(Some("a"), Some(plane_at(7.0)));
