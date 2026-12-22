@@ -590,6 +590,113 @@ fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Opt
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
 }
 
+/// Restrict the enclosure to the selected whole loops, including every hole.
+/// Shared boundaries between two selected regions disappear from their union.
+pub(super) fn outside_loops(
+    source: &Value,
+    entities: &[Value],
+    mapped: &Mapped,
+    selection: &Value,
+) -> Result<Value, String> {
+    let refused = "an outside cut profile needs resolved whole loops; not supported yet";
+    let loops = super::crossing::loops(source);
+    if loops.len() > MAX_WHOLE_PROFILES {
+        return Err(refused.to_owned());
+    }
+    let refs: Vec<&Value> = entities.iter().collect();
+    let regions = match selection.get("type").and_then(Value::as_str) {
+        Some("points") => {
+            let points = selection
+                .get("points")
+                .and_then(Value::as_array)
+                .filter(|points| points.len() <= MAX_WHOLE_PROFILES)
+                .and_then(|points| {
+                    points
+                        .iter()
+                        .map(|point| {
+                            let values = point.as_array()?;
+                            Some([values.first()?.as_f64()?, values.get(1)?.as_f64()?])
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or(refused)?;
+            super::crossing::point_regions(source, &refs, &points).ok_or(
+                "an outside cut point needs exactly one region with resolved separated loops; not supported yet",
+            )?
+        }
+        Some("whole_boundaries") => {
+            let profiles = selection
+                .get("profiles")
+                .and_then(Value::as_array)
+                .filter(|rows| !rows.is_empty() && rows.len() <= MAX_WHOLE_PROFILES)
+                .ok_or(refused)?;
+            let named = loops
+                .iter()
+                .map(|members| {
+                    let ids = members
+                        .iter()
+                        .map(|member| curve_ids(member.get("entity"), mapped, false))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut ids: Vec<String> = ids.into_iter().flatten().collect();
+                    ids.sort();
+                    Ok(ids)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut regions = Vec::new();
+            for profile in profiles {
+                let holes = profile
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .filter(|holes| holes.len() <= MAX_WHOLE_PROFILES)
+                    .ok_or(refused)?;
+                let mut region = Vec::new();
+                for boundary in std::iter::once(profile.get("outer").ok_or(refused)?).chain(holes) {
+                    let ids = boundary
+                        .as_array()
+                        .ok_or(refused)?
+                        .iter()
+                        .map(|id| id.as_str().map(str::to_owned).ok_or(refused.to_owned()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut ids = ids;
+                    ids.sort();
+                    let matches: Vec<_> = named
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ring)| **ring == ids)
+                        .map(|(i, _)| i)
+                        .collect();
+                    let [index] = matches.as_slice() else {
+                        return Err(refused.to_owned());
+                    };
+                    region.push(*index);
+                }
+                if !regions.contains(&region) {
+                    regions.push(region);
+                }
+            }
+            regions
+        }
+        _ => return Err(refused.to_owned()),
+    };
+    let mut boundary = BTreeSet::new();
+    for region in regions {
+        for index in region {
+            if !boundary.insert(index) {
+                boundary.remove(&index);
+            }
+        }
+    }
+    if boundary.is_empty() {
+        return Err(refused.to_owned());
+    }
+    let selected = boundary
+        .into_iter()
+        .map(|index| loops.get(index).map(|members| members.to_vec()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(refused)?;
+    Ok(json!({"profiles":selected}))
+}
+
 /// What an outside cut takes from its region sketch: the enclosing rectangle and the profile's
 /// loops under even-odd nesting, so the rectangle's ring and the holes inside the profile go and
 /// the profile's own material stays. SolidCraft's `all` takes every region of the sketch, the
@@ -1877,6 +1984,60 @@ mod tests {
             end: Some(b),
             center: None,
         })
+    }
+
+    #[test]
+    fn outside_points_resolve_loops_and_refuse_boundary_or_missing_regions() {
+        let mut entities = Vec::new();
+        let mut loops = Vec::new();
+        for (i, [x, y, w, h]) in [
+            [1.0, 1.0, 4.0, 6.0],
+            [2.0, 2.0, 1.0, 2.0],
+            [7.0, 2.0, 2.0, 3.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            let mut members = Vec::new();
+            for j in 0..4 {
+                let id = format!("edge-{}", i * 4 + j);
+                members.push(json!({"entity":id,"reversed":false}));
+                let [u, v] = corners[j];
+                let [a, b] = corners[(j + 1) % 4];
+                entities.push(json!({"id":id,"geometry":{"kind":"line","start":{"u":u,"v":v},"end":{"u":a,"v":b}}}));
+            }
+            loops.push(members);
+        }
+        let source = json!({"profiles":loops});
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Test", frame, &entities).unwrap();
+        let selected = outside_loops(
+            &source,
+            &entities,
+            &mapped,
+            &json!({"type":"points","points":[[1.5,1.5],[8.0,3.0]]}),
+        )
+        .unwrap();
+        assert_eq!(selected["profiles"].as_array().unwrap().len(), 3);
+        let inside_hole = outside_loops(
+            &source,
+            &entities,
+            &mapped,
+            &json!({"type":"points","points":[[2.5,3.0]]}),
+        )
+        .unwrap();
+        assert_eq!(inside_hole["profiles"].as_array().unwrap().len(), 1);
+        for point in [[1.0, 1.0], [20.0, 20.0]] {
+            assert!(outside_loops(
+                &source,
+                &entities,
+                &mapped,
+                &json!({"type":"points","points":[point]})
+            )
+            .unwrap_err()
+            .contains("exactly one region"));
+        }
     }
 
     #[test]

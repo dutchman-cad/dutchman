@@ -1500,7 +1500,7 @@ fn legacy_outside_region(
     let refused = "an outside cut is not supported yet: its planar profile or target bounds cannot be resolved";
     if !matches!(
         profiles.get("type").and_then(Value::as_str),
-        Some("all" | "curves")
+        Some("all" | "curves" | "whole_boundaries" | "points")
     ) {
         return Err(refused.to_owned());
     }
@@ -1605,6 +1605,32 @@ fn enclose_outside(
     if entities.len() > 10_000 {
         return Err(refused.to_owned());
     }
+    let mut source = ctx.row("sketches", sketch_id).cloned();
+    if matches!(
+        profiles.get("type").and_then(Value::as_str),
+        Some("whole_boundaries" | "points")
+    ) {
+        let selected = super::profile::outside_loops(
+            source
+                .as_ref()
+                .ok_or("an outside cut has no source loops; not supported yet")?,
+            &entities,
+            &sketch,
+            profiles,
+        )?;
+        let ids: std::collections::BTreeSet<&str> = super::crossing::loops(&selected)
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .collect();
+        entities.retain(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.contains(id))
+        });
+        source = Some(selected);
+    }
     if profiles.get("type").and_then(Value::as_str) == Some("curves") {
         let selected = profiles
             .get("loops")
@@ -1628,7 +1654,6 @@ fn enclose_outside(
         }
     }
     let id = ctx.id();
-    let source = ctx.row("sketches", sketch_id).cloned();
     let copy = enclosed_sketch(
         id,
         (sketch.origin, sketch.x_dir, sketch.y_dir),
@@ -1637,6 +1662,16 @@ fn enclose_outside(
         margin,
         source.as_ref(),
     )?;
+    if matches!(
+        profiles.get("type").and_then(Value::as_str),
+        Some("whole_boundaries" | "points")
+    ) && copy.get(OUTSIDE_PROFILES).is_none()
+    {
+        return Err(
+            "an outside cut needs separated non-crossing selected loops; not supported yet"
+                .to_owned(),
+        );
+    }
     ctx.extra.push(copy);
     Ok(id)
 }
@@ -1742,7 +1777,7 @@ fn outside_region(
 ) -> Result<(u64, bool), String> {
     if !matches!(
         profiles.get("type").and_then(Value::as_str),
-        Some("all" | "curves")
+        Some("all" | "curves" | "whole_boundaries" | "points")
     ) {
         return Err("an outside cut profile is not resolved; not supported yet".to_owned());
     }
@@ -1840,7 +1875,8 @@ mod outside_tests {
             outside_region(&feature, "missing", &json!({"type":"all"}), &mut ctx).unwrap_err();
         assert!(missing.contains("no bounds"), "{missing}");
         let unresolved =
-            outside_region(&feature, "missing", &json!({"type":"points"}), &mut ctx).unwrap_err();
+            outside_region(&feature, "missing", &json!({"type":"unresolved"}), &mut ctx)
+                .unwrap_err();
         assert!(
             unresolved.contains("profile is not resolved"),
             "{unresolved}"
