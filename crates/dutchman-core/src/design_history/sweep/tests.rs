@@ -250,3 +250,43 @@ fn explicit_sweep_targets_keep_source_order() {
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
 }
+
+#[test]
+fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
+    let rows = [
+        json!({"id":"s1","owner":"f1"}),
+        json!({"id":"s2","owner":"f2"}),
+    ];
+    let curves = [
+        json!({"id":"e1","sketch":"s1"}),
+        json!({"id":"e2","sketch":"s2"}),
+    ];
+    let sketches = index(&rows).unwrap();
+    let entities = index(&curves).unwrap();
+    let mut positions = BTreeMap::from([("f1", 0), ("f2", 1), ("sweep", 2)]);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_entity","value":"e1"}},
+        {"target":{"kind":"sketch_entity","value":"e2"}}]}});
+    let read = |positions: &BTreeMap<&str, usize>, what: &str| {
+        Selections {
+            sketches: &sketches,
+            entities: &entities,
+            positions,
+            consumer: "sweep",
+            topologies: &[],
+        }
+        .read(&selection, what)
+    };
+    assert_eq!(
+        read(&positions, "path").unwrap(),
+        json!({"kind":"sketch_chain","value":[
+            {"sketch":"s1","curve":"e1"},{"sketch":"s2","curve":"e2"}]})
+    );
+    assert!(read(&positions, "guide rail")
+        .unwrap_err()
+        .contains("spans several sketches"));
+    positions.insert("f1", 3);
+    assert!(read(&positions, "path")
+        .unwrap_err()
+        .contains("not available at input"));
+}

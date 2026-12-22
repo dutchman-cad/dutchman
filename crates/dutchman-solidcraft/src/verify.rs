@@ -724,6 +724,8 @@ pub enum VersionGate {
     ThinExtrude,
     /// Sweep paths selected from proven input edges.
     TopologicalEdges,
+    /// A sweep path joining the curves of several sketches, first stored by SolidCraft 0.45.0.
+    CrossSketchPath,
     /// Explicit flat tips compensate for changed entry-recess angle handling.
     EntryRecessTip,
     /// Editable sketch-profile coils.
@@ -804,7 +806,7 @@ impl VersionGate {
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
-            Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::MoveBody | Self::CrossSketchPath => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
