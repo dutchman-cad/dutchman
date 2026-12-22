@@ -988,3 +988,13 @@ An unevaluated blend can also state a straight segment using two finite,
 distinct endpoints and a parallel direction. The replay proof requires exactly
 one straight input edge with those endpoints, in either order. Longer collinear
 edges, curved edges, and ambiguous matches remain refused.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles, growth taper, and flat spirals remain unsupported. Flat start and end
+options must be off and their angles zero. A join with unread input targets can
+make a new body only with an explicitly empty input body state and no earlier
+possible body-producing step in its scope. Earlier unread steps or imported
+bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.

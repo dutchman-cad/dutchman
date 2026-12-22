@@ -637,6 +637,32 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// Resolve a first-solid join only with an explicitly empty input state.
+/// The shared extrusion proof also rejects every earlier possible body producer.
+pub(super) fn scoped_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if boolean.get("targets").is_none() {
+        return required_op(output);
+    }
+    if boolean.get("op").and_then(kind) != Some("join") {
+        return Err("its helix target bodies are not supported yet for cut or intersect".into());
+    }
+    let mut inputs = plan
+        .input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(feature));
+    if !matches!((inputs.next(), inputs.next()), (Some(input), None)
+        if input.get("bodies").and_then(Value::as_array).is_some_and(Vec::is_empty))
+    {
+        return Err("its helix target bodies are not supported yet: an empty input body state is not proven".into());
+    }
+    extrude_op(output, feature, plan)
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
