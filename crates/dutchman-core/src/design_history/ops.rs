@@ -2002,55 +2002,24 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             }
             _ => return None,
         };
-        let curves = pick.pointer("/witness/curves")?.as_array()?;
-        let mut edge = match curves.as_slice() {
-            [] => json!({"segment": segment_witness(pick)?}),
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => json!({"curve":curve}),
+        let curves = pick
+            .pointer("/witness/curves")?
+            .as_array()
+            .filter(|curves| !curves.is_empty())?;
+        let curve = match curves.as_slice() {
+            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
             )),
         };
+        let mut edge = json!({ "curve": curve });
         if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
             row.insert("feature".to_owned(), json!(producer));
         }
         edges.push(edge);
     }
     Some(Ok(json!({"kind":"carrier_edge","value":{"edges":edges}})))
-}
-
-// An empty curve list can still state a bounded straight edge, but only when
-// the direction independently agrees with its two finite, distinct endpoints.
-fn segment_witness(pick: &Value) -> Option<Value> {
-    let ends = pick.pointer("/witness/endpoints")?.as_array()?;
-    let [start, end] = ends.as_slice() else {
-        return None;
-    };
-    let a = vector(start)?;
-    let b = vector(end)?;
-    let d = vector(pick.pointer("/witness/direction")?)?;
-    if !a.iter().chain(&b).chain(&d).all(|v| v.is_finite()) {
-        return None;
-    }
-    let [ax, ay, az] = a;
-    let [bx, by, bz] = b;
-    let delta = [bx - ax, by - ay, bz - az];
-    let [dx, dy, dz] = delta;
-    let [ux, uy, uz] = d;
-    let length = dx.hypot(dy).hypot(dz);
-    let norm = ux.hypot(uy).hypot(uz);
-    if !length.is_finite() || !norm.is_finite() || length <= 1e-8 || norm <= 1e-12 {
-        return None;
-    }
-    let dot: f64 = delta
-        .iter()
-        .zip(d)
-        .map(|(a, b)| (a / length) * (b / norm))
-        .sum();
-    if (dot.abs() - 1.0).abs() > 1e-12 {
-        return None;
-    }
-    Some(json!({"start":start,"end":end}))
 }
 
 // Resolve only whole edges in the consumer's stored input state. A native name is
@@ -2387,27 +2356,6 @@ mod blend_tests {
             blend_edges(&selection, "blend", &[state]).unwrap()["value"]["edges"],
             json!(["a", "b"])
         );
-    }
-
-    #[test]
-    fn segment_witnesses_require_finite_ends_and_parallel_direction() {
-        let mut pick = json!({"target":{"kind":"native","value":{}},"witness":{
-            "curves":[],"endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}],
-            "direction":{"x":1.0,"y":0.0,"z":0.0}}});
-        let selection =
-            |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-        for direction in [1.0, -1.0] {
-            pick["witness"]["direction"]["x"] = json!(direction);
-            let mapped = carrier_edges(&selection(&pick)).unwrap().unwrap();
-            assert_eq!(mapped["value"]["edges"][0]["segment"]["end"]["x"], 6.0);
-        }
-        pick["witness"]["direction"] = json!({"x":0.0,"y":1.0,"z":0.0});
-        assert!(carrier_edges(&selection(&pick)).is_none());
-        pick["witness"]["direction"] = json!({"x":1.0,"y":0.0,"z":0.0});
-        pick["witness"]["endpoints"][1] = pick["witness"]["endpoints"][0].clone();
-        assert!(carrier_edges(&selection(&pick)).is_none());
-        pick["witness"]["endpoints"] = json!([]);
-        assert!(carrier_edges(&selection(&pick)).is_none());
     }
 
     #[test]
