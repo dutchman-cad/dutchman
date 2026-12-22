@@ -2737,6 +2737,7 @@ mod tests {
     fn button_and_column_header_strings_stay_within_length_budget() {
         const MAX_CHARS: usize = 43;
         let controls = [
+            Text::AppStop,
             Text::BatchCancel,
             Text::BatchConfirm,
             Text::BatchOpen,
@@ -2922,7 +2923,6 @@ mod tests {
             "Report this design…",
             "Send to Dutchman",
             "Show bundle",
-            "Stop",
             "×",
         ];
         for label in english_controls {

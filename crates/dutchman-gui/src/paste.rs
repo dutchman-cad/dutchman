@@ -7,10 +7,6 @@ use url::Url;
 
 use crate::i18n::{self, Locale, Text};
 
-/// The English of [`Text::DownloadCannotOpen`], which the tests expect.
-#[cfg(test)]
-pub(crate) const CANNOT_OPEN: &str =
-    "Dutchman can't open this link. Download the file and drop it here.";
 pub(crate) const MAX_DOWNLOAD: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -630,6 +626,9 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::sync::Mutex;
+
+    /// The English of [`Text::DownloadCannotOpen`].
+    const CANNOT_OPEN: &str = "Dutchman can't open this link. Download the file and drop it here.";
 
     const ONSHAPE: &str = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
 
