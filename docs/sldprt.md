@@ -430,3 +430,8 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+Reference planes can reuse a complete stored frame despite unread definition members,
+with a warning. Result placements, driving features and assembly definitions remain
+unsupported. Unmodified whole-plane coincidence can also reuse a stored built plane
+or a preceding datum plane; an unresolved axis still needs explicit line evidence.

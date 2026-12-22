@@ -462,8 +462,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
         for feature in features {
             if feature
-                .pointer("/definition/operation/value/link")
-                .is_none()
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("datum")
             {
                 continue;
             }
@@ -1466,6 +1467,15 @@ impl Rows {
                         .and_then(Value::as_object)
                         .filter(|options| !options.is_empty());
                     if label == "datum" {
+                        if datum::stored_member_plane(feature) {
+                            report.push_coded(
+                                Severity::Degraded,
+                                &header.name,
+                                "design-history/datum-members-unread",
+                                "Part of the plane's definition was not read; its stored frame supplies the placement.",
+                            );
+                        }
+
                         if let Some(options) = options {
                             report.push_coded(
                                 Severity::Info,

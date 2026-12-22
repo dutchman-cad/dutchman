@@ -3256,3 +3256,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+A datum plane rebuilt from its complete stored frame despite unread definition members
+reports `design-history/datum-members-unread` at `Degraded` level. The warning says
+that part of the definition was not read; it does not claim the construction was solved.
