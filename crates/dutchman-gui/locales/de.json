@@ -4214,5 +4214,20 @@
   "updates.source_build_reason": {
     "source": "source build",
     "text": "aus dem Quellcode erstellt"
-  }
+  },
+  "batch.consent": {"source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.", "text": "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."},
+  "batch.confirm": {"source": "Send", "text": "Senden"},
+  "batch.cancel": {"source": "Cancel", "text": "Abbrechen"},
+  "batch.review_title": {"source": "Review private batch upload", "text": "Privaten Stapel-Upload prüfen"},
+  "batch.attached_source": {"source": "File: {size} (limit {limit})", "text": "Datei: {size} (Limit {limit})"},
+  "batch.summary": {"source": "Summary to send", "text": "Zusammenfassung zum Senden"},
+  "batch.unsent": {"source": "Ready; nothing sent yet", "text": "Bereit; noch nichts gesendet"},
+  "batch.ready": {"source": "Sent privately to the cloud inbox", "text": "Privat an den Cloud-Posteingang gesendet"},
+  "updates.choosemodule": {"source": "Choose a module update and try again.", "text": "Modulupdate wählen und erneut versuchen."},
+  "updates.moduledownload": {"source": "The module download is unavailable. Try again.", "text": "Modul-Download nicht verfügbar. Erneut versuchen."},
+  "updates.moduleplatform": {"source": "Module updates are not supported yet on this platform.", "text": "Modulupdates werden auf dieser Plattform noch nicht unterstützt."},
+  "updates.modulefolder": {"source": "Your modules folder could not be found.", "text": "Dein Modulordner wurde nicht gefunden."},
+  "module_update.up_to_date": {"source": "Electronics module is up to date.", "text": "Elektronikmodul ist aktuell."},
+  "module_update.available": {"source": "Version {version} is available.", "text": "Version {version} verfügbar."},
+  "module_update.updated": {"source": "Updated to {version}.", "text": "Auf {version} aktualisiert."}
 }

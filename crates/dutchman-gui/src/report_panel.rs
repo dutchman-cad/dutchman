@@ -121,7 +121,14 @@ pub fn cards(
                             fit_title(ui, p, &title_text, number);
                         });
                         if let Some((label, step)) = card.button {
-                            let response = crate::ui_key::tag(ui.add(filled(p, &crate::i18n::result_text(label))), match step { Step::Join => "report.step.join", Step::Dm => "report.step.dm", Step::Github => "report.step.github" });
+                            let response = crate::ui_key::tag(
+                                ui.add(filled(p, &crate::i18n::result_text(label))),
+                                match step {
+                                    Step::Join => "report.step.join",
+                                    Step::Dm => "report.step.dm",
+                                    Step::Github => "report.step.github",
+                                },
+                            );
                             ui.data_mut(|data| data.insert_temp(button_id, response.rect.height()));
                             if response.clicked() {
                                 pressed = Some(step);

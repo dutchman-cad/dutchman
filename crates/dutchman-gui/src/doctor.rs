@@ -513,14 +513,17 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
             .pointer("/differences/placement_mm")
             .and_then(Value::as_f64);
         if let (Some(volume), Some(placement)) = (volume, placement) {
-            crate::ui_key::tag(ui.label(i18n::format(
-                locale,
-                Text::DoctorDifferences,
-                &[
-                    ("volume", &i18n::decimal(locale, volume * 100.0, 2..=2)),
-                    ("placement", &i18n::decimal(locale, placement, 3..=3)),
-                ],
-            )), "doctor.differences");
+            crate::ui_key::tag(
+                ui.label(i18n::format(
+                    locale,
+                    Text::DoctorDifferences,
+                    &[
+                        ("volume", &i18n::decimal(locale, volume * 100.0, 2..=2)),
+                        ("placement", &i18n::decimal(locale, placement, 3..=3)),
+                    ],
+                )),
+                "doctor.differences",
+            );
         }
     }
 }

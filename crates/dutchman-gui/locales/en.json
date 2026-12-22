@@ -1052,5 +1052,20 @@
   "project.with_parts": "; converting assemblies with their parts",
   "project.fallbacks": "; {count} same-name STEP exports kept as fallbacks",
   "settings.update_available": "Settings, update available",
-  "updates.source_build_reason": "source build"
+  "updates.source_build_reason": "source build",
+  "batch.consent": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
+  "batch.confirm": "Send",
+  "batch.cancel": "Cancel",
+  "batch.review_title": "Review private batch upload",
+  "batch.attached_source": "File: {size} (limit {limit})",
+  "batch.summary": "Summary to send",
+  "batch.unsent": "Ready; nothing sent yet",
+  "batch.ready": "Sent privately to the cloud inbox",
+  "updates.choosemodule": "Choose a module update and try again.",
+  "updates.moduledownload": "The module download is unavailable. Try again.",
+  "updates.moduleplatform": "Module updates are not supported yet on this platform.",
+  "updates.modulefolder": "Your modules folder could not be found.",
+  "module_update.up_to_date": "Electronics module is up to date.",
+  "module_update.available": "Version {version} is available.",
+  "module_update.updated": "Updated to {version}."
 }

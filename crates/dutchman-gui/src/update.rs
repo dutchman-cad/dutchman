@@ -890,31 +890,34 @@ impl Updater {
             .show(ctx, |ui| {
                 // More sections than a small window holds: they scroll.
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let heading = crate::ui_key::tag(ui.heading(crate::i18n::current_text(
-                    crate::i18n::Text::SettingsUpdates,
-                )), "ui.SettingsUpdates");
-                heading.ctx.accesskit_node_builder(heading.id, |node| {
-                    node.set_role(egui::accesskit::Role::Heading);
-                    node.set_label(crate::i18n::current_text(
+                    let heading = crate::ui_key::tag(
+                        ui.heading(crate::i18n::current_text(
+                            crate::i18n::Text::SettingsUpdates,
+                        )),
+                        "ui.SettingsUpdates",
+                    );
+                    heading.ctx.accesskit_node_builder(heading.id, |node| {
+                        node.set_role(egui::accesskit::Role::Heading);
+                        node.set_label(crate::i18n::current_text(
                             crate::i18n::Text::SettingsUpdates,
                         ));
                     });
-                let locale = self.combined.locale;
-                crate::theme::control_row(ui, |ui| {
-                    let changed = crate::ui_key::tag(
-                        ui.add_enabled(
-                            self.allowed,
-                            egui::Checkbox::new(
-                                &mut self.automatic,
-                                crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
+                    let locale = self.combined.locale;
+                    crate::theme::control_row(ui, |ui| {
+                        let changed = crate::ui_key::tag(
+                            ui.add_enabled(
+                                self.allowed,
+                                egui::Checkbox::new(
+                                    &mut self.automatic,
+                                    crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
+                                ),
                             ),
-                        ),
-                        "updates.automatic",
-                    )
-                    .changed();
-                    self.combined.scheduler.preferences.automatic = self.automatic;
-                    if changed {
-                        self.combined.persist();
+                            "updates.automatic",
+                        )
+                        .changed();
+                        self.combined.scheduler.preferences.automatic = self.automatic;
+                        if changed {
+                            self.combined.persist();
                         }
                         if crate::updates::settings::check(ui, self.allowed, self.automatic, locale)
                         {
@@ -954,31 +957,48 @@ impl Updater {
                                 ui.label(progress);
                             });
                         }
-                });
-                if !self.allowed {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::UpdatesDisabled,
-                        &[
-                            ("version", dutchman::BUILD_VERSION),
-                            ("reason", if self.off_reason == "source build" { crate::i18n::current_text(crate::i18n::Text::UpdatesSourceBuildReason) } else { self.off_reason }),
-                        ],
-                    )), "ui.updates_disabled");
+                    });
+                    if !self.allowed {
+                        crate::ui_key::tag(
+                            ui.label(crate::i18n::format(
+                                crate::i18n::current_locale(),
+                                crate::i18n::Text::UpdatesDisabled,
+                                &[
+                                    ("version", dutchman::BUILD_VERSION),
+                                    (
+                                        "reason",
+                                        if self.off_reason == "source build" {
+                                            crate::i18n::current_text(
+                                                crate::i18n::Text::UpdatesSourceBuildReason,
+                                            )
+                                        } else {
+                                            self.off_reason
+                                        },
+                                    ),
+                                ],
+                            )),
+                            "ui.updates_disabled",
+                        );
                     }
-                let heading =
-                    crate::ui_key::tag(ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader)), "ui.SettingsHeader");
-                heading.ctx.accesskit_node_builder(heading.id, |node| {
-                    node.set_role(egui::accesskit::Role::Heading);
+                    let heading = crate::ui_key::tag(
+                        ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader)),
+                        "ui.SettingsHeader",
+                    );
+                    heading.ctx.accesskit_node_builder(heading.id, |node| {
+                        node.set_role(egui::accesskit::Role::Heading);
                         node.set_label(crate::i18n::current_text(
                             crate::i18n::Text::SettingsHeader,
                         ));
                     });
-                crate::theme::control_row(ui, |ui| {
-                    use crate::i18n::{self, Text};
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::SettingsShowButtons)), "settings.show_buttons");
-                    for (value, label, accessible) in [
-                        (
-                            &mut self.show_donate,
+                    crate::theme::control_row(ui, |ui| {
+                        use crate::i18n::{self, Text};
+                        crate::ui_key::tag(
+                            ui.label(i18n::text(locale, Text::SettingsShowButtons)),
+                            "settings.show_buttons",
+                        );
+                        for (value, label, accessible) in [
+                            (
+                                &mut self.show_donate,
                                 Text::SettingsDonate,
                                 Text::SettingsDonateAccessibility,
                             ),
@@ -986,15 +1006,15 @@ impl Updater {
                                 &mut self.show_discord,
                                 Text::SettingsDiscord,
                                 Text::SettingsDiscordAccessibility,
-                        ),
-                    ] {
-                        let response = crate::ui_key::tag(
-                            ui.checkbox(value, i18n::text(locale, label)),
-                            accessible.id(),
-                        );
-                        response.ctx.accesskit_node_builder(response.id, |node| {
-                            node.set_label(i18n::text(locale, accessible))
-                        });
+                            ),
+                        ] {
+                            let response = crate::ui_key::tag(
+                                ui.checkbox(value, i18n::text(locale, label)),
+                                accessible.id(),
+                            );
+                            response.ctx.accesskit_node_builder(response.id, |node| {
+                                node.set_label(i18n::text(locale, accessible))
+                            });
                         }
                     });
                     ui.add_space(12.0);

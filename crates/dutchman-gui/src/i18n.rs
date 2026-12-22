@@ -62,6 +62,21 @@ texts! {
     ProjectAssemblies => "project.assemblies" [count],
     ProjectAssembly => "project.assembly" [count],
     EstimateHover => "estimate.hover",
+    BatchConsent => "batch.consent",
+    BatchConfirm => "batch.confirm",
+    BatchCancel => "batch.cancel",
+    BatchReviewTitle => "batch.review_title",
+    BatchAttachedSource => "batch.attached_source" [size, limit],
+    BatchSummary => "batch.summary",
+    BatchUnsent => "batch.unsent",
+    BatchReady => "batch.ready",
+    UpdatesChooseModule => "updates.choosemodule",
+    UpdatesModuleDownload => "updates.moduledownload",
+    UpdatesModulePlatform => "updates.moduleplatform",
+    UpdatesModuleFolder => "updates.modulefolder",
+    ModuleUpdateUpToDate => "module_update.up_to_date",
+    ModuleUpdateAvailable => "module_update.available" [version],
+    ModuleUpdateUpdated => "module_update.updated" [version],
     PlainNote0 => "result.note_0",
     PlainNote1 => "result.note_1",
     PlainNote2 => "result.note_2",
@@ -2658,11 +2673,8 @@ mod tests {
         .unwrap();
         assert!(card.starts_with("2 Bauteile verwenden Ersatzkörper"));
         assert!(card.contains("\n    U1 (QFN): Ersatzkörper; KiCad-Modell nicht gefunden unter ${KIPRJMOD}/3dmodels/chip.step"));
-        assert!(
-            card.contains(
-                "2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"
-            )
-        );
+        assert!(card
+            .contains("2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"));
         let singular = serde_json::json!({"board_model_sources":{"missing":1}});
         assert_eq!(
             dutchman::present::board_model_text_with(&singular, &|source| board_text_in(
@@ -2910,12 +2922,8 @@ mod tests {
             use proc_macro2::TokenTree;
             let tokens: Vec<_> = tokens.into_iter().collect();
             for window in tokens.windows(4) {
-                if let [
-                    TokenTree::Ident(ty),
-                    TokenTree::Punct(a),
-                    TokenTree::Punct(b),
-                    TokenTree::Ident(variant),
-                ] = window
+                if let [TokenTree::Ident(ty), TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(variant)] =
+                    window
                 {
                     if ty == "Text" && a.as_char() == ':' && b.as_char() == ':' {
                         self.0.insert(variant.to_string());

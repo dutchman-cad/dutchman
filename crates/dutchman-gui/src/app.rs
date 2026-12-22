@@ -3540,15 +3540,24 @@ impl App {
                 ThemePreference::Light => day,
                 ThemePreference::System => system,
             };
-            crate::ui_key::tag(ui.menu_button(label, |ui| {
-                for (preference, name) in themes {
-                    if crate::ui_key::tag(ui.selectable_label(current == preference, name), theme_key(preference)).clicked() {
-                        ui.ctx().set_theme(preference);
-                        theme::save_shared(preference);
-                        ui.close();
+            crate::ui_key::tag(
+                ui.menu_button(label, |ui| {
+                    for (preference, name) in themes {
+                        if crate::ui_key::tag(
+                            ui.selectable_label(current == preference, name),
+                            theme_key(preference),
+                        )
+                        .clicked()
+                        {
+                            ui.ctx().set_theme(preference);
+                            theme::save_shared(preference);
+                            ui.close();
+                        }
                     }
-                }
-            }).response, "header.theme");
+                })
+                .response,
+                "header.theme",
+            );
         } else {
             for (preference, name) in themes {
                 let choice = egui::Button::selectable(current == preference, name)
@@ -4229,38 +4238,45 @@ impl App {
                 ui,
                 &p,
                 crate::i18n::current_text(crate::i18n::Text::LeftLabel2),
-                "desktop.computer", |ui| {
+                "desktop.computer",
+                |ui| {
                     let enabled = !self.running() && !self.updater.blocks_conversions();
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::AddFiles,
                             )),
-                        ), "ui.audit_12")
-                        .clicked()
+                        ),
+                        "ui.audit_12",
+                    )
+                    .clicked()
                     {
                         (self.files_picker)(self.sender.clone(), ui.ctx().clone());
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::SyncTrayAddFolder,
                             )),
-                        ), "sync_tray.add_folder")
-                        .clicked()
+                        ),
+                        "sync_tray.add_folder",
+                    )
+                    .clicked()
                     {
                         worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::DoctorTitle,
                             )),
-                        ), "doctor.title")
-                        .clicked()
+                        ),
+                        "doctor.title",
+                    )
+                    .clicked()
                     {
                         self.notice = None;
                         self.doctor = Some(crate::doctor::Page::new(None));
@@ -5790,41 +5806,53 @@ impl App {
                 ui.label(RichText::new(crate::i18n::left_summary(summary)).color(p.tide));
             }
             self.batch_report_button(ui);
-            crate::ui_key::tag(ui.menu_button(
-                crate::i18n::current_text(crate::i18n::Text::Formats),
-                |ui| {
-                    crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                        crate::i18n::Text::L0L9CadmpegSPublishedFormatSupport,
-                    )), "ui.audit_79");
-                    for format in dutchman_core::Format::ALL {
+            crate::ui_key::tag(
+                ui.menu_button(
+                    crate::i18n::current_text(crate::i18n::Text::Formats),
+                    |ui| {
+                        crate::ui_key::tag(
+                            ui.label(crate::i18n::current_text(
+                                crate::i18n::Text::L0L9CadmpegSPublishedFormatSupport,
+                            )),
+                            "ui.audit_79",
+                        );
+                        for format in dutchman_core::Format::ALL {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format.name());
+                                ui.label(crate::i18n::format_words(format.words()));
+                                if let Some(level) = format.headline_level() {
+                                    ui.label(level);
+                                }
+                            });
+                        }
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format.name());
-                            ui.label(crate::i18n::format_words(format.words()));
-                            if let Some(level) = format.headline_level() {
-                                ui.label(level);
-                            }
+                            crate::ui_key::tag(
+                                ui.label(crate::i18n::current_text(
+                                    crate::i18n::Text::FusionToolLibraryToolsJson,
+                                )),
+                                "ui.audit_80",
+                            );
+                            ui.label(dutchman::tool_library::WORDS);
                         });
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                            crate::i18n::Text::FusionToolLibraryToolsJson,
-                        )), "ui.audit_80");
-                        ui.label(dutchman::tool_library::WORDS);
-                    });
-                },
-            ).response, "ui.audit_78");
+                    },
+                )
+                .response,
+                "ui.audit_78",
+            );
             if self.fusion_export.offered()
-                && crate::ui_key::tag(ui
-                    .add_enabled(
+                && crate::ui_key::tag(
+                    ui.add_enabled(
                         !self.running() && !self.updater.blocks_conversions(),
                         egui::Button::new(crate::i18n::current_text(
                             crate::i18n::Text::ExportFromFusion,
                         )),
-                    ), "ui.audit_81")
-                    .on_hover_text(crate::i18n::current_text(
-                        crate::i18n::Text::AskTheFusionExporterInYourFusion,
-                    ))
-                    .clicked()
+                    ),
+                    "ui.audit_81",
+                )
+                .on_hover_text(crate::i18n::current_text(
+                    crate::i18n::Text::AskTheFusionExporterInYourFusion,
+                ))
+                .clicked()
             {
                 self.fusion_export.toggle();
             }
@@ -5899,11 +5927,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(file_name(&row.input));
                 if let Some(output) = &row.output {
-                    if crate::ui_key::tag(
-                        ui.button(text(locale, Text::BatchOpen)),
-                        "batch.open",
-                    )
-                    .clicked()
+                    if crate::ui_key::tag(ui.button(text(locale, Text::BatchOpen)), "batch.open")
+                        .clicked()
                     {
                         open = Some(output.clone());
                     }
@@ -7219,16 +7244,19 @@ fn row_ui(
             ui.scope(|ui| {
                 ui.visuals_mut().extreme_bg_color = p.surface_2;
                 if let Some(job) = event.job.as_ref().filter(|_| event.assembly.is_some()) {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::JobFileOfDesignOf,
-                        &[
-                            ("a0", &(index.saturating_add(1)).to_string()),
-                            ("a1", &(files_total).to_string()),
-                            ("a2", &(job.done).to_string()),
-                            ("a3", &(job.total).to_string()),
-                        ],
-                    )), "ui.formatted_4");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::JobFileOfDesignOf,
+                            &[
+                                ("a0", &(index.saturating_add(1)).to_string()),
+                                ("a1", &(files_total).to_string()),
+                                ("a2", &(job.done).to_string()),
+                                ("a3", &(job.total).to_string()),
+                            ],
+                        )),
+                        "ui.formatted_4",
+                    );
                     ui.add(
                         egui::ProgressBar::new(
                             (if job.work_total == 0 {
@@ -7242,15 +7270,18 @@ fn row_ui(
                     );
                 }
                 if let Some(a) = &event.assembly {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::AssemblyOfParts,
-                        &[
-                            ("a0", &a.name),
-                            ("a1", &(a.done).to_string()),
-                            ("a2", &(a.total).to_string()),
-                        ],
-                    )), "ui.formatted_5");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::AssemblyOfParts,
+                            &[
+                                ("a0", &a.name),
+                                ("a1", &(a.done).to_string()),
+                                ("a2", &(a.total).to_string()),
+                            ],
+                        )),
+                        "ui.formatted_5",
+                    );
                     ui.add(
                         egui::ProgressBar::new(
                             (if a.total == 0 {
@@ -7777,16 +7808,19 @@ fn refused_fetch(row: &Row) -> bool {
 /// The card's way into the "Is there a problem?" panel for its file.
 fn report_this_file(ui: &mut egui::Ui) -> bool {
     let p = *theme::palette(ui);
-    crate::ui_key::tag(ui.add(
-        egui::Button::new(
-            RichText::new(crate::i18n::result_text(REPORT_THIS_FILE))
-                .strong()
-                .color(p.spectre),
-        )
-        .fill(p.surface_2)
+    crate::ui_key::tag(
+        ui.add(
+            egui::Button::new(
+                RichText::new(crate::i18n::result_text(REPORT_THIS_FILE))
+                    .strong()
+                    .color(p.spectre),
+            )
+            .fill(p.surface_2)
             .stroke(Stroke::new(1.0_f32, p.spectre))
             .min_size(egui::vec2(0.0, theme::control_height(ui))),
-    ), "result.report_this_file")
+        ),
+        "result.report_this_file",
+    )
     .on_hover_text(crate::i18n::current_text(
         crate::i18n::Text::ChooseThisFileInIsThereA,
     ))

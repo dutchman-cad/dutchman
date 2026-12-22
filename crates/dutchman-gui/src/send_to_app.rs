@@ -394,6 +394,8 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
     #[cfg(not(target_os = "windows"))]
     let date_format = match locale {
         Locale::En => "+%b %-d %H:%M",
+        #[cfg(test)]
+        Locale::Pending => "+%b %-d %H:%M",
         Locale::De => "+%d.%m.%Y %H:%M",
     };
     const LOCAL_TIME: &str = "show a time in local time";
@@ -405,6 +407,8 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
             "DUTCHMAN_DATE_FORMAT",
             match locale {
                 Locale::En => "MMM d HH:mm",
+                #[cfg(test)]
+                Locale::Pending => "MMM d HH:mm",
                 Locale::De => "dd.MM.yyyy HH:mm",
             },
         );
@@ -427,6 +431,8 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
         }
         command.arg(match locale {
             Locale::En => "+%b %e %H:%M",
+            #[cfg(test)]
+            Locale::Pending => "+%b %e %H:%M",
             Locale::De => date_format,
         });
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
@@ -434,9 +440,7 @@ fn local_time(value: &str, locale: Locale) -> Option<String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let output = {
         let mut command = dutchman_core::background_command("date");
-        command
-            .env("LC_ALL", "C")
-            .args(["-d", value, date_format]);
+        command.env("LC_ALL", "C").args(["-d", value, date_format]);
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     if !output.status.success() {
