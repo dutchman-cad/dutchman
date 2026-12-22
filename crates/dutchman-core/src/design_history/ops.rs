@@ -1446,8 +1446,8 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
         );
     }
     let output = operation.get("output").unwrap_or(&Value::Null);
-    if operation_of(output)? != Some("cut") {
-        return Err("an open profile join or new body is not supported yet: it needs the body surface as a boundary; keep the original geometry".into());
+    if !matches!(operation_of(output)?, Some("cut" | "join")) {
+        return Err("an open profile new body is not supported yet: it needs a closed boundary; keep the original geometry".into());
     }
     Ok(side)
 }
@@ -4315,18 +4315,17 @@ mod open_profile_side_tests {
     }
 
     #[test]
-    fn joins_and_new_bodies_need_a_surface_boundary() {
-        for boolean in [
-            json!({"kind":"new_body"}),
-            json!({"kind":"apply","op":{"kind":"join"}}),
-        ] {
+    fn joins_keep_their_side_and_new_bodies_need_a_closed_boundary() {
+        let operation = |boolean: Value| {
             let mut options = Map::new();
             options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
-            let operation = json!({"output":{"boolean":boolean},"native_options":options});
-            assert!(open_profile_side(&operation)
-                .unwrap_err()
-                .contains("body surface"));
-        }
+            json!({"output":{"boolean":boolean},"native_options":options})
+        };
+        let join = operation(json!({"kind":"apply","op":{"kind":"join"}}));
+        assert_eq!(open_profile_side(&join).unwrap(), Some("left"));
+        assert!(open_profile_side(&operation(json!({"kind":"new_body"})))
+            .unwrap_err()
+            .contains("closed boundary"));
     }
 
     #[test]

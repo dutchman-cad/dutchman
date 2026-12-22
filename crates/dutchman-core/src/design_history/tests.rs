@@ -4280,8 +4280,34 @@ fn open_cut_sides_reach_the_projected_row() {
         project(&mut ir, &mut report).unwrap();
         let cut_row = rows(&ir)
             .into_iter()
-            .find(|r| operation(r)["open_side"] == side)
+            .find(|r| operation(r)["value"]["open_side"] == side)
             .unwrap();
-        assert_eq!(operation(&cut_row)["op"], "cut");
+        assert_eq!(operation(&cut_row)["value"]["op"], "cut");
+    }
+}
+#[test]
+fn open_join_sides_reach_the_projected_row() {
+    for side in ["left", "right"] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.truncate(2);
+        let mut join_op = extrude(
+            1,
+            Some(blind(3.0)),
+            json!({"kind":"apply","op":{"kind":"join"}}),
+        );
+        join_op["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+        let mut ir = design_only(
+            vec![feature(1, "Join", join_op)],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let join_row = rows(&ir)
+            .into_iter()
+            .find(|r| operation(r)["value"]["open_side"] == side)
+            .unwrap();
+        assert_eq!(operation(&join_row)["value"]["op"], "join");
     }
 }
