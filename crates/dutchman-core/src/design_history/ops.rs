@@ -1514,6 +1514,15 @@ fn blend(
         let mut groups = Vec::new();
         let mut flip = None;
         for set in sets {
+            if kind == "fillet" {
+                match super::json::kind(set) {
+                    Some("faces") => return Err("face fillets are not supported yet".into()),
+                    Some("full_round") => {
+                        return Err("full-round fillets are not supported yet".into());
+                    }
+                    _ => {}
+                }
+            }
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
             let size = if kind == "fillet" {
@@ -2860,6 +2869,22 @@ mod blend_tests {
         assert!(check(&json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input edge or witness"));
+    }
+
+    #[test]
+    fn face_fillet_forms_report_the_stated_form_before_reading_edges() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (form, reason) in [
+            ("faces", "face fillets are not supported yet"),
+            ("full_round", "full-round fillets are not supported yet"),
+        ] {
+            let operation = json!({"sets":[{"kind":form}]});
+            assert_eq!(
+                blend("fillet", &operation, "blend", &[], false, &binder).unwrap_err(),
+                reason
+            );
+        }
     }
 
     #[test]

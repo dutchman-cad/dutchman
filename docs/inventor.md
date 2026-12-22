@@ -359,3 +359,10 @@ policy. The neutral plane and travel span must remain supported. A resolved
 Inventor face-surface end plane keeps its construction method when the input face
 is proven and the method has no additional options. Other construction methods
 remain unsupported. Replay and geometry verification still apply.
+
+Shell projection keeps resolved uniform wall thickness and its stated side. Face
+thickness overrides equal to the default wall are accepted only when their face
+selections belong to the feature's input topology. Unequal face thicknesses remain
+not supported yet. Face and full-round fillets remain not supported yet and are
+reported by form; they are never treated as edge-radius fillets. Native picks
+still require the shared input-state resolver. Replay verification remains required.

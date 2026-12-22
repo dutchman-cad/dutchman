@@ -195,3 +195,21 @@ fn offset_missing_input_topology_keeps_distance_and_operand() {
     assert_eq!(row["value"]["faces"]["kind"], "unresolved");
     assert_eq!(row["value"]["faces"]["value"]["source"], pick());
 }
+
+#[test]
+fn shell_equal_face_thickness_still_requires_proven_faces() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut op = operands("shell");
+    op["faces"] = json!([{"faces":pick(),"thickness":{"kind":"literal","value":2.0}}]);
+    let (row, _) = project("shell", &op, "f", &[state()], &binder).unwrap();
+    assert_eq!(row["value"]["thickness"], 2.0);
+    op["faces"][0]["thickness"]["value"] = json!(3.0);
+    assert_eq!(
+        project("shell", &op, "f", &[state()], &binder).unwrap_err(),
+        "variable shell thickness is not supported yet"
+    );
+    op["faces"][0]["thickness"]["value"] = json!(2.0);
+    op["faces"][0]["faces"]["picks"]["value"][0]["target"]["value"] = json!("missing");
+    assert!(project("shell", &op, "f", &[state()], &binder).is_err());
+}

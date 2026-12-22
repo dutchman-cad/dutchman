@@ -1006,3 +1006,8 @@ policy. The neutral plane and travel span must remain supported. A resolved
 Inventor face-surface end plane keeps its construction method when the input face
 is proven and the method has no additional options. Other construction methods
 remain unsupported. Replay and geometry verification still apply.
+
+Shell face overrides equal to the default thickness use the uniform wall only
+after proving every selected face in the feature's input topology. Unequal walls
+remain unsupported. Face and full-round fillet sets receive a named refusal before
+edge operands are read; their support faces cannot be inferred from final geometry.
