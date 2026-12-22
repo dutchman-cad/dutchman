@@ -207,7 +207,7 @@ fn unknown_format_message(path: &std::path::Path) -> String {
         extensions.dedup();
         let extensions: Vec<_> = extensions.iter().map(|ext| format!(".{ext}")).collect();
         return format!(
-            "detecting files without an extension is not supported yet. Use the file's known extension: {}.",
+            "Dutchman cannot tell what kind of file this is without an extension; that is not supported yet. Add the file's own extension: {}.",
             extensions.join(", ")
         );
     }

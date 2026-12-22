@@ -2948,7 +2948,7 @@ exit 1
         .unwrap();
         let out = run(&["convert", "pilot", "pilot.solidcraft", "--no-verify"]);
         assert_eq!(out.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("does not convert this kind of file"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("without an extension"));
     }
 
     #[test]
