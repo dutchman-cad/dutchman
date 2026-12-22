@@ -1,4 +1,5 @@
 //! Import-report catalog. Unknown reader diagnostics retain their original wording.
+use dutchman_core::{note_message, NoteLanguage};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,13 @@ pub(crate) fn text(source: &str, locale: Locale) -> String {
         .filter_map(|line| line.split_once('\t'))
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.0.len()));
+    // A whole note the shared catalog knows is translated as one sentence, unless this
+    // dialog already words it itself.
+    if !rows.iter().any(|(english, _)| *english == source) {
+        if let Some(note) = note_message(NoteLanguage::De, None, source) {
+            return note;
+        }
+    }
     let mut result = source.to_owned();
     for (english, german) in rows {
         result = result.replace(english, german);
@@ -165,6 +173,16 @@ mod tests {
                 assert_eq!(text(&english, Locale::German), format!("{count} {german}"));
             }
         }
+    }
+
+    #[test]
+    fn whole_notes_come_from_the_shared_catalog() {
+        let note = "sketch left out: loft is not mapped yet";
+        assert_eq!(text(note, Locale::English), note);
+        assert_eq!(
+            text(note, Locale::German),
+            "Skizze ausgelassen: loft wird noch nicht übertragen"
+        );
     }
 
     #[test]
