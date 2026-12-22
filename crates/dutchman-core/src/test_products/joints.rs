@@ -276,7 +276,7 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
             "suppressed": {"kind": "literal", "value": row["suppressed"].as_bool().unwrap_or(false)},
             "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}});
         // A row is named only when the fixture names it, as a source's joint may not be.
-        if let Some(name) = row.get("name") {
+        if let Some(name) = row.get("name").filter(|name| !name.is_null()) {
             feature["name"] = name.clone();
         }
         features.push(feature);
