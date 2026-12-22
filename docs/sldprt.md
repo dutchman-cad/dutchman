@@ -431,6 +431,7 @@ part is refused as before. If we can't tell which features depend on the missing
 others are written without history and the report says so. Designs that already convert
 don't change.
 
-Extrudes that start at an offset measure it along the stated direction, also when the design
+Extrudes that start at an offset, from their sketch or from a face, measure it along the stated
+direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.

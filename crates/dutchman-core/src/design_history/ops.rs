@@ -1217,6 +1217,17 @@ fn extrude(
                 );
             };
             reversed = Some(!state);
+            // A start on a face states its offset along the design's direction, while the
+            // mapper measures it along the travel, which this span has just turned around.
+            if let Some(start) = row
+                .get_mut("start")
+                .filter(|start| kind(start) == Some("from_face"))
+            {
+                let offset = start.get("offset").and_then(Value::as_f64).unwrap_or(0.0);
+                if offset != 0.0 {
+                    start["offset"] = json!(-offset);
+                }
+            }
         }
     }
     if let Some(draft) = operation.get("draft") {
@@ -3111,6 +3122,29 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        // The design's offset runs along its stated direction, the row's along the travel.
+        // A span against the direction turns only the travel around, so the start stays put.
+        let ahead = json!({"kind":"amount","value":{"kind":"literal","value":8.0}});
+        let origin = json!({"kind":"at_origin"});
+        for (reversed, against) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut turned = operation.clone();
+            turned["direction"]["reversed"] = json!({"kind":"literal","value":reversed});
+            let (start, end) = if against {
+                (&ahead, &origin)
+            } else {
+                (&origin, &ahead)
+            };
+            turned["span"] = json!({"kind":"between","start":start,"end":end});
+            let (row, _) = run(&turned, &plan).unwrap();
+            let travel = if row["value"]["direction"]["kind"] == "profile_normal" {
+                1.0
+            } else {
+                -1.0
+            };
+            assert_eq!(travel < 0.0, reversed != against);
+            let along_normal = travel * row["value"]["start"]["offset"].as_f64().unwrap();
+            assert_eq!(along_normal, if reversed { -2.0 } else { 2.0 });
+        }
         // Native from-face origins use the same historical witness proof as limits.
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});

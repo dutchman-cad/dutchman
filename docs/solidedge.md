@@ -128,6 +128,7 @@ Typed thickness, bend radius, neutral factor, relief, and side operands still mu
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
-Extrudes that start at an offset measure it along the stated direction, also when the design
+Extrudes that start at an offset, from their sketch or from a face, measure it along the stated
+direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
