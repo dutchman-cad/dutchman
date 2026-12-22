@@ -10422,6 +10422,306 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+fn base_reader_extrude() -> Value {
+    json!({"op": "new_body", "profile": cube_faces(&["top"]),
+        "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+        "extent": {"kind": "one_sided", "side": {
+            "termination": {"kind": "blind", "length": 3.0}}}})
+}
+
+/// The synthetic cube is unchanged by a consumer making a separate body, even if
+/// the timeline output list also retains the input body. No private geometry is used.
+#[test]
+fn a_base_feature_keeps_its_position_before_a_read_only_consumer() {
+    let _integration_test = crate::parallel_test();
+    let mut model = based_cube_changed_later(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let consumer = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    consumer["definition"] = json!({"kind": "operation", "value": {
+        "kind": "extrude", "value": base_reader_extrude()}});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+}
+
+/// A decoded embedded body may be attributed to its consumer rather than its
+/// producer. The first writer's input is the unchanged base body, with no need
+/// for an evaluation at the base ordinal.
+#[test]
+fn a_base_imports_a_decoded_body_before_its_first_writer_without_an_evaluation() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = based_cube_changed_later_fixture(true);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| {
+            matches!(
+                feature["id"].as_str(),
+                Some("f3d:model:feature#1" | "f3d:model:feature#9")
+            )
+        });
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let nest = &mut wire["model"]["history_bodies"][0];
+    nest.as_object_mut().unwrap().remove("produced_by");
+    nest["state_of"] = body;
+    nest["consumed_by"] = json!("f3d:model:feature#9");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+
+    // Explicit readers and construction helpers preserve the input shape.
+    for (kind, value, suppressed) in [
+        ("extrude", base_reader_extrude(), false),
+        (
+            "datum_point",
+            json!({"position": {"x": 0.0, "y": 0.0, "z": 0.0}}),
+            false,
+        ),
+        (
+            "move_body",
+            body_move([1.0, 0.0, 0.0], None)["value"].clone(),
+            true,
+        ),
+    ] {
+        let mut with_reader = wire.clone();
+        with_reader["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "synthetic:reader", "ordinal": 2, "name": "Reader",
+                "suppressed": suppressed, "definition": {"kind": "operation", "value": {
+                    "kind": kind, "value": value}}, "outputs": [], "dependencies": [],
+                "source_properties": {}, "source_content": []
+            }));
+        model.ir = common::legacy::from_str(&with_reader.to_string()).unwrap();
+        let (_, report) = convert(&model, &writer);
+        let base = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+            .unwrap();
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{kind}: {report:?}"
+        );
+        assert!(!base.final_body && !base.reapplied);
+    }
+
+    // Output omission on an intervening writer cannot prove an unchanged body.
+    let mut intervening = wire.clone();
+    intervening["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "synthetic:intervening", "ordinal": 2, "name": "Earlier move",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "move_body", "value": {"bodies": cube_body(),
+                    "translation": {"x": 1.0, "y": 0.0, "z": 0.0}}}},
+            "outputs": [], "dependencies": [], "source_properties": {}, "source_content": []
+        }));
+    model.ir = common::legacy::from_str(&intervening.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    assert!(report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap()
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+
+    // A different consumer does not establish the state at this base position.
+    wire["model"]["history_bodies"][0]["consumed_by"] = json!("synthetic:other-consumer");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(base
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+}
+
+#[test]
+fn an_untouched_base_body_imports_the_final_geometry_without_reapplying_features() {
+    let _integration_test = crate::parallel_test();
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["ordinal"] == 0);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+    assert!(document["features"][0]["step_blob"].as_str().is_some());
+}
+
+/// State associations in the design layer use the same body id in the historical and final
+/// topology, with different faces. Keep a second final body so its state is explicitly unrelated.
+fn base_cube_with_associated_states(include_base: bool) -> Model {
+    let mut model = based_cube_changed_later(true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let final_id = wire["geometry"]["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other_geometry: Value = serde_json::from_str(
+        &wire["geometry"]
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:other:"),
+    )
+    .unwrap();
+    let other_id = other_geometry["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (arena, rows) in other_geometry.as_object().unwrap() {
+        if let (Some(target), Some(rows)) =
+            (wire["geometry"][arena].as_array_mut(), rows.as_array())
+        {
+            target.extend(rows.iter().cloned());
+        }
+    }
+    let evaluation = wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|evaluation| evaluation["of"]["value"]["value"]["value"] == "f3d:model:feature#1")
+        .unwrap();
+    let delta = &mut evaluation["content"]["delta"];
+    let old_id = delta["records"]["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base_records: Value =
+        serde_json::from_str(&delta["records"].to_string().replace(&old_id, &final_id)).unwrap();
+    let other_records: Value = serde_json::from_str(
+        &delta["records"]
+            .to_string()
+            .replace("synthetic:nest:", "synthetic:other-state:")
+            .replace(
+                &old_id.replace("synthetic:nest:", "synthetic:other-state:"),
+                &other_id,
+            ),
+    )
+    .unwrap();
+    delta["records"] = other_records;
+    if include_base {
+        for (arena, rows) in base_records.as_object().unwrap() {
+            if let (Some(target), Some(rows)) =
+                (delta["records"][arena].as_array_mut(), rows.as_array())
+            {
+                target.extend(rows.iter().cloned());
+            }
+        }
+    }
+    let scope = evaluation["scope"].clone();
+    let delta = &mut evaluation["content"]["delta"];
+    delta["owners"] = json!({});
+    delta["owners"][&other_id] = scope.clone();
+    if include_base {
+        delta["owners"][&final_id] = scope;
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let states = dutchman_core::design_history::states::made_by(&model.ir, "f3d:model:feature#1");
+    assert_eq!(states.len(), if include_base { 2 } else { 1 });
+    assert!(states.iter().all(|state| state.state_of.is_some()));
+    model
+}
+
+#[test]
+fn a_base_body_uses_its_associated_stored_state_among_other_producer_bodies() {
+    let _integration_test = crate::parallel_test();
+    let model = base_cube_with_associated_states(true);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert!(!base.final_body && !base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+}
+
+#[test]
+fn a_base_body_cannot_use_a_stored_state_of_another_body() {
+    let _integration_test = crate::parallel_test();
+    let model = base_cube_with_associated_states(false);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    let reason = base.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("stored only as the design ends"),
+        "{reason}"
+    );
+    assert!(reason.contains("Shell"), "{reason}");
+}
+
 /// Changing the final cube's location must not change the imported historical cube.
 #[test]
 fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
@@ -33688,4 +33988,296 @@ fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
             }
         }
     }
+}
+
+/// Doubles, triples and so on every length under `value`, then moves it along X.
+fn resize(value: &mut Value, scale: f64, shift: f64) {
+    match value {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                if key == "origin" || key == "position" {
+                    for (axis, moved) in [("x", shift), ("y", 0.0), ("z", 0.0)] {
+                        child[axis] = json!(child[axis].as_f64().unwrap() * scale + moved);
+                    }
+                } else if key == "param_range" {
+                    for end in child.as_array_mut().unwrap() {
+                        *end = json!(end.as_f64().unwrap() * scale);
+                    }
+                } else {
+                    resize(child, scale, shift);
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| resize(row, scale, shift)),
+        _ => {}
+    }
+}
+
+/// Several synthetic cubes, each its own size at its own place and named `Cube 1`, `Cube 2`
+/// and so on, with their stored states. No external design is used.
+fn several_stored_base_bodies(count: usize) -> (Model, Value) {
+    let (model, original) = based_cube_changed_later_fixture(true);
+    let mut wire = original.clone();
+    for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["ordinal"] == 0);
+    wire["model"]["history_bodies"] = json!([]);
+    let mut ids = Vec::new();
+    for i in 0..count {
+        let rename = |value: &Value, from: &str, to: &str| -> Value {
+            serde_json::from_str(&value.to_string().replace(from, to)).unwrap()
+        };
+        let final_prefix = format!("synthetic:output{i}:");
+        let stored_prefix = format!("synthetic:stored{i}:");
+        let (scale, shift) = (i as f64 + 1.0, i as f64 * 100.0);
+        let name = json!(format!("Cube {}", i + 1));
+        let mut geometry = rename(&original["geometry"], "synthetic:cube:", &final_prefix);
+        resize(&mut geometry, scale, shift);
+        geometry["bodies"][0]["name"] = name.clone();
+        for (arena, rows) in geometry.as_object().unwrap() {
+            wire["geometry"][arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+        let body = geometry["bodies"][0]["id"].clone();
+        ids.push(body.clone());
+        let mut nest = rename(
+            &original["model"]["history_bodies"][0],
+            "synthetic:nest:",
+            &stored_prefix,
+        );
+        resize(&mut nest["topology"], scale, shift);
+        nest["topology"]["body"]["name"] = name;
+        nest["id"] = json!(format!("synthetic:capture#body{i}"));
+        nest["state_of"] = body;
+        wire["model"]["history_bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(nest);
+    }
+    let base = &mut wire["model"]["features"][0];
+    base["outputs"] = json!(ids);
+    base["definition"]["value"]["value"]["bodies"]["value"]["bodies"] = json!(ids);
+    (model, wire)
+}
+
+/// The bounds of each solid of `step`, in the order the file holds them.
+fn solid_bounds(step: &str) -> Vec<[[f64; 3]; 2]> {
+    let rows: Vec<(u64, &str)> = step
+        .lines()
+        .filter_map(|line| {
+            let (id, definition) = line.split_once('=')?;
+            let id = id.trim().strip_prefix('#')?.parse().ok()?;
+            Some((id, definition.trim_start()))
+        })
+        .collect();
+    let by_id: std::collections::HashMap<_, _> = rows.iter().copied().collect();
+    rows.iter()
+        .filter(|(_, definition)| definition.starts_with("MANIFOLD_SOLID_BREP("))
+        .map(|(id, _)| {
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let mut seen = std::collections::HashSet::new();
+            let mut queue = vec![*id];
+            while let Some(id) = queue.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let definition = by_id[&id];
+                if definition.starts_with("CARTESIAN_POINT(") {
+                    let (_, list) = definition.rsplit_once('(').unwrap();
+                    let at: Vec<f64> = list
+                        .split(')')
+                        .next()
+                        .unwrap()
+                        .split(',')
+                        .map(|number| number.trim().parse().unwrap())
+                        .collect();
+                    // A curve on a surface has points of two coordinates.
+                    if at.len() == 3 {
+                        for (axis, value) in at.into_iter().enumerate() {
+                            bounds[0][axis] = bounds[0][axis].min(value);
+                            bounds[1][axis] = bounds[1][axis].max(value);
+                        }
+                    }
+                }
+                queue.extend(definition.split('#').skip(1).filter_map(|part| {
+                    part.split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                }));
+            }
+            bounds
+        })
+        .collect()
+}
+
+/// Converts `wire` and checks that the base feature's import names `cubes` in that order, each
+/// name on the solid of its own cube.
+fn assert_base_names_its_cubes(mut model: Model, wire: &Value, cubes: &[usize]) -> (Value, Report) {
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&model, &writer);
+    let base = &document["features"][0];
+    assert_eq!(base["type"], "import", "{report:?}");
+    let names: Vec<String> = cubes.iter().map(|i| format!("Cube {}", i + 1)).collect();
+    assert_eq!(base["body_names"], json!(names), "{report:?}");
+    let (bytes, _) = written_with(&model, &writer);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut step = String::new();
+    archive
+        .by_name(base["step_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    let expected: Vec<_> = cubes
+        .iter()
+        .map(|&i| {
+            let (low, size) = (i as f64 * 100.0, (i as f64 + 1.0) * 10.0);
+            [[low, 0.0, 0.0], [low + size, size, size]]
+        })
+        .collect();
+    assert_eq!(solid_bounds(&step), expected, "{step}");
+    (document, report)
+}
+
+#[test]
+fn a_base_imports_two_or_three_stored_bodies_and_names_every_output() {
+    let _integration_test = crate::parallel_test();
+    for count in [2, 3] {
+        let (model, wire) = several_stored_base_bodies(count);
+        let cubes: Vec<_> = (0..count).collect();
+        let (_, report) = assert_base_names_its_cubes(model, &wire, &cubes);
+        assert!(!report.outcome().unwrap().features[0].final_body);
+    }
+}
+
+#[test]
+fn a_base_of_several_bodies_with_no_stored_state_imports_the_final_bodies() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    wire["model"]["history_bodies"] = json!([]);
+    let (_, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    assert_eq!(
+        report.outcome().unwrap().features[0].status,
+        dutchman_core::FeatureStatus::Mapped
+    );
+}
+
+#[test]
+fn a_base_refuses_a_stored_body_that_would_import_open() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    let sense = &mut wire["model"]["history_bodies"][1]["topology"]["coedges"][0]["sense"];
+    *sense = json!(if *sense == "forward" {
+        "reversed"
+    } else {
+        "forward"
+    });
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = &report.outcome().unwrap().features[0];
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(
+        base.reason
+            .as_deref()
+            .unwrap()
+            .contains("open as a surface"),
+        "{base:?}"
+    );
+}
+
+#[test]
+fn a_base_refuses_missing_or_shared_stored_body_states_without_partial_import() {
+    let _integration_test = crate::parallel_test();
+    for shared in [false, true] {
+        let (mut model, mut wire) = several_stored_base_bodies(2);
+        if shared {
+            let topology = wire["model"]["history_bodies"][0]["topology"].clone();
+            wire["model"]["history_bodies"][1]["topology"] = topology;
+        } else {
+            wire["model"]["history_bodies"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        }
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(base.status, dutchman_core::FeatureStatus::Blocked);
+        assert!(
+            base.reason.as_deref().unwrap().contains("2 bodies"),
+            "{base:?}"
+        );
+    }
+}
+
+/// Adds a move of `bodies` after the base feature.
+fn push_move(wire: &mut Value, bodies: &[Value]) {
+    let mut motion = body_move([2.0, 0.0, 0.0], None);
+    motion["value"]["bodies"] = json!({"kind":"resolved","value":{"bodies":bodies}});
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move",
+            "suppressed":false, "definition":{"kind":"operation","value":motion},
+            "dependencies":[], "outputs":bodies, "source_properties":{}, "source_content":[]
+        }));
+}
+
+#[test]
+fn a_later_move_of_the_second_stored_base_body_moves_that_body() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    let second = wire["geometry"]["bodies"][1]["id"].clone();
+    push_move(&mut wire, &[second]);
+    let (document, report) = assert_base_names_its_cubes(model, &wire, &[0, 1]);
+    let motion = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "move")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(motion["bodies"], json!(["Cube 2"]));
+}
+
+#[test]
+fn bodies_of_one_stored_state_keep_the_order_the_base_feature_selects_them_in() {
+    let _integration_test = crate::parallel_test();
+    let (model, mut wire) = several_stored_base_bodies(2);
+    let mut bodies: Vec<Value> = wire["geometry"]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| body["id"].clone())
+        .collect();
+    bodies.reverse();
+    wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"]["value"]["bodies"] =
+        json!(bodies);
+    // One state before the move holds both bodies.
+    for nest in wire["model"]["history_bodies"].as_array_mut().unwrap() {
+        nest.as_object_mut().unwrap().remove("produced_by");
+        nest["consumed_by"] = json!("synthetic:feature#move");
+    }
+    push_move(&mut wire, &bodies);
+    let (document, report) = assert_base_names_its_cubes(model, &wire, &[1, 0]);
+    let motion = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "move")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(motion["bodies"], json!(["Cube 2", "Cube 1"]));
 }
