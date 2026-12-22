@@ -17,6 +17,7 @@ enum Fault {
     TimelineError,
     BodyError,
     PersistentBodyError,
+    Timeout,
 }
 
 #[derive(Debug)]
@@ -54,6 +55,10 @@ impl SolidCraftEvaluator for Host {
     fn evaluate(&self, design: &[u8], timeout: Duration, _: &str) -> Result<Value, String> {
         assert!(!timeout.is_zero());
         self.calls.lock().unwrap().0 += 1;
+        if matches!(self.fault, Fault::Timeout) {
+            std::thread::sleep(timeout);
+            return Err("Synthetic timeout".into());
+        }
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
         let doc: Value =
             serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
@@ -78,7 +83,7 @@ impl SolidCraftEvaluator for Host {
         assert_eq!(label, "checkpoints");
         assert!(!timeout.is_zero());
         self.calls.lock().unwrap().1 += 1;
-        if matches!(self.fault, Fault::RefusedBatch) {
+        if matches!(self.fault, Fault::RefusedBatch | Fault::Timeout) {
             return Err("Synthetic unsupported host".into());
         }
         let mut results = Vec::new();
@@ -635,6 +640,7 @@ fn stated_fixture() -> (Model, String, history::History) {
                     as_it_ends: false,
                 }],
                 counted: true,
+                complete: true,
                 may_be_short: false,
             },
         );
@@ -711,6 +717,21 @@ fn one_step_that_cannot_be_measured_costs_the_others_nothing() {
         assert_eq!(confirmed(&found), [0, 1, 2], "{fault:?}");
         assert_eq!(calls, (3, 1));
     }
+    // One that runs out of time ends them: the others would take as long.
+    for (batch, calls) in [(false, (1, 0)), (true, (1, 1))] {
+        let host = std::sync::Arc::new(Host {
+            batch,
+            fault: Fault::Timeout,
+            calls: Mutex::default(),
+        });
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .timeout(Duration::from_millis(5))
+            .target_version(Some(SolidCraftVersion::default()));
+        let found = writer.state_walk(&model, &history, &step);
+        assert!(found.stop.is_none() && found.confirmed.is_empty());
+        assert_eq!(*host.calls.lock().unwrap(), calls);
+    }
     // After a failed roll the measurement is of another step.
     let (found, _) = walk(&model, &history, &step, true, Fault::RollError);
     assert!(found.stop.is_none() && found.confirmed.is_empty());
@@ -765,6 +786,44 @@ fn a_whole_replay_that_differs_keeps_the_steps_that_were_confirmed() {
     assert_eq!(stopped(&[1]).1, [0, 1]);
     // Nothing to go by, or nothing after the last confirmed step: the caller decides.
     for rows in [&[][..], &[2], &[0, 1, 2]] {
+        let (stops, left, _) = stopped(rows);
+        assert!(!stops);
+        assert_eq!(left, [0, 1, 2]);
+    }
+}
+
+#[test]
+fn a_whole_replay_that_differs_gives_up_its_confirmed_last_step_only() {
+    let (model, _, history) = stated_fixture();
+    let stopped = |rows: &[usize]| {
+        let version = SolidCraftVersion::default();
+        let mut mapping = history::map(&model, &mut Report::default(), version);
+        mapping.result = Ok(history.clone());
+        let walk = StateWalk {
+            confirmed: rows.iter().copied().collect(),
+            ..StateWalk::default()
+        };
+        let stops = SolidCraftWriter::stop_before_last(&mut mapping, Some(&walk), "Whole");
+        let history = mapping.result.unwrap();
+        let left: Vec<usize> = history::stored_states::steps(&history)
+            .iter()
+            .map(|(_, row)| *row)
+            .collect();
+        (stops, left, history.stop)
+    };
+    let (stops, left, why) = stopped(&[0, 1, 2]);
+    assert!(stops);
+    assert_eq!(left, [0, 1]);
+    let why = why.unwrap();
+    assert!(
+        why.contains("Synthetic edit 4 matches the bodies the source stores")
+            && why.contains("stops after Synthetic edit 3"),
+        "{why}"
+    );
+    // What nothing confirmed just before the last step goes with it.
+    assert_eq!(stopped(&[0, 2]).1, [0]);
+    // Nothing confirmed before it, or the last step isn't confirmed: the caller decides.
+    for rows in [&[][..], &[2], &[0, 1]] {
         let (stops, left, _) = stopped(rows);
         assert!(!stops);
         assert_eq!(left, [0, 1, 2]);

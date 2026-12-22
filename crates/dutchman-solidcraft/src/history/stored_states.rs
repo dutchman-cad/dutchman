@@ -63,8 +63,10 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(mut step) = stored.after(part, source) else {
             continue;
         };
+        let stated = step.bodies.len();
         step.bodies
             .retain(|body| body.as_it_ends || !finished.contains(&body.id));
+        step.complete &= step.bodies.len() == stated;
         found.insert(*row, step);
     }
     history.stored_states = found;
@@ -74,7 +76,7 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
 /// source's list is complete, the state can't lack anything unsaid, and every body has an exact
 /// box and volume: a box alone can't tell one profile region from another.
 pub(crate) fn exact(step: &StoredStep) -> Option<Vec<StoredBody>> {
-    if !step.counted || step.may_be_short || step.bodies.is_empty() {
+    if !step.complete || step.may_be_short || step.bodies.is_empty() {
         return None;
     }
     step.bodies.iter().map(exact_body).collect()
@@ -294,6 +296,13 @@ mod tests {
         };
         assert_eq!(bodies(true), [0, 0]);
         assert_eq!(bodies(false), [1, 1]);
+        // What is left out is known to be missing.
+        let complete = |imported: bool| {
+            let steps = measured_design(imported, &[]);
+            [0, 1].map(|row| steps[&row].complete)
+        };
+        assert_eq!(complete(true), [false, false]);
+        assert_eq!(complete(false), [true, true]);
     }
 
     #[test]
@@ -305,7 +314,7 @@ mod tests {
         assert!(steps.is_empty());
         let omitted = "the states after its timeline items omit the bodies f3d:x:body#8 of the head of x.smbh: y.";
         let steps = measured_design(false, &[("f3d/history.state-body-omitted", omitted)]);
-        assert!(steps.len() == 2 && steps.values().all(|step| !step.counted));
+        assert!(steps.len() == 2 && steps.values().all(|step| !step.counted && !step.complete));
     }
 
     #[test]
@@ -326,6 +335,7 @@ mod tests {
         let step = StoredStep {
             bodies: vec![body.clone()],
             counted: true,
+            complete: true,
             may_be_short: false,
         };
         let found = exact(&step).unwrap();
@@ -337,7 +347,7 @@ mod tests {
         loose.bodies[0].volume = Some((1000.0, 5.0));
         assert_eq!(exact(&loose), None);
         let mut open = step.clone();
-        open.counted = false;
+        open.complete = false;
         assert_eq!(exact(&open), None);
         let mut short = step.clone();
         short.may_be_short = true;

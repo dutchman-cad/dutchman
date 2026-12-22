@@ -1297,6 +1297,9 @@ impl SolidCraftWriter {
         // The source's own states are compared with the replay once: cutting the history
         // afterwards changes none of the steps before the cut.
         let mut walked: Option<StateWalk> = None;
+        // Whether a confirmed last step was given up for the whole replay: once is enough to
+        // tell whether that step was the reason.
+        let mut stepped_back = false;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1358,6 +1361,8 @@ impl SolidCraftWriter {
                     if let Some(Some((source, reason))) = stop {
                         history::shorten(mapping, source, reason);
                         checkpoint_verified = true;
+                    } else if Self::stop_before_last(mapping, walked.as_ref(), &why) {
+                        stepped_back = true;
                     } else {
                         Self::stop_geometry_difference(mapping, why);
                     }
@@ -1515,9 +1520,14 @@ impl SolidCraftWriter {
                             &why,
                         );
                         let why = format!("replay differs ({why})");
-                        if !Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
-                            Self::stop_geometry_difference(mapping, why);
+                        if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
+                            continue;
                         }
+                        if !stepped_back && Self::stop_before_last(mapping, walked.as_ref(), &why) {
+                            stepped_back = true;
+                            continue;
+                        }
+                        Self::stop_geometry_difference(mapping, why);
                         continue;
                     }
                     let rest = mapping
@@ -1682,6 +1692,8 @@ impl SolidCraftWriter {
                 }
             }
         }
+        // One launch that runs out of time says how slow the design is: the rest would too.
+        let expired = std::cell::Cell::new(false);
         let launched = verify::states::search(
             alone.len(),
             STATE_LAUNCHES,
@@ -1693,14 +1705,18 @@ impl SolidCraftWriter {
                 let Some((_, id, stored)) = alone.get(index) else {
                     return Agreement::Unknown;
                 };
-                if self.memory_refusal().is_some() {
+                if expired.get() || self.memory_refusal().is_some() {
                     return Agreement::Unknown;
                 }
-                design(*id)
-                    .and_then(|design| verify::states::replay(cli, self.timeout, &design))
-                    .map_or(Agreement::Unknown, |bodies| {
-                        verify::states::compare(stored, &bodies)
-                    })
+                let Some(design) = design(*id) else {
+                    return Agreement::Unknown;
+                };
+                let started = dutchman_core::time::Instant::now();
+                let bodies = verify::states::replay(cli, self.timeout, &design);
+                expired.set(bodies.is_none() && started.elapsed() >= self.timeout);
+                bodies.map_or(Agreement::Unknown, |bodies| {
+                    verify::states::compare(stored, &bodies)
+                })
             },
         );
         for (index, agreement) in launched {
@@ -1957,6 +1973,45 @@ impl SolidCraftWriter {
         };
         let reason = format!(
             "{why}; {} is the last step that matches the bodies the source stores",
+            step_name(history, *confirmed)
+        );
+        history::shorten(mapping, *row, reason);
+        true
+    }
+
+    /// Gives up the last step of a history whose whole replay differs although `walk` confirmed
+    /// that step: the whole is compared more closely. The history stops after the last confirmed
+    /// step before it. False when there is none, or the last step isn't confirmed.
+    fn stop_before_last(
+        mapping: &mut history::Mapping,
+        walk: Option<&StateWalk>,
+        why: &str,
+    ) -> bool {
+        let (Some(walk), Ok(history)) = (walk, &mapping.result) else {
+            return false;
+        };
+        let steps = history::stored_states::steps(history);
+        let Some(((last, row), before)) = steps.split_last() else {
+            return false;
+        };
+        if !walk.confirmed.contains(row) {
+            return false;
+        }
+        let Some(kept) = before
+            .iter()
+            .rposition(|(_, row)| walk.confirmed.contains(row))
+        else {
+            return false;
+        };
+        let (Some((confirmed, _)), Some((_, row))) =
+            (steps.get(kept), steps.get(kept.saturating_add(1)))
+        else {
+            return false;
+        };
+        let reason = format!(
+            "{why}; {} matches the bodies the source stores, but the whole is compared more \
+             closely, so the history stops after {}, the last step before it that matches",
+            step_name(history, *last),
             step_name(history, *confirmed)
         );
         history::shorten(mapping, *row, reason);

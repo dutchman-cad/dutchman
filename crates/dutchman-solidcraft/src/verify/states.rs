@@ -30,8 +30,8 @@ pub(crate) enum Agreement {
     /// say that they are the same.
     Compatible,
     /// Every stored body has a replayed body of its own in the same place. `shape`: the replay has
-    /// no other body, and each agrees in its volume and center of mass as well, and in its face
-    /// count where both are known. A box alone says nothing about a pocket's depth or place.
+    /// no other body, the source's list is complete, and each agrees closely in its volume and
+    /// center of mass as well, and in its face count where both are known. A box alone says nothing about a pocket's depth or place.
     Matches { shape: bool },
     /// What tells the two apart.
     Differs(String),
@@ -306,11 +306,21 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
         _ => true,
     };
+    // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
+    // so only measures that agree as closely as those of a whole replay confirm.
+    let volume = want.volume.is_some_and(|(volume, error)| {
+        let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
+        exact_volume((volume, error)) && within((volume - got.volume).abs(), most)
+    });
     // A stored center that is known only loosely can refute, not confirm.
-    let center = want
-        .centroid
-        .is_some_and(|(_, error)| within(error, position_allowance(diagonal(got.bounds))));
-    faces && want.volume.is_some_and(exact_volume) && center && got.centroid.is_some()
+    let center = match (want.centroid, got.centroid) {
+        (Some((at, error)), Some(to)) => {
+            let allowed = position_allowance(diagonal(got.bounds));
+            within(error, allowed) && within(super::center_distance(&at, &to), allowed)
+        }
+        _ => false,
+    };
+    faces && volume && center
 }
 
 fn diagonal((low, high): Corners) -> f64 {
@@ -386,8 +396,9 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
         return Agreement::Compatible;
     }
     // A replayed body the source's list doesn't have may be one it leaves out, or one the step
-    // should not have made.
-    let shape = bodies.len() == replayed.len()
+    // should not have made. And a list that may lack a body can't show that the step made it.
+    let shape = stored.complete
+        && bodies.len() == replayed.len()
         && taken
             .iter()
             .zip(replayed)
@@ -457,6 +468,7 @@ mod tests {
         let step = StoredStep {
             bodies: stored.to_vec(),
             counted: true,
+            complete: true,
             may_be_short: false,
         };
         compare(&step, replayed)
@@ -526,11 +538,17 @@ mod tests {
         let mut step = StoredStep {
             bodies: vec![want, other],
             counted: false,
+            complete: false,
             may_be_short: false,
         };
         assert_eq!(compare(&step, &[got]), Agreement::Unknown);
         step.bodies.pop();
-        // What both sides hold is still compared.
+        // What both sides hold is still compared, but the step may have made the missing body.
+        assert_eq!(compare(&step, &[got]), PLACE);
+        // The same where only what the count proves is known.
+        step.counted = true;
+        assert_eq!(compare(&step, &[got]), PLACE);
+        step.complete = true;
         assert_eq!(compare(&step, &[got]), SHAPE);
     }
 
@@ -625,6 +643,41 @@ mod tests {
         // Within the mesh's own error.
         got.volume = 995.05;
         assert_eq!(against(&[want], &[got]), SHAPE);
+    }
+
+    #[test]
+    fn a_hole_in_the_wrong_place_of_a_thin_plate_is_not_confirmed() {
+        // A 300 x 200 x 3 mm plate with a 10 mm hole. The mesh's allowance is larger than the
+        // hole, so neither its place nor its size can refute.
+        let gone = std::f64::consts::PI * 25.0 * 3.0;
+        let bounds = ([0.0; 3], [300.0, 200.0, 3.0]);
+        let plate = |x: f64, gone: f64| {
+            let volume = 180_000.0 - gone;
+            let at = (180_000.0 * 150.0 - gone * x) / volume;
+            (volume, [at, 100.0, 1.5])
+        };
+        let (mut want, mut got) = cube_at(0.0);
+        want.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        want.faces = Some((7, 7));
+        got.bounds = bounds;
+        got.faces = Some(7);
+        got.area = Some(122_937.2);
+        let (volume, center) = plate(100.0, gone);
+        want.volume = Some((volume, 0.001));
+        want.centroid = Some((center, 1e-6));
+        let mut with = |x: f64, gone: f64| {
+            let (volume, center) = plate(x, gone);
+            got.volume = volume;
+            got.centroid = Some(center);
+            against(std::slice::from_ref(&want), &[got])
+        };
+        assert_eq!(with(100.0, gone), SHAPE);
+        assert_eq!(with(200.0, gone), PLACE);
+        // A hole half as deep, in the right place.
+        assert_eq!(with(100.0, gone / 2.0), PLACE);
     }
 
     #[test]

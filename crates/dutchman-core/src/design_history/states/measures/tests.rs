@@ -423,7 +423,7 @@ fn occurrences_that_move_later_leave_the_bodies_of_a_component_alone() {
             .after(&part, &feature_id(2))
             .unwrap();
         assert_eq!(ids(&step), [PART_BODY], "{kind}");
-        assert!(step.counted);
+        assert!(step.counted && step.complete);
         // The box is the body's own, in its own records: the poses don't enter it.
         assert!(step.bodies[0].bounds.unwrap().outer.0[0] > 40.0);
     }
@@ -437,6 +437,8 @@ fn a_body_moved_into_a_component_counts_only_where_the_part_built_it() {
             let (whole, part) = component(native(kind), &[3]);
             let step = states(&whole, losses).after(&part, &feature_id(2)).unwrap();
             assert!(step.bodies.is_empty(), "{kind}: {step:?}");
+            // The body left out here may have been the component's all along.
+            assert!(!step.complete, "{kind}");
             // The part whose history made it is still held to it: the 8 carried-sketch designs.
             let (whole, part) = component(native(kind), &[2, 3]);
             let step = states(&whole, losses).after(&part, &feature_id(2)).unwrap();
@@ -573,7 +575,7 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
     let unread = states(&part, &[("history.state-unread", &text)]);
     let last = unread.after(&part, &feature_id(3)).unwrap();
     assert_eq!(ids(&last), [CUBE]);
-    assert!(!last.counted);
+    assert!(!last.counted && !last.complete);
     // The step before it is stored as it was.
     let first = unread.after(&part, &feature_id(1)).unwrap();
     assert_eq!(first.bodies.len(), 3);

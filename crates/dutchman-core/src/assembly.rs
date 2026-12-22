@@ -6374,6 +6374,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_part_of_unsettled_bodies_takes_another_components_sketch_at_its_place() {
+        // Block's component stands at x = 10, Layout's at x = 30. The part of Block's unsettled
+        // bodies stands at the origin, but its bodies are in the coordinates of its component.
+        let (model, builder) = with_layout_sketch(0);
+        let frame = |ir: &cadmpeg_ir::CadIr| {
+            crate::ir_wire::to_value(ir).unwrap()["model"]["sketches"][0]["placement"]["frame"]
+                .clone()
+        };
+        let before = frame(&model.ir);
+        let block = "f3d:model:component#block";
+        let wire = serde_json::to_string(&model.ir)
+            .unwrap()
+            .replace(block, &format!("{block}/stored-frame"));
+        let mut wire: Value = serde_json::from_str(&wire).unwrap();
+        // The component itself, without bodies, placed beside the part.
+        let part = format!("{block}/stored-frame");
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        let mut placed = rows
+            .iter()
+            .find(|row| row["prototype"] == part.as_str())
+            .unwrap()
+            .clone();
+        let there = std::mem::replace(&mut placed["id"], json!("f3d:model:occurrence#9"));
+        placed["prototype"] = json!(block);
+        placed["transform"][0][3] = json!(10.0);
+        rows.push(placed);
+        let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+        for definition in definitions.iter_mut() {
+            if let Some(children) = definition["occurrences"].as_array_mut() {
+                if children.contains(&there) {
+                    children.push(json!("f3d:model:occurrence#9"));
+                }
+            }
+        }
+        let mut own = definitions
+            .iter()
+            .find(|row| row["id"] == part.as_str())
+            .unwrap()
+            .clone();
+        own["id"] = json!(block);
+        own["bodies"] = json!([]);
+        definitions.push(own);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| {
+                feature_ids(part).contains(&builder) && !part.ir.geometry.bodies.is_empty()
+            })
+            .expect("the sketch feature is carried in");
+        let after = frame(&part.ir);
+        let x = |frame: &Value| frame["origin"]["x"].as_f64().unwrap();
+        assert!(
+            (x(&after) - x(&before) - 20.0).abs() < 1e-9,
+            "{before} {after}"
+        );
+    }
+
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
     /// A second, unused profile lies far away, so checking the whole sketch would fail.
     fn repeated_sketch_part(instances: [f64; 2], selection: Value) -> Model {

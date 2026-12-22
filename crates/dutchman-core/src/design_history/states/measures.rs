@@ -89,6 +89,9 @@ pub struct StoredStep {
     /// Whether the number of `bodies` is evidence. Not when the reader left bodies out of the
     /// states, or put some in on an assumption.
     pub counted: bool,
+    /// Whether `bodies` is certain to hold every body the component has here. A step can't be
+    /// confirmed without that: the body it makes may be the one left out.
+    pub complete: bool,
     /// The state may lack the step's last changes, and nothing in the file says so: Fusion can
     /// store a state for each instance of a pattern and each body of an import, and name one of
     /// the earlier ones as the step's.
@@ -181,6 +184,18 @@ impl<'a> DesignStates<'a> {
                 features.any(|feature| feature.id.as_str() == born)
             })
         };
+        // Where owners aren't certain, a body left out may have been the component's here: its own
+        // one that nothing says the part built, or another's that the part may have built.
+        let doubtful = |held: &Held| {
+            wanted.is_some_and(|wanted| {
+                if held.owner == wanted {
+                    !built(held)
+                } else {
+                    held.born.is_none() || built(held)
+                }
+            })
+        };
+        let complete = step.counted && !(step.owners_unsure && step.bodies.iter().any(doubtful));
         Some(StoredStep {
             bodies: step
                 .bodies
@@ -193,6 +208,7 @@ impl<'a> DesignStates<'a> {
                 .map(|held| held.body.clone())
                 .collect(),
             counted: step.counted,
+            complete,
             may_be_short: step.may_be_short,
         })
     }
@@ -1221,9 +1237,14 @@ fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
     }
     // Union of the faces that meet at an edge on one surface.
     let mut parent: Vec<usize> = (0..rows.len()).collect();
-    fn root(parent: &[usize], mut at: usize) -> usize {
+    // Each look shortens its path by half, so a long chain of faces stays cheap.
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
         while let Some(up) = parent.get(at).copied().filter(|up| *up != at) {
-            at = up;
+            let above = parent.get(up).copied().unwrap_or(up);
+            if let Some(entry) = parent.get_mut(at) {
+                *entry = above;
+            }
+            at = above;
         }
         at
     }
@@ -1237,7 +1258,7 @@ fn face_counts(records: &Topology) -> BTreeMap<String, (u64, u64)> {
                 _ => false,
             };
             if one {
-                let (a, b) = (root(&parent, *a), root(&parent, *b));
+                let (a, b) = (root(&mut parent, *a), root(&mut parent, *b));
                 // The lower slot leads, so a chain never loops.
                 if let Some(up) = parent.get_mut(a.max(b)) {
                     *up = a.min(b);
