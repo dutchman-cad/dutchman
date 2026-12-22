@@ -297,10 +297,7 @@ fn freecad_techdraw_tolerance_shows_as_deviations_and_a_placed_copy_is_left_out(
             output.to_str().unwrap(),
             "--json",
         ],
-        &[
-            ("SOLIDCRAFT_CLI", cli.to_str().unwrap()),
-            ("DUTCHMAN_FEATURE_DRAWING_DIMENSIONS", "1"),
-        ],
+        &[("SOLIDCRAFT_CLI", cli.to_str().unwrap())],
     );
     let report = json_of(&result);
     assert_eq!(report["ok"], true, "{report}");

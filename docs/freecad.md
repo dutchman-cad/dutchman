@@ -337,9 +337,20 @@ is written only when all of this holds:
 - SolidCraft reads the same value on it.
 
 Its place on the page, text size, decimal places, prefix, suffix, typed text, plus and minus
-deviations, and theoretically exact mark are carried. What is not, such as a rounding step or
-a typed tolerance text, is named in `drawing.dimension.format_not_carried`. A dimension whose
-edge or value is not confirmed is left out with `drawing.dimension.not_verified`.
+deviations, and theoretically exact mark are carried. What is not, such as a rounding step, a
+typed tolerance text, or a tolerance beside typed dimension text, is named in
+`drawing.dimension.format_not_carried`. A dimension whose edge or value is not confirmed is
+left out with `drawing.dimension.not_verified`, and its message says why.
+
+These limits are wide, so many real drawings get few or no dimensions:
+
+- A document with any body moved or turned by its own Placement gets no dimensions.
+- An object that a part or an assembly places or copies somewhere else gets none.
+- One arc, spline, or other edge that is neither straight nor a full circle, or one circle
+  seen edge-on or at a slant, among the objects a view shows drops every dimension of that
+  view.
+- Where two bodies coincide, the edges they share cannot be dimensioned.
+- A drawing takes at most 100 dimensions.
 
 Angle, area, and extent dimensions, dimensions between picked points or on arcs, and true
 (3D) measurements are not supported yet: each is left out with
