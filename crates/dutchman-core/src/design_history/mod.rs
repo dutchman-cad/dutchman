@@ -63,6 +63,7 @@ pub(crate) mod timeline;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
@@ -678,6 +679,9 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// Positions in `input_topologies` by the feature that reads the state, built at the first
+    /// lookup, after every state is collected.
+    input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
@@ -783,6 +787,7 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            input_index: OnceCell::new(),
             proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
@@ -795,6 +800,24 @@ impl Plan {
             owned,
             owners,
         })
+    }
+
+    /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
+    fn input_states<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a Value> {
+        self.input_index
+            .get_or_init(|| {
+                let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (row, state) in self.input_topologies.iter().enumerate() {
+                    if let Some(consumer) = text(state, "input_of") {
+                        index.entry(consumer.to_owned()).or_default().push(row);
+                    }
+                }
+                index
+            })
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| self.input_topologies.get(*row))
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.

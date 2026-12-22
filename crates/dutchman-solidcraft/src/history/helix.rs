@@ -20,7 +20,7 @@ pub(crate) fn map(
         .and_then(Value::as_str)
         == Some("radial")
     {
-        return spiral(feature, definition, ctx);
+        return spiral(feature, definition, ctx, report);
     }
     if !crate::VersionGate::SketchProfileCoil.supported(ctx.target_version) {
         return Err(format!(
@@ -42,7 +42,7 @@ pub(crate) fn map(
         .get("travel")
         .ok_or("its helix travel is missing")?;
     if travel.get("kind").and_then(Value::as_str) != Some("axial") {
-        return Err("spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth".into());
+        return Err("conical helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth or cone angle".into());
     }
     if number(construction.get("cone_angle")) != Some(0.0) {
         return Err("a non-zero or unread helix cone angle is not supported yet: SolidCraft's sketch-profile coil has no cone angle".into());
@@ -375,9 +375,14 @@ fn dimension(
 }
 
 /// A planar Archimedean spiral. The section stays on its original axial plane.
-fn spiral(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
-        return Err("spiral sweeps need SolidCraft 0.45 or newer; choose a newer target".into());
+fn spiral(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("spiral sweeps need SolidCraft 0.60 or newer; choose a newer target".into());
     }
     let c = definition
         .get("construction")
@@ -408,55 +413,19 @@ fn spiral(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Valu
     {
         return Err("a spiral section not in a plane through the axis is not supported yet".into());
     }
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    let mut include = |[u, v]: [f64; 2]| {
-        let [a, b] = lo;
-        let [c, d] = hi;
-        lo = [a.min(u), b.min(v)];
-        hi = [c.max(u), d.max(v)];
+    // The in-plane direction across the axis, and the section's extent along it and the axis.
+    let across = unit(cross(axis, mapped.normal)).ok_or("its spiral section plane is unread")?;
+    let (lo, hi) = section_bounds(ctx, &sketch_id, &mapped, base, across, axis)?;
+    let [r0, z0] = lo;
+    let [r1, z1] = hi;
+    let radial = if r0 + r1 < 0.0 {
+        across.map(|v| -v)
+    } else {
+        across
     };
-    for entity in super::profile::sketch_entities(ctx, &sketch_id) {
-        if entity.get("construction").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let g = entity.get("geometry").unwrap_or(&Value::Null);
-        match g.get("kind").and_then(Value::as_str) {
-            Some("line") => {
-                include(p2(g.get("start")).ok_or("its spiral section endpoint is unread")?);
-                include(p2(g.get("end")).ok_or("its spiral section endpoint is unread")?);
-            }
-            Some("circle" | "arc") => {
-                let [u, v] = p2(g.get("center")).ok_or("its spiral section center is unread")?;
-                let r = number(g.get("radius"))
-                    .filter(|r| *r > 0.0)
-                    .ok_or("its spiral section radius is unread")?;
-                include([u - r, v - r]);
-                include([u + r, v + r]);
-            }
-            _ => {
-                return Err(
-                    "this spiral section curve is not supported yet; use lines or circles".into(),
-                )
-            }
-        }
-    }
-    if !lo.into_iter().chain(hi).all(f64::is_finite) {
-        return Err("its spiral section has no readable bounds".into());
-    }
-    let [u0, v0] = lo;
-    let [u1, v1] = hi;
-    let center = add(
-        add(mapped.origin, mapped.x_dir, (u0 + u1) / 2.0),
-        mapped.y_dir,
-        (v0 + v1) / 2.0,
-    );
-    let rel = sub(center, base);
-    let side = add(rel, axis, -dot(rel, axis));
-    let radius = dot(side, side).sqrt();
-    let radial = unit(side).ok_or("a growing spiral that passes the axis is not supported yet")?;
-    let width =
-        (u1 - u0) * dot(mapped.x_dir, radial).abs() + (v1 - v0) * dot(mapped.y_dir, radial).abs();
+    let radius = (r0 + r1).abs() / 2.0;
+    let width = r1 - r0;
+    let center = add(add(base, radial, radius), axis, (z0 + z1) / 2.0);
     if radius <= width / 2.0 {
         return Err("a growing spiral that passes the axis is not supported yet".into());
     }
@@ -477,20 +446,24 @@ fn spiral(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Valu
         .get("left_handed")
         .and_then(Value::as_bool)
         .ok_or("its spiral hand is unread")?;
-    let pitch_expr = dimension(feature, ctx, "Pitch", pitch, "length", " mm");
-    let height = pitch * turns;
-    let height_expr = dimension(feature, ctx, "Height", height, "length", " mm");
-    let turns_expr = dimension(feature, ctx, "Turns", turns, "real", "");
-    let (p, t) = match c.get("law").and_then(Value::as_str) {
-        Some("pitch_turns_angle") => (pitch_expr, turns_expr),
-        Some("pitch_height_angle") => (
-            pitch_expr.clone(),
-            format!("({height_expr}) / ({pitch_expr})"),
-        ),
-        Some("height_turns_angle") => (format!("({height_expr}) / ({turns_expr})"), turns_expr),
-        _ => return Err("its spiral parameter law is not supported yet".into()),
-    };
+    // A spiral states no height, so pitch and turns are its only law.
+    if c.get("law").and_then(Value::as_str) != Some("pitch_turns_angle") {
+        return Err("its spiral parameter law is not supported yet".into());
+    }
     let (points, indexes) = spiral_points(radius, pitch, turns, left)?;
+    let operation = operation(definition.get("op"))?;
+    let p = dimension(feature, ctx, "Pitch", pitch, "length", " mm");
+    let t = dimension(feature, ctx, "Turns", turns, "real", "");
+    if [&p, &t]
+        .iter()
+        .any(|expr| !ctx.params.values().any(|name| name == *expr))
+    {
+        report.push(
+            Severity::Degraded,
+            name(feature).unwrap_or("Spiral"),
+            "spiral dimensions without feature parameter bindings kept as their resolved values",
+        );
+    }
     let sign = if left { "-" } else { "" };
     let equation = json!({"degrees":{"curve":"s1","start":"0","end":format!("2 * pi * ({t})"),"tolerance":0.01,
         "x":format!("({radius} mm + ({p}) * t / (2 * pi)) * cos(t rad)"),
@@ -501,7 +474,6 @@ fn spiral(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Valu
         "plane":{"type":"custom","plane":{"origin":origin,"x_dir":radial,"y_dir":cross(axis, radial)}},
         "sketch":{"points":points,"curves":[{"id":"s1","type":"spline","degree":3,"construction":false,"pts":indexes}],
             "equations":[equation],"constraints":[],"counters":{"p":points.len()-1,"s":1}}}));
-    let operation = operation(definition.get("op"))?;
     let names = body_names(feature, ctx, operation);
     let out_id = ctx.id();
     ctx.builds = true;
@@ -521,10 +493,104 @@ fn spiral(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Valu
     Ok(out)
 }
 
-/// Conservative interpolation bound: |f''| <= r_max + 2b. Linear interpolation
-/// errs by <= M h²/8. The natural cubic's deviation from that interpolant is
-/// <= M h²/2 (the tridiagonal second-derivative system is diagonally dominant).
-/// Thus M h² is a conservative vector error bound, including endpoint spans.
+/// The lowest and highest `[across, along]` coordinates of the section's curves, measured from
+/// `base` along the unit directions `across` and `axis`, which both lie in the section's plane.
+fn section_bounds(
+    ctx: &Context,
+    sketch_id: &str,
+    mapped: &Mapped,
+    base: V3,
+    across: V3,
+    axis: V3,
+) -> Result<([f64; 2], [f64; 2]), String> {
+    let [ox, oy, oz] = mapped.origin;
+    let [bx, by, bz] = base;
+    let origin = [ox - bx, oy - by, oz - bz];
+    // The images of the sketch's u and v axes in (across, along).
+    let (au, av) = (dot(mapped.x_dir, across), dot(mapped.y_dir, across));
+    let (zu, zv) = (dot(mapped.x_dir, axis), dot(mapped.y_dir, axis));
+    let place = |[u, v]: [f64; 2]| {
+        [
+            dot(origin, across) + au * u + av * v,
+            dot(origin, axis) + zu * u + zv * v,
+        ]
+    };
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    let mut include = |[r, z]: [f64; 2]| {
+        let [a, b] = lo;
+        let [c, d] = hi;
+        lo = [a.min(r), b.min(z)];
+        hi = [c.max(r), d.max(z)];
+    };
+    for entity in super::profile::sketch_entities(ctx, sketch_id) {
+        if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let g = entity.get("geometry").unwrap_or(&Value::Null);
+        match g.get("kind").and_then(Value::as_str) {
+            // Points and reference lines bound no profile.
+            Some("point" | "reference_line") => {}
+            Some("line") => {
+                let start = p2(g.get("start")).ok_or("its spiral section endpoint is unread")?;
+                let end = p2(g.get("end")).ok_or("its spiral section endpoint is unread")?;
+                include(place(start));
+                include(place(end));
+            }
+            Some(kind @ ("circle" | "arc")) => {
+                let center = p2(g.get("center")).ok_or("its spiral section center is unread")?;
+                let radius = number(g.get("radius"))
+                    .filter(|r| *r > 0.0)
+                    .ok_or("its spiral section radius is unread")?;
+                let [r, z] = place(center);
+                if kind == "circle" {
+                    include([r - radius, z - radius]);
+                    include([r + radius, z + radius]);
+                    continue;
+                }
+                let start =
+                    number(g.get("start_angle")).ok_or("its spiral section arc angle is unread")?;
+                let end =
+                    number(g.get("end_angle")).ok_or("its spiral section arc angle is unread")?;
+                // The sweep is signed; its ends bound the arc with the extreme directions
+                // it passes through.
+                let (from, to) = (start.min(end), start.max(end));
+                let at = |angle: f64| {
+                    let [u, v] = center;
+                    place([u + radius * angle.cos(), v + radius * angle.sin()])
+                };
+                include(at(from));
+                include(at(to));
+                for extreme in [au, zu].into_iter().zip([av, zv]).flat_map(|(du, dv)| {
+                    let angle = dv.atan2(du);
+                    [angle, angle + std::f64::consts::PI]
+                }) {
+                    if (extreme - from).rem_euclid(std::f64::consts::TAU) <= to - from {
+                        include(at(extreme));
+                    }
+                }
+            }
+            _ => {
+                return Err(
+                    "this spiral section curve is not supported yet; use lines, arcs or circles"
+                        .into(),
+                )
+            }
+        }
+    }
+    if !lo.into_iter().chain(hi).all(f64::is_finite) {
+        return Err("its spiral section has no readable bounds".into());
+    }
+    Ok((lo, hi))
+}
+
+/// The most fit points a SolidCraft spline takes.
+const SPLINE_POINTS: usize = 500;
+
+/// Fit points of the spiral at evenly spaced angles. With `M = r_max + 2b` bounding the second
+/// derivative and step `h`, the natural cubic stays within `M h² / 8` of the curve, so that
+/// sets the fewest points at the curve tolerance. Short spirals take points at `M h²` instead,
+/// which leaves room for later edits of the pitch and turns, up to the spline's limit.
 fn spiral_points(
     radius: f64,
     pitch: f64,
@@ -534,14 +600,12 @@ fn spiral_points(
     let end = std::f64::consts::TAU * turns;
     let b = pitch / std::f64::consts::TAU;
     let m = radius + pitch * turns + 2.0 * b;
-    let intervals = (end * (m / 0.01).sqrt()).ceil().max(3.0);
-    if !intervals.is_finite() || intervals > 100_000.0 {
-        return Err(
-            "the spiral needs too many points at the curve tolerance; reduce its size or turns"
-                .into(),
-        );
+    let most = (SPLINE_POINTS - 1) as f64;
+    let needed = (end * (m / (8.0 * 0.01)).sqrt()).ceil().max(3.0);
+    if !needed.is_finite() || needed > most {
+        return Err("the spiral needs more points than the 500 a SolidCraft spline takes to stay within the curve tolerance".into());
     }
-    let n = intervals as usize;
+    let n = (end * (m / 0.01).sqrt()).ceil().clamp(needed, most) as usize;
     let mut points = vec![json!({"id":"origin","fixed":true,"pos":[0.0,0.0]})];
     points.extend((0..=n).map(|i| {
         let t = end * i as f64 / n as f64;
@@ -562,7 +626,8 @@ mod spiral_tests {
             let (left, _) = spiral_points(24.0, 3.0, turns, true).unwrap();
             let h = std::f64::consts::TAU * turns / (ids.len() - 1) as f64;
             let m = 24.0 + 3.0 * turns + 6.0 / std::f64::consts::TAU;
-            assert!(m * h * h <= 0.01);
+            assert!(m * h * h / 8.0 <= 0.01);
+            assert!(ids.len() <= 500);
             for (i, index) in ids.iter().enumerate() {
                 let t = h * i as f64;
                 let r = 24.0 + 3.0 * t / std::f64::consts::TAU;
@@ -574,11 +639,17 @@ mod spiral_tests {
                 );
             }
         }
-        assert!(spiral_points(24.0, 3.0, 1e20, false).is_err());
+        assert_eq!(spiral_points(24.0, 3.0, 1.0, false).unwrap().1.len(), 334);
+        assert_eq!(spiral_points(24.0, 3.0, 2.75, false).unwrap().1.len(), 500);
+        for turns in [5.0, 1e20] {
+            assert!(spiral_points(24.0, 3.0, turns, false)
+                .unwrap_err()
+                .contains("500"));
+        }
     }
 
     fn model() -> Value {
-        json!({"sketch_entities":[{"id":"section-circle","sketch":"section","geometry":{"kind":"circle","center":{"u":24.0,"v":7.0},"radius":0.4}}],
+        json!({"sketch_entities":[{"id":"section-circle","sketch":"section","geometry":{"kind":"circle","center":{"u":24.0,"v":7.0},"radius":0.5}}],
         "parameters":[
             {"id":"pitch","owner":"spiral","name":"Pitch","value":{"kind":"length","value":3.0}},
             {"id":"turns","owner":"spiral","name":"Turns","value":{"kind":"real","value":2.75}}]})
@@ -588,7 +659,7 @@ mod spiral_tests {
     }
     fn context(model: &Value) -> Context<'_> {
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_45_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
         ctx.next_id = 2;
         let (_, mapped) = synthesized(
             1,
@@ -602,59 +673,108 @@ mod spiral_tests {
         ctx.params.insert("turns".into(), "turns".into());
         ctx
     }
+    fn mapped(definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+        spiral(
+            &json!({"id":"spiral"}),
+            definition,
+            ctx,
+            &mut Report::default(),
+        )
+    }
     #[test]
     fn spiral_equations_keep_editable_parameters_and_offset_center() {
         let model = model();
         let mut ctx = context(&model);
-        let out = spiral(&json!({"id":"spiral"}), &definition(), &mut ctx).unwrap();
+        let out = mapped(&definition(), &mut ctx).unwrap();
         assert_eq!(out["type"], "sweep");
         assert_eq!(out["operation"], "new_body");
         let path = ctx.extra.last().unwrap();
         assert_eq!(path["plane"]["plane"]["origin"], json!([0., 0., 7.]));
-        let equation = path["sketch"]["equations"][0].to_string();
-        let mut written = json!({"parameters":{"pitch":"3 mm","turns":"2.75"},"path":path});
-        written["parameters"]["pitch"] = json!("6 mm");
-        written["parameters"]["turns"] = json!("1.5");
-        assert!(equation.contains("pitch"));
-        assert!(equation.contains("turns"));
+        let equation = &path["sketch"]["equations"][0]["degrees"];
+        assert_eq!(equation["end"], "2 * pi * (turns)");
         assert_eq!(
-            written["path"]["sketch"]["equations"][0].to_string(),
-            equation
+            equation["x"],
+            "(24 mm + (pitch) * t / (2 * pi)) * cos(t rad)"
         );
+    }
+    #[test]
+    fn unbound_spiral_dimensions_are_reported() {
+        let model = model();
+        for bound in [true, false] {
+            let mut ctx = context(&model);
+            if !bound {
+                ctx.params.clear();
+            }
+            let mut report = Report::default();
+            spiral(
+                &json!({"id":"spiral"}),
+                &definition(),
+                &mut ctx,
+                &mut report,
+            )
+            .unwrap();
+            assert_eq!(report.losses().is_empty(), bound);
+        }
+    }
+    #[test]
+    fn section_bounds_follow_arcs_points_and_turned_sketch_axes() {
+        // A half disc of radius 2 toward the axis: a line and the arc from 90 to 270 degrees.
+        let half = std::f64::consts::FRAC_PI_2;
+        let model = json!({"sketch_entities":[
+            {"id":"a","sketch":"section","geometry":{"kind":"arc","center":{"u":24.0,"v":7.0},
+                "radius":2.0,"start_angle":3.0 * half,"end_angle":half}},
+            {"id":"l","sketch":"section","geometry":{"kind":"line",
+                "start":{"u":24.0,"v":5.0},"end":{"u":24.0,"v":9.0}}},
+            {"id":"p","sketch":"section","geometry":{"kind":"point","position":{"u":0.0,"v":0.0}}}]});
+        let ctx = context(&model);
+        let mapped = ctx.sketches.get("section").unwrap();
+        let (lo, hi) = section_bounds(
+            &ctx,
+            "section",
+            mapped,
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        for (got, want) in lo.into_iter().chain(hi).zip([22.0, 5.0, 24.0, 9.0]) {
+            assert!((got - want).abs() < 1e-9, "{got} {want}");
+        }
+        // Directions at 45 degrees to the sketch's axes: a circle is still its own diameter wide.
+        let circle = json!({"sketch_entities":[{"id":"c","sketch":"section",
+            "geometry":{"kind":"circle","center":{"u":24.0,"v":0.0},"radius":1.0}}]});
+        let ctx = context(&circle);
+        let mapped = ctx.sketches.get("section").unwrap();
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let (lo, hi) =
+            section_bounds(&ctx, "section", mapped, [0.0; 3], [s, 0.0, s], [-s, 0.0, s]).unwrap();
+        let [r0, _] = lo;
+        let [r1, _] = hi;
+        assert!((r1 - r0 - 2.0).abs() < 1e-9);
     }
     #[test]
     fn spiral_refuses_old_versions_taper_touching_axis_and_wrong_plane() {
         let model = model();
         let mut ctx = context(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_44_0;
-        assert!(spiral(&json!({}), &definition(), &mut ctx)
+        ctx.target_version = crate::SolidCraftVersion::V0_46_0;
+        assert!(mapped(&definition(), &mut ctx)
             .unwrap_err()
-            .contains("0.45"));
-        ctx.target_version = crate::SolidCraftVersion::V0_45_0;
+            .contains("0.60"));
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
         let mut d = definition();
         d["construction"]["cone_angle"] = json!(0.1);
-        assert!(spiral(&json!({}), &d, &mut ctx)
-            .unwrap_err()
-            .contains("taper"));
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("taper"));
         d = definition();
         d["construction"]["pitch"] = json!(0.8);
-        assert!(spiral(&json!({}), &d, &mut ctx)
-            .unwrap_err()
-            .contains("touch"));
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("touch"));
         d = definition();
         d["construction"]["pitch"] = json!(120.0);
-        assert!(spiral(&json!({}), &d, &mut ctx)
-            .unwrap_err()
-            .contains("orientation"));
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("orientation"));
         d = definition();
         d["construction"]["axis_origin"]["x"] = json!(24.0);
-        assert!(spiral(&json!({}), &d, &mut ctx)
-            .unwrap_err()
-            .contains("axis"));
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("axis"));
         d = definition();
         d["construction"]["axis_origin"]["y"] = json!(1.0);
-        assert!(spiral(&json!({}), &d, &mut ctx)
-            .unwrap_err()
-            .contains("plane through"));
+        assert!(mapped(&d, &mut ctx).unwrap_err().contains("plane through"));
     }
 }
