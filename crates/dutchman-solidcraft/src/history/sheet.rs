@@ -86,6 +86,12 @@ pub(super) fn typed(
                 return Err("its flange radius is not identified as an inside radius".into());
             }
             fields.insert("bend_radius".into(), json!(radius));
+            if let Some((thickness, _, factor)) = defaults {
+                fields.insert("thickness".into(), json!(thickness));
+                if let Some(factor) = factor {
+                    fields.insert("neutral_factor".into(), json!(factor));
+                }
+            }
             edge_flange(feature, &legacy, ctx, preceding).map(super::Mapped::Feature)
         }
         _ => Err("this typed sheet-metal construction is not supported yet".into()),
@@ -130,9 +136,9 @@ fn rule_values(rule: &Value) -> Result<(f64, Option<f64>, Option<f64>), String> 
     Ok((thickness, radius, factor))
 }
 
-/// The bend radius a flat sheet's rule can hold. SolidCraft refuses a rule with a radius of 0, a
-/// sharp bend. The sheet itself has no bend, so its rule keeps SolidCraft's own radius then, and
-/// a flange that needs the radius of 0 is refused.
+/// The bend radius a flat sheet's rule can hold. SolidCraft 0.45 and later refuse a radius of 0, a
+/// sharp bend. The sheet itself has no bend, so its rule keeps SolidCraft's own radius then, and a
+/// flange that needs the radius of 0 is refused.
 fn bendable(radius: Option<f64>) -> Option<f64> {
     radius.filter(|radius| *radius != 0.0)
 }
@@ -443,8 +449,11 @@ pub(super) fn edge_flange(
         .filter(|v| *v > 0.0 && *v < std::f64::consts::PI)
         .ok_or("a flange angle outside zero to 180 degrees is not supported yet")?;
     let radius = number(definition.get("bend_radius"))
-        .filter(|v| *v > 0.0)
+        .filter(|v| *v >= 0.0)
         .ok_or("its flange bend radius is not given")?;
+    if radius == 0.0 {
+        return Err("its flange has a sharp bend (radius 0); this is not supported yet".to_owned());
+    }
     let base = base_edges(ctx, preceding, false)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(

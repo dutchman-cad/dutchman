@@ -11636,7 +11636,8 @@ fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
     // SolidCraft has no rule with a sharp bend: the flat sheet stays, a flange needs a radius.
     let (document, report) = convert(&ruled_edge_flange(0.0, 0.4, None), &writer);
     assert!(
-        history_line(&report).contains("2 of 3 features rebuilt"),
+        history_line(&report).contains("2 of 3 features rebuilt")
+            && history_line(&report).contains("sharp bend"),
         "{}",
         history_line(&report)
     );
