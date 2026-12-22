@@ -1293,6 +1293,9 @@ pub(crate) enum Locale {
     Fr,
     /// Spanish, a draft until a native speaker has reviewed it (`locales/languages.json`).
     Es,
+    /// Brazilian Portuguese, a draft until a native speaker has reviewed it
+    /// (`locales/languages.json`).
+    PtBr,
     /// Synthetic language whose entire catalog is pending; never available in the app.
     #[cfg(test)]
     Pending,
@@ -1300,27 +1303,31 @@ pub(crate) enum Locale {
 
 impl Locale {
     /// Every language with a catalog.
-    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De, Locale::Fr, Locale::Es];
+    pub(crate) const ALL: &'static [Locale] =
+        &[Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::PtBr];
 
-    /// The language subtag its catalog files are named after.
+    /// The tag its catalog files are named after.
     pub(crate) fn tag(self) -> &'static str {
         match self {
             Locale::En => "en",
             Locale::De => "de",
             Locale::Fr => "fr",
             Locale::Es => "es",
+            Locale::PtBr => "pt-BR",
             #[cfg(test)]
             Locale::Pending => "pending",
         }
     }
 
-    /// The language of a tag such as `fr`, `es-MX`, or `de_AT`; the region does not matter.
+    /// The language of a tag such as `fr`, `es-MX`, `de_AT`, or `pt_PT.UTF-8`; the region does
+    /// not matter, so European Portuguese gets the Brazilian catalog.
     fn from_tag(tag: &str) -> Option<Locale> {
+        let tag = tag.split(['.', '@']).next()?;
         let language = tag.split(['-', '_']).next()?;
-        Locale::ALL
-            .iter()
-            .copied()
-            .find(|locale| locale.tag().eq_ignore_ascii_case(language))
+        Locale::ALL.iter().copied().find(|locale| {
+            let own = locale.tag().split('-').next().unwrap_or_default();
+            own.eq_ignore_ascii_case(language)
+        })
     }
 
     fn decimal_separator(self) -> char {
@@ -1328,7 +1335,7 @@ impl Locale {
             #[cfg(test)]
             Locale::Pending => '.',
             Locale::En => '.',
-            Locale::De | Locale::Fr | Locale::Es => ',',
+            Locale::De | Locale::Fr | Locale::Es | Locale::PtBr => ',',
         }
     }
 }
@@ -1380,7 +1387,7 @@ pub(crate) fn calls_text(locale: Locale, calls: u32) -> String {
         #[cfg(test)]
         Locale::Pending => text,
         Locale::En => text,
-        Locale::De | Locale::Es => text.replace(',', "."),
+        Locale::De | Locale::Es | Locale::PtBr => text.replace(',', "."),
         Locale::Fr => text.replace(',', "\u{a0}"),
     }
 }
@@ -1415,6 +1422,7 @@ struct Catalogs {
     de: Translation,
     fr: Translation,
     es: Translation,
+    pt_br: Translation,
 }
 
 impl Catalogs {
@@ -1424,6 +1432,7 @@ impl Catalogs {
             Locale::De => Some(&self.de),
             Locale::Fr => Some(&self.fr),
             Locale::Es => Some(&self.es),
+            Locale::PtBr => Some(&self.pt_br),
             #[cfg(test)]
             Locale::Pending => {
                 static PENDING: OnceLock<Translation> = OnceLock::new();
@@ -1441,6 +1450,7 @@ const DE: &str = include_str!("../locales/de.json");
 const DE_PENDING: &str = include_str!("../locales/de.pending.json");
 const FR: &str = include_str!("../locales/fr.json");
 const ES: &str = include_str!("../locales/es.json");
+const PT_BR: &str = include_str!("../locales/pt-BR.json");
 
 fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -1455,6 +1465,7 @@ fn catalogs() -> &'static Catalogs {
         de: translation(DE, DE_PENDING),
         fr: translation(FR, "{}"),
         es: translation(ES, "{}"),
+        pt_br: translation(PT_BR, "{}"),
     })
 }
 
@@ -2410,7 +2421,7 @@ mod tests {
             assert_eq!(parse_decimal(locale, interval), Some(2.5));
         }
         assert_eq!(decimal(Locale::De, 0.0, 1..=1), "0,0");
-        for locale in [Locale::Fr, Locale::Es] {
+        for locale in [Locale::Fr, Locale::Es, Locale::PtBr] {
             assert_eq!(decimal(locale, 2.5, 1..=1), "2,5");
             assert_eq!(parse_decimal(locale, "2,5"), Some(2.5));
         }
@@ -2688,6 +2699,7 @@ mod tests {
             (Locale::De, DE, DE_PENDING),
             (Locale::Fr, FR, "{}"),
             (Locale::Es, ES, "{}"),
+            (Locale::PtBr, PT_BR, "{}"),
         ]
     }
 
@@ -2728,6 +2740,10 @@ mod tests {
             ("FR", Locale::Fr),
             ("es", Locale::Es),
             ("es-MX", Locale::Es),
+            ("pt", Locale::PtBr),
+            ("pt-BR", Locale::PtBr),
+            ("pt_BR.UTF-8", Locale::PtBr),
+            ("pt-PT", Locale::PtBr),
             ("en-GB", Locale::En),
         ] {
             assert_eq!(Locale::from_tag(tag), Some(locale), "{tag}");
@@ -2748,6 +2764,11 @@ mod tests {
             join_and(Locale::Es, &["Inventor", "Fusion", "Creo"]),
             "Inventor, Fusion y Creo"
         );
+        assert_eq!(join_and(Locale::PtBr, &items), "Fusion e Inventor");
+        assert_eq!(
+            join_and(Locale::PtBr, &["Inventor", "Fusion", "Creo"]),
+            "Inventor, Fusion e Creo"
+        );
         assert_eq!(join_and(Locale::Fr, &["Fusion"]), "Fusion");
         assert_eq!(join_and::<&str>(Locale::Fr, &[]), "");
         assert!(starts_with_i_sound("hilo"));
@@ -2761,6 +2782,7 @@ mod tests {
             (Locale::De, "2.500"),
             (Locale::Fr, "2\u{a0}500"),
             (Locale::Es, "2.500"),
+            (Locale::PtBr, "2.500"),
         ] {
             assert_eq!(calls_text(locale, 2500), expected);
             assert_eq!(calls_text(locale, 24), "24");
@@ -2768,7 +2790,7 @@ mod tests {
     }
 
     #[test]
-    fn french_and_spanish_estimates_translate_both_halves_of_the_details() {
+    fn draft_estimates_translate_both_halves_of_the_details() {
         let source = "plate.f3d needs about 2.5 GB of memory and under a minute to convert.";
         assert_eq!(
             check_text_in(Locale::De, source),
@@ -2776,7 +2798,7 @@ mod tests {
         );
         assert_eq!(check_text_in(Locale::En, source), source);
         // The expected text comes from the catalog: a draft may still show English here.
-        for locale in [Locale::Fr, Locale::Es] {
+        for locale in [Locale::Fr, Locale::Es, Locale::PtBr] {
             let memory = format(
                 locale,
                 Text::EstimateAbout,
@@ -2807,7 +2829,7 @@ mod tests {
         assert_eq!(colon(Locale::En), ": ");
         let geometry = text(Locale::En, Text::ResultGeometry);
         let reads = text(Locale::En, Text::FormatReadsGeometry);
-        for locale in [Locale::Fr, Locale::Es] {
+        for locale in [Locale::Fr, Locale::Es, Locale::PtBr] {
             assert_eq!(
                 result_text_in(locale, &std::format!("body: {geometry}")),
                 std::format!(

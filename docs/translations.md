@@ -1,21 +1,23 @@
 # Translating the desktop app
 
-The desktop app has English and German catalogs, and first drafts in French and Spanish that
-await review by native speakers (see [Draft languages](#draft-languages)). German covers every
+The desktop app has English and German catalogs, and first drafts in French, Spanish, and Brazilian
+Portuguese that await review by native speakers (see [Draft languages](#draft-languages)). German covers every
 `Text` key, including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
 The conversion page uses the catalogs for its controls, file dialogs, headings,
 buttons, and tooltips. Product and format names remain unchanged. Numeric values
-use decimal commas in German, French, and Spanish; file names, paths, URLs, and version
+use decimal commas in German, French, Spanish, and Portuguese; file names, paths, URLs, and version
 strings do not.
 
 ## Choosing a language
 
-Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, or `es`. A region after it, as in `de-AT`, `fr-CA`,
-or `es-MX`, selects the same language. Without the variable the app is in English: the system's
+Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, `es`, or `pt-BR`. A region after it, as in `de-AT`,
+`fr-CA`, or `es-MX`, selects the same language, as does a POSIX form such as `pt_BR.UTF-8` or `de.UTF-8`.
+`pt` and `pt-PT` also select Brazilian Portuguese, the only Portuguese catalog. Without the variable the app is in English: the system's
 language (`LANG`) does not choose one. Where this page says that German shows an entry or a
 dialog, the other languages do the same from their own catalogs.
 
-Each language also has its own list wording ("A, B und C", "A, B et C", "A, B y C"), thousands
+Each language also has its own list wording ("A, B und C", "A, B et C", "A, B y C",
+"A, B e C"), thousands
 separator for Onshape API call counts, and estimate units (French writes Go and Mo). French sets
 a no-break space before `:`, `;`, `?`, and `!`, and inside « ».
 
@@ -131,32 +133,46 @@ yet. It may have been written without one, so expect wrong terms and unnatural s
 `DUTCHMAN_LANGUAGE`, and it may lag behind the English: a missing or older translation is
 listed by the check, never a failure.
 
-French and Spanish are drafts. French addresses the reader as *vous*. Spanish is neutral, with
-*usted* or impersonal wording. Both keep product names, format names, and the menu names of
-other programs as written.
+French, Spanish, and Brazilian Portuguese are drafts. French addresses the reader as *vous*.
+Spanish is neutral, with *usted* or impersonal wording. Portuguese uses *você* and Brazilian CAD
+vocabulary. All keep product names, format names, and the menu names of other programs as
+written.
 
-| English | French | Spanish |
-| --- | --- | --- |
-| design | conception | diseño |
-| part | pièce | pieza |
-| body | corps | cuerpo |
-| feature, feature history | fonction, historique des fonctions | operación, historial de operaciones |
-| sketch | esquisse | croquis |
-| joint | liaison | unión |
-| mate | contrainte | relación de posición |
-| assembly | assemblage | ensamblaje |
-| add-in | complément | complemento |
-| circuit board | circuit imprimé, carte | placa de circuito, placa |
-| output folder | dossier de sortie | carpeta de destino |
-| report (noun) | rapport | informe |
-| settings | paramètres | configuración |
-| update | mise à jour, mettre à jour | actualización, actualizar |
-| count (statistics) | décompte | recuento |
-| direct message | message privé | mensaje directo |
+| English | French | Spanish | Portuguese (Brazil) |
+| --- | --- | --- | --- |
+| design | conception | diseño | design |
+| part | pièce | pieza | peça |
+| body | corps | cuerpo | corpo |
+| feature, feature history | fonction, historique des fonctions | operación, historial de operaciones | recurso, histórico de recursos |
+| sketch | esquisse | croquis | esboço |
+| joint | liaison | unión | junta |
+| mate | contrainte | relación de posición | posicionamento |
+| assembly | assemblage | ensamblaje | montagem |
+| add-in | complément | complemento | suplemento |
+| circuit board | circuit imprimé, carte | placa de circuito, placa | placa de circuito, placa |
+| output folder | dossier de sortie | carpeta de destino | pasta de saída |
+| report (noun) | rapport | informe | relatório |
+| settings | paramètres | configuración | configurações |
+| update | mise à jour, mettre à jour | actualización, actualizar | atualização, atualizar |
+| count (statistics) | décompte | recuento | contagem |
+| direct message | message privé | mensaje directo | mensagem direta |
+
+Modeling and interface terms in the newer catalog, as SolidWorks and Fusion use them in Brazil:
+
+| English | Portuguese (Brazil) |
+| --- | --- |
+| extrude, fillet, chamfer, shell | extrusão, filete, chanfro, casca |
+| thread | rosca |
+| dimension | cota |
+| timeline | linha do tempo |
+| release (a published version) | versão |
+| source file (never bare "origem", the CAD origin) | arquivo de origem |
+| circuit board component | componente |
+| private (sending) | de forma privada |
 
 To review a draft as a native speaker:
 
-1. Run the app with `DUTCHMAN_LANGUAGE=fr` (or `es`) and go through the windows you can reach.
+1. Run the app with `DUTCHMAN_LANGUAGE=fr` (or `es`, or `pt-BR`) and go through the windows you can reach.
 2. Read the whole of `<tag>.json`, including the messages you cannot easily reach. Each entry
    shows the English beside the translation.
 3. Correct what is wrong, translate what `python3 scripts/check-german-ui.py` lists for the

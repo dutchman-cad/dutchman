@@ -613,7 +613,7 @@
   },
   "replace_window.keep_all": {
     "source": "Keep all",
-    "text": "Conservar todo"
+    "text": "Conservar ambos en todos"
   },
   "replace_window.replace": {
     "source": "Replace",
@@ -3181,7 +3181,7 @@
   },
   "result.dm_tools": {
     "source": "Paste the message. Dutchy replies with a private upload link for the tool library ({hours} hours).",
-    "text": "Pegue el mensaje. Dutchy responde con un enlace de subida privado para la biblioteca de herramientas ({hours} horas)."
+    "text": "Pegue el mensaje. Dutchy responde con un enlace de subida privado para la biblioteca de herramientas (válido durante {hours} h)."
   },
   "result.unsupported": {
     "source": "{feature} is not supported yet.",
