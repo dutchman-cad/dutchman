@@ -641,7 +641,10 @@ fn curve_enclosure(g: &Value) -> Option<Vec<P2>> {
 /// An enclosure of every primitive curve in the source sketch. Whole carriers
 /// deliberately overbound selected or trimmed regions; they never underbound an
 /// arc bulge between samples. The caller uses this only as a conservative proof.
-pub(super) fn sweep_enclosure(profile: Option<&Value>, ctx: &Context) -> Option<Vec<super::sketch::V3>> {
+pub(super) fn sweep_enclosure(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Option<Vec<super::sketch::V3>> {
     let profile = profile?;
     let value = profile.get("value")?;
     let sketch = match profile.get("kind")?.as_str()? {
