@@ -643,6 +643,12 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Profile fragments with stated ends use those ends to trim their analytic carrier,
+including across a closed curve's seam. Dutchman checks that both ends lie on the
+carrier and preserves a stated traversal direction. Without ends, the sketch
+arrangement must still prove the fragment numbering. Coincident ends remain
+unsupported because they do not distinguish an empty span from a complete turn.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.
@@ -885,6 +891,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint's rest position isn't carried over. A joint whose limits can't be read is written
+  without them. The report says both.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),
