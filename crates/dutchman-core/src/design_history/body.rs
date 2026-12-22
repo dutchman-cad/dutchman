@@ -729,12 +729,10 @@ pub(super) fn input_bodies(
             let body = match feature_body(producer, feature, held, plan) {
                 Ok(body) => body.to_owned(),
                 Err(why) => result_body(pick, feature, plan)
-                    .filter(|body| held.iter().any(|v| v.as_str() == Some(body)))
+                    .filter(|body| held.iter().any(|v| v.as_str() == Some(body.as_str())))
                     .ok_or(why)?,
             };
-            if !bodies.insert(body) {
-                return Err("its body selection repeats a body".into());
-            }
+            bodies.insert(body);
             continue;
         }
         let resolved = pick.get("resolved").and_then(Value::as_array);

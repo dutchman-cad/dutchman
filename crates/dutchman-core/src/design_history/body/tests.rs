@@ -718,3 +718,46 @@ fn split_projection_needs_one_body_for_an_unread_or_native_target() {
     let why = project(&unread, "split", &plan, &sketches, &binder).unwrap_err();
     assert!(why.contains("whether it is suppressed"), "{why}");
 }
+
+#[test]
+fn repeated_resolved_body_picks_form_one_operand() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![
+        json!({"input_of":"consumer","bodies":["test:geometry:body#a","test:geometry:body#b"]}),
+    ];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#2"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#a"}]},
+        {"target":{"kind":"feature_result","value":"test:design:feature#3"},
+         "resolved":[{"kind":"body","value":"test:geometry:body#b"}]}
+    ]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    let mut ambiguous = selection.clone();
+    ambiguous["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#b"}]);
+    // A pick that names several bodies means all of them where the operand is a list.
+    assert_eq!(
+        named(Some(&ambiguous), "body").unwrap(),
+        ["test:geometry:body#a", "test:geometry:body#b"]
+    );
+    let mut twice = selection.clone();
+    twice["picks"]["value"][1]["resolved"] = json!([
+        {"kind":"body","value":"test:geometry:body#a"},{"kind":"body","value":"test:geometry:body#a"}]);
+    assert!(named(Some(&twice), "body").is_err());
+    assert!(input_bodies(&ambiguous, "consumer", &plan).is_err());
+    let mut absent = selection;
+    absent["picks"]["value"][1]["resolved"] =
+        json!([{"kind":"body","value":"test:geometry:body#absent"}]);
+    assert!(input_bodies(&absent, "consumer", &plan).is_err());
+}
