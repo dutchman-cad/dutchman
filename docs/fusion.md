@@ -75,8 +75,8 @@ generated in another component binds them to the feature that made them. Bodies 
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 
-Shell, Draft, and Offset Face steps accept a picked face that the design states together with its
-source record. The face must be resolved in the step's input state, or be the only face there on
+Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept a picked face that
+the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
 the stated surface; otherwise the step stops with that reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
