@@ -1280,7 +1280,8 @@ impl SolidCraftWriter {
 
     /// [`Self::partial`]'s check. `compared` takes the source rows whose bodies were measured
     /// against the source's: each step that matches the state stored after it, and all kept ones
-    /// when every body they make matches the ones stored at that point. Replaying successfully cannot establish that a differing body is correct.
+    /// when every body they make matches the ones stored at that point. Replaying successfully
+    /// cannot establish that a differing body is correct.
     #[allow(clippy::too_many_arguments)]
     fn partial_prefix(
         &self,
