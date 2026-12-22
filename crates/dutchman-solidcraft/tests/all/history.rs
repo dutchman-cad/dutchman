@@ -34151,7 +34151,10 @@ fn design_history_continues_past_a_joint_that_cannot_be_read() {
             ),
         ),
     ];
-    let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+    let (_, report) = convert(
+        &design_cube(features, &[(1, 1)], None),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
     let outcome = report.outcome().unwrap();
     let status = |name: &str| {
         outcome
