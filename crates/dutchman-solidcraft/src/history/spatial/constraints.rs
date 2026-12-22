@@ -510,6 +510,21 @@ mod tests {
     }
 
     #[test]
+    fn fixed_relation_is_reported_without_moving_solved_geometry() {
+        let wire = json!({"spatial_sketch_constraints":[{
+            "sketch":"s","definition":{"kind":"fixed","entity":"line"}
+        }]});
+        let ctx = Context::testing(&wire);
+        let b = builder();
+        let before = b.wires.clone();
+        let mut report = Report::default();
+        assert!(map("s", "sketch", &b, &ctx, &mut report).is_empty());
+        assert_eq!(b.wires, before);
+        assert_eq!(report.losses().len(), 1);
+        assert!(report.losses()[0].detail.contains("fixed"));
+    }
+
+    #[test]
     fn unsupported_neutral_relations_are_reported_without_guessing_native_operands() {
         let wire = json!({"spatial_sketch_constraints":[{"sketch":"s","definition":{"kind":"native","native_kind":"Fixed","operands":[]}}]});
         let ctx = Context::testing(&wire);

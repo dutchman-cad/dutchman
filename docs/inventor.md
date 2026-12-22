@@ -335,3 +335,24 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+Shell projection keeps resolved uniform wall thickness and its stated side. Face
+thickness overrides equal to the default wall are accepted only when their face
+selections belong to the feature's input topology. Unequal face thicknesses remain
+not supported yet. Face and full-round fillets remain not supported yet and are
+reported by form; they are never treated as edge-radius fillets. Native picks
+still require the shared input-state resolver. Replay verification remains required.
+
+A tapered extrusion with one explicitly selected whole sketch loop can map when
+the source leaves its inner-loop taper policy unstated: that selection has no
+inner loops. Multiple loops and native or unresolved profiles still need a stated
+policy. The neutral plane and travel span must remain supported. A resolved
+Inventor face-surface end plane keeps its construction method when the input face
+is proven and the method has no additional options. Other construction methods
+remain unsupported. Replay and geometry verification still apply.
+
+Hole location sketches stay before the holes that use them, including in a partial
+history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.

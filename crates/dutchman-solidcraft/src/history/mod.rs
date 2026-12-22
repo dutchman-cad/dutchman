@@ -1008,6 +1008,9 @@ impl History {
     fn used_sketches(&self) -> std::collections::BTreeSet<u64> {
         let mut used = std::collections::BTreeSet::new();
         for feature in &self.features {
+            if let Some(id) = feature.pointer("/points/sketch").and_then(Value::as_u64) {
+                used.insert(id);
+            }
             for key in ["sketch", "path_sketch"] {
                 if let Some(id) = feature.get(key).and_then(Value::as_u64) {
                     used.insert(id);

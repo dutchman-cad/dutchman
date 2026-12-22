@@ -341,13 +341,20 @@ pub(super) fn extrude_selected(
             let construction = payload(limit);
             super::ops::refuse_stated(
                 construction,
-                &["inputs", "after", "resolved", "resolved_in"],
+                &["inputs", "after", "resolved", "resolved_in", "mode"],
                 &[],
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
             // configuration-specific results when converting to a model-view endpoint.
             let face_surface =
                 kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?;
+            if let Some(mode) = construction.get("mode").filter(|mode| !mode.is_null()) {
+                let expected = json!({"codec":"inventor", "method":{"kind":"text","value":"face_surface"},
+                    "native_options":{}, "source_settings":{}});
+                if !face_surface || mode != &expected {
+                    return Err("its limit construction mode is not supported yet".into());
+                }
+            }
             for field in ["inputs", "after"] {
                 if field == "inputs" && face_surface {
                     continue;
@@ -661,6 +668,22 @@ mod constructed_limit_tests {
             construction["resolved"]["origin"]
         );
         assert!(extrude_selected(&span, &binder, |_| Err("missing input face".into())).is_err());
+        let mut named = span.clone();
+        named["end"]["value"]["mode"] = json!({"codec":"inventor",
+            "method":{"kind":"text","value":"face_surface"},
+            "native_options":{},"source_settings":{}});
+        assert!(extrude_selected(&named, &binder, |_| Ok(Value::Null)).is_ok());
+        assert!(extrude_selected(&named, &binder, |_| Err("missing input face".into())).is_err());
+        for field in ["native_options", "source_settings"] {
+            let mut unsupported = named.clone();
+            unsupported["end"]["value"]["mode"][field] = json!({"inventor:unknown":true});
+            assert!(extrude_selected(&unsupported, &binder, |_| Ok(Value::Null)).is_err());
+        }
+        for method in ["work_plane", "work_point", "unknown"] {
+            let mut unsupported = named.clone();
+            unsupported["end"]["value"]["mode"]["method"]["value"] = json!(method);
+            assert!(extrude_selected(&unsupported, &binder, |_| Ok(Value::Null)).is_err());
+        }
         for field in ["after", "inputs"] {
             let mut unsupported = span.clone();
             unsupported["end"]["value"][field]
