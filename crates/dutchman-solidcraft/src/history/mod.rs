@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
@@ -165,27 +166,37 @@ pub(crate) enum Growth {
 /// a measure of the design sees each part once, as the visible original.
 pub(crate) fn suppress_bodies(features: &mut [Value]) {
     for feature in features {
-        let kind = feature.get("type").and_then(Value::as_str).unwrap_or("");
-        let leaves_bodies = kind.starts_with("datum")
-            || matches!(
-                kind,
-                "sketch"
-                    | "spatial_sketch"
-                    | "tree_node"
-                    | "reference_image"
-                    | "cosmetic_thread"
-                    | "plane"
-                    | "axis"
-                    | "point"
-            )
-            || kind.ends_with("_plane")
-            || kind.ends_with("_axis");
-        if !leaves_bodies {
+        if !keeps_bodies(feature) {
             if let Some(fields) = feature.as_object_mut() {
                 fields.insert("suppressed".to_owned(), Value::Bool(true));
             }
         }
     }
+}
+
+/// The keys of a feature that list bodies it works on.
+const BODY_LISTS: [&str; 3] = ["bodies", "tools", "targets"];
+
+/// The keys of a feature that name one body it works on.
+const BODY_FIELDS: [&str; 3] = ["target", "body", "path_body"];
+
+/// Whether `feature` is a sketch, a datum or the like, which makes and changes no body.
+fn keeps_bodies(feature: &Value) -> bool {
+    let kind = feature.get("type").and_then(Value::as_str).unwrap_or("");
+    kind.starts_with("datum")
+        || matches!(
+            kind,
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "reference_image"
+                | "cosmetic_thread"
+                | "plane"
+                | "axis"
+                | "point"
+        )
+        || kind.ends_with("_plane")
+        || kind.ends_with("_axis")
 }
 
 /// What `feature` can do to the extent of the bodies before it.
@@ -1131,14 +1142,16 @@ impl History {
             .replayed_bodies
             .as_ref()
             .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
-        let rename = |name: &str| {
-            renamed
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| name.to_owned())
-        };
+        self.map_body_names(&|name| renamed.get(name).cloned());
+        self.preserve_import_names();
+        replay_cleanup
+    }
+
+    /// Gives each body `renamed` answers for its new name, everywhere the history names it.
+    fn map_body_names(&mut self, renamed: &impl Fn(&str) -> Option<String>) {
+        let rename = |name: &str| renamed(name).unwrap_or_else(|| name.to_owned());
         for feature in &mut self.features {
-            for key in ["body_names", "bodies", "tools", "targets"] {
+            for key in std::iter::once("body_names").chain(BODY_LISTS) {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
                         if let Some(old) = name.as_str() {
@@ -1147,7 +1160,7 @@ impl History {
                     }
                 }
             }
-            for key in ["target", "body", "path_body"] {
+            for key in BODY_FIELDS {
                 if let Some(value) = feature.get_mut(key) {
                     if let Some(old) = value.as_str() {
                         *value = Value::String(rename(old));
@@ -1177,8 +1190,6 @@ impl History {
             .into_iter()
             .map(|(name, base)| (rename(&name), base))
             .collect();
-        self.preserve_import_names();
-        replay_cleanup
     }
 }
 
