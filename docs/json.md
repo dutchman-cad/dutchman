@@ -57,6 +57,14 @@ downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
+Onshape assembly conversion uses the existing `completeness` and per-part `history`
+reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
+codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
+studio, part binding, or stored placement cannot be used; other instances continue.
+Decoded mates use `onshape/assembly.mates-not-supported` when the adapter retains
+their saved positions without transferring the joints. No report fields or schema
+versions change.
+
 Onshape bundles add the format identifier `onshape_bundle` and extension
 `onshape-bundle` to the existing format fields and listings. Existing report
 schemas and fields are unchanged. Reader losses use
@@ -2722,8 +2730,12 @@ along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Ex
 [fusion.md](fusion.md)). Its count and summary are also in `missing_linked_components`.
 The final opening check has its own time, at least 15 minutes, not what earlier checks left.
 Opening and geometry checks share a successful evaluation only for identical written bytes with the same SolidCraft evaluator; repaired designs are evaluated again.
-When SolidCraft 0.55 or newer can't measure a body of the written design, the design is still
-checked against the source, as with 0.54, rather than marked unverified.
+A body of the written design that SolidCraft can't measure stands for one it can't measure in the
+source, if there is one, and the measured bodies decide. A measured difference is still a difference.
+When the measured bodies match and an open sheet or a solid of the source is left over, verification is
+`unverified`, with a reason such as "SolidCraft could not measure every body of the rebuild" or "No
+comparable volume was reported for an open body". A history whose pattern must be checked by a replay
+isn't kept whole then.
 When SolidCraft doesn't finish it, verification is `unverified` with the reason "Not verified:
 SolidCraft didn't finish checking the written design in N min".
 An Info loss `geometry/sheet-edges-split` names a refused STEP import whose edge uses beyond
