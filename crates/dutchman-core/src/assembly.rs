@@ -4383,10 +4383,46 @@ fn slice(
         HistoryOwner::Root => Some(IDENTITY),
         HistoryOwner::Unknown => None,
     };
+    // A component without bodies of its own becomes no part, so no slice would hold the steps it
+    // owns. Such a step belongs to the one part holding every body it built, when both
+    // components have the same place: its sketches and planes are then in that part's coordinates.
+    let bodiless: BTreeSet<&str> = wire
+        .get("product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("bodies")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .collect();
+    let occurrences = wire
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let adopted = |row: &Value| {
+        definition.is_some()
+            && product_definition(row, &root_definitions).is_some_and(|owner| {
+                Some(owner) != definition
+                    && bodiless.contains(owner)
+                    && row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_none_or(|ids| {
+                            ids.iter()
+                                .all(|id| id.as_str().is_some_and(|id| bodies.contains(&id)))
+                        })
+                    && here_world
+                        .zip(single_world(occurrences, Some(owner)))
+                        .is_some_and(|(here, there)| poses::close(&here, &there))
+            })
+    };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
         if let Some(owner) = product_definition(row, &root_definitions) {
-            return Some(owner) != definition;
+            return Some(owner) != definition && !adopted(row);
         }
         // A root sketch has no ownership field: repeated parts must resolve its instance
         // before following its binder, just as for a sketch with an explicit foreign owner.
@@ -4641,6 +4677,15 @@ fn slice(
                 keep.insert(id, ());
                 carried_features.insert((*id).to_owned());
             }
+        }
+    }
+    // The steps this part takes over become its own.
+    for id in keep.keys() {
+        let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
+            continue;
+        };
+        if adopted(entry.row.value()?.as_ref()) {
+            carried_features.insert((*id).to_owned());
         }
     }
     // Bindings point to topology, rather than topology pointing to its bindings.
@@ -6340,6 +6385,115 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    /// The slice of `Block`, beside a component `Other` whose step 2 built `outputs`. `Other`
+    /// is placed at `x` along Block's x axis and holds a body of its own when `with_body`.
+    fn block_beside_other(outputs: &[&str], x: f64, with_body: bool) -> Model {
+        use crate::design_history::tests as design;
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Other",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "other",
+            with_body,
+            0,
+        );
+        let mut document = placed_document(&model);
+        document["model"]["occurrences"][1]["transform"][0][3] = json!(x);
+        let body = document["model"]["product_definitions"][0]["bodies"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let outputs: Vec<&str> = outputs
+            .iter()
+            .map(|id| if *id == "own" { body.as_str() } else { *id })
+            .collect();
+        document["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == design::feature_id(2))
+            .unwrap()["outputs"] = json!(outputs);
+        let slices = slicing::Index::value(&document).unwrap();
+        slice(
+            &model,
+            &slices,
+            &[body.as_str()],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_part_takes_over_the_steps_of_a_component_without_bodies() {
+        use crate::design_history::tests as design;
+        let part = block_beside_other(&["own"], 0.0, false);
+        let step = part
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|row| row.id.as_str() == design::feature_id(2))
+            .expect("the step that built the part's body is kept");
+        assert_eq!(
+            step.component.as_ref().map(|id| id.as_str()),
+            Some("f3d:model:component#block")
+        );
+        assert!(part
+            .ir
+            .design
+            .sketches
+            .iter()
+            .any(|sketch| sketch.id.as_str() == design::sketch_id(2)));
+    }
+
+    #[test]
+    fn a_part_leaves_steps_it_cannot_prove_its_own() {
+        use crate::design_history::tests as design;
+        for (part, why) in [
+            (
+                block_beside_other(&["own"], 30.0, false),
+                "the components have different places",
+            ),
+            (
+                block_beside_other(&["own", "synthetic:copy:body#copy"], 0.0, false),
+                "the step also built a body outside the part",
+            ),
+            (
+                block_beside_other(&["own"], 0.0, true),
+                "the step's component is a part itself",
+            ),
+            (
+                block_beside_other(&[], 0.0, false),
+                "the step built no body",
+            ),
+        ] {
+            assert!(
+                !part
+                    .ir
+                    .design
+                    .features
+                    .iter()
+                    .any(|row| row.id.as_str() == design::feature_id(2)),
+                "{why}"
+            );
+        }
     }
 
     #[test]
