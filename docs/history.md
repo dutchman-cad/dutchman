@@ -11,6 +11,12 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+A Fusion Base Feature holding several bodies becomes one Import at its timeline
+position when every body has a distinct, proven stored state. Later features can
+select each output, including through its historical body id. Missing or shared
+states, conflicting topology ids, and outputs without a unique imported shape
+retain a named refusal; no subset is imported. Single-body rules are unchanged.
+
 - When every feature in a design's history maps onto SolidCraft, the SolidCraft design keeps
   that history, editable, with the original geometry kept beside it. If `solidcraft-cli` is
   installed, Dutchman replays the history in it and compares each body's position, box, area,

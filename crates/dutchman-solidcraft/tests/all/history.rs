@@ -33563,3 +33563,129 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Several independent copies of the synthetic cube, with historical ids distinct
+/// from their final ids. No external design is used.
+fn several_stored_base_bodies(count: usize) -> (Model, Value) {
+    let (model, original) = based_cube_changed_later_fixture(true);
+    let mut wire = original.clone();
+    for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["ordinal"] == 0);
+    wire["model"]["history_bodies"] = json!([]);
+    let mut ids = Vec::new();
+    for i in 0..count {
+        let rename = |value: &Value, from: &str, to: &str| -> Value {
+            serde_json::from_str(&value.to_string().replace(from, to)).unwrap()
+        };
+        let final_prefix = format!("synthetic:output{i}:");
+        let stored_prefix = format!("synthetic:stored{i}:");
+        let geometry = rename(&original["geometry"], "synthetic:cube:", &final_prefix);
+        for (arena, rows) in geometry.as_object().unwrap() {
+            wire["geometry"][arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+        let body = geometry["bodies"][0]["id"].clone();
+        ids.push(body.clone());
+        let mut nest = rename(
+            &original["model"]["history_bodies"][0],
+            "synthetic:nest:",
+            &stored_prefix,
+        );
+        nest["id"] = json!(format!("synthetic:capture#body{i}"));
+        nest["state_of"] = body;
+        wire["model"]["history_bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(nest);
+    }
+    let base = &mut wire["model"]["features"][0];
+    base["outputs"] = json!(ids);
+    base["definition"]["value"]["value"]["bodies"]["value"]["bodies"] = json!(ids);
+    (model, wire)
+}
+
+#[test]
+fn a_base_imports_two_or_three_stored_bodies_and_names_every_output() {
+    let _integration_test = crate::parallel_test();
+    for count in [2, 3] {
+        let (mut model, wire) = several_stored_base_bodies(count);
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let base = &document["features"][0];
+        assert_eq!(base["type"], "import", "{report:?}");
+        assert_eq!(base["body_names"].as_array().unwrap().len(), count);
+        assert!(!report.outcome().unwrap().features[0].final_body);
+    }
+}
+
+#[test]
+fn a_base_refuses_missing_or_shared_stored_body_states_without_partial_import() {
+    let _integration_test = crate::parallel_test();
+    for shared in [false, true] {
+        let (mut model, mut wire) = several_stored_base_bodies(2);
+        if shared {
+            let topology = wire["model"]["history_bodies"][0]["topology"].clone();
+            wire["model"]["history_bodies"][1]["topology"] = topology;
+        } else {
+            wire["model"]["history_bodies"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        }
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let base = &report.outcome().unwrap().features[0];
+        assert_eq!(base.status, dutchman_core::FeatureStatus::Blocked);
+        assert!(
+            base.reason.as_deref().unwrap().contains("2 bodies"),
+            "{base:?}"
+        );
+    }
+}
+
+#[test]
+fn a_later_move_can_select_the_second_stored_base_body() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    let second = wire["geometry"]["bodies"][1]["id"].clone();
+    let mut motion = body_move([2.0, 0.0, 0.0], None);
+    motion["value"]["bodies"] = json!({"kind":"resolved","value":{"bodies":[second]}});
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"synthetic:feature#move", "ordinal": 2, "name":"Move second",
+            "suppressed":false, "definition":{"kind":"operation","value":motion},
+            "dependencies":[], "outputs":[second], "source_properties":{}, "source_content":[]
+        }));
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let motion = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Move second"))
+        .unwrap();
+    assert_eq!(
+        motion.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{motion:?}"
+    );
+}

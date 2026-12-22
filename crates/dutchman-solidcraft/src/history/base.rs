@@ -10,7 +10,7 @@
 //! holding the final body. Any other later change (a move, a blend, a deleted face) would apply
 //! twice, so such a base feature is refused, naming the feature that changes its body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{json, Value};
 
@@ -60,6 +60,12 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if ids.len() > 1 {
+        let nests = ids.iter().map(|body| history_body(feature, &[*body], ctx))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
+        return import_history_bodies(feature, &ids, &nests, ctx);
+    }
     if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
         return import_history_body(feature, body, &nest, ctx);
     }
@@ -343,8 +349,8 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 
 /// The body a base feature of one body made, as it stood when the base feature ended: the
 /// stored state after the feature, or the input of the first later feature that changes the
-/// body. None for a base feature of several bodies, or when the source keeps none or more
-/// than one.
+/// body. Called independently for each selected body; none when the source keeps
+/// no unique matching state.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
     let [body] = ids else {
         return None;
@@ -448,6 +454,131 @@ fn import_history_body(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(mapped)
+}
+
+/// Merge each arena by record identity. Anonymous rows have no identity to share:
+/// retain each occurrence rather than treating absent ids as equal.
+fn merge_records(
+    target: &mut serde_json::Map<String, Value>,
+    indexes: &mut HashMap<String, HashMap<String, usize>>,
+    records: Value,
+) -> Result<(), String> {
+    let arenas = records
+        .as_object()
+        .ok_or("its stored topology is not available")?;
+    for (arena, rows) in arenas {
+        let rows = rows
+            .as_array()
+            .ok_or("its stored topology cannot be combined")?;
+        let output = target
+            .entry(arena.clone())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or("its stored topology cannot be combined")?;
+        let index = indexes.entry(arena.clone()).or_default();
+        for row in rows {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                if let Some(position) = index.get(id) {
+                    if output.get(*position) != Some(row) {
+                        return Err(format!("its stored bodies have different {arena} rows with one id; combining them is not supported yet"));
+                    }
+                    continue;
+                }
+                index.insert(id.to_owned(), output.len());
+            }
+            output.push(row.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Import all proven outputs together, naming them in the actual STEP region order.
+fn import_history_bodies(
+    feature: &Value,
+    ids: &[&str],
+    nests: &[StoredBody],
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let distinct: BTreeSet<_> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    if ids.len() != nests.len() || distinct.len() != nests.len() {
+        return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", ids.len()));
+    }
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    let mut records = serde_json::Map::new();
+    let mut indexes = HashMap::new();
+    for nest in nests {
+        let part = nested_model(source, nest, "Base Feature", ctx)?;
+        let part =
+            dutchman_core::with_bodies(&part, &[nest.id.as_str()], "Base Feature".to_owned())
+                .map_err(|why| why.to_string())?;
+        merge_records(
+            &mut records,
+            &mut indexes,
+            serde_json::to_value(&part.ir.geometry).map_err(|why| why.to_string())?,
+        )?;
+    }
+    let mut part = source.clone();
+    part.ir.geometry =
+        serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
+    let text = step::restate(&part, &mut Report::default()).map_err(|why| why.to_string())?;
+    // STEP emits solid/sheet regions in arena order. Require one emitted region per
+    // stored body so aliases never silently select a fragment or a different output.
+    let positions: HashMap<_, _> = nests
+        .iter()
+        .enumerate()
+        .map(|(i, nest)| (nest.id.as_str(), i))
+        .collect();
+    let mut order = Vec::new();
+    for region in &part.ir.geometry.regions {
+        let row = serde_json::to_value(region).map_err(|why| why.to_string())?;
+        if row
+            .get("shells")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            continue;
+        }
+        let body = row
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or("its stored region has no body identity")?;
+        let position = positions
+            .get(body)
+            .copied()
+            .ok_or("its stored region belongs to an unselected body")?;
+        order.push(position);
+    }
+    if order.len() != nests.len()
+        || order.iter().copied().collect::<BTreeSet<_>>().len() != nests.len()
+        || super::faces::shape_count(&text) != nests.len()
+    {
+        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", nests.len()));
+    }
+    let mut names = Vec::new();
+    for position in order {
+        let nest = nests
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let body = ids
+            .get(position)
+            .ok_or("its output body order is unavailable")?;
+        let name = unique_name(nest, ctx);
+        ctx.named_bodies.push(((*body).to_owned(), name.clone()));
+        if nest.id != *body {
+            ctx.body_aliases.insert(nest.id.clone());
+            ctx.named_bodies.push((nest.id.clone(), name.clone()));
+        }
+        names.push(name);
+    }
+    let id = ctx.id();
+    ctx.builds = true;
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    Ok(
+        json!({"id": id, "name": name, "type": "import", "suppressed": false,
+        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
+    )
 }
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
@@ -825,6 +956,35 @@ pub(crate) fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_record_merge_is_indexed_and_keeps_anonymous_rows() {
+        let mut records = serde_json::Map::new();
+        let mut indexes = HashMap::new();
+        let rows: Vec<_> = (0..8000)
+            .map(|i| json!({"id": format!("synthetic:point#{i}"), "x": i}))
+            .collect();
+        let batch = json!({"points": rows});
+        let started = std::time::Instant::now();
+        merge_records(&mut records, &mut indexes, batch.clone()).unwrap();
+        merge_records(&mut records, &mut indexes, batch).unwrap();
+        assert_eq!(records["points"].as_array().unwrap().len(), 8000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        merge_records(
+            &mut records,
+            &mut indexes,
+            json!({"points":[{"x":1}, {"x":2}]}),
+        )
+        .unwrap();
+        assert_eq!(records["points"].as_array().unwrap().len(), 8002);
+        let error = merge_records(
+            &mut records,
+            &mut indexes,
+            json!({"points":[{"id":"synthetic:point#0", "x":99}]}),
+        )
+        .unwrap_err();
+        assert!(error.contains("different points rows with one id"));
+    }
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
