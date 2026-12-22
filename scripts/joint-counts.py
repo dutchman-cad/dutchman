@@ -12,7 +12,9 @@ import json
 import re
 import sys
 
-NOTE = re.compile(r"^joint \d+: ")
+# A joint is named as the source does (`joint "Assemble1"`, numbered when the name repeats), else
+# by number.
+NOTE = re.compile(r'^joint (\d+|"[^"]*"( \(number \d+\))?): ')
 # These joints are written: the note says how.
 KEPT = ("it is kept suppressed", "it is written, but ")
 

@@ -702,6 +702,7 @@ fn joint_model() -> Model {
                     limits: None,
                 },
                 flip: false,
+                label: None,
             }],
             held: Vec::new(),
             joint_notes: Vec::new(),
@@ -1316,6 +1317,7 @@ fn nested_model() -> Model {
         suppressed: false,
         motion,
         flip: false,
+        label: None,
     };
     let sub = Model {
         name: "Arm".to_owned(),

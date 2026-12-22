@@ -185,6 +185,7 @@ fn root_features_get_a_unique_folder_and_joints_stay_out() {
         suppressed: false,
         motion: dutchman_core::Motion::Rigid,
         flip: true,
+        label: None,
     });
     let (bytes, _) = written(&model);
     let doc = document(&bytes);
@@ -435,6 +436,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
             suppressed: false,
             motion: dutchman_core::Motion::Rigid,
             flip: true,
+            label: None,
         });
     }
     let (bytes, report) = written(&model);
@@ -2083,6 +2085,7 @@ fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
         suppressed: false,
         motion: dutchman_core::Motion::Rigid,
         flip: true,
+        label: None,
     });
     for history in [false, true] {
         let mut bytes = Vec::new();
@@ -3294,6 +3297,7 @@ fn a_sub_assembly_a_joint_reaches_inside_keeps_its_own_occurrences() {
             suppressed: false,
             motion: dutchman_core::Motion::Rigid,
             flip: false,
+            label: None,
         });
     let (bytes, _) = written(&model);
     let doc = document(&bytes);

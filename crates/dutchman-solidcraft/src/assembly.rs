@@ -1329,14 +1329,17 @@ impl Builder<'_> {
     fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
         let mut out = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for joint in joints {
+        for (index, joint) in joints.iter().enumerate() {
             let (Some((a, _)), Some((b, _))) =
                 (self.resolve(&joint.a, top), self.resolve(&joint.b, top))
             else {
                 self.report.push(
                     Severity::Dropped,
                     "joints",
-                    "a joint is left out: a part it joins was left out".to_owned(),
+                    format!(
+                        "{}: it is left out, as a part it joins was left out",
+                        joint.note_label(index)
+                    ),
                 );
                 continue;
             };

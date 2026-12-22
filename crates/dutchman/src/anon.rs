@@ -1213,6 +1213,10 @@ mod tests {
             ),
             ("3 of 5 constraints not carried", "3 of 5 constraints not carried"),
             (
+                "joint \"Lid to base\" (number 3): it joins a component to itself",
+                "joint \"<name>\" (number 3): it joins a component to itself",
+            ),
+            (
                 "2 of 5 constraints not carried (angle ×2 [#1, #4 \"Bolt Gap\"])",
                 "2 of 5 constraints not carried (angle ×2 [#1, #4 \"<name>\"])",
             ),

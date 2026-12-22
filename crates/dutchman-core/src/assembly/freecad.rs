@@ -244,20 +244,63 @@ pub(super) fn resolve(
                 family: None,
             });
         }
-        for joint in joints {
+        let properties = document
+            .pointer("/native/fcstd/properties")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let labels = native_joint_labels(joints, properties);
+        for (joint, label) in joints.iter().zip(labels) {
             let id = joint.get("id").and_then(Value::as_str);
             if !design_joints
                 .iter()
                 .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
             {
                 assembly.joint_notes.push(JointNote {
-                    text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),
+                    text: format!("FreeCAD Assembly {label} not carried: its neutral operands and frames are not supported yet; stored part placements are retained"),
                     family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
                 });
             }
         }
     }
     Ok(assembly)
+}
+
+/// How notes name each native joint: by the `Label` its object stores, else as `joint`, as these
+/// notes give an unnamed one no number.
+fn native_joint_labels(joints: &[Value], properties: &[Value]) -> Vec<String> {
+    let mut stored: BTreeMap<&str, &Value> = BTreeMap::new();
+    for property in properties {
+        if property.get("name").and_then(Value::as_str) != Some("Label") {
+            continue;
+        }
+        let value = property
+            .get("values")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|value| value.get("tag").and_then(Value::as_str) == Some("String"))
+            .and_then(|value| value.pointer("/attributes/value"));
+        if let (Some(owner), Some(value)) = (property.get("owner").and_then(Value::as_str), value) {
+            stored.insert(owner, value);
+        }
+    }
+    let rows: Vec<Value> = joints
+        .iter()
+        .map(|joint| {
+            let object = joint.get("object").and_then(Value::as_str);
+            serde_json::json!({"name": object.and_then(|object| stored.get(object))})
+        })
+        .collect();
+    super::joint_labels(&rows)
+        .into_iter()
+        .map(|label| {
+            if label.starts_with("joint \"") {
+                label
+            } else {
+                "joint".to_owned()
+            }
+        })
+        .collect()
 }
 
 /// Read a file that places nothing but loose PartDesign Bodies as a part.
@@ -546,6 +589,34 @@ fn select_shape(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_joints_are_named_by_their_objects_labels() {
+        let label = |owner: &str, text: &str| {
+            json!({"owner": owner, "name": "Label",
+                "values": [{"tag": "String", "attributes": {"value": text}}]})
+        };
+        let joints = [
+            json!({"object": "a"}),
+            json!({"object": "b"}),
+            json!({"object": "c"}),
+            json!({"object": "d"}),
+        ];
+        let properties = [
+            label("a", "Hinge"),
+            label("b", "Slide"),
+            label("c", "Slide"),
+        ];
+        assert_eq!(
+            native_joint_labels(&joints, &properties),
+            [
+                "joint \"Hinge\"",
+                "joint \"Slide\" (number 2)",
+                "joint \"Slide\" (number 3)",
+                "joint",
+            ]
+        );
+    }
 
     #[test]
     fn a_standalone_shape_follows_v11_parents_to_point_provenance() {

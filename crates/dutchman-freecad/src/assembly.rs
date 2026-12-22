@@ -14,14 +14,11 @@ const FACING: [[f64; 4]; 3] = [
     [0.0, 0.0, -1.0, 0.0],
 ];
 
-fn note(report: &mut Report, index: usize, reason: &str) {
+fn note(report: &mut Report, joint: &str, reason: &str) {
     report.push(
         Severity::Degraded,
         "joints",
-        format!(
-            "FreeCAD joint {}: {reason}; stored part placements are retained",
-            index + 1
-        ),
+        format!("FreeCAD {joint}: {reason}; stored part placements are retained"),
     );
 }
 
@@ -73,7 +70,7 @@ pub(crate) fn finish(
             match converted(joint, index) {
                 Ok(Converted::Pair(row)) => rows.push(row),
                 Ok(Converted::Ground(path)) => held.push(path),
-                Err(reason) => note(report, index, &reason),
+                Err(reason) => note(report, &joint.note_label(index), &reason),
             }
         }
         // The converted core type has only three motion families. Read the neutral wire for
@@ -86,7 +83,7 @@ pub(crate) fn finish(
             .and_then(Value::as_array);
         let raw = raw.map_or(&[][..], Vec::as_slice);
         let paths = direct_paths(&wire, assembly);
-        for (index, row) in raw.iter().enumerate() {
+        for (row, label) in raw.iter().zip(dutchman_core::joint_labels(raw)) {
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))
@@ -102,7 +99,7 @@ pub(crate) fn finish(
                 {
                     note(
                         report,
-                        index,
+                        &label,
                         "limits on a fixed joint have no FreeCAD degree of freedom to constrain",
                     );
                 }
@@ -111,11 +108,11 @@ pub(crate) fn finish(
                     Ok((Some(mapped), None)) => rows.push(mapped),
                     Ok((None, Some(path))) => held.push(path),
                     Ok(_) => {}
-                    Err(reason) => note(report, index, &reason),
+                    Err(reason) => note(report, &label, &reason),
                 }
             }
             if row.get("driving_parameter").is_some() {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD joint {}: driving parameter expressions are not supported yet; only evaluated values can be kept", index + 1));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: driving parameter expressions are not supported yet; only evaluated values can be kept"));
             }
         }
     }
