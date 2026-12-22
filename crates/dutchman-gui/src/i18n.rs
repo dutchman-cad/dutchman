@@ -1396,6 +1396,43 @@ texts! {
     ModuleNoPlatformUpdate => "module_update.no_platform_update",
     AppSyncHelperMissing => "notice.sync_helper_missing",
     UpdateSourceBuild => "update_window.source_build",
+    ProgressCounts => "progress.counts" [read, total],
+    ProgressCountsOpen => "progress.counts_open" [read],
+    ProgressElapsed => "progress.elapsed" [time],
+    ProgressReading => "progress.reading" [name, time],
+    ProgressStillReading => "progress.still_reading" [name, time],
+    ProgressBuilding => "progress.building" [name, time],
+    ProgressStillBuilding => "progress.still_building" [name, time],
+    ProgressBuildingHere => "progress.building_here" [time],
+    ProgressStillBuildingHere => "progress.still_building_here" [time],
+    ProgressWriting => "progress.writing" [name, time],
+    ProgressStillWriting => "progress.still_writing" [name, time],
+    ProgressTheFile => "progress.the_file",
+    ProgressTheOutput => "progress.the_output",
+    ProgressTheDesign => "progress.the_design",
+    ProgressOverLimit => "progress.over_limit" [name, limit, consequence],
+    ProgressStageReading => "progress.stage_reading",
+    ProgressStageBuilding => "progress.stage_building",
+    ProgressStageChecking => "progress.stage_checking",
+    ProgressStageWriting => "progress.stage_writing",
+    ProgressOtherFile => "progress.other_file" [line],
+    ProgressOtherFiles => "progress.other_files" [line, count],
+    ProgressFeature => "progress.feature" [index, total, name],
+    ProgressFeatureUnnamed => "progress.feature_unnamed" [index, total],
+    ProgressMeasured => "progress.measured",
+    AppPartFallback => "progress.part",
+    AppKeepHint => "options.keep_hint",
+    CheckOriginalGeometry => "check.original_geometry" [name],
+    CheckBlendProof => "check.blend_proof" [name],
+    CheckRetainedHistory => "check.retained_history" [name],
+    CheckConvertedGeometry => "check.converted_geometry" [name],
+    CheckKeptHidden => "check.kept_hidden",
+    CheckKeptWithHistory => "check.kept_with_history",
+    CheckKeptPrefix => "check.kept_prefix",
+    CheckKeptBlend => "check.kept_blend",
+    CheckKeptGeometry => "check.kept_geometry",
+    CheckKeptMacro => "check.kept_macro",
+    CheckNoOutput => "check.no_output",
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -1792,6 +1829,11 @@ pub(crate) fn check_text(source: &str) -> String {
     check_text_in(current_locale(), source)
 }
 
+/// [`check_text`] for a caller that was handed a language.
+pub(crate) fn check_text_for(locale: Locale, source: &str) -> String {
+    check_text_in(locale, source)
+}
+
 fn check_text_in(locale: Locale, source: &str) -> String {
     if source.contains('\n') {
         return source
@@ -1821,8 +1863,20 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         Text::CheckRunning,
         Text::CheckStill,
         Text::CheckHistory,
+        Text::CheckOriginalGeometry,
+        Text::CheckBlendProof,
+        Text::CheckRetainedHistory,
+        Text::CheckConvertedGeometry,
         Text::CheckLimit,
         Text::CheckKept,
+        Text::CheckKeptHidden,
+        Text::CheckKeptWithHistory,
+        Text::CheckKeptPrefix,
+        Text::CheckKeptBlend,
+        Text::CheckKeptGeometry,
+        Text::CheckKeptMacro,
+        Text::CheckNoOutput,
+        Text::ProgressTheDesign,
     ] {
         // The core keeps CLI guidance; the app renders its own catalog wording.
         let template = match id {

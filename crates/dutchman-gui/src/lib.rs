@@ -241,6 +241,7 @@ pub mod send_to_app;
 pub mod desktop_instance;
 
 mod privacy;
+mod progress_text;
 
 mod telemetry_send;
 

@@ -4694,5 +4694,153 @@
   "update_window.source_build": {
     "source": "source build",
     "text": "aus dem Quellcode gebaut"
+  },
+  "progress.counts": {
+    "source": "{read} of {total} designs read",
+    "text": "{read} von {total} Konstruktionen gelesen"
+  },
+  "progress.counts_open": {
+    "source": "{read} designs read",
+    "text": "{read} Konstruktionen gelesen"
+  },
+  "progress.elapsed": {
+    "source": "{time} elapsed",
+    "text": "{time} vergangen"
+  },
+  "progress.reading": {
+    "source": "Reading {name}: {time}",
+    "text": "{name} wird gelesen: {time}"
+  },
+  "progress.still_reading": {
+    "source": "Still reading {name}: {time}",
+    "text": "{name} wird noch gelesen: {time}"
+  },
+  "progress.building": {
+    "source": "Building history for {name}: {time}",
+    "text": "Verlauf für {name} wird aufgebaut: {time}"
+  },
+  "progress.still_building": {
+    "source": "Still building history for {name}: {time}",
+    "text": "Verlauf für {name} wird noch aufgebaut: {time}"
+  },
+  "progress.building_here": {
+    "source": "Building history: {time}",
+    "text": "Verlauf wird aufgebaut: {time}"
+  },
+  "progress.still_building_here": {
+    "source": "Still building history: {time}",
+    "text": "Verlauf wird noch aufgebaut: {time}"
+  },
+  "progress.writing": {
+    "source": "Writing {name}: {time}",
+    "text": "{name} wird geschrieben: {time}"
+  },
+  "progress.still_writing": {
+    "source": "Still writing {name}: {time}",
+    "text": "{name} wird noch geschrieben: {time}"
+  },
+  "progress.the_file": {
+    "source": "the file",
+    "text": "die Datei"
+  },
+  "progress.the_output": {
+    "source": "the output",
+    "text": "die Ausgabe"
+  },
+  "progress.the_design": {
+    "source": "the design",
+    "text": "die Konstruktion"
+  },
+  "progress.over_limit": {
+    "source": "{name} took longer than its {limit} limit: {consequence}.",
+    "text": "{name} hat das Zeitlimit von {limit} überschritten: {consequence}."
+  },
+  "progress.stage_reading": {
+    "source": "reading",
+    "text": "wird gelesen"
+  },
+  "progress.stage_building": {
+    "source": "building history",
+    "text": "Verlauf wird aufgebaut"
+  },
+  "progress.stage_checking": {
+    "source": "checking",
+    "text": "wird geprüft"
+  },
+  "progress.stage_writing": {
+    "source": "writing",
+    "text": "wird geschrieben"
+  },
+  "progress.other_file": {
+    "source": "{line} (1 other file running)",
+    "text": "{line} (1 weitere Datei läuft)"
+  },
+  "progress.other_files": {
+    "source": "{line} ({count} other files running)",
+    "text": "{line} ({count} weitere Dateien laufen)"
+  },
+  "progress.feature": {
+    "source": "Feature {index} of {total} · {name}",
+    "text": "Feature {index} von {total} · {name}"
+  },
+  "progress.feature_unnamed": {
+    "source": "Feature {index} of {total}",
+    "text": "Feature {index} von {total}"
+  },
+  "progress.measured": {
+    "source": "Checking this feature by measurement in SolidCraft. Features checked by measurement take longer.",
+    "text": "Dieses Feature wird in SolidCraft durch Messung geprüft. Durch Messung geprüfte Features dauern länger."
+  },
+  "progress.part": {
+    "source": "Part",
+    "text": "Bauteil"
+  },
+  "options.keep_hint": {
+    "source": "Choose Standard or Full to keep history, sketches, or joints.",
+    "text": "Wähle Standard oder Vollständig, um Verlauf, Skizzen oder Gelenke zu behalten."
+  },
+  "check.original_geometry": {
+    "source": "{name} (original geometry)",
+    "text": "{name} (Originalgeometrie)"
+  },
+  "check.blend_proof": {
+    "source": "{name} (blend proof)",
+    "text": "{name} (Nachweis der Verrundungen)"
+  },
+  "check.retained_history": {
+    "source": "{name} (retained history)",
+    "text": "{name} (beibehaltener Verlauf)"
+  },
+  "check.converted_geometry": {
+    "source": "{name} (converted geometry)",
+    "text": "{name} (konvertierte Geometrie)"
+  },
+  "check.kept_hidden": {
+    "source": "the history is kept, unverified and hidden, beside the imported geometry",
+    "text": "der Verlauf bleibt ungeprüft und ausgeblendet neben der importierten Geometrie erhalten"
+  },
+  "check.kept_with_history": {
+    "source": "the imported geometry is kept with any retained history",
+    "text": "die importierte Geometrie bleibt mit einem etwaigen beibehaltenen Verlauf erhalten"
+  },
+  "check.kept_prefix": {
+    "source": "the retained history is kept unverified while the imported geometry stays visible",
+    "text": "der beibehaltene Verlauf bleibt ungeprüft, während die importierte Geometrie sichtbar bleibt"
+  },
+  "check.kept_blend": {
+    "source": "the unproven feature was left out of the editable history while the imported geometry is kept",
+    "text": "das unbestätigte Feature wurde aus dem bearbeitbaren Verlauf weggelassen, die importierte Geometrie bleibt erhalten"
+  },
+  "check.kept_geometry": {
+    "source": "the converted geometry is kept unchecked",
+    "text": "die konvertierte Geometrie bleibt ungeprüft erhalten"
+  },
+  "check.kept_macro": {
+    "source": "the macro is kept unverified",
+    "text": "das Makro bleibt ungeprüft erhalten"
+  },
+  "check.no_output": {
+    "source": "conversion stopped, and no output document was written",
+    "text": "die Konvertierung wurde gestoppt, und es wurde kein Ausgabedokument geschrieben"
   }
 }

@@ -159,7 +159,8 @@ fn running_file_line(rows: &[Row]) -> Option<String> {
         .file_name()
         .unwrap_or(row.input.as_os_str())
         .to_string_lossy();
-    Some(dutchman_core::progress_words::running_file(
+    Some(crate::progress_text::running_file(
+        crate::i18n::current_locale(),
         &name,
         row.progress.as_ref().unwrap_or(&opening),
         active.len() - 1,
@@ -4413,7 +4414,7 @@ impl App {
             (choices.history, choices.sketches, choices.joints);
         // Switches narrow the selected base; Fast has nothing further to leave out.
         let narrowing = self.options.preset != Preset::Fast;
-        let hint = "Choose Standard or Full to keep history, sketches, or joints.";
+        let hint = tr(Text::AppKeepHint);
         ui.label(crate::i18n::current_text(crate::i18n::Text::Keep));
         let changed = ui
             .horizontal_wrapped(|ui| {
@@ -6891,13 +6892,15 @@ fn row_ui(
         if let Some(event) = &row.progress {
             ui.horizontal_wrapped(|ui| {
                 if event.assembly.is_none() {
-                    ui.label(dutchman_core::progress_words::counts(
+                    ui.label(crate::progress_text::counts(
+                        crate::i18n::current_locale(),
                         event.designs_read,
                         event.designs_total,
                     ));
                 }
                 ui.label(
-                    RichText::new(dutchman_core::progress_words::total_elapsed(
+                    RichText::new(crate::progress_text::total_elapsed(
+                        crate::i18n::current_locale(),
                         event.elapsed_ms,
                     ))
                     .small()
@@ -6952,13 +6955,20 @@ fn row_ui(
                     );
                 }
             });
-            if let Some(feature) = event.feature_line() {
+            let feature = event
+                .running
+                .as_ref()
+                .and_then(|step| step.feature.as_ref())
+                .map(|feature| {
+                    crate::progress_text::feature(crate::i18n::current_locale(), feature)
+                });
+            if let Some(feature) = feature {
                 if event.assembly.is_some() {
                     let name = event
                         .running
                         .as_ref()
                         .and_then(|s| s.name.as_deref())
-                        .unwrap_or("Part");
+                        .unwrap_or(tr(Text::AppPartFallback));
                     ui.label(crate::i18n::format(
                         crate::i18n::current_locale(),
                         crate::i18n::Text::Part,
@@ -6968,7 +6978,8 @@ fn row_ui(
                     ui.label(feature);
                 }
             }
-            if let Some(note) = event.measured_note() {
+            if event.measured_note().is_some() {
+                let note = crate::progress_text::measured(crate::i18n::current_locale());
                 ui.label(RichText::new(note).small().color(p.tide));
             }
             let progress = event
@@ -6996,14 +7007,22 @@ fn row_ui(
             }
             if event.assembly.is_some() && event.feature_line().is_some() {
                 if let Some(step) = &event.running {
-                    ui.label(crate::i18n::check_text(
-                        &dutchman_core::progress_words::running_without_name(step),
+                    ui.label(crate::progress_text::running(
+                        crate::i18n::current_locale(),
+                        step,
+                        false,
                     ));
                 } else {
-                    ui.label(crate::i18n::check_text(&event.running_line()));
+                    ui.label(crate::progress_text::event_line(
+                        crate::i18n::current_locale(),
+                        event,
+                    ));
                 }
             } else {
-                ui.label(crate::i18n::check_text(&event.running_line()));
+                ui.label(crate::progress_text::event_line(
+                    crate::i18n::current_locale(),
+                    event,
+                ));
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
