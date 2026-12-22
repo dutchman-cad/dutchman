@@ -1315,3 +1315,10 @@ Displaced extrusion starts can use sampled edges from the stored state immediate
 the extrusion, including a checkpoint separated from it by sketches or datums. A state
 after another body-changing feature cannot prove the extrusion result; missing or stale
 checkpoints keep the original geometry with a named reason.
+
+Fusion feature patterns using Adjust compute retain their stored result when identical
+copies cannot be proven. The import replaces the resolved input bodies at that point in
+the timeline, and later history continues on the retained bodies. This requires SolidCraft
+0.58 or newer and complete stored input and output states. A rectangular pattern with
+only its original slot keeps the native pattern because it makes no adjusted copies.
+Patterns using identical compute keep their existing output.
