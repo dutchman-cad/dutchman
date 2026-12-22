@@ -199,6 +199,13 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && depth.is_some()
+        && hole.get("type").and_then(Value::as_str) == Some("simple")
+        && ctx.target_version < crate::SolidCraftVersion::V0_60_0
+    {
+        return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+    }
     // SolidCraft projects sketch-point holes onto the body's entry face. An
     // absolute end point preserves a datum-referenced flat blind depth across
     // the air gap between that datum and the material.
@@ -2067,7 +2074,7 @@ mod tests {
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
-        ctx.target_version = "0.58.0".parse().unwrap();
+        ctx.target_version = "0.60.0".parse().unwrap();
         ctx.feature_names
             .insert("box".to_owned(), "Box1".to_owned());
         ctx.sketches.insert("s".to_owned(), sketch());
