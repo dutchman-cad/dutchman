@@ -1842,94 +1842,7 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
     Some((out, error + 2.0 * COINCIDENT))
 }
 
-/// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
-/// boundary knot p+1 times makes the first and last poles points on the curve;
-/// discarding the outside knots and poles then leaves the same polynomial curve.
-fn clamp_periodic(
-    degree: usize,
-    mut knots: Vec<f64>,
-    mut points: Vec<P2>,
-) -> Option<(Vec<f64>, Vec<P2>)> {
-    if degree == 0
-        || degree > MAX_DEGREE as usize
-        || points.len() > MAX_POLES
-        || points.len() <= degree
-        || knots.len() != points.len() + degree + 1
-        || knots.iter().any(|k| !k.is_finite())
-        || knots.windows(2).any(|pair| pair.first() > pair.get(1))
-    {
-        return None;
-    }
-    let start = *knots.get(degree)?;
-    let end = *knots.get(points.len())?;
-    if start >= end || !(end - start).is_finite() {
-        return None;
-    }
-    for boundary in [start, end] {
-        let multiplicity = knots.iter().filter(|k| **k == boundary).count();
-        if multiplicity > degree + 1 {
-            return None;
-        }
-        for _ in multiplicity..=degree {
-            insert_spline_knot(degree, &mut knots, &mut points, boundary)?;
-        }
-    }
-    let first = knots.iter().position(|k| *k == start)?;
-    let last = knots.iter().rposition(|k| *k == end)?;
-    let count = (last + 1).checked_sub(first + degree + 1)?;
-    Some((
-        knots.get(first..=last)?.to_vec(),
-        points.get(first..first + count)?.to_vec(),
-    ))
-}
-
-/// One Boehm insertion: untouched poles on either side, affine blends between.
-fn insert_spline_knot(
-    degree: usize,
-    knots: &mut Vec<f64>,
-    points: &mut Vec<P2>,
-    value: f64,
-) -> Option<()> {
-    let span = knots.iter().rposition(|k| *k <= value)?;
-    let multiplicity = knots.iter().filter(|k| **k == value).count();
-    let left = span.checked_sub(degree)?;
-    let right = span.checked_sub(multiplicity)?;
-    if left > right || right >= points.len() {
-        return None;
-    }
-    let mut inserted = Vec::with_capacity(points.len() + 1);
-    for i in 0..=points.len() {
-        let point = if i <= left {
-            *points.get(i)?
-        } else if i > right {
-            *points.get(i - 1)?
-        } else {
-            let low = *knots.get(i)?;
-            let high = *knots.get(i + degree)?;
-            let width = high - low;
-            if !width.is_finite() || width <= 0.0 {
-                return None;
-            }
-            let alpha = (value - low) / width;
-            if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
-                return None;
-            }
-            let [ax, ay] = *points.get(i - 1)?;
-            let [bx, by] = *points.get(i)?;
-            [
-                (1.0 - alpha) * ax + alpha * bx,
-                (1.0 - alpha) * ay + alpha * by,
-            ]
-        };
-        if point.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        inserted.push(point);
-    }
-    knots.insert(span + 1, value);
-    *points = inserted;
-    Some(())
-}
+use dutchman_core::spline::{clamp_periodic, insert_spline_knot};
 
 pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     let value = value?;
@@ -2550,7 +2463,7 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], vec![]).is_none());
+        assert!(clamp_periodic(3, vec![], Vec::<P2>::new()).is_none());
         assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);
         almost_uniform["periodic"] = json!(true);

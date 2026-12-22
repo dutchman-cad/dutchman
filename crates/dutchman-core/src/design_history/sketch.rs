@@ -577,7 +577,11 @@ fn curve(curve: &Value) -> Result<Value, String> {
             let curve: cadmpeg_ir::geometry::pcurve::PcurveNurbs =
                 serde_json::from_value(body.clone())
                     .map_err(|e| format!("the spline is not completely readable: {e}"))?;
-            let curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
+            let mut curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
+            // A curve that can't be clamped stays as stated: the writer says what it can't use.
+            if let Ok(Some(clamped)) = crate::spline::clamped(&curve) {
+                curve = clamped;
+            }
             Ok(json!({"kind":"nurbs","curve":curve}))
         }
         Some("spatial") => {
