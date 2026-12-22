@@ -2765,6 +2765,58 @@ mod tests {
     }
 
     #[test]
+    fn a_rectangle_of_unequal_sides_gets_its_corners_back_and_keeps_its_two_sides() {
+        let id = |key: usize| format!("sldprt:model:sketch-entity#compact:9:1:{key}");
+        // Joined in stored order: 1 and 3 are diagonals, 2 is the top side and 4 the bottom one.
+        let corners = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(row, (a, b))| {
+                json!({"id": id(row + 1), "sketch": "s", "construction": false, "geometry": {
+                    "kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let relations: Vec<Value> = [HORIZONTAL, VERTICAL, VERTICAL, HORIZONTAL]
+            .iter()
+            .map(|kind| json!({"sketch": "s", "definition": {"native_kind": kind}}))
+            .collect();
+        let ring: Vec<Value> = (1..=4)
+            .map(|key| json!({"entity": id(key), "reversed": false}))
+            .collect();
+        let mut document = json!({"model": {
+            "sketches": [{"id": "s", "name": "Base", "profiles": [ring]}],
+            "sketch_entities": entities, "sketch_constraints": relations}});
+        assert_eq!(restore_rectangles(&mut document), ["Base"]);
+        let model = &document["model"];
+        let ends = |row: usize| {
+            ["start", "end"].map(|end| {
+                let at = &model["sketch_entities"][row]["geometry"][end];
+                [&at["u"], &at["v"]].map(|value| value.as_f64().unwrap())
+            })
+        };
+        assert_eq!(ends(1), [[20.0, 30.0], [0.0, 30.0]]);
+        assert_eq!(ends(3), [[20.0, 0.0], [0.0, 0.0]]);
+        // One loop again: each line, run as the loop runs it, ends where the next one starts.
+        let run: Vec<[[f64; 2]; 2]> = (0..4)
+            .map(|row| {
+                let [start, end] = ends(row);
+                let used = &model["sketches"][0]["profiles"][0][row];
+                if used["reversed"] == json!(true) {
+                    [end, start]
+                } else {
+                    [start, end]
+                }
+            })
+            .collect();
+        for (line, next) in run.iter().zip(run.iter().cycle().skip(1)) {
+            assert_eq!(line[1], next[0], "{run:?}");
+            assert!((line[0][0] == line[1][0]) != (line[0][1] == line[1][1]));
+        }
+    }
+
+    #[test]
     fn only_a_hole_touching_its_outer_boundary_from_inside_is_a_pinch() {
         // A 20 mm square with a diamond hole that touches its right side at (40, 10).
         let touching = [

@@ -6851,7 +6851,10 @@ fn held_by(model: Model, relations: &[u32]) -> Model {
             json!({"id": format!("sldprt:model:sketch-constraint#relation-row:9:{row}"),
                 "sketch": SKETCH, "definition": {"kind": "native",
                     "native_kind": format!("sldprt:sketch-relation:{relation}"),
-                    "entities": [], "native_properties": {}, "operands": []}})
+                    // The reader names the line only by its place in the file.
+                    "entities": [], "native_properties": {}, "operands": [{
+                        "native_kind": "sldprt:relation-operand:line:unresolved",
+                        "object_index": row}]}})
         })
         .collect();
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
@@ -6869,13 +6872,9 @@ fn changed(mut model: Model, change: impl FnOnce(&mut Value)) -> Model {
 /// Both ends of each curve of the first written sketch.
 fn written_ends(document: &Value) -> Vec<[[f64; 2]; 2]> {
     let sketch = &document["features"][0]["sketch"];
-    let place = |id: &Value| {
-        let point = sketch["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|point| point["id"] == *id)
-            .unwrap();
+    // A curve names its ends by their place in the sketch's points.
+    let place = |index: &Value| {
+        let point = &sketch["points"][usize::try_from(index.as_u64().unwrap()).unwrap()];
         [0, 1].map(|axis| point["pos"][axis].as_f64().unwrap())
     };
     let curves = sketch["curves"].as_array().unwrap();
@@ -6965,13 +6964,11 @@ fn solidcraft_proves_the_rectangle_its_relations_state_against_the_original() {
     );
 }
 
-/// A 20 x 30 rectangle joined out of order: its lines 2 (top) and 4 (bottom) are sides, 1 and 3
-/// are diagonals, which belong on the right and on the left.
-const OBLONG_OUT_OF_ORDER: [[f64; 2]; 4] = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
-/// The same rectangle with the same line in each place.
-const OBLONG: [[f64; 2]; 4] = [[20.0, 0.0], [20.0, 30.0], [0.0, 30.0], [0.0, 0.0]];
+/// The rectangle `OUT_OF_ORDER` belongs to, with the same line in each place: lines 2 (top) and
+/// 4 (bottom) are sides there too, and 1 and 3, its diagonals, belong right and left.
+const IN_ORDER: [[f64; 2]; 4] = [[10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
 
-/// The outline's line `key`, dimensioned to 20 mm.
+/// The outline's line `key`, dimensioned to 10 mm.
 fn dimensioned(model: Model, key: u32) -> Model {
     changed(model, |m| {
         let id = m["sketch_entities"]
@@ -6988,8 +6985,8 @@ fn dimensioned(model: Model, key: u32) -> Model {
         );
         for parameter in m["parameters"].as_array_mut().unwrap() {
             if parameter["id"] == "f3d:model:parameter#2" {
-                parameter["expression"] = json!("20 mm");
-                parameter["value"]["value"] = json!(20.0);
+                parameter["expression"] = json!("10 mm");
+                parameter["value"]["value"] = json!(10.0);
             }
         }
     })
@@ -7015,9 +7012,9 @@ fn the_sides_of_a_rejoined_rectangle_keep_their_names_and_nothing_may_name_a_dia
             .map(|[a, b]| if a <= b { [a, b] } else { [b, a] })
             .collect::<Vec<_>>()
     };
-    let (drawn, _) = convert(&outline_history(&OBLONG, false, &[]), &writer);
+    let (drawn, _) = convert(&outline_history(&IN_ORDER, false, &[]), &writer);
     for key in 1..=4 {
-        let model = held_by(outline_history(&OBLONG_OUT_OF_ORDER, true, &[]), RELATIONS);
+        let model = held_by(outline_history(&OUT_OF_ORDER, true, &[]), RELATIONS);
         let (document, report) = convert(&dimensioned(model, key), &writer);
         let line = history_line(&report);
         if key % 2 == 1 {
@@ -7032,10 +7029,7 @@ fn the_sides_of_a_rejoined_rectangle_keep_their_names_and_nothing_may_name_a_dia
     }
     for key in 1..=4 {
         let round = round_from(&format!("sldprt:model:sketch-entity#compact:9:1:{key}"));
-        let model = held_by(
-            outline_history(&OBLONG_OUT_OF_ORDER, true, &[round]),
-            RELATIONS,
-        );
+        let model = held_by(outline_history(&OUT_OF_ORDER, true, &[round]), RELATIONS);
         let line = history_line(&convert(&model, &writer).1);
         assert_eq!(line.contains(stop), key % 2 == 1, "{key}: {line}");
     }
@@ -7056,17 +7050,17 @@ fn solidcraft_rounds_the_edge_of_the_side_that_was_named() {
     for key in [2, 4] {
         let round = round_from(&format!("sldprt:model:sketch-entity#compact:9:1:{key}"));
         let restored = measured(&held_by(
-            outline_history(&OBLONG_OUT_OF_ORDER, true, &[round]),
+            outline_history(&OUT_OF_ORDER, true, &[round]),
             RELATIONS,
         ));
         let round = round_from(&format!("f3d:model:sketch-entity#{key}"));
-        let drawn = measured(&outline_history(&OBLONG, false, &[round]));
+        let drawn = measured(&outline_history(&IN_ORDER, false, &[round]));
         for axis in 0..3 {
             let (a, b) = (restored[axis].as_f64(), drawn[axis].as_f64());
             assert!((a.unwrap() - b.unwrap()).abs() < 1e-6, "{restored} {drawn}");
         }
         // The round takes material off one side only, so the center tells which.
-        let across = restored[1].as_f64().unwrap() - 15.0;
+        let across = restored[1].as_f64().unwrap() - 5.0;
         assert!(
             if key == 2 {
                 across < -1e-4
