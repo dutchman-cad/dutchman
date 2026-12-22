@@ -682,10 +682,6 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
             "its start face pick has another context; not supported yet",
         ),
         (
-            "native",
-            "its start face pick has a native name without resolved faces",
-        ),
-        (
             "domain",
             "its start face pick is trimmed or split without resolved faces",
         ),
@@ -713,7 +709,12 @@ fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
         }
         .to_owned());
     }
-    if !pick.as_object().is_some_and(|p| p.len() == 1) {
+    // A native annotation is provenance, not a replacement for a typed face.
+    // The caller still requires that face in the unique historical input state.
+    if !pick.as_object().is_some_and(|p| {
+        p.keys()
+            .all(|key| matches!(key.as_str(), "target" | "native"))
+    }) {
         return Err("its start face pick has unread fields; not supported yet".into());
     }
     Ok(())
@@ -755,7 +756,6 @@ mod start_pick_tests {
     fn start_pick_refusals_name_the_stated_obstacle() {
         for (field, expected) in [
             ("context", "context"),
-            ("native", "native name"),
             ("domain", "trimmed or split"),
             ("witness", "witness"),
             ("resolved", "exclusively"),

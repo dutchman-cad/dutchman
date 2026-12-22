@@ -681,3 +681,55 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         .unwrap_err()
         .contains("ambiguous"));
 }
+
+#[test]
+fn native_annotation_keeps_a_typed_start_face_in_its_input_state() {
+    let mut plan = super::Plan::new(&json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{
+            "id":"root","kind":"timeline","members":[]}}]
+    }))
+    .unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"face","value":"synthetic:face"},
+        "native":{"codec":"f3d","value":{"kind":"text","value":"synthetic"}}
+    }]}});
+    plan.input_topologies = vec![json!({"id":"synthetic:input","input_of":"hole",
+        "faces":["synthetic:face"]})];
+    assert_eq!(
+        super::start_face(&selection, "hole", &plan).unwrap(),
+        json!({"kind":"historical","value":{"state":"synthetic:input",
+            "faces":["synthetic:face"],"native":"design input faces"}})
+    );
+    plan.input_topologies[0]["faces"] = json!(["synthetic:other"]);
+    assert!(super::start_face(&selection, "hole", &plan)
+        .unwrap_err()
+        .contains("not in its historical input topology"));
+    plan.input_topologies.clear();
+    assert!(super::start_face(&selection, "hole", &plan).is_err());
+}
+
+#[test]
+fn native_start_annotation_does_not_resolve_a_target_or_trim() {
+    let mut plan = super::Plan::new(&json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{
+            "id":"root","kind":"timeline","members":[]}}]
+    }))
+    .unwrap();
+    plan.input_topologies = vec![json!({"id":"synthetic:input","input_of":"hole",
+        "faces":["synthetic:face"]})];
+    for target in ["native", "feature_result", "datum"] {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":target,"value":"synthetic:face"},"native":"synthetic"
+        }]}});
+        assert!(super::start_face(&selection, "hole", &plan).is_err());
+    }
+    for field in ["context", "domain", "witness", "unknown"] {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"face","value":"synthetic:face"},"native":"synthetic"
+        }]}});
+        selection["picks"]["value"][0][field] = json!({});
+        assert!(super::start_face(&selection, "hole", &plan).is_err());
+    }
+}
