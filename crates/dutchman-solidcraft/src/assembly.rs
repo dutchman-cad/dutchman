@@ -642,7 +642,100 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
     {
         result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
     }
+    if !import_only {
+        name_unclaimed_steps(model, &mut result);
+    }
     result
+}
+
+/// Gives every step of the source's timelines that no part holds a row with its reason, so the
+/// rows add up to the source's steps. Placements and joints are not among them: the assembly
+/// states those itself.
+fn name_unclaimed_steps(model: &Model, result: &mut Outcome) {
+    let reported: BTreeSet<&str> = result
+        .features
+        .iter()
+        .filter_map(|feature| feature.source_id.as_deref())
+        .collect();
+    let missing: Vec<_> = model
+        .ir
+        .design
+        .features
+        .iter()
+        .enumerate()
+        .filter(|(_, feature)| !reported.contains(feature.id.as_str()))
+        .filter_map(|(ordinal, feature)| {
+            let row = serde_json::to_value(feature).ok()?;
+            let operation = row.pointer("/definition/operation");
+            let kind = operation
+                .and_then(|operation| operation.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let native = operation
+                .and_then(|operation| operation.pointer("/value/kind"))
+                .and_then(Value::as_str);
+            (!is_placement(&kind, native)).then(|| {
+                (
+                    feature.id.as_str().to_owned(),
+                    row.get("name").and_then(Value::as_str).map(str::to_owned),
+                    kind,
+                    row.get("suppressed").and_then(Value::as_bool) == Some(true),
+                    ordinal as u64,
+                )
+            })
+        })
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let ids: Vec<String> = missing.iter().map(|(id, ..)| id.clone()).collect();
+    let reasons = dutchman_core::unclaimed_steps(&model.ir, &ids);
+    for (id, name, kind, suppressed, ordinal) in missing {
+        let construction = matches!(kind.as_str(), "sketch" | "spatial_sketch" | "datum");
+        let (status, reason) = if suppressed {
+            (FeatureStatus::LeftOut, "suppressed in the source")
+        } else if construction {
+            (FeatureStatus::NotNeeded, "no rebuilt step uses it")
+        } else {
+            let reason = reasons
+                .get(&id)
+                .copied()
+                .unwrap_or("it is in no part of the finished design");
+            if matches!(result.check, Check::Verified) {
+                result.check = Check::Partial(format!(
+                    "step \"{}\" is in no part: {reason}; the original geometry is retained",
+                    name.as_deref().unwrap_or(&kind)
+                ));
+            }
+            (FeatureStatus::Blocked, reason)
+        };
+        result.features.push(FeatureOutcome {
+            source_id: Some(id),
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: dutchman_core::FeatureOutput::default(),
+            name,
+            kind,
+            status,
+            reason: Some(reason.to_owned()),
+            ordinal: Some(ordinal),
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        });
+    }
+}
+
+/// Whether a step places components, or relates them, instead of building geometry.
+fn is_placement(kind: &str, native: Option<&str>) -> bool {
+    matches!(
+        kind,
+        "place" | "place_set" | "joint" | "rigid_group" | "component_pattern" | "mirror_components"
+    ) || matches!(native, Some("f3d:NewComponent" | "f3d:Position"))
 }
 
 fn plan_parts(
@@ -2638,4 +2731,89 @@ mod outcome_tests {
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+fn every_source_step_no_part_holds_has_one_row_with_its_reason() {
+    let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+    let root = "test:design:component#root";
+    let timeline = "test:design:container#root";
+    let id = |n: usize| format!("test:design:feature#{n}");
+    let native = |kind: &str| json!({"kind":"native","value":{"kind":kind,"native_options":{},"source_settings":{}}});
+    let steps = [
+        ("Unclaimed shape", native("test:Extrude"), false),
+        (
+            "Unused sketch",
+            json!({"kind":"sketch","value":"test:design:sketch#1"}),
+            false,
+        ),
+        ("Suppressed shape", native("test:Fillet"), true),
+        ("Placement", native("f3d:Position"), false),
+    ];
+    let members: Vec<_> = (1..=steps.len())
+        .map(|n| json!({"kind":"feature","value":id(n)}))
+        .collect();
+    wire["design"]["scopes"] = json!([{
+        "definition":root,"roots":[timeline],"active_arrangements":[],
+        "occurrences":{},"current":[],"unproduced":[]
+    }]);
+    wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+        "id":timeline,"kind":"timeline","members":members,
+        "folders":[],"rollback":{"kind":"end"}
+    }}]);
+    wire["design"]["features"] = steps
+        .iter()
+        .enumerate()
+        .map(|(n, (name, operation, suppressed))| {
+            let mut row = json!({"id":id(n + 1),"name":name,"definition":{"operation":operation}});
+            if *suppressed {
+                row["suppressed"] = json!(true);
+            }
+            row
+        })
+        .collect();
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "Synthetic assembly".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    let with = |check| Outcome {
+        mode: Mode::Import,
+        check,
+        features: Vec::new(),
+    };
+    let outcome = rooted(&model, false, with(Check::Verified));
+    // Rebuilt plus named rows are the source's steps, its placement aside.
+    assert_eq!(outcome.features.len(), steps.len() - 1);
+    let row = |name: &str| {
+        let mut rows = outcome
+            .features
+            .iter()
+            .filter(|row| row.name.as_deref() == Some(name));
+        let row = rows.next().unwrap();
+        assert!(rows.next().is_none());
+        row
+    };
+    let shape = row("Unclaimed shape");
+    assert_eq!(shape.source_id, Some(id(1)));
+    assert_eq!(shape.status, FeatureStatus::Blocked);
+    assert!(shape.reason.as_deref().unwrap().contains("no stored state"));
+    assert_eq!(row("Unused sketch").status, FeatureStatus::NotNeeded);
+    assert_eq!(row("Suppressed shape").status, FeatureStatus::LeftOut);
+    assert!(matches!(&outcome.check, Check::Partial(why) if why.contains("Unclaimed shape")));
+    // A second pass adds nothing, and an import-only conversion names no steps.
+    assert_eq!(
+        rooted(&model, false, outcome).features.len(),
+        steps.len() - 1
+    );
+    let empty = with(Check::NotApplicable("no part history".to_owned()));
+    assert!(rooted(&model, true, empty).features.is_empty());
 }
