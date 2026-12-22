@@ -895,3 +895,7 @@ If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Feature dimensions without stored numbers can use neutral CADIR expressions evaluated by
+cadmpeg's evaluator. The history report names evaluated parameters; stored numbers and editable
+parameter bindings are retained. Source-language expressions still require a stored value.
