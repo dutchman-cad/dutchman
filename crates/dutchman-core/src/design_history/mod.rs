@@ -189,6 +189,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// A datum plane nothing refers to was left out because its position was not read.
+pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -529,6 +531,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
                 "design-history/no-solid-geometry",
                 "the feature was left out because it makes no solid geometry; its complete stored states before and after are equal",
+            );
+            continue;
+        }
+        if plan.unused_unplaced_plane(id) {
+            report.push_coded(
+                Severity::Info,
+                plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
+                CODE_UNPLACED_PLANE,
+                "the datum plane was left out because its position could not be read; nothing in the design refers to it",
             );
             continue;
         }
@@ -895,6 +906,19 @@ impl Plan {
             && !self.features.iter().any(|(other, feature)| {
                 self.positions.get(other) > self.positions.get(id) && input_references(feature, id)
             })
+    }
+
+    /// A datum plane with no position read, which no later rebuilding can need: it owns no
+    /// sketch, and nothing in the design refers to it or could.
+    fn unused_unplaced_plane(&self, id: &str) -> bool {
+        self.features.get(id).is_some_and(|feature| {
+            datum::unplaced_plane(feature)
+                && matches!(suppressed(feature), Ok(None | Some(false)))
+                && unsupported_envelope(feature).is_none()
+                && !self.order.refusals.contains_key(id)
+                && self.owned.get(id).is_none_or(Vec::is_empty)
+                && !datum::may_be_referenced(&self.design, id)
+        })
     }
 
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.

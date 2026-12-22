@@ -3089,6 +3089,11 @@ after are exactly equal and it has no consumers. Its detail is "the feature was
 left out because it makes no solid geometry; its complete stored states before
 and after are equal". The subject is the feature name.
 
+The `design-history/unplaced-plane-left-out` informational note names a datum plane left
+out because its position could not be read and nothing in the design refers to it. A
+plane that a feature, sketch, or parent list names is still refused, as is one that a
+reference the reader did not read could name. Edge selections cannot name a plane.
+
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry
