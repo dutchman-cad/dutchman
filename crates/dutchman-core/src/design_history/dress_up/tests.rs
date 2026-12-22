@@ -169,3 +169,115 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
 }
+
+fn recorded(mut pick_fields: Value) -> Value {
+    let fields = pick_fields.as_object_mut().unwrap();
+    fields.insert("target".into(), json!({"kind":"native","value":{}}));
+    fields.insert(
+        "native".into(),
+        json!({"codec":"synthetic","value":{"kind":"integers","value":[7]}}),
+    );
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick_fields]}})
+}
+fn with_faces(family: &str, faces: &Value) -> Value {
+    let mut op = operands(family);
+    let slot = match family {
+        "shell" => op.get_mut("removed"),
+        _ => op.pointer_mut("/sets/0/faces"),
+    };
+    *slot.unwrap() = faces.clone();
+    op
+}
+#[test]
+fn a_face_pick_may_state_its_source_record_beside_the_resolved_face() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let surface = state()["face_geometry"][0]["surface"].clone();
+    for picked in [
+        recorded(
+            json!({"resolved":[{"kind":"face","value":"face"}],"witness":{"surface":surface}}),
+        ),
+        recorded(json!({"resolved":[{"kind":"face","value":"face"}]})),
+        recorded(json!({"witness":{"surface":surface}})),
+    ] {
+        for family in ["shell", "offset", "draft"] {
+            let expected = project(family, &operands(family), "f", &[state()], &binder).unwrap();
+            let row = project(
+                family,
+                &with_faces(family, &picked),
+                "f",
+                &[state()],
+                &binder,
+            );
+            assert_eq!(row.unwrap(), expected, "{family}");
+        }
+    }
+}
+#[test]
+fn a_source_record_alone_never_names_a_face() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let surface = state()["face_geometry"][0]["surface"].clone();
+    let mut twins = state();
+    twins["faces"] = json!(["face", "twin"]);
+    twins["face_geometry"] = json!([
+        {"face":"face","surface":surface,"reversed":false},
+        {"face":"twin","surface":surface,"reversed":false}
+    ]);
+    let other = json!({"kind":"plane","normal":{"x":1.0,"y":0.0,"z":0.0}});
+    for (picked, input) in [
+        (recorded(json!({})), state()),
+        (
+            recorded(json!({"resolved":[{"kind":"face","value":"later"}]})),
+            state(),
+        ),
+        (recorded(json!({"witness":{"surface":other}})), state()),
+        (recorded(json!({"witness":{"surface":surface}})), twins),
+    ] {
+        for family in ["shell", "offset"] {
+            let refused = project(
+                family,
+                &with_faces(family, &picked),
+                "f",
+                std::slice::from_ref(&input),
+                &binder,
+            )
+            .unwrap_err();
+            assert!(
+                refused.contains("neither a resolved input face"),
+                "{refused}"
+            );
+        }
+    }
+    let mut twice = recorded(json!({"resolved":[{"kind":"face","value":"face"}]}));
+    let picks = twice["picks"]["value"].as_array_mut().unwrap();
+    picks.push(picks[0].clone());
+    let refused = project(
+        "shell",
+        &with_faces("shell", &twice),
+        "f",
+        &[state()],
+        &binder,
+    )
+    .unwrap_err();
+    assert!(refused.contains("not unique members"), "{refused}");
+}
+#[test]
+fn a_shell_body_pick_needs_its_resolved_input_body() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut op = operands("shell");
+    op["bodies"] = recorded(json!({"resolved":[{"kind":"body","value":"body"}]}));
+    let (row, _) = project("shell", &op, "f", &[state()], &binder).unwrap();
+    assert_eq!(
+        row["value"]["bodies"],
+        json!({"kind":"bodies","value":["body"]})
+    );
+    for unproven in [
+        json!({}),
+        json!({"resolved":[{"kind":"body","value":"later"}]}),
+    ] {
+        op["bodies"] = recorded(unproven);
+        assert!(project("shell", &op, "f", &[state()], &binder).is_err());
+    }
+}
