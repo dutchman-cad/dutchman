@@ -24805,6 +24805,71 @@ fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
         .all(|f| f["name"] != "Block" || f["type"] == "import"));
 }
 
+/// A block of height `length` after a construction surface that nothing uses.
+fn block_after_a_construction_surface(length: f64) -> Model {
+    let surface = design_feature(
+        1,
+        "Surface",
+        json!({"kind": "offset", "value": {
+            "sets": [{"faces": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+                "distance": {"kind": "literal", "value": 2.0}}],
+            "result": {"kind": "copy"}, "native_options": {}, "source_settings": {}}}),
+    );
+    let block = design_feature(
+        2,
+        "Block",
+        design_extrude(
+            1,
+            design_span(json!({"kind": "at_origin"}), design_amount(length)),
+            json!({"kind": "new_body"}),
+        ),
+    );
+    design_cube(vec![surface, block], &[(1, 2)], None)
+}
+
+#[test]
+fn an_unused_construction_surface_is_left_out_and_needs_a_matching_part() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = projected(block_after_a_construction_surface(10.0));
+    let outcome = report.outcome().unwrap();
+    let status = |name: &str| {
+        outcome
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some(name))
+            .map(|feature| feature.status)
+    };
+    assert_eq!(
+        status("Surface"),
+        Some(dutchman_core::FeatureStatus::LeftOut)
+    );
+    assert_eq!(status("Block"), Some(dutchman_core::FeatureStatus::Mapped));
+    // Without a check nothing proves the part, so the original stays the visible one.
+    assert!(
+        history_line(&report).contains("kept hidden beside the original"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_keeps_a_history_without_its_construction_surface_only_when_it_matches() {
+    let Some(cli) = solidcraft() else { return };
+    for (length, matches) in [(10.0, true), (4.0, false)] {
+        let (_, report) = convert(
+            &block_after_a_construction_surface(length),
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        let outcome = report.outcome().unwrap();
+        assert_eq!(
+            matches!(outcome.check, Check::Verified),
+            matches,
+            "{length}: {report:?}"
+        );
+        assert_eq!(outcome.mode == Mode::History, matches, "{length}");
+    }
+}
+
 /// A design-silent line across the square of sketch 1 splits its profile region in two when
 /// it is read as geometry.
 fn dividing_line() -> Model {

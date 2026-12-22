@@ -80,6 +80,14 @@ A reference plane keeps its stored position. When the file also names how the pl
 is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
 to what it was made from is not kept. Any other source option on a plane is refused by name.
 
+## Construction surfaces
+
+Solid Edge lists construction surfaces between the solid features. An offset surface that no
+later step uses is left out with an Info note, and the history goes on after it. A step that
+uses the surface stops the history, and its reason names the surface. Other construction steps
+still stop the history until cadmpeg states that they make a construction body only. See
+[Feature history](history.md) for the full rule.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
