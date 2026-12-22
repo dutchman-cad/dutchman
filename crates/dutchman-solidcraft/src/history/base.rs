@@ -53,6 +53,16 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         if let Some(nest) = produced(feature, ctx) {
             return import_produced(feature, &nest, ctx);
         }
+        let nests = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.states().map(|states| states.made_by(id)))
+            .unwrap_or_default();
+        if nests.len() > 1 {
+            require_history_version(ctx)?;
+            let ids: Vec<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+            return import_history_bodies(feature, &ids, &nests, ctx);
+        }
         return Err(super::unsupported_selection("body", found));
     }
     let ids: Vec<&str> = bodies
@@ -60,8 +70,12 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, &nest, ctx);
+    let nests: Option<Vec<_>> = ids
+        .iter()
+        .map(|body| history_body(feature, &[*body], ctx))
+        .collect();
+    if let Some(nests) = nests.filter(|nests| !nests.is_empty()) {
+        return import_history_bodies(feature, &ids, &nests, ctx);
     }
     place(feature, &ids, ctx)
 }
@@ -89,6 +103,29 @@ pub(super) fn insert(
 /// feature changes them in a way that would apply twice.
 fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
     let later = later_changes(feature, ids, ctx);
+    if let Some(records) = later
+        .first()
+        .and_then(|row| row.get("id"))
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.before(id))
+        .filter(|records| {
+            ids.iter()
+                .all(|id| records.bodies.iter().any(|body| body.id.as_str() == *id))
+        })
+    {
+        let mut part = ctx
+            .source
+            .ok_or("its source geometry is not available")?
+            .clone();
+        part.ir.geometry = records;
+        let mut mapped = import_from(feature, ids, &part, false, ctx)?;
+        let names = super::faces::import_names(ctx, ids, mapped.get(STEP).and_then(Value::as_str));
+        if let Some(fields) = mapped.as_object_mut() {
+            fields.remove(BODIES);
+            fields.insert("body_names".to_owned(), json!(names));
+        }
+        return Ok(mapped);
+    }
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
@@ -341,17 +378,99 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The history bodies of the source that `feature` made, from the stored states of its design
-/// layer.
-/// The body a base feature of one body made, as it stood when the base feature ended: the
-/// history body the source keeps for it, from the stored state after the feature. The design
-/// layer keeps one only when a later feature changes the body. None for a base feature of
-/// several bodies, or when the source keeps none or more than one.
+/// Select a unique stored body associated with this output, excluding unrelated bodies.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let mut nests = ctx
+        .states()?
+        .made_by(id)
+        .into_iter()
+        .filter(|nest| nest.state_of.as_deref().is_none_or(|of| of == *body));
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
+}
+
+/// Combine selected stored bodies, rejecting conflicting records rather than guessing.
+fn import_history_bodies(
+    feature: &Value,
+    ids: &[&str],
+    nests: &[StoredBody],
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let mut selected = BTreeSet::new();
+    if ids.len() != nests.len() || nests.iter().any(|nest| !selected.insert(nest.id.as_str())) {
+        return Err("its stored outputs do not identify distinct bodies; combining them is not supported yet".to_owned());
+    }
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    let mut records = serde_json::Map::new();
+    for nest in nests {
+        let part = nested_model(source, nest, "Base Feature", ctx)?;
+        let part =
+            dutchman_core::with_bodies(&part, &[nest.id.as_str()], "Base Feature".to_owned())
+                .map_err(|why| why.to_string())?;
+        let value = serde_json::to_value(&part.ir.geometry).map_err(|err| err.to_string())?;
+        for (arena, rows) in value
+            .as_object()
+            .ok_or("its stored topology is not available")?
+        {
+            let target = records
+                .entry(arena.clone())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("its stored topology cannot be combined")?;
+            for row in rows
+                .as_array()
+                .ok_or("its stored topology cannot be combined")?
+            {
+                if let Some(existing) = target
+                    .iter()
+                    .find(|existing| existing.get("id") == row.get("id"))
+                {
+                    if existing != row {
+                        return Err("its stored bodies have conflicting topology; combining them is not supported yet".to_owned());
+                    }
+                } else {
+                    target.push(row.clone());
+                }
+            }
+        }
+    }
+    let mut part = source.clone();
+    part.ir.geometry =
+        serde_json::from_value(Value::Object(records)).map_err(|err| err.to_string())?;
+    let stored_ids: Vec<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    let mut mapped = import_from(feature, &stored_ids, &part, false, ctx)?;
+    // Name outputs in the same order as the STEP shapes, and retain historical aliases.
+    let mut names = super::faces::import_names(ctx, ids, mapped.get(STEP).and_then(Value::as_str));
+    if names.is_empty() && ids.iter().zip(nests).all(|(id, nest)| *id == nest.id) {
+        for nest in nests {
+            let name = unique_name(nest, ctx);
+            ctx.named_bodies.push((nest.id.clone(), name.clone()));
+            names.push(name);
+        }
+    }
+    for (nest, body) in nests.iter().zip(ids) {
+        if nest.id != *body {
+            if let Some(name) = ctx
+                .named_bodies
+                .iter()
+                .find_map(|(id, name)| (id.as_str() == *body).then(|| name.clone()))
+            {
+                ctx.body_aliases.insert(nest.id.clone());
+                ctx.named_bodies.push((nest.id.clone(), name));
+            }
+        }
+    }
+    if let Some(fields) = mapped.as_object_mut() {
+        fields.remove(BODIES);
+        fields.insert("body_names".to_owned(), json!(names));
+    }
+    Ok(mapped)
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
@@ -635,6 +754,17 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    import_from(feature, ids, model, true, ctx)
+}
+
+fn import_from(
+    feature: &Value,
+    ids: &[&str],
+    model: &Model,
+    name_outputs: bool,
+    ctx: &mut Context,
+) -> Result<Value, String> {
     let id = ctx.id();
     ctx.builds = true;
     let name = name(feature)
@@ -642,12 +772,15 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         .unwrap_or_else(|| format!("Base Feature{id}"));
     // Validate the emitted sequence before committing body names to later selections
     // or colors. A color correspondence gap must not discard usable history.
-    let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
         .map_err(|err| format!("base feature \"{name}\": {err}"))?;
-    let names = super::faces::import_names(ctx, ids, Some(&text));
+    let names = if name_outputs {
+        super::faces::import_names(ctx, ids, Some(&text))
+    } else {
+        Vec::new()
+    };
     let mut mapped = json!({
         "id": id,
         "name": name,

@@ -194,8 +194,10 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
     let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]
         ["form"];
     *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
-    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
+        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[]}}}}]}});
+    assert!(operand(&doc)
+        .unwrap_err()
+        .contains("does not state which inner loops are holes"));
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
     assert!(operand(&doc).unwrap_err().contains("selection contexts"));
@@ -205,4 +207,43 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         operand(&doc).unwrap_err(),
         "this document has no input topology"
     );
+}
+
+#[test]
+fn section_regions_keep_explicit_holes_and_refuse_unstated_hole_roles() {
+    let mut doc = document();
+    assert_eq!(
+        operand(&doc).unwrap()["sections"][0]["value"],
+        json!({"kind":"sketch","value":"test:design:sketch#2"})
+    );
+    doc["design"]["sketch_entities"] = json!(["outer", "inner"]
+        .into_iter()
+        .zip([8., 3.])
+        .map(|(name, radius)| {
+            crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                name,
+                "circle",
+                json!({"center":{"u":0.,"v":0.},"radius":radius}),
+            )
+        })
+        .collect::<Vec<_>>());
+    let form = json!({"kind":"profile","at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+        "value":{"sketch":"test:design:sketch#1","region":{
+            "outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]}}}}]}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = form;
+    assert_eq!(
+        operand(&doc).unwrap()["sections"][0]["value"],
+        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1",
+            "regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+    );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"]
+        ["picks"]["value"][0]["target"]["value"]["region"]
+        .as_object_mut()
+        .unwrap()
+        .remove("holes");
+    assert!(operand(&doc)
+        .unwrap_err()
+        .contains("does not state which inner loops are holes"));
 }

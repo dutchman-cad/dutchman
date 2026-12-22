@@ -299,7 +299,10 @@ that direction is not supported yet.
 
 Through-all bore holes with placed positions and an unread target can use the one
 rebuilt input face containing every resolved position and facing against the
-stated drilling direction. Planar faces are considered first; a cylindrical face
+stated drilling direction. With a proven point-side helper, either parallel
+plane orientation is accepted while preserving the stated signed direction,
+including outward placements that remove nothing. The replayed result is still
+verified. Planar faces are considered first; a cylindrical face
 needs unique matching positions and two complete measured rims. Missing or
 ambiguous matches stop the feature. Parameter-bound placements use their stated
 resolved positions. A successful inference adds an informational report note:
@@ -341,3 +344,11 @@ mapping for extrusion and base-flange edges. The generating sketch entity and
 edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
+
+For an inferred single placed entry, a one-point helper preserves the signed
+point side on SolidCraft 0.54 or newer when an earlier box or extrusion proves
+where the material lies. Older targets and unproved material sides keep the
+original signed-entry path. Use an explicit supported target when requesting the newer point-side representation.
+A recovered hole at the end of a body's timeline must also reproduce the stored
+source result before admission. If it does not, that hole is refused while the
+prior editable prefix and the original geometry are retained.
