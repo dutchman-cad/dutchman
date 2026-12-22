@@ -614,8 +614,12 @@ fn record_up_axis(model: &Model, input: &Path, search: &PartSearch, report: &mut
 /// Profiling only: memory at a stage of the conversion, on standard error: resident, highest so
 /// far, in use by the program, and resident after freed memory went back to the system.
 pub fn rss_mark(stage: &str) {
+    #[repr(C)]
+    struct Info {
+        fields: [usize; 10],
+    }
     extern "C" {
-        fn mallinfo2() -> [usize; 10];
+        fn mallinfo2() -> Info;
         fn malloc_trim(pad: usize) -> i32;
     }
     let field = |name: &str| {
@@ -630,7 +634,7 @@ pub fn rss_mark(stage: &str) {
     };
     let (now, peak) = (field("VmRSS:"), field("VmHWM:"));
     // SAFETY: both are glibc calls without preconditions; `mallinfo2` returns ten `size_t`.
-    let info = unsafe { mallinfo2() };
+    let info = unsafe { mallinfo2() }.fields;
     let used = (info[4] + info[7]) >> 20;
     let after = if std::env::var_os("DUTCHMAN_TRIM_MARKS").is_some() {
         // SAFETY: as above.
