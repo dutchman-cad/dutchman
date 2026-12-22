@@ -2627,6 +2627,9 @@ pub(crate) struct Opened {
     pub faces: Option<u64>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
+    /// The size of the box around all bodies, in millimeters; `None` when SolidCraft gives no box
+    /// for one of them.
+    pub size: Option<[f64; 3]>,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
 }
@@ -2655,6 +2658,10 @@ impl Opened {
                 .zip(body.faces)
                 .map(|(all, faces)| all.saturating_add(faces));
         }
+        let boxes: Option<Vec<_>> = eval.bodies.iter().map(|body| body.bounds).collect();
+        opened.size = boxes.and_then(|boxes| {
+            crate::missing::size(boxes.into_iter().flat_map(|(low, high)| [low, high]))
+        });
         opened
     }
 }
@@ -5532,9 +5539,26 @@ mod cli_tests {
                 closed_without_volume: 1,
                 faces: Some(15),
                 volume: 1000.0,
+                size: None,
                 omitted: true,
             }
         );
+        // The box goes around all bodies, and is unknown when one of them has none.
+        let boxed = |second: serde_json::Value| {
+            let eval = parse(&serde_json::json!({"bodies": [
+                {"volume_mm3": 1.0, "bbox": {"min": [0, 0, 0], "max": [1, 2, 3]}},
+                second,
+            ]}))
+            .unwrap();
+            super::Opened::of(&eval).size
+        };
+        assert_eq!(
+            boxed(
+                serde_json::json!({"volume_mm3": 1.0, "bbox": {"min": [-4, 0, 0], "max": [0, 1, 1]}})
+            ),
+            Some([5.0, 2.0, 3.0])
+        );
+        assert_eq!(boxed(serde_json::json!({"volume_mm3": 1.0})), None);
         // An older SolidCraft that doesn't count faces leaves the count open.
         let eval = parse(&serde_json::json!({"bodies": [{"volume_mm3": 1.0}]})).unwrap();
         assert_eq!(super::Opened::of(&eval).faces, None);

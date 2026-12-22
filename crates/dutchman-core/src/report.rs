@@ -410,6 +410,39 @@ impl Completeness {
     }
 }
 
+/// The sides of a box, in thousandths of a millimeter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size([u64; 3]);
+
+impl Size {
+    /// The size with these sides in millimeters.
+    pub fn from_mm(sides: [f64; 3]) -> Self {
+        // A side is finite and not negative; anything else becomes 0 in the cast.
+        Self(sides.map(|side| (side * 1000.0).round() as u64))
+    }
+
+    /// The sides in millimeters.
+    pub fn mm(&self) -> [f64; 3] {
+        self.0.map(|side| side as f64 / 1000.0)
+    }
+}
+
+impl std::fmt::Display for Size {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [x, y, z] = self.mm();
+        write!(out, "{x:.1} × {y:.1} × {z:.1} mm")
+    }
+}
+
+/// The file's own preview of a part beside the smaller part that was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewSize {
+    /// The size of the mesh that the file keeps for the screen.
+    pub preview: Size,
+    /// The size of the result.
+    pub written: Size,
+}
+
 /// What a written part lacks of the source's geometry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MissingGeometry {
@@ -425,6 +458,9 @@ pub struct MissingGeometry {
     pub open_solids: u64,
     /// Source solids that open closed, but without a valid volume.
     pub no_volume: u64,
+    /// The file's own preview is larger than the result, and nothing else here says what is
+    /// missing.
+    pub smaller_than_preview: Option<PreviewSize>,
     /// Source solids in the part.
     pub solids: u64,
     /// Source bodies that the result does not show.
@@ -442,6 +478,7 @@ impl MissingGeometry {
             && self.edges_unread == 0
             && self.open_solids == 0
             && self.no_volume == 0
+            && self.smaller_than_preview.is_none()
             && self.bodies_missing == 0
     }
 
@@ -543,6 +580,12 @@ impl MissingGeometry {
                     )
                 }
             });
+        }
+        if let Some(size) = &self.smaller_than_preview {
+            said.push(format!(
+                "geometry is missing from {name}: the preview in the file measures {}, the result only {}. Export the part as STEP from the program that made it to get the whole shape",
+                size.preview, size.written
+            ));
         }
         if self.unchecked {
             said.push("SolidCraft didn't check the result".to_owned());

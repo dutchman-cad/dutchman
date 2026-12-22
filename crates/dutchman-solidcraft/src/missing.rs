@@ -3,11 +3,16 @@
 //! The result decides, not the losses on the way: a part is incomplete when it opens with
 //! fewer faces or bodies than the source holds, or when a source solid opens as an open
 //! surface or without a volume. Faces that SolidCraft merges are not missing.
+//!
+//! The source's own preview mesh is a second witness: a reader can miss a whole body without
+//! noticing, and then everything it read is there. A part clearly smaller than its preview is
+//! incomplete. The volume a source saves is no such witness: files keep outdated ones.
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget};
 use cadmpeg_ir::geometry::{SolvedCurveGeometry, SolvedSurfaceGeometry};
+use cadmpeg_ir::tessellation::{Meshed, Tessellation};
 use cadmpeg_ir::topology::BodyKind;
-use dutchman_core::{MissingGeometry, Model, Report, Severity, Stage};
+use dutchman_core::{MissingGeometry, Model, PreviewSize, Report, Severity, Size, Stage};
 
 use crate::{verify::Opened, GEOMETRY};
 
@@ -22,6 +27,89 @@ pub(crate) struct Source {
     bodies: u64,
     /// The volume of its solids together, when the source states it.
     volume: Option<f64>,
+    /// The size of the mesh it keeps for the screen, when it holds a solid.
+    preview: Option<[f64; 3]>,
+}
+
+/// The size of the box around `points`; `None` without a point or with one that is not finite.
+pub(crate) fn size(points: impl IntoIterator<Item = [f64; 3]>) -> Option<[f64; 3]> {
+    let mut points = points.into_iter();
+    let first = points.next()?;
+    let (mut low, mut high) = (first, first);
+    for point in points {
+        for ((low, high), at) in low.iter_mut().zip(&mut high).zip(point) {
+            // Not `f64::min`, which would drop a NaN.
+            if !at.is_finite() {
+                return None;
+            }
+            *low = low.min(at);
+            *high = high.max(at);
+        }
+    }
+    let size = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
+    size.iter().all(|side| side.is_finite()).then_some(size)
+}
+
+/// The size of the mesh a part keeps for the screen. A mesh that is a body of its own is not a
+/// preview of the solids, and a mesh of an earlier state shows another shape.
+fn preview_size(model: &Model) -> Option<[f64; 3]> {
+    size(
+        model
+            .ir
+            .model
+            .tessellations
+            .iter()
+            .filter(|mesh| {
+                mesh.state.is_none()
+                    && matches!(mesh.of, Meshed::Display { .. } | Meshed::Body { .. })
+            })
+            .flat_map(Tessellation::vertices)
+            .map(|vertex| {
+                let at = vertex.get();
+                [at.x, at.y, at.z]
+            }),
+    )
+}
+
+/// Both sizes when the `preview` is clearly larger than what was `written`. The sides are compared
+/// by length, since a part can be written with another axis up.
+fn larger(preview: Option<[f64; 3]>, written: Option<[f64; 3]>) -> Option<PreviewSize> {
+    let (mut shown, mut held) = (preview?, written?);
+    let sizes = PreviewSize {
+        preview: Size::from_mm(shown),
+        written: Size::from_mm(held),
+    };
+    shown.sort_by(f64::total_cmp);
+    held.sort_by(f64::total_cmp);
+    let diagonal = shown.iter().map(|side| side * side).sum::<f64>().sqrt();
+    let allowed = (diagonal * crate::tolerances::PREVIEW_LARGER_RELATIVE)
+        .max(crate::tolerances::POSITION_MIN_MM);
+    shown
+        .iter()
+        .zip(held)
+        .any(|(shown, held)| shown - held > allowed)
+        .then_some(sizes)
+}
+
+/// Whether a part's preview shows something that belongs to no body that was read, and reaches
+/// past the corners of the ones that were. Opening the part settles it: a round face reaches past
+/// its corners too.
+fn preview_in_doubt(part: &Model) -> bool {
+    let unowned = part
+        .ir
+        .model
+        .tessellations
+        .iter()
+        .any(|mesh| matches!(mesh.of, Meshed::Display { .. }));
+    unowned
+        && larger(
+            preview_size(part),
+            size(part.ir.geometry.points.iter().map(|point| {
+                let at = point.position().get();
+                [at.x, at.y, at.z]
+            })),
+        )
+        .is_some()
 }
 
 impl Source {
@@ -103,6 +191,7 @@ impl Source {
             solids: solids as u64,
             bodies: solids.saturating_add(sheets) as u64,
             volume: stated_volume(model),
+            preview: (solids > 0).then(|| preview_size(model)).flatten(),
         }
     }
 
@@ -238,7 +327,7 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
 /// the opened design has a body without a volume that is not one of its `sheets`, or fewer
-/// bodies than its distinct `parts` hold.
+/// bodies than its distinct `parts` hold, or a part's preview shows more than was read of it.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
     sheets: usize,
@@ -253,6 +342,7 @@ pub(crate) fn parts_in_doubt(
         || opened.omitted
         || opened.bodies.saturating_sub(opened.with_volume) > sheets as u64
         || opened.bodies < bodies
+        || parts.iter().any(|part| preview_in_doubt(part))
 }
 
 fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
@@ -277,7 +367,10 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
             || (volume_matches.is_none() && source.unread_faces == 0 && !opened.omitted)
             || (opened.faces.is_some() && short == 0));
     if complete {
-        return source.record();
+        return MissingGeometry {
+            smaller_than_preview: larger(source.preview, opened.size),
+            ..source.record()
+        };
     }
     MissingGeometry {
         faces_missing: short.max(source.unread_faces),
@@ -309,6 +402,7 @@ mod tests {
             closed_without_volume: 0,
             faces: Some(faces),
             volume: 1000.0,
+            size: Some([10.0, 20.0, 5.0]),
             omitted: false,
         }
     }
@@ -403,6 +497,54 @@ mod tests {
             ..source()
         };
         assert_eq!(message(&stated, &solid(25)).as_deref(), expected);
+    }
+
+    #[test]
+    fn a_part_smaller_than_its_preview_is_incomplete() {
+        let shown = |preview| Source {
+            preview: Some(preview),
+            ..source()
+        };
+        // Every face that was read is there, and the solid closes.
+        assert_eq!(
+            message(&shown([10.0, 97.0, 24.0]), &solid(27)).as_deref(),
+            Some("geometry is missing from \"Cover\": the preview in the file measures 10.0 × 97.0 × 24.0 mm, the result only 10.0 × 20.0 × 5.0 mm. Export the part as STEP from the program that made it to get the whole shape.")
+        );
+        // Equal, with another axis up, slightly larger within the mesh's accuracy, and smaller.
+        for preview in [
+            [10.0, 20.0, 5.0],
+            [20.0, 5.0, 10.0],
+            [10.1, 20.2, 5.1],
+            [9.0, 19.0, 4.0],
+        ] {
+            assert_eq!(message(&shown(preview), &solid(27)), None, "{preview:?}");
+        }
+        // Just past the accuracy.
+        assert!(message(&shown([10.0, 20.3, 5.0]), &solid(27)).is_some());
+        // Without a preview or a box from SolidCraft nothing is known.
+        assert_eq!(message(&source(), &solid(27)), None);
+        let unmeasured = Opened {
+            size: None,
+            ..solid(27)
+        };
+        assert_eq!(message(&shown([10.0, 97.0, 24.0]), &unmeasured), None);
+        // What is known to be missing is said instead.
+        assert_eq!(
+            message(&shown([10.0, 97.0, 24.0]), &solid(25)).as_deref(),
+            Some("2 of 27 faces are missing from \"Cover\".")
+        );
+    }
+
+    #[test]
+    fn a_size_needs_finite_points() {
+        assert_eq!(size([]), None);
+        assert_eq!(
+            size([[1.0, 2.0, 3.0], [-1.0, 2.0, 5.0]]),
+            Some([2.0, 0.0, 2.0])
+        );
+        assert_eq!(size([[f64::NAN, 0.0, 0.0]]), None);
+        assert_eq!(size([[0.0; 3], [0.0, f64::INFINITY, 0.0]]), None);
+        assert_eq!(size([[0.0; 3], [0.0, 0.0, f64::NAN]]), None);
     }
 
     #[test]

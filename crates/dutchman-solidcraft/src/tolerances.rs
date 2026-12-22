@@ -25,6 +25,10 @@ pub(crate) const POSITION_MIN_MM: f64 = 0.01;
 /// chords.
 pub(crate) const POSITION_DIAGONAL_RELATIVE: f64 = 4.0 * MESH_CHORD_RELATIVE;
 
+/// The share of its own box diagonal by which the mesh a source keeps for the screen may be larger
+/// than the written part before geometry counts as missing.
+pub(crate) const PREVIEW_LARGER_RELATIVE: f64 = 0.01;
+
 /// The relative difference in body area at which a replay no longer matches the original.
 pub(crate) const AREA_RELATIVE: f64 = 1e-3;
 

@@ -1043,9 +1043,11 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
+| `missing_geometry.parts[].preview_size_mm` | array or null | X, Y, and Z size of the file's own preview, when it is larger than the result. | For each affected part. |
 | `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
 | `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |
 | `missing_geometry.parts[].solids_without_volume` | unsigned integer | Closed source solids without a measurable volume in the result. | For each affected part. |
+| `missing_geometry.parts[].written_size_mm` | array or null | X, Y, and Z size of the result, with `preview_size_mm`. | For each affected part. |
 | `missing_linked_components` | object | References absent from input. | When missing links are recorded. |
 | `missing_linked_components.count` | unsigned integer | Missing component count. | When missing links are recorded. |
 | `missing_linked_components.design_count` | unsigned integer | Distinct missing designs. | When missing links are recorded. |
@@ -2945,9 +2947,11 @@ has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |
+| `parts[].preview_size_mm`, `parts[].written_size_mm` | X, Y, and Z size of the mesh the file keeps for the screen, and of the result, when the first is larger by more than 1% of its diagonal and nothing else says what is missing: we didn't notice a body in the file. Otherwise null. |
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
-The opened result decides. Faces that SolidCraft merges or splits are not missing when every
+The opened result decides. A part that is smaller than the file's own preview of it is incomplete,
+even when everything we read is there. Faces that SolidCraft merges or splits are not missing when every
 solid is closed and, where the source states a volume, has that volume. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
