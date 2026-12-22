@@ -347,6 +347,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
                 .count(),
         );
+        plan.saved_general_count = ir
+            .geometry
+            .bodies
+            .iter()
+            .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
+            .count();
     }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
@@ -703,6 +709,9 @@ struct Plan {
     unevaluated_blends: BTreeSet<String>,
     /// How many solids the source saves, where one component builds them all.
     final_body_count: Option<usize>,
+    /// How many bodies the source saves that are not proven to be a solid or a sheet, where
+    /// `final_body_count` is stated.
+    saved_general_count: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
     /// The source saves a sheet body.
@@ -836,6 +845,7 @@ impl Plan {
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             final_body_count: None,
+            saved_general_count: 0,
             split_out: false,
             saves_sheet: false,
             references: BTreeMap::new(),

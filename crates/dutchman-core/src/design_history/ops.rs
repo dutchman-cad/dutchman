@@ -694,11 +694,16 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     // The saved bodies only contradict or confirm the timeline. They never say how many
     // bodies an earlier step met.
     let all = stated_bodies(plan, None);
+    // A general body is not proven to be a solid or a sheet, so it can be one more solid.
+    // It never confirms a count: after a possible split it may be one of the pieces.
+    let general = plan.saved_general_count;
     match (plan.final_body_count, all) {
         (Some(saved), Some(all)) if before.may_split => {
-            saved == all.count && later_steps_keep_pieces(*position, plan)
+            general == 0 && saved == all.count && later_steps_keep_pieces(*position, plan)
         }
-        (Some(saved), Some(all)) => saved <= all.count,
+        (Some(saved), Some(all)) => saved
+            .checked_add(general)
+            .is_some_and(|possible| possible <= all.count),
         _ => !before.may_split,
     }
 }
@@ -3842,6 +3847,17 @@ mod timeline_body_tests {
             design.saves_sheet = true;
             assert!(!sole_body_without_state("hole", &design));
         }
+        // A general body can be a solid the steps do not explain, or a piece of a split one.
+        let mut general = plan(vec![block()]);
+        general.final_body_count = Some(0);
+        general.saved_general_count = 1;
+        assert!(sole_body_without_state("hole", &general));
+        general.final_body_count = Some(1);
+        assert!(!sole_body_without_state("hole", &general));
+        let mut split = plan(vec![block(), cut.clone()]);
+        split.final_body_count = Some(1);
+        split.saved_general_count = 1;
+        assert!(!sole_body_without_state("hole", &split));
         let mut part = plan(vec![block()]);
         part.split_out = true;
         assert!(!sole_body_without_state("hole", &part));
