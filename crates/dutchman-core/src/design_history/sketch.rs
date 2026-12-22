@@ -1701,6 +1701,57 @@ mod selection_tests {
     }
 
     #[test]
+    fn a_duplicated_outer_stretch_keeps_both_holes() {
+        let row = |id: &str, kind: &str, value: Value| {
+            json!({"id":id,"sketch":"s","construction":false,
+                "definition":{"kind":"free","value":{"kind":kind,"value":value}}})
+        };
+        let line = |id: &str, a: (f64, f64), b: (f64, f64)| {
+            row(
+                id,
+                "line",
+                json!({"start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}}),
+            )
+        };
+        let circle =
+            |id: &str, u: f64| row(id, "circle", json!({"center":{"u":u,"v":5.},"radius":1.}));
+        let design = json!({"sketch_entities":[
+            line("bottom", (0., 0.), (10., 0.)),
+            line("extra", (4., 0.), (14., 0.)),
+            line("right", (10., 0.), (10., 10.)),
+            line("top", (10., 10.), (0., 10.)),
+            line("left", (0., 10.), (0., 0.)),
+            circle("hole_a", 3.),
+            circle("hole_b", 7.),
+        ]});
+        let piece =
+            |id: &str, k: u64, n: u64| json!({"entity":id,"fragment":{"index":k,"count":n}});
+        let region = json!({
+            "outer":[
+                piece("bottom", 0, 2), piece("bottom", 1, 2), piece("extra", 0, 2),
+                piece("right", 0, 1), piece("top", 0, 1), piece("left", 0, 1)],
+            "holes":[[{"entity":"hole_a"}],[{"entity":"hole_b"}]]});
+        let resolved = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        assert_eq!(
+            resolved["outer"],
+            json!([
+                {"entity":"bottom","interval":[0.,0.4]},
+                {"entity":"bottom","interval":[0.4,1.],"reversed":false},
+                {"entity":"right","interval":[0.,1.],"reversed":false},
+                {"entity":"top","interval":[0.,1.],"reversed":false},
+                {"entity":"left","interval":[0.,1.],"reversed":false}
+            ])
+        );
+        assert_eq!(
+            resolved["holes"],
+            json!([
+                [{"entity":"hole_a","interval":[0.,std::f64::consts::TAU]}],
+                [{"entity":"hole_b","interval":[0.,std::f64::consts::TAU]}]
+            ])
+        );
+    }
+
+    #[test]
     fn construction_curves_do_not_split_profile_fragments() {
         let circle = |id: &str, x: f64, construction: bool| {
             json!({
