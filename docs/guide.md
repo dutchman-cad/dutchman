@@ -2176,3 +2176,7 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+A translated extrusion start profile is reported as a fixed helper sketch. Its
+source constraints are not copied. Stored result checks must confirm the prescribed
+start and direction; otherwise Dutchman keeps the original geometry.

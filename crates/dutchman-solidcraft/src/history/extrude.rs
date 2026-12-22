@@ -23,6 +23,12 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// Removed from helper sketches by the history mapper after recording them.
+pub(super) const START_PROFILE: &str = "_start_profile";
+
+/// Source result witnesses; removed before any design is replayed or saved.
+pub(super) const RESULT_SAMPLES: &str = "_extrude_result_samples";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -421,6 +427,31 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
+    let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
+    let reverse_face_start = !forward
+        && !slanted_start
+        && start_height.abs() > 1e-9
+        && definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
+        && definition.pointer("/extent/kind").and_then(Value::as_str) == Some("one_sided")
+        && definition
+            .pointer("/extent/side/termination/kind")
+            .and_then(Value::as_str)
+            == Some("blind");
+    let translated_start = shifted_draft || reverse_face_start;
+    let result_samples = if translated_start {
+        Some(start_result_samples(feature, ctx)?)
+    } else {
+        None
+    };
+    if shifted_draft
+        && (definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+            || definition
+                .pointer("/extent/side/termination/kind")
+                .and_then(Value::as_str)
+                != Some("blind"))
+    {
+        return Err("extrude draft from a displaced start with a non-blind or multi-sided extent is not supported yet".to_owned());
+    }
     if let Some(plane) = extent.remove(PLANE_END) {
         // SolidCraft has no construction plane to end at, and a To Object point could
         // become a pick of an existing face. The plane is parallel to the sketch, so the
@@ -535,6 +566,34 @@ pub(crate) fn map(
         ctx.profile_unverified = !proven;
     }
 
+    if translated_start {
+        let source = ctx
+            .extra
+            .iter()
+            .chain(preceding.iter())
+            .find(|row| row.get("id").and_then(Value::as_u64) == Some(sketch_feature))
+            .ok_or("the drafted extrude's start profile sketch is missing")?;
+        let mut helper = translated_start_profile(source, &sketch, start_height)?;
+        let helper_id = ctx.id();
+        let fields = helper
+            .as_object_mut()
+            .ok_or("the start profile sketch is missing")?;
+        fields.insert("id".to_owned(), json!(helper_id));
+        fields.insert(
+            "name".to_owned(),
+            json!(format!(
+                "{} start profile",
+                name(feature).unwrap_or("Extrude")
+            )),
+        );
+        fields.insert(START_PROFILE.to_owned(), json!(true));
+        ctx.extra.push(helper);
+        sketch_feature = helper_id;
+        // The helper's plane is now the untapered section, and the stated blind
+        // length begins there. Neither From nor an additional offset remains.
+        extent.remove("from");
+        extent.remove("start_offset");
+    }
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -547,6 +606,11 @@ pub(crate) fn map(
         "extent": extent,
         "operation": operation,
     });
+    if let Some(samples) = result_samples {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(RESULT_SAMPLES.to_owned(), json!(samples));
+        }
+    }
     if surface {
         if let Some(fields) = out.as_object_mut() {
             fields.remove("operation");
@@ -981,6 +1045,160 @@ fn extent(
     Ok(out)
 }
 
+/// Validate the one prescribed construction against this source checkpoint,
+/// never against a later state and never by trying other draft conventions.
+fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
+    let mut states: Vec<&Value> = ctx
+        .arena("feature_result_topologies")
+        .iter()
+        .filter(|state| {
+            state.get("output_of") == feature.get("id")
+                && state
+                    .get("edge_geometry")
+                    .and_then(Value::as_array)
+                    .is_some_and(|edges| !edges.is_empty())
+        })
+        .collect();
+    if states.is_empty() {
+        let ordinal = feature
+            .get("ordinal")
+            .and_then(Value::as_u64)
+            .ok_or("the extrusion's source ordinal is missing")?;
+        if let Some(next) = ctx
+            .arena("features")
+            .iter()
+            .filter(|row| {
+                row.get("ordinal")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n > ordinal)
+            })
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+        {
+            if ctx
+                .arena("features")
+                .iter()
+                .filter(|row| row.get("ordinal") == next.get("ordinal"))
+                .count()
+                != 1
+            {
+                return Err("the extrusion's next source checkpoint is not unique".to_owned());
+            }
+            states = ctx
+                .arena("feature_input_topologies")
+                .iter()
+                .filter(|state| state.get("input_of") == next.get("id"))
+                .collect();
+        }
+    }
+    let [state] = states.as_slice() else {
+        return Err("a displaced extrusion start is not supported yet without one stored source result edge checkpoint".to_owned());
+    };
+    let edges = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
+        .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
+    let mut samples = Vec::new();
+    for edge in edges {
+        for key in ["start", "interior", "end"] {
+            let sample = edge
+                .get(key)
+                .filter(|sample| v3(Some(sample)).is_some())
+                .ok_or("the extrusion's stored result edge samples are incomplete")?;
+            samples.push(sample.clone());
+        }
+    }
+    Ok(samples)
+}
+
+/// A displaced parallel start needs a translated untapered section. Negative
+/// taper remains inward along travel; its sign is independent of that translation.
+fn taper_start(
+    extent: &Map<String, Value>,
+    start_height: f64,
+    slanted: bool,
+) -> Result<bool, String> {
+    let tapered = extent.contains_key("taper") || extent.contains_key("taper2");
+    if tapered && slanted {
+        return Err("extrude draft from a slanted start is not supported yet: its untapered section cannot be projected onto one parallel start plane; keep the original geometry".to_owned());
+    }
+    Ok(tapered && start_height.abs() > 1e-9)
+}
+
+/// Copy the exact emitted 2D geometry onto a parallel plane. Local curve IDs and
+/// construction flags stay unchanged, so the existing region selection still
+/// names the same loops. External links cannot be frozen this way.
+fn translated_start_profile(
+    source: &Value,
+    sketch: &super::sketch::Mapped,
+    height: f64,
+) -> Result<Value, String> {
+    if source.get("type").and_then(Value::as_str) != Some("sketch")
+        || source
+            .pointer("/sketch/links")
+            .and_then(Value::as_array)
+            .is_some_and(|links| !links.is_empty())
+    {
+        return Err(
+            "drafted extrude start profiles with external sketch links are not supported yet"
+                .to_owned(),
+        );
+    }
+    let mut origin = sketch.origin;
+    for (coordinate, normal) in origin.iter_mut().zip(sketch.normal) {
+        *coordinate += normal * height;
+    }
+    if !origin.iter().all(|value| value.is_finite()) {
+        return Err(
+            "the drafted extrude's start plane cannot be placed at a finite distance".to_owned(),
+        );
+    }
+    let mut copy = source.clone();
+    let fields = copy
+        .as_object_mut()
+        .ok_or("the start profile sketch is missing")?;
+    fields.insert(
+        "plane".to_owned(),
+        json!({"type":"custom", "plane":{
+            "origin":origin, "x_dir":sketch.x_dir, "y_dir":sketch.y_dir
+        }}),
+    );
+    let geometry = fields
+        .get_mut("sketch")
+        .and_then(Value::as_object_mut)
+        .ok_or("the start profile geometry is missing")?;
+    let points = geometry
+        .get_mut("points")
+        .and_then(Value::as_array_mut)
+        .ok_or("the start profile points are missing")?;
+    for point in points {
+        point
+            .get("pos")
+            .and_then(Value::as_array)
+            .filter(|pos| {
+                pos.len() == 2 && pos.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+            })
+            .ok_or("the start profile needs finite fixed point coordinates")?;
+        point
+            .as_object_mut()
+            .ok_or("a start profile point is missing")?
+            .insert("fixed".to_owned(), json!(true));
+    }
+    let curves = geometry
+        .get_mut("curves")
+        .and_then(Value::as_array_mut)
+        .ok_or("the start profile curves are missing")?;
+    for curve in curves {
+        // Fix independent radii/conic shape as well as defining points.
+        curve
+            .as_object_mut()
+            .ok_or("a start profile curve is missing")?
+            .insert("fixed".to_owned(), json!(true));
+    }
+    geometry.insert("constraints".to_owned(), json!([]));
+    Ok(copy)
+}
+
 /// The heights along the sketch normal, `(low, high)`, of a two-sided blind extrude whose
 /// second extent is negative. The second extent is a signed distance from the sketch plane,
 /// against the first side's travel; a negative one puts both ends on the same side of the plane.
@@ -1376,6 +1594,62 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn port_edge_midpoint_inward_draft_needs_a_translated_section_at_a_displaced_parallel_start() {
+        // Synthetic section projected to a plane 7 mm from its sketch. If the
+        // draft remains sketch-relative, its boundary at that plane moves by
+        // 7 * tan(angle), although the source's projected start must not move.
+        let angle = -0.2_f64.atan();
+        let mut side = blind(4.0);
+        side["draft"] = json!(angle);
+        for forward in [true, false] {
+            let mapped = extent(Some(&json!({"kind":"one_sided", "side":side})), forward).unwrap();
+            assert!(mapped["taper"].as_str().unwrap().starts_with('-'));
+            assert!((7.0 * angle.tan() + 1.4).abs() < 1e-12);
+            for height in [7.0, -7.0] {
+                assert_eq!(taper_start(&mapped, height, false), Ok(true));
+            }
+            assert!(taper_start(&mapped, 0.0, true).is_err());
+            assert_eq!(taper_start(&mapped, 0.0, false), Ok(false));
+        }
+        let plain = extent(Some(&json!({"kind":"one_sided", "side":blind(4.0)})), true).unwrap();
+        assert_eq!(taper_start(&plain, 7.0, false), Ok(false));
+        assert_eq!(taper_start(&plain, 0.0, true), Ok(false));
+    }
+
+    #[test]
+    fn port_edge_midpoint_start_profile_freezes_circle_shape_and_rejects_external_links() {
+        let sketch = super::super::sketch::Mapped {
+            feature: 1,
+            normal: [0.0, 0.0, -1.0],
+            origin: [2.0, 3.0, 4.0],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, -1.0, 0.0],
+            points: Vec::new(),
+            point_displacement: 0.0,
+            shapes: Default::default(),
+        };
+        let source = json!({"id":1, "type":"sketch", "sketch":{
+            "points":[{"id":"p0", "pos":[2.0,3.0]}],
+            "curves":[{"id":"c0", "type":"circle", "c":"p0", "r":2.0}],
+            "constraints":[{"type":"diameter", "curve":"c0", "value":"4 mm"}]
+        }});
+        let copy = translated_start_profile(&source, &sketch, -7.0).unwrap();
+        assert_eq!(copy["plane"]["plane"]["origin"], json!([2.0, 3.0, 11.0]));
+        assert_eq!(copy["sketch"]["curves"][0]["r"], 2.0);
+        assert_eq!(copy["sketch"]["curves"][0]["fixed"], true);
+        assert_eq!(
+            copy["sketch"]["points"][0]["pos"],
+            source["sketch"]["points"][0]["pos"]
+        );
+        assert_eq!(copy["sketch"]["constraints"], json!([]));
+        let mut linked = source;
+        linked["sketch"]["links"] = json!([{"id":"external"}]);
+        assert!(translated_start_profile(&linked, &sketch, -7.0)
+            .unwrap_err()
+            .contains("external sketch links"));
     }
 
     #[test]

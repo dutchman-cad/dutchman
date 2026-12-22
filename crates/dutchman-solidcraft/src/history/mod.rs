@@ -2515,6 +2515,16 @@ fn map_into(
                 history.mapped += 1;
                 let mut extras = Vec::new();
                 for mut extra in std::mem::take(&mut ctx.extra) {
+                    if let Some(fields) = extra.as_object_mut() {
+                        if fields.remove(extrude::START_PROFILE).is_some() {
+                            report.push_coded(
+                                Severity::Info,
+                                describe(feature),
+                                "history/extrude-start-profile",
+                                "Wrote a translated start profile helper sketch with fixed geometry; source sketch constraints are not copied, so the extrusion's section is on its prescribed start plane",
+                            );
+                        }
+                    }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
                         fields.insert("name".to_owned(), Value::String(name));
@@ -3185,6 +3195,68 @@ fn replay_for(
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
 pub(crate) fn prove_blends(
+    mapping: &mut Mapping,
+    mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+) {
+    // Strip private source geometry before any render/replay. Keep it only in
+    // this proof pass, paired with the exact emitted result checkpoint.
+    let mut checks = Vec::new();
+    if let Ok(history) = &mut mapping.result {
+        for feature in &mut history.features {
+            if let Some(fields) = feature.as_object_mut() {
+                if let Some(samples) = fields.remove(extrude::RESULT_SAMPLES) {
+                    if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                        checks.push((id, samples));
+                    }
+                }
+            }
+        }
+    }
+    prove_blend_inputs(mapping, &mut replay, measure, result);
+    let Ok(history) = &mapping.result else {
+        return;
+    };
+    checks.retain(|(id, _)| {
+        history
+            .features
+            .iter()
+            .any(|f| f.get("id").and_then(Value::as_u64) == Some(*id))
+    });
+    let ids: Vec<u64> = checks.iter().map(|(id, _)| *id).collect();
+    if ids.is_empty() {
+        return;
+    }
+    let rebuilt = replay(history, &ids, false);
+    let failed = checks.iter().enumerate().find_map(|(at, (id, samples))| {
+        let matches = rebuilt
+            .as_ref()
+            .ok()
+            .and_then(|steps| steps.get(at))
+            .and_then(|step| step.as_ref().ok())
+            .is_some_and(|step| {
+                samples
+                    .as_array()
+                    .filter(|rows| !rows.is_empty())
+                    .is_some_and(|rows| {
+                        rows.iter().all(|sample| {
+                            sketch::v3(Some(sample)).is_some_and(|point| {
+                                blend::result_sample_matches(point, &step.bodies)
+                            })
+                        })
+                    })
+            });
+        (!matches)
+            .then(|| history.sources.get(id).copied())
+            .flatten()
+    });
+    if let Some(source) = failed {
+        shorten(mapping, source, format!("source feature {}: the prescribed extrusion start and direction cannot be proven against its stored result edge samples; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));
+    }
+}
+
+fn prove_blend_inputs(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,

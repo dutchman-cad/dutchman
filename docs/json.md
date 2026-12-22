@@ -3264,3 +3264,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+The `history/extrude-start-profile` informational loss code reports a translated
+fixed profile helper sketch. Source sketch constraints are not copied. Internal
+source result samples are removed before rendering and are not document fields.

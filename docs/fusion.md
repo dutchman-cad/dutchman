@@ -1301,3 +1301,12 @@ body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
 history; path, trimmed and unequal chamfer selections retain their existing rules.
 When an input pick lies away from the rebuilt edge, the reason names the source
 feature the rebuilt body was checked after.
+
+A parallel displaced start on a one-sided blind drafted extrusion uses a translated
+fixed profile sketch. The helper preserves local curves and region selection but
+does not copy source constraints or external links. Slanted drafted starts and
+non-blind displaced draft are not supported yet. Reversed blind face starts also
+use the translated plane. These constructions require one stored source result
+checkpoint, and every stored edge sample must lie on the rebuilt result within
+the existing position tolerance. Missing or differing checks keep the original
+geometry; no alternative taper reference or sign is tried.
