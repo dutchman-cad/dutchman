@@ -12,6 +12,9 @@ mod loci;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
 
+/// Two rings closer than this, in millimeters, may be joined into one when they are built.
+const RING_GAP: f64 = 1e-3;
+
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
     planes: BTreeMap<&'a str, Value>,
@@ -378,7 +381,7 @@ impl<'a> Sketches<'a> {
                 Some("circle") => {
                     let center = uv(geometry.get("center"));
                     let radius = geometry.get("radius").and_then(Value::as_f64);
-                    let (Some([u, v]), Some(radius)) = (center, radius) else {
+                    let (Some([u, v]), Some(radius)) = (center, radius.filter(|r| *r > 0.0)) else {
                         return Err(reason);
                     };
                     boxes.push([u - radius, v - radius, u + radius, v + radius]);
@@ -435,8 +438,12 @@ impl<'a> Sketches<'a> {
             }
             boxes.push(bounds);
         }
-        let clear =
-            |a: &[f64; 4], b: &[f64; 4]| a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+        let clear = |a: &[f64; 4], b: &[f64; 4]| {
+            b[0] - a[2] > RING_GAP
+                || a[0] - b[2] > RING_GAP
+                || b[1] - a[3] > RING_GAP
+                || a[1] - b[3] > RING_GAP
+        };
         let apart = boxes.iter().enumerate().all(|(index, a)| {
             a.iter().all(|value| value.is_finite())
                 && boxes.iter().skip(index + 1).all(|b| clear(a, b))
@@ -2381,6 +2388,13 @@ mod native_helper_tests {
         let touching = [box_of("a", 0., 10.), box_of("b", 10., 20.)].concat();
         let mut doubled_side = box_of("a", 0., 10.);
         doubled_side.push(line("again", (10., 0.), (0., 0.)));
+        let nearly_touching = [box_of("a", 0., 10.), box_of("b", 10. + 1e-9, 20.)].concat();
+        // Its box would be inside out, and so clear of everything.
+        let mut negative = square[0].clone();
+        negative["id"] = json!("circle");
+        negative["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":5.,"v":5.},"radius":-40.}}});
+        let negative_circle = [box_of("a", 0., 10.), vec![negative]].concat();
         // Two dividers, but one side of the outline is missing.
         let mut open = box_of("a", 0., 10.);
         open.pop();
@@ -2392,6 +2406,8 @@ mod native_helper_tests {
             (point, "no length"),
             (nested, "nested rings"),
             (touching, "touching rings"),
+            (nearly_touching, "rings with no real gap"),
+            (negative_circle, "negative radius"),
             (doubled_side, "doubled side"),
             (open, "missing side"),
         ] {
