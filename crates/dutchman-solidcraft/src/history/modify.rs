@@ -835,7 +835,7 @@ pub(super) fn split_face(
     Ok(out)
 }
 
-/// Whether the source states that a split by a plane keeps every piece.
+/// Whether the source states that a split keeps every piece.
 fn keeps_all(definition: &Value) -> bool {
     definition.get("pieces").and_then(Value::as_str) == Some("all")
 }
@@ -1081,10 +1081,9 @@ fn sketch_tool(
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
 /// on the side the plane's normal points to and names the piece on the other side, so a plane
 /// is turned round when the source keeps every piece and the split body, by its id or else by its
-/// name, on that other side. The
-/// source's two result bodies are matched to them by the side their vertices lie on. When they
-/// cannot be, neither piece keeps a source identity, so a later feature selecting one is
-/// refused rather than given the wrong piece.
+/// name, on that other side. The source's two result bodies are matched to them by the side
+/// their vertices lie on. When they cannot be, neither piece keeps a source identity, so a later
+/// feature selecting one is refused rather than given the wrong piece.
 pub(super) fn split(
     source: &Value,
     definition: &Value,
@@ -1308,6 +1307,12 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         (kept, cut, normal)
     };
     let plane = plane(origin, normal)?;
+    // A face cuts only as far as it reaches, and its plane cuts the whole body. Two pieces, one
+    // on each side, show that both cut alike; otherwise SolidCraft has to confirm the result.
+    let by_faces = tool.get("kind").and_then(Value::as_str) == Some("faces");
+    if all && by_faces && !(outputs.len() == 2 && kept.is_some() && cut.is_some()) {
+        ctx.topological_replay_required = true;
+    }
     let base = cut
         .and_then(|(body, _)| ctx.row("bodies", body))
         .and_then(|row| row.get("name"))
@@ -1461,6 +1466,78 @@ mod tests {
         // Names that don't tell the pieces apart, and a source that states no pieces.
         assert_eq!(split_into("Base", "Base", json!("all")).0, 1.0);
         assert_eq!(split_into("Base (1)", "Base", Value::Null).0, 1.0);
+    }
+
+    #[test]
+    fn a_face_that_may_end_inside_the_body_needs_a_replay() {
+        let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+        // A square tool face on x = 15, and result bodies with one vertex at each of two X.
+        let corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let edges: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(n, (a, b))| {
+                json!({"edge": format!("e{n}"), "faces": ["tool"], "supports": [],
+                    "start": at(15.0, a.0, a.1), "end": at(15.0, b.0, b.1),
+                    "interior": at(15.0, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                    "tangent": at(0.0, (b.0 - a.0) / 10.0, (b.1 - a.1) / 10.0)})
+            })
+            .collect();
+        let replay = |tool: &str, pieces: Value, behind: [f64; 2]| {
+            let mut model = json!({"bodies": [], "regions": [], "faces": [],
+                "vertices": [], "points": [],
+                "feature_input_topologies": [{"id": "s", "input_of": "split",
+                    "faces": ["tool"], "edge_geometry": edges}]});
+            for (id, ends) in [("front", [15.0, 20.0]), ("behind", behind)] {
+                let vertex = |n: usize| format!("{id}-v{n}");
+                let add = |model: &mut Value, arena: &str, row: Value| {
+                    model[arena].as_array_mut().unwrap().push(row);
+                };
+                add(
+                    &mut model,
+                    "bodies",
+                    json!({"id": id, "name": id, "regions": [vertex(0), vertex(1)]}),
+                );
+                for (n, x) in ends.into_iter().enumerate() {
+                    let point = format!("{id}-p{n}");
+                    add(
+                        &mut model,
+                        "vertices",
+                        json!({"id": vertex(n), "point": point}),
+                    );
+                    add(
+                        &mut model,
+                        "points",
+                        json!({"id": point, "position": at(x, 0.0, 0.0)}),
+                    );
+                }
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.named_bodies.push(("before".into(), "Base".into()));
+            let tool = if tool == "faces" {
+                json!({"kind": "faces", "value": {"kind": "historical",
+                    "value": {"state": "s", "faces": ["tool"]}}})
+            } else {
+                json!({"kind": "plane", "value": {"frame": {"origin": at(15.0, 0.0, 0.0),
+                    "normal": at(1.0, 0.0, 0.0), "u_axis": at(0.0, 1.0, 0.0)}}})
+            };
+            let definition = json!({"targets": {"kind": "bodies", "value": ["before"]},
+                "pieces": pieces, "tool": tool});
+            let source = json!({"id": "split", "outputs": ["front", "behind"]});
+            let out = split(&source, &definition, &mut ctx).unwrap();
+            assert_eq!(out["body"], "Base");
+            ctx.topological_replay_required
+        };
+        let apart = [10.0, 15.0];
+        // This piece reaches past the face, on the other side of its plane.
+        let across = [10.0, 20.0];
+        assert!(!replay("faces", json!("all"), apart));
+        assert!(replay("faces", json!("all"), across));
+        // A plane has no end, and a source that states no pieces keeps its outcome.
+        assert!(!replay("plane", json!("all"), across));
+        assert!(!replay("faces", Value::Null, across));
     }
 
     #[test]
