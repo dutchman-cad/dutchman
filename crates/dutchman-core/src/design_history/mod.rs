@@ -201,10 +201,68 @@ pub struct Projected {
     pub unprojected: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread copied a design into JSON rows.
+    static DESIGN_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The design as JSON rows, each evaluation without the state it stores.
+///
+/// The projection reads an evaluation's row for its identity and position only. Stored states
+/// hold the geometry of whole bodies, often thousands of them, and are read from the typed
+/// document through [`states::StateIndex`].
+fn design_rows(ir: &CadIr) -> Option<Value> {
+    #[cfg(test)]
+    DESIGN_COPIES.with(|copies| copies.set(copies.get().saturating_add(1)));
+    // Every arena is named, so an arena cadmpeg adds cannot be left out unnoticed.
+    let design = &ir.design;
+    let rows = cadmpeg_ir::document::Design {
+        scopes: design.scopes.clone(),
+        containers: design.containers.clone(),
+        features: design.features.clone(),
+        sketches: design.sketches.clone(),
+        sketch_entities: design.sketch_entities.clone(),
+        sketch_constraints: design.sketch_constraints.clone(),
+        spatial_sketches: design.spatial_sketches.clone(),
+        spatial_sketch_entities: design.spatial_sketch_entities.clone(),
+        spatial_sketch_constraints: design.spatial_sketch_constraints.clone(),
+        parameters: design.parameters.clone(),
+        spreadsheets: design.spreadsheets.clone(),
+        sheet_metal_rules: design.sheet_metal_rules.clone(),
+        programs: design.programs.clone(),
+        configurations: design.configurations.clone(),
+        arrangements: design.arrangements.clone(),
+        publications: design.publications.clone(),
+        evaluations: design
+            .evaluations
+            .iter()
+            .map(|evaluation| cadmpeg_ir::design::evaluation::Evaluation {
+                id: evaluation.id.clone(),
+                scope: evaluation.scope.clone(),
+                configuration: evaluation.configuration.clone(),
+                of: evaluation.of.clone(),
+                status: evaluation.status,
+                content: None,
+                native_ref: evaluation.native_ref.clone(),
+            })
+            .collect(),
+        names: design.names.clone(),
+    };
+    serde_json::to_value(&rows).ok()
+}
+
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
+    // Almost every design has an ordered timeline: answer that without copying any row.
+    if !matches!(
+        ir.design.containers.as_slice(),
+        [cadmpeg_ir::design::container::Container::Unordered { .. }]
+    ) {
+        return false;
+    }
+    let Some(design) = design_rows(ir) else {
         return false;
     };
     let containers: Vec<_> = json::rows(&design, "containers").collect();
@@ -280,8 +338,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 
 /// Zero-based source timeline ordinals for anonymous validation diagnostics.
 pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
-    serde_json::to_value(&ir.design)
-        .ok()
+    design_rows(ir)
         .and_then(|design| timeline::order(&design).ok())
         .map(|order| {
             order
@@ -301,7 +358,7 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
+    let design = design_rows(ir)?;
     project_design(ir, &design, report)
 }
 

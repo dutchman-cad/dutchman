@@ -893,3 +893,45 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
         .unwrap();
     assert_eq!(*duplicate.state, original);
 }
+
+#[test]
+fn a_projection_copies_the_design_once_and_no_stored_geometry() {
+    use crate::design_history::{design_rows, project, project_design, DESIGN_COPIES};
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    assert!(ir.design.evaluations.iter().all(|e| e.content.is_some()));
+    // Only the stored states are left out of the rows.
+    let full = serde_json::to_value(&ir.design).unwrap();
+    let mut expected = full.clone();
+    for evaluation in expected["evaluations"].as_array_mut().unwrap() {
+        assert!(evaluation
+            .as_object_mut()
+            .unwrap()
+            .remove("content")
+            .is_some());
+    }
+    assert_eq!(design_rows(&ir).unwrap(), expected);
+
+    DESIGN_COPIES.with(|copies| copies.set(0));
+    let mut report = crate::Report::default();
+    let (rows, written) = project(&ir, &mut report).unwrap();
+    assert_eq!(DESIGN_COPIES.with(std::cell::Cell::get), 1);
+
+    // The feature still reads its input faces, and the rows and the report are the ones a
+    // copy of the whole design gives.
+    assert_eq!(
+        rows["feature_input_topologies"][0]["faces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    let mut full_report = crate::Report::default();
+    assert_eq!(
+        project_design(&ir, &full, &mut full_report).unwrap(),
+        (rows, written)
+    );
+    assert_eq!(
+        format!("{:?}", report.losses()),
+        format!("{:?}", full_report.losses())
+    );
+}
