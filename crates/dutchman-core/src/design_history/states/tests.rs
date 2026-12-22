@@ -918,6 +918,22 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
 }
 
 #[test]
+fn exact_input_position_survives_a_shared_traversal_boundary() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let mut index = super::StateIndex::new(&ir);
+    let place = index.outputs.places.get(&feature_id(2)).unwrap();
+    let position = place.before.clone();
+    let rank = *index.outputs.positions.get(&position).unwrap();
+    // Model two container positions sharing this traversal boundary. The
+    // rank alone is ambiguous; the exact stored position remains unique.
+    index.input_evaluations.insert(rank, None);
+    assert!(index.input_topology(&feature_id(2)).is_some());
+    // Two evaluations of the exact position must still be refused.
+    index.pinned_evaluations.insert(position, None);
+    assert!(index.input_topology(&feature_id(2)).is_none());
+}
+
+#[test]
 fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     // Generated cubes with generic identities; no imported design or timing bound.
     let seed = history(|_, _| Vec::new());

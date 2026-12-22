@@ -1974,6 +1974,27 @@ mod separate_loop_tests {
     }
 
     #[test]
+    fn named_profile_pick_keeps_two_separate_loops() {
+        let (mut design, mut selection) = design(
+            vec![round("a", 0., 1.), round("b", 4., 1.)],
+            json!({"outer":edges(&["a","b"]),"holes":[]}),
+        );
+        selection["picks"]["value"][0]["native"] =
+            json!({"codec":"test","value":{"kind":"text","value":"profile"}});
+        selection["picks"]["value"][0]["witness"] = json!({});
+        design["features"][0]["definition"]["operation"]["value"]["profile"] = selection.clone();
+        let sketches = Sketches::new(&design);
+        let selection = sketches.profile_selection(&selection, "s").unwrap();
+        assert_eq!(
+            sketches.selected_regions(&selection, "s", true)["value"]["regions"],
+            json!([
+                {"kind":"loops","outer":0,"holes":[]},
+                {"kind":"loops","outer":1,"holes":[]}
+            ])
+        );
+    }
+
+    #[test]
     fn fragment_loops_stay_with_their_consumer() {
         let whole = |id: &str| json!({"entity":id,"fragment":{"index":0,"count":1}});
         let (design, selection) = design(

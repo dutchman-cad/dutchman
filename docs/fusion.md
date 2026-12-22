@@ -1301,3 +1301,8 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Repeated picks that resolve to the same body form one body operand. Different
+resolved bodies remain separate operands; picks with several possible identities
+remain unsupported. An exact stored input position takes precedence when several
+container boundaries share a timeline traversal position.

@@ -1005,6 +1005,10 @@ fn input_evaluation<'a>(
             return None;
         }
         (*index.pinned_evaluations.get(position)?)?
+    } else if let Some(evaluation) = index.pinned_evaluations.get(&place.before) {
+        // Adjacent container boundaries can share a traversal rank. The exact
+        // position before this consumer is stronger evidence than that rank.
+        (*evaluation)?
     } else {
         // A scope that states its own evaluations has its input among them: the nearest
         // earlier one of another component is that component's shape. Streams that state
