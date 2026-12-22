@@ -785,6 +785,7 @@ impl Plan {
         // linked reference). Carry its stated content once, immediately before the
         // first consumer. Existing timeline carriers retain their input-state checks.
         let mut borrowed = BTreeSet::new();
+        let mut incomplete = BTreeSet::new();
         for consumer in &order.members {
             let Some(operation) = features
                 .get(consumer)
@@ -822,7 +823,7 @@ impl Plan {
                         _ => None,
                     };
                     let Some(sketch) = sketch else { continue };
-                    if sketch_features.contains_key(sketch) {
+                    if sketch_features.contains_key(sketch) || incomplete.contains(sketch) {
                         continue;
                     }
                     let complete = sketch_index.build(sketch).is_ok_and(|(row, entities, _)| {
@@ -831,6 +832,7 @@ impl Plan {
                             && sketch::unsolved_entities(&sketch_index, sketch).is_empty()
                     });
                     if !complete {
+                        incomplete.insert(sketch);
                         continue;
                     }
                     sketch_features.insert(sketch.to_owned(), synthetic(consumer, sketch));
@@ -975,6 +977,7 @@ impl Plan {
                     native_ref: None,
                     bound: Vec::new(),
                     owner: json::rows(&self.design, "sketches")
+                        .filter(|_| self.borrowed.contains(sketch))
                         .find(|row| text(row, "id") == Some(sketch))
                         .and_then(|row| {
                             text(row, "component").map(str::to_owned).or_else(|| {
@@ -1105,7 +1108,7 @@ impl Plan {
             }
             return;
         }
-        if let Some(sketch) = sketch_of(feature).and_then(|s| sketches.resolve(s)) {
+        if let Some(sketch) = sketch_of(feature).map(|s| sketches.resolve(s).unwrap_or(s)) {
             let built = match refusal {
                 Some(reason) => Err(reason),
                 None => {
@@ -1265,6 +1268,9 @@ fn sort_scopes(
         }
     }
     let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    // Exact sketch identities alone, for when the resolved spellings and curve
+    // references leave no order: the consumers they name are then refused singly.
+    let mut exact_needs = needs.clone();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             let Some(feature) = features.get(id) else {
@@ -1272,6 +1278,13 @@ fn sort_scopes(
             };
             let mut refs = Vec::new();
             crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+            if let Some(need) = exact_needs.get_mut(index) {
+                need.extend(
+                    refs.iter()
+                        .filter_map(|id| builder.get(*id).copied())
+                        .filter(|there| *there != index),
+                );
+            }
             if let Some(need) = needs.get_mut(index) {
                 need.extend(
                     refs.into_iter()
@@ -1282,17 +1295,9 @@ fn sort_scopes(
             }
         }
     }
-    let mut done: BTreeSet<usize> = BTreeSet::new();
-    let mut sorted = Vec::new();
-    while sorted.len() < order.scopes.len() {
-        let next = (0..order.scopes.len())
-            .find(|index| {
-                !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
-            })
-            .ok_or("the components' histories use each other's sketches, so they have no order")?;
-        done.insert(next);
-        sorted.push(next);
-    }
+    let sorted = scope_order(&needs)
+        .or_else(|| scope_order(&exact_needs))
+        .ok_or("the components' histories use each other's sketches, so they have no order")?;
     let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
         .into_iter()
         .map(Some)
@@ -1307,6 +1312,21 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// The scopes in an order that puts each after those it needs, keeping their own order
+/// otherwise; `None` when they need each other.
+fn scope_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    let mut sorted = Vec::new();
+    while sorted.len() < needs.len() {
+        let next = (0..needs.len()).find(|index| {
+            !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
+        })?;
+        done.insert(next);
+        sorted.push(next);
+    }
+    Some(sorted)
 }
 
 /// Says which entities of a sketch the design defines without a curve: they carry no

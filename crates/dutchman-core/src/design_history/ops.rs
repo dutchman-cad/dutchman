@@ -914,9 +914,17 @@ pub(super) fn native_sketch_profile(
     }) {
         return Ok(None);
     }
+    // A name that carries the stored input faces already states its own operand.
+    if native_profile(selection).is_some_and(|value| kind(&value) != Some("native")) {
+        return Ok(None);
+    }
     let refusal = "its native sketch profile has an unsupported selection context";
+    if picks.len() > 256 {
+        return Err(
+            "its native sketch profile has more than 256 picks, which is not supported yet".into(),
+        );
+    }
     if picks.is_empty()
-        || picks.len() > 256
         || selection != &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
     {
         return Err(refusal.into());
@@ -947,7 +955,10 @@ pub(super) fn native_sketch_profile(
         if kind(within) != Some("sketch") || within.as_object().is_none_or(|w| w.len() != 2) {
             return Err(refusal.into());
         }
-        let sketch = payload(within).as_str().ok_or(refusal)?;
+        let sketch = payload(within)
+            .as_str()
+            .and_then(|id| sketches.resolve(id))
+            .ok_or("reading this profile sketch reference is not supported yet")?;
         carrier(sketch, feature, plan, sketches)?;
         let region = sketches.native_region(sketch, pick.get("witness"))?;
         normalized.push(
@@ -987,11 +998,27 @@ pub(super) fn swept_profile(
                 .any(|r| matches!(kind(r), Some("sketch" | "sketch_region" | "sketch_entity")))
         })
     }) {
-        if let Some(super::profile_reference::Resolved::Sketch(normalized)) = selection
+        if let Some(super::profile_reference::Resolved::Sketch(mut normalized)) = selection
             .map(super::profile_reference::resolve)
             .transpose()?
             .flatten()
         {
+            for pick in normalized
+                .pointer_mut("/picks/value")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let sketch = pick
+                    .pointer("/target/value/sketch")
+                    .and_then(Value::as_str)
+                    .and_then(|id| sketches.resolve(id));
+                if let (Some(sketch), Some(region)) =
+                    (sketch, pick.pointer_mut("/target/value/region"))
+                {
+                    *region = sketches.bounded_region(sketch, region)?;
+                }
+            }
             return swept_profile(Some(&normalized), feature, plan, sketches);
         }
     }
@@ -3757,6 +3784,41 @@ mod native_sketch_profile_tests {
         .unwrap()
         .is_none());
         assert_eq!(run(&d, &s).unwrap().0["kind"], "sketch_selection");
+    }
+
+    #[test]
+    fn an_encoded_within_sketch_identity_reads_the_same_sketch() {
+        let mut s = selection(None);
+        s["picks"]["value"][0]["target"]["value"]["within"]["value"] =
+            json!(sketch_id(1).replace(':', "%3A"));
+        assert_eq!(
+            run(&design(), &s).unwrap(),
+            run(&design(), &selection(None)).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_name_that_states_the_input_faces_keeps_them() {
+        let faces =
+            json!({"kind":"historical_faces","value":{"state":"s","faces":["f"],"native":[]}});
+        let mut s = selection(None);
+        s["picks"]["value"][0]["native"]["value"]["value"] = json!(faces.to_string());
+        assert_eq!(run(&design(), &s).unwrap().0, faces);
+    }
+
+    #[test]
+    fn an_oversized_sketch_is_refused_for_its_size() {
+        let mut d = design();
+        let mut entities = vec![circle("circle-a", 0.0)];
+        for n in 0..256 {
+            let mut helper = circle(&format!("helper-{n}"), 0.0);
+            helper["construction"] = json!(true);
+            entities.push(helper);
+        }
+        d["sketch_entities"] = json!(entities);
+        assert!(run(&d, &selection(None))
+            .unwrap_err()
+            .contains("more than 256 sketch entities"));
     }
 
     #[test]

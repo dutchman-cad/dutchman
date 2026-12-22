@@ -972,6 +972,8 @@ SolidCraft 0.69.0 folds its design format and still opens earlier designs, inclu
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
 
+## Loft sections that name only their sketch
+
 A loft section that names a sketch through an opaque native pick can use the same complete
 geometry proof as an extrude profile when exactly one closed region is possible. The pick
 stays a sketch section even when a body face shares its plane, unless the source itself

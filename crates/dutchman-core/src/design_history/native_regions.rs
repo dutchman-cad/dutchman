@@ -13,7 +13,10 @@ impl Sketches<'_> {
     ) -> Result<Value, String> {
         let entities = self.entities.get(sketch).ok_or(REFUSAL)?;
         if entities.len() > 256 {
-            return Err(REFUSAL.into());
+            return Err(
+                "native sketch profiles of more than 256 sketch entities are not supported yet"
+                    .into(),
+            );
         }
         let mut curves = BTreeMap::new();
         for entity in entities {
