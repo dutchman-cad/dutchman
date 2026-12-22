@@ -718,6 +718,7 @@ fn plan_parts(
             writer.plan_deadline,
         );
         writer.plan_blends(&mut mapping);
+        mapping.withdraw_notes(&mut part_report);
         crate::output_links::not_written(&mut mapping.features);
         features.extend(mapping.features.iter().cloned().map(|mut feature| {
             feature.name = Some(format!("{file}: {}", feature.name.unwrap_or_default()));
@@ -989,12 +990,12 @@ fn prepare_history(
         }
     }
     writer.prove_blends(part, &mut mapping, step, progress)?;
-    let mut checked = if let Ok(history) = &mapping.result {
+    let mut checked = if let Ok(history) = &mut mapping.result {
         if history.stop.is_some() {
             None
         } else {
             let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check(part, history, step, &written, progress, &mut part_report)?)
+            Some(writer.check_replay(part, history, step, &written, progress, &mut part_report)?)
         }
     } else {
         None
@@ -1026,6 +1027,8 @@ fn prepare_history(
         None
     };
 
+    crate::note_circle_lofts(part, &mapping, checked.as_ref(), &mut part_report);
+    mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {

@@ -186,6 +186,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
         inferred: None,
     };
     let mut mapping = Mapping {
+        withdrawn: Vec::new(),
         notes: Report::default(),
         result: Ok(History {
             features,

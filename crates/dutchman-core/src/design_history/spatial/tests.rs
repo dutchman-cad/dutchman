@@ -39,6 +39,114 @@ fn refuses_regions_and_unresolved_include() {
     }
 }
 
+const FUSION: &str = "f3d:design:spatial-sketch#1";
+
+/// [`design`] as the Fusion reader names its sketch.
+fn fusion_design() -> Value {
+    let mut design = design();
+    design["spatial_sketches"][0]["id"] = json!(FUSION);
+    design["spatial_sketch_entities"][0]["sketch"] = json!(FUSION);
+    design
+}
+
+fn derived(mode: &str, source: Value) -> Value {
+    json!({"kind":"defined","value":{
+        "form":{"kind":"derived","value":{"mode":{"kind":mode},"source":source}},
+        "solved":{"kind":"line","value":{"start":[1,2,3],"end":[4,6,9]}}}})
+}
+
+fn unread() -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"unread"}})
+}
+
+#[test]
+fn fusion_derived_curves_stay_at_their_solved_positions() {
+    let complete = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"native","value":{}},"native":1}]}});
+    for (mode, source) in [
+        ("project", complete.clone()),
+        ("intersect", complete.clone()),
+        ("include", complete),
+        ("include", unread()),
+    ] {
+        let mut design = fusion_design();
+        design["spatial_sketch_entities"][0]["definition"] = derived(mode, source);
+        let (_, entities, _) = project(&design, FUSION).unwrap();
+        assert_eq!(
+            entities[0]["geometry"]["end"],
+            json!({"x":4.0,"y":6.0,"z":9.0}),
+            "{mode}"
+        );
+        assert_eq!(entities[0]["frozen"], true, "{mode}");
+    }
+}
+
+#[test]
+fn another_source_still_needs_a_complete_include() {
+    for mode in ["project", "include"] {
+        let mut design = design();
+        design["spatial_sketch_entities"][0]["definition"] = derived(mode, unread());
+        assert!(project(&design, "s").is_err(), "{mode}");
+    }
+}
+
+#[test]
+fn a_curve_a_fusion_sketch_cannot_hold_is_left_out_alone() {
+    for family in ["ellipse", "parabola"] {
+        let mut design = fusion_design();
+        let mut curve = design["spatial_sketch_entities"][0].clone();
+        curve["id"] = json!("curve");
+        curve["construction"] = Value::Null;
+        curve["definition"] = json!({"kind":"free","value":{"kind":"bounded","value":{
+            "carrier":{"kind":family}}}});
+        design["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(curve.clone());
+        let (sketch, entities, _) = project(&design, FUSION).unwrap();
+        assert_eq!(entities[0]["geometry"]["kind"], "line", "{family}");
+        assert_eq!(entities[1]["geometry"]["kind"], "not_carried", "{family}");
+        let why = entities[1]["geometry"]["why"].as_str().unwrap();
+        assert!(why.contains(family), "{why}");
+        assert!(sketch["construction_notes"].as_array().unwrap().is_empty());
+
+        let mut other = self::design();
+        curve["sketch"] = json!("s");
+        other["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(curve);
+        assert!(project(&other, "s").is_err(), "{family}");
+    }
+}
+
+#[test]
+fn an_unreadable_relation_does_not_drop_fusion_curves() {
+    for (relation, family) in [
+        (
+            json!({"kind":"native","value":{"kind":"f3d:fixed","operands":[]}}),
+            "fixed",
+        ),
+        (json!({"kind":"midpoint","value":{}}), "midpoint"),
+    ] {
+        let constraint = |sketch: &str| {
+            json!([{"id":"c","sketch":sketch,"relation":relation,
+                "native_options":{"f3d:state":1},"source_settings":{}}])
+        };
+        let mut fusion = fusion_design();
+        fusion["spatial_sketch_constraints"] = constraint(FUSION);
+        let (_, entities, constraints) = project(&fusion, FUSION).unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(
+            constraints,
+            [json!({"id":"c","sketch":FUSION,"definition":{"kind":family}})]
+        );
+        let mut other = design();
+        other["spatial_sketch_constraints"] = constraint("s");
+        assert!(project(&other, "s").is_err(), "{family}");
+    }
+}
+
 #[test]
 fn parameter_dimensions_keep_their_spatial_operands() {
     let ids = BTreeSet::from([

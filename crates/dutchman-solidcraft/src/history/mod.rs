@@ -46,6 +46,7 @@ mod sheet;
 mod shell;
 mod sketch;
 mod spatial;
+pub(crate) mod spline_loft;
 mod sweep;
 mod thin;
 mod thread;
@@ -72,6 +73,8 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
+    /// The bodies called by their source names because a split that divides them mapped.
+    pub(crate) split_names: Vec<SplitName>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -87,6 +90,9 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
+    /// Each mapped sketch's frame in model space (origin, x axis, y axis), by the id of its
+    /// feature.
+    pub(crate) frames: BTreeMap<u64, [[f64; 3]; 3]>,
     /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
@@ -100,6 +106,9 @@ pub(crate) struct History {
     pub(crate) face_looks: Vec<Value>,
     /// The sheet rules its sheet-metal features use, as SolidCraft stores them.
     pub(crate) sheet_rules: Vec<Value>,
+    /// What was reported about the curves of a 3D sketch that no longer follow the model, by
+    /// the sketch's feature id, so it can be taken back if the sketch is not written.
+    pub(crate) frozen_notes: BTreeMap<u64, (String, String)>,
     /// The id the next feature after the history takes.
     pub(crate) next_id: u64,
     /// New pattern instance sets must fall back if an attempted replay cannot finish.
@@ -841,6 +850,16 @@ pub(crate) fn imported_restated(
     })
 }
 
+/// The source's name for a body that a split divides. The extrude that made the body has no
+/// output to name it by, since the split changes it, and calls it "Body N".
+#[derive(Clone, Debug)]
+pub(crate) struct SplitName {
+    /// The SolidCraft feature of the split.
+    feature: u64,
+    made: String,
+    given: String,
+}
+
 /// What one source feature becomes.
 enum Mapped {
     /// SolidCraft needs no feature for it (a principal datum plane).
@@ -936,6 +955,10 @@ impl History {
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
+            .collect();
+        self.frames = std::mem::take(&mut self.frames)
+            .into_iter()
+            .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
         let mut renamed = BTreeMap::new();
         for param in &self.params {
@@ -1116,6 +1139,51 @@ impl History {
             .filter(|id| !used.contains(id) || self.hidden.contains(id) || self.hides_absorbed)
             .map(Value::from)
             .collect()
+    }
+
+    /// Gives every body the name `rename` returns for its own, wherever the history states it.
+    fn replace_body_names(&mut self, rename: impl Fn(&str) -> String) {
+        self.map_body_names(&|name| Some(rename(name)));
+    }
+
+    /// Gives the bodies the splits in `named` divide the names the source has for them, now that
+    /// those splits mapped. A name another body has by now is left alone.
+    fn name_split_bodies(&mut self, named: Vec<SplitName>) {
+        for split in named {
+            let taken = self
+                .features
+                .iter()
+                .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+                .flatten()
+                .any(|name| name.as_str() == Some(split.given.as_str()));
+            if !taken && self.holds(split.feature) {
+                self.replace_body_name(&split.made, &split.given);
+                self.split_names.push(split);
+            }
+        }
+    }
+
+    /// Takes the names of [`Self::name_split_bodies`] back for splits the history no longer
+    /// holds, so a history cut before a split is what it is without one.
+    fn unname_split_bodies(&mut self) {
+        for split in std::mem::take(&mut self.split_names) {
+            if self.holds(split.feature) {
+                self.split_names.push(split);
+            } else {
+                self.replace_body_name(&split.given, &split.made);
+            }
+        }
+    }
+
+    /// Whether the history has the SolidCraft feature `id`.
+    fn holds(&self, id: u64) -> bool {
+        self.features
+            .iter()
+            .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+    }
+
+    fn replace_body_name(&mut self, old: &str, new: &str) {
+        self.replace_body_names(|name| if name == old { new } else { name }.to_owned());
     }
 
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
@@ -1300,6 +1368,8 @@ pub(crate) struct Context<'a> {
     coordinates: BTreeMap<String, Vec<[Option<chain::Coordinate>; 2]>>,
     /// Mapped 3D sketches by CADIR spatial sketch id.
     spatial: BTreeMap<String, spatial::Mapped>,
+    /// See [`History::frozen_notes`].
+    frozen_notes: BTreeMap<u64, (String, String)>,
     /// SolidCraft looks of the bodies the history makes, by body name.
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
@@ -1322,6 +1392,8 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// The source names of split bodies whose extrude could only number them.
+    split_names: Vec<SplitName>,
     /// Bodies an earlier feature makes that the final model leaves out, under their names:
     /// ((CADIR producing feature id, feature-local body id), name).
     generated_bodies: Vec<((String, String), String)>,
@@ -1413,6 +1485,7 @@ impl<'a> Context<'a> {
             sketches: BTreeMap::new(),
             coordinates: BTreeMap::new(),
             spatial: BTreeMap::new(),
+            frozen_notes: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
@@ -1424,6 +1497,7 @@ impl<'a> Context<'a> {
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            split_names: Vec::new(),
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
             default_bodies: BTreeMap::new(),
@@ -1732,6 +1806,17 @@ pub(crate) struct Mapping {
     /// Mapped, resolved sketches retained even when the history cannot replay.
     pub(crate) references: History,
     keep_sketches: bool,
+    /// Notes about 3D sketches that are then not written, still to be taken out of a report.
+    withdrawn: Vec<(String, String)>,
+}
+
+impl Mapping {
+    /// Takes out of `report` what was said about sketches that are not written after all.
+    pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
+        for (subject, detail) in self.withdrawn.drain(..) {
+            report.withdraw(&subject, &detail);
+        }
+    }
 }
 
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
@@ -1755,7 +1840,12 @@ fn empty_sketch_reason(mapped: &Value) -> Option<String> {
         .pointer("/sketch/links")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty);
-    let empty = points_empty && curves_empty && text_empty;
+    // A 3D sketch keeps its curves and points as wires, not in these lists.
+    let wires_empty = mapped
+        .pointer("/sketch/wires")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let empty = points_empty && curves_empty && text_empty && wires_empty;
     empty.then(|| "Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet".to_owned())
 }
 
@@ -1997,8 +2087,10 @@ fn map_checked_until(
         features: features_out,
         references,
         keep_sketches,
+        withdrawn: Vec::new(),
     };
     discard_reference_sketches(&mut mapping);
+    mapping.withdraw_notes(report);
     mapping
 }
 
@@ -2056,6 +2148,9 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
             && id.is_none_or(|id| !needed.contains(&id))
         {
             removed.push(index);
+            mapping
+                .withdrawn
+                .extend(id.and_then(|id| history.frozen_notes.remove(&id)));
             if let Some(outcome) = id
                 .and_then(|id| history.sources.get(&id))
                 .and_then(|&row| mapping.features.get_mut(row))
@@ -2444,6 +2539,24 @@ fn map_into(
             ));
             continue;
         }
+        // A joint the design reader could not decode builds nothing, but it is not a row the
+        // target has no use for: what it holds together is missing. The design projection
+        // has already noted it.
+        if feature
+            .pointer("/source_properties/projected_from")
+            .and_then(Value::as_str)
+            == Some("design")
+            && feature
+                .pointer("/source_properties/unread_joint")
+                .and_then(Value::as_str)
+                == Some("true")
+        {
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some(dutchman_core::design_history::UNREAD_JOINT.to_owned()),
+            ));
+            continue;
+        }
         if unchanged_geometry(feature) {
             report.push(
                 Severity::Info,
@@ -2514,15 +2627,29 @@ fn map_into(
             // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
             // non-planar face reads this way). Later features name the curves they use
             // directly, so they still map; only this sketch is a loss.
-            let reason =
-                "a sketch whose plane or 3D curves the source does not state is not supported yet";
+            // A Fusion item that places no sketch reads the same whether the source or
+            // the reader lacks it, and leaves later features no curves of its own.
+            let unread = !missing_plane
+                && feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("f3d:"));
+            let (reason, after) = if unread {
+                (
+                    "a sketch with no plane or curves that could be read is not supported yet",
+                    "",
+                )
+            } else {
+                (
+                    "a sketch whose plane or 3D curves the source does not state is not supported yet",
+                    "; later features that use its curves continue with them",
+                )
+            };
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),
                 "history/sketch-unresolved",
-                format!(
-                    "sketch left out: {reason}; later features that use its curves continue with them"
-                ),
+                format!("sketch left out: {reason}{after}"),
             );
             out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             unresolved_sketches = true;
@@ -2546,6 +2673,7 @@ fn map_into(
         ctx.curved_end = false;
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
+            .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
         {
             Err(reason)
         } else {
@@ -2721,9 +2849,19 @@ fn map_into(
                     .and_then(|v| v.as_bool())
                     == Some(true);
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
-                    let sketch_id = operation(feature)
-                        .pointer("/sketch/sketch")
-                        .and_then(Value::as_str);
+                    let binding = operation(feature);
+                    let spatial = binding.get("sketch").and_then(Value::as_str);
+                    // The source can state a 3D sketch's curves and none of them be written.
+                    if spatial.is_some_and(|id| {
+                        ctx.arena("spatial_sketch_entities")
+                            .iter()
+                            .any(|row| row.get("sketch").and_then(Value::as_str) == Some(id))
+                    }) {
+                        return "Empty sketch placeholder: none of its curves could be written"
+                            .to_owned();
+                    }
+                    let sketch_id = spatial
+                        .or_else(|| binding.pointer("/sketch/sketch").and_then(Value::as_str));
                     source_losses
                         .iter()
                         .find(|loss| sketch_id.is_some_and(|id| loss.subject == id))
@@ -3034,7 +3172,14 @@ fn map_into(
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
+    history.frames = ctx
+        .sketches
+        .values()
+        .map(|sketch| (sketch.feature, [sketch.origin, sketch.x_dir, sketch.y_dir]))
+        .collect();
     history.blends = std::mem::take(&mut ctx.blends);
+    history.name_split_bodies(std::mem::take(&mut ctx.split_names));
+    history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
 }
 
@@ -4062,6 +4207,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
                 .and_then(|id| history.sources.get(&id))
                 .is_some_and(|row| *row < source)
     });
+    history.unname_split_bodies();
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history
@@ -5707,6 +5853,7 @@ mod tests {
             features: kinds.map(row).into(),
             references: History::default(),
             keep_sketches: true,
+            withdrawn: Vec::new(),
         };
         for (confirmed, marked) in [
             (vec![], vec![1, 2, 3]),
@@ -6282,6 +6429,79 @@ mod tests {
     }
 
     #[test]
+    fn an_extruded_body_a_later_feature_changes_is_still_numbered() {
+        // The final model holds the body with other faces, so the extrude has no outputs. The
+        // source's name for it is only for a split that maps.
+        let model = json!({"features": [], "bodies": [{"id": "1", "name": "Base"}],
+            "feature_result_topologies": [
+                {"id": "r", "output_of": "f:extrude", "members": [{"kind": "body", "id": "1"}]}]});
+        let mut ctx = Context::testing(&model);
+        let extrude = json!({"id": "f:extrude", "outputs": []});
+        assert_eq!(
+            extrude::body_names(&extrude, &mut ctx, "new_body"),
+            Some(vec!["Body 1".to_owned()])
+        );
+        assert!(ctx.split_names.is_empty());
+    }
+
+    #[test]
+    fn a_split_body_has_its_source_name_only_while_the_split_is_in_the_history() {
+        let features = || {
+            vec![
+                json!({"id": 1, "type": "extrude", "body_names": ["Body 1"]}),
+                json!({"id": 2, "type": "split", "body": "Body 1", "body_names": ["Base (1)"]}),
+                json!({"id": 3, "type": "remove", "bodies": ["Body 1"]}),
+            ]
+        };
+        let name = || SplitName {
+            feature: 2,
+            made: "Body 1".into(),
+            given: "Base".into(),
+        };
+        let named = |features: Vec<Value>| {
+            let mut history = History {
+                features,
+                hidden_bodies: vec!["Body 1".into()],
+                ..History::default()
+            };
+            history.name_split_bodies(vec![name()]);
+            history
+        };
+        let mut history = named(features());
+        assert_eq!(history.features[0]["body_names"], json!(["Base"]));
+        assert_eq!(history.features[1]["body"], "Base");
+        assert_eq!(history.features[2]["bodies"], json!(["Base"]));
+        assert_eq!(history.hidden_bodies, ["Base"]);
+        // A replay that fails after the split keeps the name, and one that fails at the split
+        // leaves what a history without it holds.
+        history.sources = [(1, 0), (2, 1), (3, 2)].into_iter().collect();
+        let shortened = |source: usize| {
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(history.clone()),
+                features: Vec::new(),
+                references: History::default(),
+                keep_sketches: false,
+                withdrawn: Vec::new(),
+            };
+            shorten(&mut mapping, source, "it failed".into());
+            mapping.result.unwrap()
+        };
+        let kept = shortened(2);
+        assert_eq!(kept.features, history.features[..2]);
+        assert_eq!(kept.hidden_bodies, ["Base"]);
+        let cut = shortened(1);
+        assert_eq!(cut.features, features()[..1]);
+        assert_eq!(cut.hidden_bodies, ["Body 1"]);
+        // Neither a split that did not map nor a name in use changes anything.
+        let before = features()[..1].to_vec();
+        assert_eq!(named(before.clone()).features, before);
+        let mut used = features();
+        used.push(json!({"id": 4, "type": "extrude", "body_names": ["Base"]}));
+        assert_eq!(named(used.clone()).features, used);
+    }
+
+    #[test]
     fn a_generated_body_name_is_not_given_to_a_later_body() {
         let model = json!({"features": [], "bodies": [{"id": "b", "name": null}],
             "feature_result_topologies": [
@@ -6753,7 +6973,7 @@ mod tests {
     }
 
     #[test]
-    fn native_canvases_are_not_needed_and_history_continues() {
+    fn a_native_row_is_not_skipped_for_being_called_a_canvas() {
         let model = with(
             cube(),
             vec![
@@ -6768,7 +6988,7 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. The
+        // Another source's kind of this name is not proven to build nothing. The
         // refusal names the feature once and includes its typed kind.
         assert_eq!(
             mapping.result.unwrap_err(),
@@ -7263,6 +7483,17 @@ mod tests {
             Ok(true)
         );
         assert!(history.features[0].get("flip").is_none());
+    }
+
+    #[test]
+    fn a_3d_sketch_is_empty_only_without_wires_and_points() {
+        let sketch = |wires: Value| {
+            serde_json::json!({"type": "sketch", "sketch": {
+                "points": [{"id": "origin"}], "curves": [], "wires": wires}})
+        };
+        let empty = empty_sketch_reason(&sketch(serde_json::json!([])));
+        assert!(empty.is_some_and(|why| why.contains("no drawable sketch geometry")));
+        assert!(empty_sketch_reason(&sketch(serde_json::json!([{"id": "w1"}]))).is_none());
     }
 }
 

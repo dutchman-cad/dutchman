@@ -806,7 +806,9 @@ mod history_tests {
 
     fn history() -> History {
         History {
+            split_names: Vec::new(),
             sketch_sources: Default::default(),
+            frames: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
@@ -817,6 +819,7 @@ mod history_tests {
             looks: Default::default(),
             face_looks: Vec::new(),
             sheet_rules: Vec::new(),
+            frozen_notes: Default::default(),
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,

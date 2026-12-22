@@ -959,6 +959,19 @@ impl Report {
         self.push_at(Stage::Map, severity, subject, detail);
     }
 
+    /// Takes back one loss recorded with [`Report::push`], for something that turned out not
+    /// to be written.
+    pub fn withdraw(&mut self, subject: &str, detail: &str) {
+        let detail = crate::counted_text(detail);
+        if let Some(at) = self
+            .losses
+            .iter()
+            .position(|loss| loss.subject == subject && loss.detail == detail)
+        {
+            self.losses.remove(at);
+        }
+    }
+
     /// Records a dropped appearance with a fixed cause and a human-readable explanation.
     pub fn push_appearance(&mut self, cause: AppearanceLoss, detail: impl Into<String>) {
         self.losses.push(Loss {

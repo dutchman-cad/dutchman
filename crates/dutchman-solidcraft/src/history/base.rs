@@ -140,6 +140,105 @@ pub(super) fn ambiguous_fillet_edge(
 /// The refusal [`ambiguous_fillet_edge`] gives.
 pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
 
+/// Losses that say the decoder assumed a face pick. They name an operand, not a feature.
+///
+/// The decoder's loss names are not public, so no test can compare these lists with them.
+/// `history.face-slot-identity-assumed` is left out: it is about extent and start picks,
+/// which are matched by their geometry and are not read here.
+/// `feature.replace-face-identity-assumed` is about a trailing word, not about which faces.
+const ASSUMED_FACE_PICKS: [&str; 5] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.surface-delete-face-first-operand-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+    "/feature.extrude-profile-face-order-assumed",
+];
+
+/// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+pub(super) fn assumed_pick(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let operation = design
+        .get("features")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    let step = operation.get("kind").and_then(Value::as_str);
+    // A body loss names its feature.
+    let body = step == Some("pattern")
+        && named_operands(operation, "body")
+        && [
+            "/feature.body-tail-slot-assumed",
+            "/feature.body-design-link-assumed",
+        ]
+        .iter()
+        .any(|suffix| named_loss(feature, losses, suffix));
+    // A face loss cannot be traced to a feature, so any one of them covers the design.
+    let lost = |suffix: &str| {
+        losses.iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.ends_with(suffix))
+        })
+    };
+    // The replaced and replacement faces can be exchanged. A split's face operand can be
+    // framed wrongly; its loss names the source's record of the split, not the feature.
+    let face = named_operands(operation, "face")
+        && (ASSUMED_FACE_PICKS.iter().any(|suffix| lost(suffix))
+            || (step == Some("replace_faces")
+                && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+            || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
+    (body || face).then(|| {
+        "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
+    })
+}
+
+/// Whether an operand that binds by the source's name holds such a pick of `entity`: a
+/// profile, a section, the faces of a face edit, the parts of a split, or pattern seeds.
+/// Other operands, such as the targets of a Boolean, were bound by identity before. Extent
+/// limits and origins are matched by their geometry.
+fn named_operands(operation: &Value, entity: &str) -> bool {
+    const OPERANDS: [&str; 6] = [
+        "profile",
+        "section",
+        "sections",
+        "faces",
+        "replacement",
+        "seeds",
+    ];
+    let split = operation.get("kind").and_then(Value::as_str) == Some("split");
+    match operation {
+        Value::Object(fields) => fields.iter().any(|(key, field)| {
+            if OPERANDS.contains(&key.as_str()) || (split && key == "value") {
+                named_picks(field, entity)
+            } else {
+                !matches!(key.as_str(), "span" | "origin") && named_operands(field, entity)
+            }
+        }),
+        Value::Array(rows) => rows.iter().any(|row| named_operands(row, entity)),
+        _ => false,
+    }
+}
+
+/// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
+fn named_picks(value: &Value, entity: &str) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && fields.contains_key("native")
+                && value.pointer("/resolved/0/kind").and_then(Value::as_str) == Some(entity);
+            named || fields.values().any(|field| named_picks(field, entity))
+        }
+        Value::Array(rows) => rows.iter().any(|row| named_picks(row, entity)),
+        _ => false,
+    }
+}
+
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
 fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
@@ -931,6 +1030,68 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn a_named_pick_the_decoder_assumed_is_refused() {
+        let pick = |entity: &str| {
+            json!({"picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                "resolved": [{"kind": entity, "value": "synthetic:entity#1"}]}]}})
+        };
+        let design = json!({"features": [
+            {"id": "synthetic:feature#1", "definition": {"operation": {
+                "kind": "pattern", "value": {"seeds": {"kind": "bodies", "bodies": pick("body")}}}}},
+            {"id": "synthetic:feature#2", "definition": {"operation": {
+                "kind": "delete_faces", "value": {"faces": pick("face")}}}},
+            {"id": "synthetic:feature#3", "definition": {"operation": {
+                "kind": "extrude", "value": {"span": {"faces": pick("face")}}}}},
+            {"id": "synthetic:feature#4", "definition": {"operation": {
+                "kind": "extrude", "value": {"output": {"boolean": {
+                    "kind": "join", "value": {"targets": pick("face")}}}}}}},
+            {"id": "synthetic:feature#5", "definition": {"operation": {
+                "kind": "replace_faces", "value": {"replacement": pick("face")}}}},
+            {"id": "synthetic:feature#6", "definition": {"operation": {
+                "kind": "split", "value": {"mode": {"kind": "by_tools",
+                    "value": {"targets": pick("face")}}}}}},
+        ]});
+        let row = |n: u32| json!({"id": format!("synthetic:feature#{n}")});
+        let losses = |code: &str, detail: &str| {
+            let mut report = Report::default();
+            report.push_coded(Severity::Degraded, "source", code, detail);
+            report
+        };
+        let body = losses(
+            "f3d/feature.body-tail-slot-assumed",
+            "feature synthetic:feature#1: a body node is assumed to name the body.",
+        );
+        assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        let face = losses(
+            "f3d/feature.extrude-face-recipe-every-name-assumed",
+            "Face operand synthetic:operand#9 selects preceding face 4.",
+        );
+        assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
+        assert!(assumed_pick(&row(1), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, face.losses())
+            .is_some_and(|reason| reason.contains("assumed which face or body")));
+        // The targets of a Boolean bound by identity before, so a face loss leaves them.
+        assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
+        let frame = losses(
+            "f3d/feature.replace-face-frame-assumed",
+            "feature synthetic:feature#5: the replaced faces are assumed.",
+        );
+        assert!(assumed_pick(&row(5), &design, frame.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, frame.losses()).is_none());
+        let split = losses(
+            "f3d/feature.split-face-indexed-operand-assumed",
+            "SplitFace scope synthetic:scope#1 assumes a face operand.",
+        );
+        assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
     }
 
     #[test]

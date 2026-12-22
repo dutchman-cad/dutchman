@@ -3936,6 +3936,54 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
 }
 
 #[test]
+fn only_a_fusion_sketch_item_that_places_no_sketch_stays_a_sketch_row() {
+    let operation = json!({"kind":"unresolved",
+        "value":{"family":"sketch","native_options":{},"source_settings":{}}});
+    for (id, unprojected, kind) in [
+        ("f3d:design:feature#1", 0, "sketch"),
+        ("test:design:feature#1", 1, "native"),
+    ] {
+        let item = json!({"id":id,"name":"Sketch","definition":{"operation":operation}});
+        let ir = design_only(vec![item], Vec::new(), None);
+        let mut report = Report::default();
+        let (projected, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(counts.unprojected, unprojected, "{id}: {report:?}");
+        assert_eq!(
+            projected["features"][0]["definition"]["value"]["kind"], kind,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
+    for family in ["joint", "rigid_group"] {
+        for (suppressed, rolled_back) in [(false, false), (true, false), (false, true)] {
+            let unread = json!({"kind":"unresolved",
+                "value":{"family":family,"native_options":{},"source_settings":{}}});
+            let mut step = feature(1, "Step", unread);
+            step["suppressed"] = json!({"kind":"literal","value":suppressed});
+            let ir = design_only(vec![step], Vec::new(), rolled_back.then_some(1));
+            let mut report = Report::default();
+            let (projected, counts) = super::project(&ir, &mut report).unwrap();
+            assert_eq!(counts.unprojected, 0, "{family}");
+            let row = &projected["features"][0];
+            assert_eq!(row["definition"]["value"]["kind"], "assembly_joint");
+            assert_eq!(row["source_properties"]["unread_joint"], "true");
+            assert_eq!(
+                report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.detail.contains(super::UNREAD_JOINT))
+                    .count(),
+                usize::from(!suppressed && !rolled_back),
+                "{family} {suppressed} {rolled_back}"
+            );
+        }
+    }
+}
+
+#[test]
 fn refused_operations_name_only_the_typed_kind_or_family() {
     for (operation, expected) in [
         (

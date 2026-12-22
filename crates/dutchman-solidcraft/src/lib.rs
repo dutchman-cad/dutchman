@@ -627,6 +627,7 @@ impl SolidCraftWriter {
             )
         };
         self.plan_blends(&mut mapping);
+        mapping.withdraw_notes(&mut history_report);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
         match mapping.result {
@@ -1938,6 +1939,62 @@ impl SolidCraftWriter {
         None
     }
 
+    /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
+    /// differs in volume from the original, a second one with the circle written as a spline
+    /// ([`history::spline_loft`]), with one time limit for all its evaluations. `history` takes
+    /// the spline only when that replay matches; otherwise it and `report` are as after the
+    /// first, with a note when the second ran out of time.
+    fn check_replay(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        written: &[u8],
+        progress: Option<&dutchman_core::Progress<'_>>,
+        report: &mut Report,
+    ) -> Result<verify::Outcome, Error> {
+        let mut first = Report::default();
+        let outcome = self.check(model, history, step, written, progress, &mut first)?;
+        let mut out_of_time = false;
+        // The pairing moves a volume and nothing else a check reads. Releases before this one
+        // have not been measured with the spline section.
+        if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
+            && self.resolved_version() >= SolidCraftVersion::V0_60_0
+        {
+            let lofts = history::spline_loft::circle_lofts(history, model);
+            if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
+                if let Ok(cli) = self.selected_evaluator(&self.verification) {
+                    let written =
+                        self.history_design(model, &splined, step, Live::History, false)?;
+                    let limited = std::sync::Arc::new(evaluator::Deadline::new(cli, self.timeout));
+                    let mut writer = self.clone();
+                    writer.evaluator = Some(limited.clone());
+                    let mut second = Report::default();
+                    let retried =
+                        writer.check(model, &splined, step, &written, progress, &mut second)?;
+                    if matches!(retried, verify::Outcome::Matches) {
+                        *history = splined;
+                        report.append(second);
+                        report.append(notes);
+                        return Ok(retried);
+                    }
+                    out_of_time = limited.cut();
+                }
+            }
+        }
+        report.append(first);
+        if out_of_time {
+            report.push(
+                Severity::Info,
+                HISTORY,
+                "a second history check, with the round section of a loft written as a spline, \
+                 did not finish within the time limit, so the circle is kept"
+                    .to_owned(),
+            );
+        }
+        Ok(outcome)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check(
         &self,
@@ -2167,6 +2224,27 @@ fn report_sketches(features: &[FeatureOutcome], report: &mut Report) {
                 feature.reason.clone().unwrap_or_default()
             },
         );
+    }
+}
+
+/// Whether a replay's difference `why` is in a body's measured volume.
+fn volume_differs(why: &str) -> bool {
+    why.contains(" volume differs:")
+        || (why.starts_with("a body's volume is ") && !why.contains("unknown"))
+}
+
+/// Notes the Inventor lofts that stay editable with a circle section
+/// ([`history::spline_loft::note_circles`]). A replay that differs with nothing left out
+/// flattens the whole history, so then no loft stays.
+fn note_circle_lofts(
+    model: &Model,
+    mapping: &history::Mapping,
+    checked: Option<&verify::Outcome>,
+    report: &mut Report,
+) {
+    let Ok(history) = &mapping.result else { return };
+    if history.stop.is_some() || !matches!(checked, Some(verify::Outcome::Differs(_))) {
+        history::spline_loft::note_circles(history, model, report);
     }
 }
 
@@ -2950,11 +3028,12 @@ impl SolidCraftWriter {
             }
             self.prove_blends(model, &mut mapping, &step, progress)?;
             let mut checked = None;
-            if let Ok(history) = &mapping.result {
+            if let Ok(history) = &mut mapping.result {
                 if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
                     let written =
                         self.history_design(model, history, &step, Live::History, false)?;
-                    checked = Some(self.check(model, history, &step, &written, progress, report)?);
+                    checked =
+                        Some(self.check_replay(model, history, &step, &written, progress, report)?);
                 }
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
@@ -2981,6 +3060,8 @@ impl SolidCraftWriter {
                 None
             };
 
+            note_circle_lofts(model, &mapping, checked.as_ref(), report);
+            mapping.withdraw_notes(&mut history_report);
             report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
@@ -3292,6 +3373,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
+    mapping.withdraw_notes(report);
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }

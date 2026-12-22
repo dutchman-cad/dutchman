@@ -3032,6 +3032,7 @@ mod open_cut_tests {
             pending.feature = pending.extra.unwrap_or(main);
         }
         let mut mapping = super::super::Mapping {
+            withdrawn: Vec::new(),
             notes: Default::default(),
             result: Ok(super::super::History {
                 features,

@@ -155,6 +155,18 @@ impl Selections<'_> {
         }
         let mut sketch = None;
         let mut curves = Vec::new();
+        // A sole native section the source did not resolve may carry the source's own
+        // name for it. It stays a native section, which the mapper refuses as one.
+        if let [pick] = picks.as_slice() {
+            if !path
+                && pick.get("target").and_then(kind) == Some("native")
+                && pick
+                    .as_object()
+                    .is_some_and(|p| p.keys().all(|k| k == "target" || k == "native"))
+            {
+                return Ok(json!({"kind":"native","value":"design native section"}));
+            }
+        }
         for pick in picks {
             if pick.as_object().is_none_or(|p| p.len() != 1) {
                 return Err("loft selection contexts are not supported yet".into());
@@ -192,9 +204,6 @@ impl Selections<'_> {
                     return Err("loft regions with holes are not supported yet".into());
                 }
                 return Ok(super::sketch::whole_loops_as_profiles(selected));
-            }
-            if !path && kind(target) == Some("native") && picks.len() == 1 {
-                return Ok(json!({"kind":"native","value":"design native section"}));
             }
             if !matches!(kind(target), Some("sketch" | "sketch_entity")) {
                 return Err(format!(

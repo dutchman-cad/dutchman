@@ -1261,6 +1261,187 @@ fn solidcraft_loft_volume_control_for_issue_792() {
     }
 }
 
+/// Measures the source as `volume`, and a replay as `volume` too, or as 1% short when its
+/// loft takes a circle and `circle_differs`, or for every loft when `spline_differs`.
+#[derive(Debug)]
+struct PairingEvaluator {
+    volume: f64,
+    circle_differs: bool,
+    spline_differs: bool,
+    /// How long the replay with a spline takes before it gives no answer.
+    spline_stalls: Option<std::time::Duration>,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for PairingEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut result = dutchman_solidcraft::SolidCraftEvaluator::evaluate(
+            &RecordedEvaluator::default(),
+            design,
+            timeout,
+            label,
+        )?;
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let splined = document["features"].as_array().is_some_and(|features| {
+            features
+                .iter()
+                .any(|f| f["sketch"]["curves"][0]["periodic"] == true)
+        });
+        if let (true, "history", Some(stall)) = (splined, label, self.spline_stalls) {
+            std::thread::sleep(stall);
+            return Err("the evaluation timed out".to_owned());
+        }
+        let differs = label == "history"
+            && if splined {
+                self.spline_differs
+            } else {
+                self.circle_differs
+            };
+        result["bodies"][0]["volume_mm3"] = json!(self.volume * if differs { 0.99 } else { 1.0 });
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &RecordedEvaluator::default(),
+            design,
+            commands,
+            timeout,
+            label,
+        )
+    }
+}
+
+/// A 10 mm square lofted 10 mm up to a circle of radius 4 about its center, from Inventor.
+fn square_to_circle_loft() -> Model {
+    let mut wire = loft_wire_with_history(4.0, |_| {});
+    wire["source"] = json!({"identity": {"kind": "unclassified", "format": "inventor"},
+        "attributes": {}});
+    let model = &mut wire["model"];
+    model["parameters"] = json!([]);
+    let entities = model["sketch_entities"].as_array_mut().unwrap();
+    entities.retain(|entity| entity["sketch"] != TOP);
+    let mut circle = entity(
+        11,
+        json!({"kind": "circle", "center": {"u": 5.0, "v": 5.0}, "radius": 4.0}),
+    );
+    circle["sketch"] = json!(TOP);
+    entities.push(circle);
+    let top = model["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|sketch| sketch["id"] == TOP)
+        .unwrap();
+    top["profiles"] = json!([[{"entity": "f3d:model:sketch-entity#11", "reversed": false}]]);
+    cube_model(&wire)
+}
+
+#[test]
+fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_differs() {
+    let _integration_test = crate::parallel_test();
+    let (side, radius, height) = (10.0_f64, 4.0_f64, 10.0_f64);
+    // The ruled loft that pairs a fraction of each side with the same fraction of a quarter
+    // circle: h/3 (a^2 + M + pi r^2), with the mixed area M = 4 sqrt(2) a r / pi.
+    let mixed = 4.0 * std::f64::consts::SQRT_2 * side * radius / std::f64::consts::PI;
+    let volume = height / 3.0 * (side * side + mixed + std::f64::consts::PI * radius * radius);
+    let model = square_to_circle_loft();
+    let missing = PathBuf::from("/missing/solidcraft-cli");
+    for (circle_differs, spline_differs) in [(false, false), (true, false), (true, true)] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::With(missing.clone()))
+            .replay(Verification::With(missing.clone()))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0))
+            .evaluator(std::sync::Arc::new(PairingEvaluator {
+                volume,
+                circle_differs,
+                spline_differs,
+                spline_stalls: None,
+            }));
+        let (bytes, report) = written_with(&model, &writer);
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = document["features"].as_array().unwrap();
+        let loft = features.iter().find(|f| f["type"] == "loft");
+        let messages = format!("{report:?}");
+        let slightly = messages.contains("volume can differ slightly");
+        let unlinked = messages.contains("no longer follows");
+        if spline_differs {
+            assert!(loft.is_none(), "{document}");
+            assert!(!slightly && !unlinked, "{messages}");
+            continue;
+        }
+        assert_eq!(report.outcome().unwrap().check, Check::Verified);
+        let loft = loft.unwrap();
+        let round = loft["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|section| features.iter().find(|f| f["id"] == section["sketch"]))
+            .find(|sketch| sketch["sketch"]["curves"].as_array().unwrap().len() == 1)
+            .unwrap();
+        let kind = if circle_differs { "spline" } else { "circle" };
+        assert_eq!(round["sketch"]["curves"][0]["type"], kind);
+        assert!(features
+            .iter()
+            .any(|f| f["sketch"]["curves"][0]["type"] == "circle"));
+        assert_eq!(unlinked, circle_differs, "{messages}");
+        assert_eq!(slightly, !circle_differs, "{messages}");
+        if circle_differs {
+            // SolidCraft itself builds Inventor's volume from the spline section.
+            let measured = solidcraft().filter(|cli| {
+                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+                    >= dutchman_solidcraft::SolidCraftVersion::V0_60_0
+            });
+            if let Some(cli) = measured {
+                let built = volumes(&cli, &bytes);
+                assert!(
+                    built.iter().any(|v| (v - volume).abs() < volume * 1e-5),
+                    "{built:?} against {volume}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_spline_try_that_runs_out_of_time_keeps_the_circle_and_says_so() {
+    let _integration_test = crate::parallel_test();
+    let missing = PathBuf::from("/missing/solidcraft-cli");
+    let limit = std::time::Duration::from_secs(2);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::With(missing.clone()))
+        .replay(Verification::With(missing))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0))
+        .timeout(limit)
+        .evaluator(std::sync::Arc::new(PairingEvaluator {
+            volume: 1000.0,
+            circle_differs: true,
+            spline_differs: false,
+            spline_stalls: Some(limit),
+        }));
+    let (_, report) = written_with(&square_to_circle_loft(), &writer);
+    let messages = format!("{report:?}");
+    assert!(
+        messages.contains("did not finish within the time limit"),
+        "{messages}"
+    );
+    assert!(!messages.contains("no longer follows"), "{messages}");
+}
+
 #[test]
 fn lofts_solidcraft_would_build_differently_flatten_the_history() {
     let _integration_test = crate::parallel_test();
@@ -11541,6 +11722,351 @@ fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
         && loss.detail.contains("plane")));
 }
 
+/// The design feature `name` of `wire` as a Fusion Sketch item that places no sketch.
+fn as_unread_sketch_item(wire: &mut Value, name: &str) {
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == name)
+        .unwrap();
+    feature["definition"]["operation"] = json!({"kind":"unresolved",
+        "value":{"family":"sketch","native_options":{},"source_settings":{}}});
+}
+
+fn without_sketch_records(wire: &mut Value) {
+    for arena in ["sketches", "sketch_entities", "sketch_constraints"] {
+        wire["design"][arena] = json!([]);
+    }
+}
+
+fn with_design(model: &Model, edit: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    edit(&mut wire);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model.clone()
+    }
+}
+
+fn status_and_reason(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, String) {
+    let feature = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .unwrap();
+    (feature.status, feature.reason.clone().unwrap_or_default())
+}
+
+#[test]
+fn a_sketch_item_with_nothing_readable_is_left_out_and_later_features_map() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        let id = "f3d:design:feature#unread";
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"name":"Unread","definition":{"operation":
+                    {"kind":"sketch","value":"f3d:design:sketch#unread"}}}));
+        as_unread_sketch_item(wire, "Unread");
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|container| container["kind"] == "ordered")
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"kind":"feature","value":id}));
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (status, _) = status_and_reason(&report, "Unread");
+    assert_eq!(status, dutchman_core::FeatureStatus::LeftOut);
+    let (status, reason) = status_and_reason(&report, "Block");
+    assert_eq!(status, dutchman_core::FeatureStatus::Mapped, "{reason}");
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("history/sketch-unresolved")
+        && loss.detail.contains("could be read")));
+}
+
+#[test]
+fn a_feature_that_uses_an_unread_sketch_is_refused_with_a_reason() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        let sketch = wire["design"]["sketches"][0]["id"].clone();
+        as_unread_sketch_item(wire, "Base sketch");
+        without_sketch_records(wire);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["name"] == "Block")
+            .unwrap()["definition"]["operation"]["value"]["profile"] = json!({
+                "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"sketch","value":sketch}}]}});
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (status, reason) = status_and_reason(&report, "Block");
+    assert_eq!(status, dutchman_core::FeatureStatus::Blocked);
+    assert!(reason.contains("is not part of the history"), "{reason}");
+}
+
+#[test]
+fn a_history_of_left_out_sketches_is_not_claimed_as_kept() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        as_unread_sketch_item(wire, "Base sketch");
+        as_unread_sketch_item(wire, "Block");
+        without_sketch_records(wire);
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    assert!(
+        !history_line(&report).contains("features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_fusion_curve_made_from_model_geometry_is_written_and_reported() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let definition = &mut wire["design"]["spatial_sketch_entities"][0]["definition"];
+        let solved = definition["value"].clone();
+        *definition = json!({"kind":"defined","value":{"solved":solved,"form":{"kind":"derived",
+            "value":{"mode":{"kind":"project"},
+                "source":{"at":{"kind":"input"},"picks":{"kind":"unread"}}}}}});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f["type"] == "sweep"));
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .starts_with("1 3D sketch curve made from model geometry")));
+}
+
+/// A solved ellipse in the plane Y = 0, as the Fusion reader states one.
+fn solved_ellipse() -> Value {
+    json!({"kind":"free","value":{"kind":"bounded","value":{"carrier":{"kind":"ellipse",
+        "center":xyz([0.0, 0.0, 0.0]),"axis":xyz([0.0, 1.0, 0.0]),
+        "major_direction":xyz([1.0, 0.0, 0.0]),"major_radius":8.0,"minor_radius":5.0}}}})
+}
+
+#[test]
+fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    // A curve the sweep's path does not use costs that curve only.
+    let spare = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let entities = wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap();
+        let mut ellipse = entities[0].clone();
+        ellipse["id"] = json!(spatial_id(9));
+        ellipse["definition"] = solved_ellipse();
+        entities.push(ellipse);
+    });
+    // One the path does use stops the sweep and keeps the rest of the sketch.
+    let used = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        wire["design"]["spatial_sketch_entities"][0]["definition"] = solved_ellipse();
+    });
+    for (model, sweeps, wires) in [(spare, true, 3), (used, false, 2)] {
+        let (document, report) = convert(&model, &writer);
+        let features = document["features"].as_array().unwrap();
+        assert_eq!(features.iter().any(|f| f["type"] == "sweep"), sweeps);
+        let sketch = features
+            .iter()
+            .find(|f| f["name"] == "Rail sketch")
+            .unwrap();
+        assert_eq!(sketch["sketch"]["wires"].as_array().unwrap().len(), wires);
+        assert!(report.losses().iter().any(|loss| loss.detail
+            == "1 curve left out: ellipses and elliptical arcs in a 3D sketch are not supported \
+                yet"));
+        assert_eq!(
+            report.losses().iter().any(|loss| loss
+                .detail
+                .contains("uses a curve the 3D sketch does not carry")),
+            !sweeps
+        );
+    }
+}
+
+#[test]
+fn a_3d_sketch_whose_curves_cannot_be_written_says_so() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    // The source states the curves, and none can be written.
+    let left_out = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        for entity in wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+        {
+            entity["definition"] = solved_ellipse();
+        }
+    });
+    for (model, placeholder) in [(spatial_sweep_history(|_, _| {}), false), (left_out, true)] {
+        let (_, report) = convert(&model, &writer);
+        let (_, reason) = status_and_reason(&report, "Rail sketch");
+        assert_eq!(
+            reason.contains("Empty sketch placeholder: none of its curves could be written"),
+            placeholder,
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn a_3d_sketch_left_out_by_choice_says_nothing_about_its_curves_staying() {
+    let _integration_test = crate::parallel_test();
+    // The first curve comes from model geometry; the ellipse stops the only sweep that uses
+    // the sketch.
+    let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let entities = &mut wire["design"]["spatial_sketch_entities"];
+        let solved = entities[0]["definition"]["value"].clone();
+        entities[0]["definition"] = json!({"kind":"defined","value":{"solved":solved,"form":{
+            "kind":"derived","value":{"mode":{"kind":"project"},
+                "source":{"at":{"kind":"input"},"picks":{"kind":"unread"}}}}}});
+        entities[1]["definition"] = solved_ellipse();
+    });
+    for keep in [true, false] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .sketches(keep)
+                .target_version(Some("0.44.0".parse().unwrap())),
+        );
+        let features = document["features"].as_array().unwrap();
+        assert_eq!(features.iter().any(|f| f["name"] == "Rail sketch"), keep);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("made from model geometry kept where")),
+            keep
+        );
+    }
+}
+
+/// A committed Fusion design converted without SolidCraft: its 3D sketch `name`, if it was
+/// written, and the report.
+fn fusion_3d_sketch(file: &str, name: &str, keep: bool) -> (Option<Value>, Report) {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures")
+        .join(file);
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .sketches(keep)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let sketch = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == name && feature["sketch"]["view"]["three_d"] == true)
+        .cloned();
+    (sketch, report)
+}
+
+/// The wires of a 3D sketch that are curves, not points.
+fn curve_wires(sketch: &Value) -> Vec<&Value> {
+    sketch["sketch"]["wires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|wire| wire["fit"].as_array().unwrap().len() > 1)
+        .collect()
+}
+
+fn says(report: &Report, text: &str) -> bool {
+    report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains(text))
+}
+
+#[test]
+fn a_fusion_3d_sketch_with_a_fixed_line_keeps_its_lines() {
+    let _integration_test = crate::parallel_test();
+    let (sketch, report) = fusion_3d_sketch("fusion_sketch_3d_fixed.f3d", "Sketch2", true);
+    let sketch = sketch.unwrap();
+    let fits: Vec<&Value> = curve_wires(&sketch)
+        .iter()
+        .map(|wire| &wire["fit"])
+        .collect();
+    assert_eq!(fits.len(), 2, "{fits:?}");
+    for (fit, ends) in fits.iter().zip([
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [[0.0, 0.0, 30.0], [20.0, 0.0, 30.0]],
+    ]) {
+        for (point, end) in ends.iter().enumerate() {
+            for (axis, value) in end.iter().enumerate() {
+                assert!((fit[point][axis].as_f64().unwrap() - value).abs() < 1e-9);
+            }
+        }
+    }
+    assert!(
+        !says(&report, "Sketch Sketch2: Empty sketch placeholder"),
+        "{report:?}"
+    );
+    let (_, reason) = status_and_reason(&report, "Sketch2");
+    assert!(!reason.contains("Empty sketch placeholder"), "{reason}");
+    // Both lines were drawn, not made from model geometry, and none is left out.
+    assert!(!says(&report, "made from model geometry"), "{report:?}");
+    assert!(!says(&report, "curve left out"), "{report:?}");
+    assert!(!says(&report, "curves left out"), "{report:?}");
+}
+
+#[test]
+fn a_fusion_3d_sketch_projected_onto_a_cylinder_keeps_its_arcs() {
+    let _integration_test = crate::parallel_test();
+    let file = "fusion_sketch_on_cylinder.f3d";
+    let (sketch, report) = fusion_3d_sketch(file, "Sketch3", true);
+    let sketch = sketch.unwrap();
+    let arcs = curve_wires(&sketch);
+    assert_eq!(arcs.len(), 2, "{arcs:?}");
+    for wire in arcs {
+        // On the wall of the 20 mm radius cylinder, at half its height.
+        for point in wire["pts"].as_array().unwrap() {
+            let at = |axis: usize| point[axis].as_f64().unwrap();
+            assert!((at(0).hypot(at(1)) - 20.0).abs() < 1e-6, "{point}");
+            assert!((at(2) - 15.0).abs() < 1e-6, "{point}");
+        }
+    }
+    // The source states drawn curves, with no link to the wall they were projected onto.
+    assert!(!says(&report, "made from model geometry"), "{report:?}");
+    assert!(
+        !says(&report, "Sketch Sketch3: Empty sketch placeholder"),
+        "{report:?}"
+    );
+    let (sketch, _) = fusion_3d_sketch(file, "Sketch3", false);
+    assert!(sketch.is_none());
+}
+
 #[test]
 fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
     let _integration_test = crate::parallel_test();
@@ -17575,6 +18101,247 @@ fn solidcraft_splits_a_base_features_body_into_two_halves() {
         volume.iter().all(|v| (v - 500.0).abs() / 500.0 < 1e-6),
         "{volume:?}"
     );
+}
+
+/// Converts a Fusion file of `fixtures` and returns its written features named `kind`. With a
+/// SolidCraft CLI the whole history has to match the stored bodies, whose measures are
+/// Fusion's own: each body's name, volume in mm³ and lowest X, all with `faces` faces. A body
+/// without a name here is the new piece, which gets Fusion's name only once the split is known to
+/// have made it.
+fn fusion_splits(
+    file: &str,
+    kind: &str,
+    bodies: &[(Option<&str>, f64, f64)],
+    faces: usize,
+) -> Vec<Value> {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures")
+        .join(file);
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    // Split Face needs SolidCraft 0.52; the target is stated so an older CLI does not set it.
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let splits: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == kind)
+        .cloned()
+        .collect();
+    assert_eq!(splits.len(), 1, "{file}: {}", history_line(&report));
+    // The split body has Fusion's name, in the feature that makes it too.
+    let body = &splits[0]["body"];
+    assert!(
+        bodies
+            .iter()
+            .any(|(name, _, _)| name.is_some_and(|name| *body == name)),
+        "{file}: {body}"
+    );
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] != kind
+                && feature["body_names"]
+                    .as_array()
+                    .is_some_and(|names| names.contains(body))),
+        "{file}: no feature makes {body}"
+    );
+    // The gate of `two_sided_split_cli` is SolidCraft 0.52 too.
+    if let Some(cli) = two_sided_split_cli() {
+        let checked = writer.verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &checked);
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{file}: {}",
+            history_line(&report)
+        );
+        let result = evaluated(&cli, &bytes);
+        let got = result["bodies"].as_array().unwrap();
+        assert_eq!(got.len(), bodies.len(), "{file}: {result}");
+        for (name, volume, low) in bodies {
+            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
+            let found: Vec<&Value> = got
+                .iter()
+                .filter(|body| {
+                    near(&body["volume_mm3"], *volume) && near(&body["bbox"]["min"][0], *low)
+                })
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "{file}: bodies of {volume} mm³ at {low}: {result}"
+            );
+            let body = found[0];
+            if let Some(name) = name {
+                assert_eq!(body["name"], *name, "{file}: {body}");
+            }
+            assert_eq!(body["faces"], faces, "{file}: {body}");
+        }
+    }
+    splits
+}
+
+/// Checks that a written split is on `body` and names its one new piece after it.
+fn assert_split_of(split: &Value, body: &str) {
+    assert_eq!(split["body"], body);
+    let names = split["body_names"].as_array().unwrap();
+    assert_eq!(names.len(), 1, "{split}");
+    let piece = names[0].as_str().unwrap();
+    assert!(piece != body && piece.starts_with(body), "{split}");
+}
+
+/// The point and the unit normal of a written split's plane.
+fn split_plane(split: &Value) -> ([f64; 3], [f64; 3]) {
+    let read = |key: &str| {
+        let v = split["plane"]["plane"][key].as_array().unwrap();
+        [0, 1, 2].map(|i| v[i].as_f64().unwrap())
+    };
+    let ([a, b, c], [x, y, z]) = (read("x_dir"), read("y_dir"));
+    (
+        read("origin"),
+        [b * z - c * y, c * x - a * z, a * y - b * x],
+    )
+}
+
+#[test]
+fn a_fusion_body_split_by_a_construction_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_body_plane.f3d",
+        "split",
+        &[(Some("Base"), 4500.0, 0.0), (None, 7500.0, 15.0)],
+        6,
+    );
+    assert_split_of(&splits[0], "Base");
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    // The piece that keeps the name in Fusion lies on the low X side.
+    assert!((normal[0] + 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_body_split_by_an_origin_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_body_origin.f3d",
+        "split",
+        &[
+            (Some("T"), 8000.0, -20.0),
+            (None, 8000.0, 0.0),
+            (Some("B"), 8000.0, -10.0),
+        ],
+        6,
+    );
+    assert_split_of(&splits[0], "T");
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!(origin[0].abs() < 1e-9, "{origin:?}");
+    // The piece that keeps the name in Fusion lies on the low X side.
+    assert!((normal[0] + 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_face_split_by_a_construction_plane_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    let splits = fusion_splits(
+        "fusion_split_face_plane.f3d",
+        "split_face",
+        &[(Some("Base"), 12000.0, 0.0)],
+        7,
+    );
+    assert_eq!(splits[0]["body"], "Base");
+    let (origin, _) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    assert_eq!(splits[0]["faces"].as_array().unwrap().len(), 1);
+}
+
+/// A box split at x = 15 by a face of a second box, with the tool extended, keeps "Base" on
+/// the far side.
+fn assert_extended_split_at_15(file: &str, tool: f64) {
+    let splits = fusion_splits(
+        file,
+        "split",
+        &[
+            (Some("Base"), 7500.0, 15.0),
+            (None, 4500.0, 0.0),
+            (Some("Tool"), tool, 15.0),
+        ],
+        6,
+    );
+    assert_split_of(&splits[0], "Base");
+    let (origin, normal) = split_plane(&splits[0]);
+    assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
+    assert!((normal[0] - 1.0).abs() < 1e-9, "{normal:?}");
+}
+
+#[test]
+fn a_fusion_body_split_by_an_extended_face_that_reaches_past_it_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    assert_extended_split_at_15("fusion_split_extended_reaches.f3d", 8000.0);
+}
+
+#[test]
+fn a_fusion_body_split_by_an_extended_face_that_is_too_short_keeps_its_history() {
+    let _integration_test = crate::parallel_test();
+    assert_extended_split_at_15("fusion_split_extended_short.f3d", 4000.0);
+}
+
+#[test]
+fn a_fusion_split_by_an_extended_face_over_one_post_cuts_both() {
+    let _integration_test = crate::parallel_test();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/fusion_split_extended_two_posts.f3d");
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let splits: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "split")
+        .collect();
+    assert_eq!(splits.len(), 1, "{}", history_line(&report));
+    let (origin, normal) = split_plane(splits[0]);
+    assert!((origin[2] - 20.0).abs() < 1e-9, "{origin:?}");
+    assert!((normal[2].abs() - 1.0).abs() < 1e-9, "{normal:?}");
+    if let Some(cli) = two_sided_split_cli() {
+        let checked = writer.verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &checked);
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{}",
+            history_line(&report)
+        );
+        let result = evaluated(&cli, &bytes);
+        let got = result["bodies"].as_array().unwrap();
+        assert_eq!(got.len(), 4, "{result}");
+        // Both posts, the plate, and the tool box, by volume and lowest X.
+        for (volume, low) in [
+            (1000.0, 5.0),
+            (1000.0, 30.0),
+            (14000.0, 0.0),
+            (4000.0, -5.0),
+        ] {
+            let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
+            assert!(
+                got.iter()
+                    .any(|body| near(&body["volume_mm3"], volume)
+                        && near(&body["bbox"]["min"][0], low)),
+                "{volume} mm³ at {low}: {result}"
+            );
+        }
+    }
 }
 
 /// The split cube whose tool is one face of the input topology: a square on the plane x = 5
@@ -35985,5 +36752,59 @@ fn a_pattern_of_a_split_new_body_is_refused_by_name() {
         history_line(&report).contains("two-sided extrude that makes a new body"),
         "{}",
         history_line(&report)
+    );
+}
+
+#[test]
+fn design_history_continues_past_a_joint_that_cannot_be_read() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{LeftOut, Mapped};
+    let features = vec![
+        design_feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch","value":"se:design:sketch#1"}),
+        ),
+        design_feature(
+            2,
+            "Unread",
+            json!({"kind":"unresolved",
+                "value":{"family":"joint","native_options":{},"source_settings":{}}}),
+        ),
+        design_feature(
+            3,
+            "Block",
+            design_extrude(
+                1,
+                design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                json!({"kind":"new_body"}),
+            ),
+        ),
+    ];
+    let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+    let outcome = report.outcome().unwrap();
+    let status = |name: &str| {
+        outcome
+            .features
+            .iter()
+            .find(|row| row.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    assert_eq!(status("Block").status, Mapped, "{report:?}");
+    assert_eq!(status("Unread").status, LeftOut, "{report:?}");
+    assert_eq!(
+        status("Unread").reason.as_deref(),
+        Some(dutchman_core::design_history::UNREAD_JOINT)
+    );
+    assert_eq!(
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss
+                .detail
+                .contains(dutchman_core::design_history::UNREAD_JOINT))
+            .count(),
+        1,
+        "{report:?}"
     );
 }

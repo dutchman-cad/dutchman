@@ -194,6 +194,8 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// What the report says of a joint or rigid group that the design reader could not decode.
+pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1232,8 +1234,32 @@ impl<'a> Plan<'a> {
         };
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
-        if matches!(kind(operation), Some("joint" | "rigid_group")) {
+        // So is a joint the reader typed but could not decode. Its row is marked, so that the
+        // history mapper reports it as left out.
+        let unread_joint = kind(operation) == Some("unresolved")
+            && matches!(
+                text(payload(operation), "family"),
+                Some("joint" | "rigid_group")
+            );
+        if unread_joint || matches!(kind(operation), Some("joint" | "rigid_group")) {
             let mut row = out.row(&header);
+            if unread_joint {
+                if let Some(properties) = row
+                    .get_mut("source_properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    properties.insert("unread_joint".into(), json!("true"));
+                }
+                // A suppressed or rolled back step holds nothing, so nothing is missing.
+                if header.suppressed != Some(true) && !header.rolled_back {
+                    report.push_coded(
+                        Severity::Degraded,
+                        &header.name,
+                        "design-history/joint-not-read",
+                        format!("left out: {UNREAD_JOINT}"),
+                    );
+                }
+            }
             set_operation(
                 &mut row,
                 json!({"kind": "assembly_joint", "value": {"joint": id}}),
@@ -1323,6 +1349,22 @@ impl<'a> Plan<'a> {
                 }
                 Err(reason) => out.operation_feature(header, operation, Err(reason), report),
             }
+            return;
+        }
+        // A Fusion Sketch item that places no sketch has no plane or curves to read. It
+        // stays a sketch row, so it does not stop the history.
+        if refusal.is_none()
+            && id.starts_with("f3d:")
+            && kind(operation) == Some("unresolved")
+            && payload(operation).get("family").and_then(Value::as_str) == Some("sketch")
+        {
+            let mut row = out.row(&header);
+            set_operation(
+                &mut row,
+                json!({"kind":"sketch","value":{"sketch":{"kind":"unresolved"}}}),
+            );
+            out.rolled_back += usize::from(header.rolled_back);
+            out.features.push(row);
             return;
         }
         if let Some(sketch) = sketch_of(feature) {
