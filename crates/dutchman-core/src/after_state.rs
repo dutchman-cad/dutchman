@@ -104,18 +104,20 @@ mod tests {
         }
     }
 
-    fn evaluation(side: &str, status: &str) -> Value {
+    fn evaluation(status: &str) -> Value {
         json!({"id": "test:part:evaluation#1", "scope": "test:part:definition#root", "status": status,
-            "of": {"kind": "state", "value": {"kind": side, "value": {
+            "of": {"kind": "state", "value": {"kind": "after", "value": {
                 "kind": "feature", "value": "test:part:feature#1"}}}})
     }
 
     #[test]
     fn only_a_stored_result_after_the_feature_is_read() {
+        let mut start = evaluation("current");
+        start["of"]["value"] = json!({"kind": "start"});
         for evaluations in [
             json!([]),
-            json!([evaluation("before", "current")]),
-            json!([evaluation("after", "current")]),
+            json!([start]),
+            json!([evaluation("current")]),
         ] {
             assert!(
                 matches!(
@@ -125,7 +127,7 @@ mod tests {
                 "no stored content is no result"
             );
         }
-        let stale = model(json!([evaluation("after", "stale")]));
+        let stale = model(json!([evaluation("stale")]));
         assert!(state_after(&stale, "test:part:feature#1")
             .err()
             .is_some_and(|why| why.contains("stale")));
@@ -135,10 +137,10 @@ mod tests {
     fn a_stored_result_is_composed_from_its_delta() {
         let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
         records["bodies"] = json!([
-            {"id": "test:part:body#solid", "kind": "solid", "regions": []},
-            {"id": "test:part:body#wire", "kind": "wire", "regions": []}
+            {"id": "test:part:body#solid", "kind": "solid"},
+            {"id": "test:part:body#wire", "kind": "wire"}
         ]);
-        let mut after = evaluation("after", "current");
+        let mut after = evaluation("current");
         after["content"] = json!({"base": {"kind": "empty"}, "delta": {
             "records": records, "removed": [], "names": [], "owners": {}, "members": {},
             "instance_bodies": [], "poses": []

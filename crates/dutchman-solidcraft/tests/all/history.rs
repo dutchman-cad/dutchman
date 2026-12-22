@@ -33285,7 +33285,7 @@ fn cube_edges() -> Vec<Value> {
 }
 
 /// The six faces of the same cube, as `model.faces` lists them.
-fn cube_faces() -> Vec<Value> {
+fn cube_face_rows() -> Vec<Value> {
     (0..3)
         .flat_map(|axis| [0, 10].map(|at| (axis, at)))
         .map(|(axis, at): (usize, i32)| {
@@ -33342,7 +33342,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
                 Some("model.edges") => {
                     Ok(json!({"body": command["params"]["body"], "edges": cube_edges()}))
                 }
-                Some("model.faces") => Ok(json!({"faces": cube_faces()})),
+                Some("model.faces") => Ok(json!({"faces": cube_face_rows()})),
                 Some("timeline.suppress") => Ok(json!({"suppressed": false})),
                 Some("inspect.compare") => Ok(json!({
                     "a": {"faces": 6},
