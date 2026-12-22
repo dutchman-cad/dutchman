@@ -383,6 +383,15 @@ Degraded loss `history/fillet-edge-ambiguous`: a mirror-image edge rounds to the
 and bounds, so the final comparison cannot always catch a wrong pick. An edge inferred from its only
 candidate still maps and is proven as usual.
 
+A source that stores no body for each step can still give the straight edge, circle, or arc of
+each edge it picks. Dutchman then looks for it on SolidCraft's rebuilt body before the blend: it
+must match exactly one edge. A straight edge given by its ends must have both of them; where an
+arc's circle holds several edges, the arc's ends choose among them. A blend after such a one is proven on a new replay that has the earlier blend's
+edges. When some of the picks have no geometry that can be read, the blend stays editable only
+if the history runs to its end and the rebuilt part matches the original's final shape, with
+surfaces within the usual allowance and the same number of faces. Otherwise the history stops
+there, and the reason says how many of its edges could not be read.
+
 Fusion keeps each fillet and chamfer set's own flags beside its CADIR groups (`fillet:sets`,
 `chamfer:sets`). A set whose tangent chain is off becomes a blend of only its listed edges
 (`tangent_chain: false`, SolidCraft 0.40 or newer), since SolidCraft would otherwise run the blend on

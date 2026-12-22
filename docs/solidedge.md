@@ -112,6 +112,11 @@ input are bound only to that feature's unique historical input topology. The exi
 SolidCraft replay must still prove the selected edges before a blend is kept editable;
 final-body edges are never substituted for missing input geometry.
 
+A Solid Edge file stores no body for each step, so an input topology never comes for it. Its
+rounds and chamfers use the stored straight edge, circle, or arc of each picked edge instead,
+found on the body SolidCraft rebuilds before the blend. If some picks can't be read, the round
+is kept only when the finished part matches the original; see [History](history.md).
+
 Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
 geometry. Variable rounds require a proven chain direction and are refused without it.
 Missing input topology, parameter-bound dimensions, and native selections retain explicit
