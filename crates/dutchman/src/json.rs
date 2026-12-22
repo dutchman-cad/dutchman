@@ -301,6 +301,10 @@ pub fn developer_detail(loss: &Value) -> bool {
         return false;
     }
     let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    // A repaired edge is named by its number, and the person is told of it.
+    if code == "edge.check-failed" {
+        return false;
+    }
     let message = loss
         .get("message")
         .and_then(Value::as_str)

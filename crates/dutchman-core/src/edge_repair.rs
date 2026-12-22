@@ -826,7 +826,8 @@ fn drop_unused_carriers(ir: &mut CadIr, mut unused: BTreeSet<String>) -> Option<
 }
 
 /// Whether `body` is one closed solid: a solid body of one region, every part of it stated,
-/// whose faces share each edge.
+/// whose faces share each edge, running it once each way. cadmpeg's check only warns of two uses
+/// that run the same way.
 fn is_closed_solid(index: &ModelIndex<'_>, body: &str) -> bool {
     let closed = || {
         let body = index.bodies(body, StandardIndex)?;
@@ -849,15 +850,19 @@ fn is_closed_solid(index: &ModelIndex<'_>, body: &str) -> bool {
         if faces.is_empty() {
             return None;
         }
-        let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+        // Each edge's uses along it less its uses against it.
+        let mut uses: BTreeMap<&str, i64> = BTreeMap::new();
         for coedge in &index.ir().geometry.coedges {
             let boundary = index.loops(coedge.owner_loop.as_str(), StandardIndex)?;
             if faces.contains(boundary.face.as_str()) {
-                *uses.entry(coedge.edge.as_str()).or_default() += 1;
+                *uses.entry(coedge.edge.as_str()).or_default() += match coedge.sense {
+                    Sense::Forward => 1,
+                    Sense::Reversed => -1,
+                };
             }
         }
-        Some(uses.iter().all(|(edge, uses)| {
-            uses % 2 == 0
+        Some(uses.iter().all(|(edge, balance)| {
+            *balance == 0
                 || index
                     .edges(edge, StandardIndex)
                     .is_some_and(|edge| is_point(index, edge))

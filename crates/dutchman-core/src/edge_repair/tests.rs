@@ -310,7 +310,7 @@ fn a_wrong_3d_curve_is_dropped_when_both_faces_agree() {
     assert_repaired(
         ir,
         &expected,
-        "its 3D curve missed the edge's ends by 0.8 mm and was dropped; its curves on face front and face bottom are used (check geometry_consistency.edge-curve-endpoints-miss-edge-vertex)",
+        "its 3D curve missed the edge's ends by 0.8 mm and was dropped; its curves on face bottom and face front are used (check geometry_consistency.edge-curve-endpoints-miss-edge-vertex)",
     );
     // The writers get a curve for the edge again, so the solid stays closed when it is written.
     let policy = policy();
@@ -516,8 +516,9 @@ fn cylinder(seam_off: f64) -> CadIr {
     add_pcurve(
         &mut ir,
         "synthetic:cube:coedge#side:1",
-        [turn, seam_off],
-        [turn, 10.0 + seam_off],
+        // Beside the seam: a curve moved along it still reaches the vertices.
+        [turn + seam_off / 3.0, 0.0],
+        [turn + seam_off / 3.0, 10.0],
     );
     add_pcurve(
         &mut ir,
@@ -552,7 +553,7 @@ fn another_kind_of_error_beside_a_wrong_copy_is_refused() {
     ir.geometry.points.insert(0, point);
     assert_refused(ir);
 
-    // A loop that does not connect.
+    // A loop that does not connect: cadmpeg only warns, and the solid does not close.
     let mut ir = unit_cube().unwrap();
     add_face_curve(&mut ir, FRONT, 0.8);
     coedge(&mut ir, "synthetic:cube:coedge#front:1").sense = Sense::Reversed;
@@ -562,7 +563,10 @@ fn another_kind_of_error_beside_a_wrong_copy_is_refused() {
 #[test]
 fn an_edge_without_vertices_on_an_open_curve_is_refused() {
     let mut ir = unit_cube().unwrap();
-    edge(&mut ir, EDGE).ends = None;
+    // cadmpeg asks this only of an edge that states no range.
+    let row = edge(&mut ir, EDGE);
+    row.carrier = EdgeCarrier::Curve(row.curve().unwrap().clone());
+    row.ends = None;
     assert!(rules(&ir)
         .iter()
         .any(|rule| rule == "geometry_consistency.edge-no-vertex-lies-open-carrier"));
