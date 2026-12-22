@@ -3,6 +3,8 @@ mod assembly;
 mod bodies;
 mod generate;
 mod prefix;
+mod revolve;
+mod rows;
 pub mod run;
 mod saved;
 
@@ -94,17 +96,26 @@ impl FreeCadWriter {
             Err("geometry only was requested".to_owned())
         } else if model.ir.geometry.bodies.is_empty() {
             Err("the part has no body to rebuild".to_owned())
-        } else if multi {
-            rows.as_ref()
-                .map_err(Clone::clone)
-                .and_then(|rows| generate::history_bodies(rows))
         } else {
             rows.as_ref()
                 .map_err(Clone::clone)
-                .and_then(|rows| generate::history(rows))
+                .and_then(|rows| rows::prepared(rows, &mapping.parameter_values))
+                .and_then(|rows| {
+                    if multi {
+                        generate::history_bodies(&rows)
+                    } else {
+                        generate::history(&rows)
+                    }
+                })
         };
         let partial = if generated.is_err() && !self.import_only && !multi {
-            prefix::recover(model, rows.ok(), mapping.sketches, &mut features)
+            prefix::recover(
+                model,
+                rows.ok(),
+                mapping.sketches,
+                &mapping.parameter_values,
+                &mut features,
+            )
         } else {
             None
         };
