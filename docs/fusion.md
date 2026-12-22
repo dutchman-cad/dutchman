@@ -421,6 +421,12 @@ conversion reports `its closed input edge has no resolved historical curve carri
 The samples alone cannot distinguish a circle from an ellipse or another closed
 curve. The original final geometry and the editable prefix are retained.
 
+A placed hole can state no drilling direction. Dutchman then drills along the hole axis the
+file states, and the start face only says which way along it is into the body. Without an axis,
+the hole drills straight into its start face. That needs flat start faces of a solid body, all
+facing the same way, as they were just before the hole; otherwise the report says why the hole
+was not rebuilt.
+
 Holes on planar historical entry faces can keep their editable history when the boundary
 includes circular arcs or whole circles, including a rounded corner or an earlier through
 hole. The source's own input-edge ends, midpoints, and tangents establish the circular
