@@ -8,7 +8,8 @@ use crate as dutchman_gui;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
-use dutchman_gui::sync_helper::{app, login, window};
+use dutchman_gui::i18n::Text;
+use dutchman_gui::sync_helper::{app, login, say, window};
 
 // A symlink's argv[0] carries the program selection; current_exe resolves its target.
 static REEXEC_PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -95,19 +96,20 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         Some(app::WINDOW_ARG) => window::run(),
         Some(app::ADD_ARG) => {
             let Some((source, output)) = app::parse_add(&args) else {
-                eprintln!(
-                    "dutchman-sync: --add takes a source folder and an output folder. Run dutchman-sync --help for usage."
-                );
+                eprintln!("dutchman-sync: {}", say(Text::SyncArgsAddUsage, &[]));
                 return ExitCode::from(2);
             };
             let added = dutchman::sync_state::path()
-                .ok_or_else(|| "cannot find the per-user config folder".to_owned())
+                .ok_or_else(|| say(Text::SyncStartupNoConfigFolder, &[]))
                 .and_then(|state_file| app::add_folders(&state_file, &source, &output));
             if let Err(why) = added {
                 // The window still opens, so the folders can be chosen by hand.
                 eprintln!(
-                    "dutchman-sync: cannot keep {} up to date: {why}",
-                    source.display()
+                    "dutchman-sync: {}",
+                    say(
+                        Text::SyncArgsCannotAdd,
+                        &[("folder", &source.display().to_string()), ("reason", &why)],
+                    )
                 );
             }
             app::run_tray_showing_window()
@@ -116,7 +118,8 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
         None => app::run_tray(false),
         Some(other) => {
             eprintln!(
-                "dutchman-sync: unknown argument '{other}'. Run dutchman-sync --help for usage."
+                "dutchman-sync: {}",
+                say(Text::SyncArgsUnknownArgument, &[("argument", other)])
             );
             return ExitCode::from(2);
         }

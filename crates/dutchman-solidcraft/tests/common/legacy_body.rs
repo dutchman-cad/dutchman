@@ -102,7 +102,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     pick("face", &[json!("test:model:face#unresolved")])
                 }
                 "faces" => selection(tool.get("value")?, "face")?,
-                "path" => pick("edge", &[json!("test:model:edge#tool")]),
+                "path" => super::sweeps::pick(tool.get("value")?)?,
                 "sketch" => pick("sketch", &[tool.get("value")?.clone()]),
                 _ => return None,
             };

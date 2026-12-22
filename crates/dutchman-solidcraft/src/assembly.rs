@@ -1096,7 +1096,7 @@ fn prepare_parts(
         return Vec::new();
     }
     if !writer.import_only {
-        // Initialise version detection on the coordinator; workers only read the cache.
+        // Initialize version detection on the coordinator; workers only read the cache.
         writer.resolved_version();
     }
     dutchman_core::parallel::prepare_ordered(&parts, workers, |part| {
@@ -2169,6 +2169,8 @@ fn independent_sketch_outcomes(
             Some(FeatureOutcome {
                 source_id: source.get("id").and_then(Value::as_str).map(str::to_owned),
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: dutchman_core::FeatureOutput {
                     ids: ids.clone(),
                     method: dutchman_core::OutputMatch::Emitted,

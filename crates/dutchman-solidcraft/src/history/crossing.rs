@@ -259,6 +259,31 @@ fn whole_loop_uses(
         if super::operation_kind(feature) == Some("sketch") {
             continue;
         }
+        // A declined extrude may have lost its opaque profile's sketch binding.
+        // Its absence from the dependency list cannot prove these curves unused.
+        if super::operation_kind(feature) == Some("native")
+            && definition
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.rsplit(':').next() == Some("extrude"))
+        {
+            return None;
+        }
+        let profile = definition.get("profile");
+        let profile = profile.map(|profile| {
+            if profile.get("kind").and_then(Value::as_str) == Some("planar") {
+                profile.get("value").unwrap_or(profile)
+            } else {
+                profile
+            }
+        });
+        if profile
+            .and_then(|profile| profile.get("kind"))
+            .and_then(Value::as_str)
+            .is_some_and(|kind| matches!(kind, "native" | "unresolved"))
+        {
+            return None;
+        }
         let found = region_uses(
             definition,
             id,
@@ -668,7 +693,7 @@ fn region_uses(
 }
 
 /// The loops of the sketch's profile table, each its members (`{entity, reversed}`) in order.
-fn loops(sketch: &Value) -> Vec<&[Value]> {
+pub(super) fn loops(sketch: &Value) -> Vec<&[Value]> {
     let mut out = Vec::new();
     for profile in sketch
         .get("profiles")
@@ -1470,7 +1495,7 @@ pub(super) fn rings_cross(a: &[P2], b: &[P2]) -> bool {
 }
 
 /// Follow one simple perimeter of exact emitted lines. Share the bounded arrangement
-/// limits and intersection checks with profile selection. Collinear neighbours are refused
+/// limits and intersection checks with profile selection. Collinear neighbors are refused
 /// because SolidCraft can merge them into one edge, changing the historical edge endpoints.
 pub(super) fn line_ring(lines: &[(P2, P2)]) -> Option<Vec<P2>> {
     if !(3..=MAX_LINES).contains(&lines.len()) {
@@ -1672,7 +1697,7 @@ fn self_crossing(ring: &[P2]) -> bool {
 #[derive(Clone, Copy)]
 enum Piece {
     Line(P2, P2),
-    /// Centre, radius, start angle, sweep (a full turn for a circle).
+    /// Center, radius, start angle, sweep (a full turn for a circle).
     Arc(P2, f64, f64, f64),
 }
 
@@ -1874,7 +1899,7 @@ pub(super) fn merged_regions(members: &[Value], entities: &[&Value]) -> bool {
     }
     // A curve the loop runs along twice (there and back) is a cut inside the loop, which the
     // region split handles; it does not mean regions were merged. Leave such curves out, so the
-    // curves on either side of a cut still count as neighbours.
+    // curves on either side of a cut still count as neighbors.
     let counts = pieces
         .iter()
         .fold(BTreeMap::<&str, usize>::new(), |mut counts, (id, _)| {
@@ -3157,7 +3182,7 @@ mod tests {
         // 30% to 70% of the square's 10 mm side closes the 4 mm tab.
         let ring = trimmed_ring(tab([0.3, 0.7]).as_array().unwrap(), &refs).unwrap();
         assert!((ring_area(&ring).abs() - 16.0).abs() < 1e-6, "{ring:?}");
-        // Read as millimetres, the same stretch would run past the line's end.
+        // Read as millimeters, the same stretch would run past the line's end.
         assert!(trimmed_ring(tab([3.0, 7.0]).as_array().unwrap(), &refs).is_none());
     }
     #[test]
