@@ -300,3 +300,36 @@ fn split_face_normalization_preserves_sketch_tools() {
         }
     }
 }
+
+#[test]
+fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","faces":["test:brep:face#1"]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "witness":{"point":{"x":1.0,"y":2.0,"z":3.0},"curves":[]},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap()["value"]["faces"],
+        json!(["test:brep:face#1"])
+    );
+
+    // A part of the entity changes what is picked, so it is still refused.
+    let mut restricted = selection.clone();
+    restricted["picks"]["value"][0]["domain"] =
+        json!({"kind":"fragment","value":{"index":0,"count":2}});
+    assert!(historical(Some(&restricted), "consumer", &plan).is_err());
+
+    // Without a resolved identity the name alone picks nothing.
+    selection["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap_err(),
+        "a native face reference is not supported yet"
+    );
+}

@@ -309,7 +309,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -557,10 +557,10 @@ fn named_with_resolved_native(
     let mut seen = BTreeSet::new();
     for pick in picks {
         let target = pick.get("target").ok_or("its body target is missing")?;
-        // A native target's source name sits beside it. It is provenance: the resolved
-        // identity alone binds the body.
+        // A native target's source name and cached geometry sit beside it. They are
+        // annotations: the resolved identity alone binds the pick.
         let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
+            &["target", "resolved", "native", "witness"]
         } else {
             &["target", "resolved"]
         };

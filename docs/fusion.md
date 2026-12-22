@@ -15,6 +15,11 @@ A loft section reported as a native profile has no resolved boundary or point fo
 to use. It remains a named loss, with the original shape retained. Resolved historical face
 boundaries and terminal points already have editable sketch representations; Dutchman does
 not interpret native selection identifiers.
+A face or body pick can carry Fusion's own name for it and the geometry Fusion cached for it.
+Dutchman binds such a pick by the one face or body cadmpeg resolved it to, when that belongs to
+the feature's input, so Delete Face, loft face sections, Split Face, face extrusions, and body
+mirrors are no longer refused for the name alone. A pick with no resolved identity stays a named
+loss.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved

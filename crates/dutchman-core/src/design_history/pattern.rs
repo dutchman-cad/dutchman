@@ -95,6 +95,29 @@ fn seeds(
                 let (value, dependencies) = generated_seeds(selection, feature, plan)?;
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
             }
+            // A native body pick is bound by what it resolves to in this feature's own
+            // input evaluation, as a Boolean operand is.
+            let native = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().any(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    })
+                });
+            if native {
+                let bodies = super::body::input_bodies(selection, feature, plan)?;
+                let state = plan
+                    .input_topologies
+                    .iter()
+                    .find(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+                    .ok_or("its input topology is missing")?;
+                return Ok((
+                    json!([{"kind":"bodies","value":{"kind":"historical",
+                        "value":{"state":state.get("id"),"bodies":bodies}}}]),
+                    Vec::new(),
+                ));
+            }
             let bodies = super::body::selection(Some(selection))?;
             let input_pick = selection
                 .pointer("/picks/value")
@@ -1302,6 +1325,29 @@ mod generated_seed_tests {
 #[cfg(test)]
 mod native_reason_tests {
     use super::*;
+
+    #[test]
+    fn a_native_body_seed_binds_by_its_input_state_identity() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+            "bodies":["test:model:body#1"]})];
+        let mut value = json!({"kind":"bodies","bodies":{"at":{"kind":"input"},"picks":{
+            "kind":"named","value":[{"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}}});
+        let (rows, _) = seeds(Some(&value), "consumer", &plan).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"kind":"bodies","value":{"kind":"historical",
+                "value":{"state":"input","bodies":["test:model:body#1"]}}}])
+        );
+        value["bodies"]["picks"]["value"][0]["resolved"][0]["value"] = json!("test:model:body#2");
+        assert!(seeds(Some(&value), "consumer", &plan)
+            .unwrap_err()
+            .contains("native body reference"));
+    }
 
     #[test]
     fn native_spacing_still_stops() {

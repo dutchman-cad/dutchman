@@ -141,6 +141,32 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
 }
 
 #[test]
+fn a_named_native_section_stays_native_but_a_context_stops() {
+    let profile = |_: &Value| -> Result<Value, String> { Err("no profile".into()) };
+    let projected_document = document();
+    let projected = crate::design_history::sketch::Sketches::new(&projected_document);
+    let selections = Selections {
+        input_after: None,
+        profile: &profile,
+        faces: &|_| Err("no topology".into()),
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 1,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}}}]}});
+    assert_eq!(
+        selections.selection(&selection, false).unwrap(),
+        json!({"kind":"native","value":"design native section"})
+    );
+    selection["picks"]["value"][0]["context"] = json!({});
+    assert!(selections.selection(&selection, false).is_err());
+}
+
+#[test]
 fn unresolved_selection_kinds_have_distinct_stops() {
     let cases = [
         (
