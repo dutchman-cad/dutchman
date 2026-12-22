@@ -23,6 +23,7 @@ MAX_SKETCH_ITEMS = 100000
 MAX_EXPRESSION = 4096
 MAX_DEPTH = 64
 ON_GEOMETRY = 1e-4  # cm
+END_JOIN = 1e-4  # mm; curve ends this close are one corner, as in SolidCraft
 RELATIVE_TOLERANCE = 1e-6
 BOX_TOLERANCE = 1e-3  # mm
 CENTER_TOLERANCE = 1e-3  # mm
@@ -208,19 +209,25 @@ class Defaults:
         self.named = unit_name if known else None
 
     def scale(self, dims):
-        """The size of a bare number with these powers, and how Fusion writes its unit."""
-        if dims == NUMBER:
-            return 1.0, None
-        if dims[1:] == (0, 0) and 1 <= dims[0] <= 3:
-            power = dims[0]
-            suffix = '' if power == 1 else '^%d' % power
-            word = FUSION_UNITS.get(self.length)
-            return (UNITS[self.length][1] ** power), word + suffix if word else None
+        """The size of a bare number with these powers, and how Fusion writes its unit. An area
+        or a volume follows its own parameter's unit, else the millimeter the rows are in,
+        never a length parameter's unit."""
         if dims == ANGLE:
             return UNITS[self.angle][1], self.angle
+        named = self.named and unit_of(self.named)
         if dims == MASS:
-            return (UNITS[self.named][1] if self.named in ('g', 'kg', 'lb') else 1000.0), None
-        return 1.0, None
+            return (named[1] if named and named[0] == MASS else 1000.0), None
+        if dims == LENGTH:
+            return UNITS[self.length][1], FUSION_UNITS.get(self.length)
+        if dims not in ((2, 0, 0), (3, 0, 0)):
+            return 1.0, None
+        own = self.named if named and named[0] == dims else None
+        # Fusion has no milliliter; a cubic centimeter is the same size.
+        power = '^%d' % dims[0]
+        if own is None:
+            return 1.0, 'mm' + power
+        word = 'cm' if own == 'ml' else FUSION_UNITS.get(own[:-1])
+        return named[1], None if word is None else word + power
 
     def promote(self, value, dims):
         """A bare number read with the powers of its neighbor."""
@@ -1313,6 +1320,49 @@ def draw_curve(ctx, info, curve, data):
     raise Unsupported('the sketch curve "%s" is not supported yet' % kind)
 
 
+def is_reference(curve):
+    """Whether a row curve only guides others and bounds no region."""
+    return bool(curve.get('construction') or curve.get('centerline') or curve.get('infinite'))
+
+
+def joined_ends(data):
+    """The sketch with curve ends that lie together moved to one position, and the pairs of
+    point indices that must also be held together."""
+    points, ends, shared = data['points'], {}, set()
+    for curve in data['curves']:
+        if is_reference(curve):
+            continue
+        found = [curve[key] for key in ('a', 'b') if key in curve]
+        if curve.get('pts') and not curve.get('periodic'):
+            found += [curve['pts'][0], curve['pts'][-1]]
+        # Both ends of one tiny curve stay apart, or it would collapse.
+        for index in found:
+            ends.setdefault(index, set()).add(curve['id'])
+    cells, moved, pairs = {}, {}, []
+    for constraint in data.get('constraints') or []:
+        if constraint.get('type') == 'coincident':
+            shared.add(frozenset((constraint.get('p'), constraint.get('q'))))
+    for index in sorted(ends):
+        u, v = points[index]['pos']
+        cell = (math.floor(u / END_JOIN), math.floor(v / END_JOIN))
+        near = [other for du in (-1, 0, 1) for dv in (-1, 0, 1)
+                for other in cells.get((cell[0] + du, cell[1] + dv), [])
+                if math.hypot(points[other]['pos'][0] - u,
+                              points[other]['pos'][1] - v) <= END_JOIN
+                and not ends[other] & ends[index]]
+        if near:
+            moved[index] = points[near[0]]['pos']
+            if frozenset((index, near[0])) not in shared:
+                pairs.append((index, near[0]))
+        else:
+            cells.setdefault(cell, []).append(index)
+    if moved:
+        points = [dict(point, pos=moved.get(index, point['pos']))
+                  for index, point in enumerate(points)]
+        data = dict(data, points=points)
+    return data, pairs
+
+
 def step_sketch(ctx, row):
     data = row['sketch']
     for key in ('equations', 'wires', 'wire_constraints'):
@@ -1325,12 +1375,13 @@ def step_sketch(ctx, row):
     sketch = ctx.root.sketches.add(plane)
     info = SketchInfo(sketch, row, ctx.frame(row['plane']))
     info.plane = plane
+    data, together = joined_ends(data)
     merges = []
     sketch.isComputeDeferred = True
     try:
         for index, curve in enumerate(data['curves']):
             made, ends = draw_curve(ctx, info, curve, data)
-            if curve.get('construction') or curve.get('centerline') or curve.get('infinite'):
+            if is_reference(curve):
                 made.isConstruction = True
             info.curves[index] = made
             info.entities.append((made, curve['id']))
@@ -1351,6 +1402,7 @@ def step_sketch(ctx, row):
                 merges.append((info.points[index], sketch.originPoint))
     finally:
         sketch.isComputeDeferred = False
+    merges.extend((info.points[one], info.points[two]) for one, two in together)
     for one, two in merges:
         try:
             sketch.geometricConstraints.addCoincident(one, two)
@@ -1653,9 +1705,9 @@ def drawn_only(ctx, info, candidates):
     # Fusion's own regions of the drawn curves, found in a sketch that holds only those.
     sketch = ctx.root.sketches.add(info.plane)
     alone = SketchInfo(sketch, info.row, (info.origin, info.x, info.y))
+    data = joined_ends(data)[0]
     for curve in data['curves']:
-        if curve['id'] not in linked and not (curve.get('construction') or curve.get('centerline')
-                                              or curve.get('infinite')):
+        if curve['id'] not in linked and not is_reference(curve):
             draw_curve(ctx, alone, curve, data)
     regions = [profile_segments(profile) for profile in sketch.profiles]
     sketch.deleteMe()

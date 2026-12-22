@@ -349,6 +349,103 @@ class WrongShape(Run):
         self.assertEqual(len(self.world.named('importToTarget')), 2)
 
 
+class RowMeanings(Run):
+    def test_an_axis_from_another_sketch_uses_that_sketchs_line(self):
+        def line(ident, x):
+            return {'points': [{'id': 'a', 'pos': [x, 0]}, {'id': 'b', 'pos': [x, 5]}],
+                    'curves': [{'id': 'axis', 'type': 'line', 'a': 0, 'b': 1,
+                                'construction': True}], 'constraints': []}
+
+        holder = {'id': 1, 'name': 'Axis', 'type': 'sketch', 'plane': XY, 'sketch': line(1, -3)}
+        profile = circle_sketch(ident=2)
+        profile['sketch']['points'][0]['pos'] = [10, 0]
+        # The profile's own sketch has a line with the same curve id elsewhere.
+        other = line(2, 4)
+        profile['sketch']['points'] += other['points']
+        profile['sketch']['curves'] += [dict(other['curves'][0], a=1, b=2)]
+        turn = {'id': 3, 'name': 'Turn', 'type': 'revolve', 'sketch': 2,
+                'profiles': {'type': 'all'}, 'operation': 'new_body', 'angle': '90 deg',
+                'axis': {'type': 'sketch_line', 'sketch': 1, 'curve': 'axis'}}
+        self.built([holder, profile, turn])
+        used = self.world.named('revolve.add')[0][0].axis
+        self.assertAlmostEqual(used.worldGeometry.startPoint.x, -0.3)
+
+    def primitives(self):
+        return [{'type': 'box', 'corner': [0, 0, 0], 'length': '2 mm', 'width': '2 mm',
+                 'height': '2 mm'},
+                {'type': 'cylinder', 'base': [0, 0, 0], 'radius': '1 mm', 'height': '2 mm'},
+                {'type': 'sphere', 'center': [0, 0, 0], 'radius': '1 mm'},
+                {'type': 'torus', 'center': [0, 0, 0], 'major': '3 mm', 'minor': '1 mm'}]
+
+    def steps(self):
+        """Every step that takes participants, as the rows after a first body."""
+        steps = [([], dict(row, id=3, name='Tool')) for row in self.primitives()]
+        steps.append(([], extrude(ident=3)))
+        profile = circle_sketch(ident=2)
+        profile['sketch']['points'][0]['pos'] = [10, 0]
+        steps.append(([profile], {'id': 3, 'name': 'Turn', 'type': 'revolve', 'sketch': 2,
+                                  'angle': '360 deg', 'profiles': {'type': 'all'},
+                                  'axis': {'type': 'world', 'axis': 'Y'}}))
+        return steps
+
+    def run_step(self, before, row, **more):
+        self.world, self.core = load()
+        first = [circle_sketch(), extrude(body_names=['A']),
+                 extrude(ident=9, body_names=['B'])]
+        return self.run_rows(first + before + [dict(row, operation='cut', **more)])
+
+    def limited_to(self):
+        spec = [call[0] for name in ('extrude.add', 'revolve.add')
+                for call in self.world.named(name)][-1]
+        return [body.name for body in spec.participantBodies]
+
+    def test_participants_limit_every_step_that_takes_them(self):
+        for before, row in self.steps():
+            for key in ('participants', 'targets'):
+                if key == 'targets' and row['type'] not in ('extrude', 'revolve'):
+                    continue
+                with self.subTest(row['type'], key=key):
+                    result = self.run_step(before, row, **{key: ['B']})
+                    self.assertIsNone(result['stopped'])
+                    self.assertEqual(self.limited_to(), ['B'])
+            with self.subTest(row['type'], key='*'):
+                result = self.run_step(before, row, participants=['*'])
+                self.assertIsNone(result['stopped'])
+                self.assertEqual(self.limited_to(), ['A', 'B'])
+
+    def test_a_setting_that_is_not_applied_is_refused_by_name(self):
+        for before, row in self.steps():
+            keys = ['references']
+            if row['type'] not in ('extrude', 'revolve'):
+                keys.append('targets')
+            for key in keys:
+                with self.subTest(row['type'], key=key):
+                    result = self.run_step(before, row, **{key: ['B']})
+                    self.assertIn('setting "%s"' % key, result['stopped']['why'])
+
+    def gapped(self, gap, constraints=()):
+        """A square whose every corner is two points `gap` mm apart."""
+        corners = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        points, curves = [], []
+        for i in range(4):
+            a, b = corners[i], corners[(i + 1) % 4]
+            points += [{'id': 's%d' % i, 'pos': [a[0] + gap, a[1]]}, {'id': 'e%d' % i, 'pos': b}]
+            curves.append({'id': 'l%d' % i, 'type': 'line', 'a': 2 * i, 'b': 2 * i + 1})
+        return {'id': 1, 'name': 'Gaps', 'type': 'sketch', 'plane': XY, 'sketch': {
+            'points': points, 'curves': curves, 'constraints': list(constraints)}}
+
+    def test_ends_that_lie_together_make_one_loop(self):
+        result = self.built([self.gapped(5e-5), extrude()])
+        self.assertEqual(len(self.world.named('addCoincident')), 4)
+        self.assertEqual(result['dropped_constraints'], 0)
+        self.world, self.core = load()
+        self.assertIn('no closed region', self.stopped([self.gapped(3e-4), extrude()])['why'])
+
+    def test_a_saved_coincidence_is_not_added_twice(self):
+        self.built([self.gapped(0, [{'id': 'k', 'type': 'coincident', 'p': 1, 'q': 2}])])
+        self.assertEqual(len(self.world.named('addCoincident')), 4)
+
+
 class OtherAxes(Run):
     """Nothing may rest on which way the axes of a sketch on an origin plane point."""
 
