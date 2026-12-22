@@ -109,6 +109,22 @@ impl Frame {
                 }
                 json!({"kind":"nurbs","curve":curve})
             }
+            // The 3D sketch is written without this curve.
+            "not_carried" | "native" => {
+                let why = match geometry.get("why").and_then(Value::as_str) {
+                    Some(why) => why.to_owned(),
+                    None => {
+                        let native = geometry.get("native_kind").and_then(Value::as_str);
+                        format!(
+                            "source geometry \"{}\" has no neutral form",
+                            native.unwrap_or("unknown")
+                        )
+                    }
+                };
+                return Err(format!(
+                    "its 3D profile uses a curve the 3D sketch does not carry: {why}"
+                ));
+            }
             _ => {
                 return Err(format!(
                     "a 3D sketch extrude profile with {kind} geometry is not supported yet"
@@ -371,6 +387,18 @@ mod tests {
             }})).collect::<Vec<_>>(),
             "spatial_sketch_constraints":relations
         })
+    }
+
+    #[test]
+    fn a_profile_names_the_curve_its_3d_sketch_left_out() {
+        let why = "ellipses and elliptical arcs in a 3D sketch are not supported yet";
+        let reason = frame()
+            .geometry(&json!({"kind":"not_carried","why":why}))
+            .unwrap_err();
+        assert_eq!(
+            reason,
+            format!("its 3D profile uses a curve the 3D sketch does not carry: {why}")
+        );
     }
 
     #[test]

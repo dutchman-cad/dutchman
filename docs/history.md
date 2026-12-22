@@ -452,8 +452,9 @@ yet, and the report says which.
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
 points. Fusion curves and points projected, intersected, or included from model geometry, such
-as onto a curved face, are kept where the source last solved them and no longer follow the
-model; the report says how many. A Fusion constraint that cannot be read is reported and does
+as a model edge included in the sketch, are kept where the source last solved them and no longer
+follow the model; the report says how many. A curve projected onto a curved face comes in as a
+drawn curve, with no link to the model and no such note. A Fusion constraint that cannot be read is reported and does
 not drop the sketch. A spline is written as a dense curve through the source curve with fit points along
 it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry

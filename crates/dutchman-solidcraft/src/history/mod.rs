@@ -1771,7 +1771,12 @@ fn empty_sketch_reason(mapped: &Value) -> Option<String> {
         .pointer("/sketch/links")
         .and_then(Value::as_array)
         .is_none_or(Vec::is_empty);
-    let empty = points_empty && curves_empty && text_empty;
+    // A 3D sketch keeps its curves and points as wires, not in these lists.
+    let wires_empty = mapped
+        .pointer("/sketch/wires")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let empty = points_empty && curves_empty && text_empty && wires_empty;
     empty.then(|| "Empty sketch placeholder: cadmpeg supplied no drawable sketch geometry; the decoded model does not identify whether this sketch was empty in the source or its curves were not read yet".to_owned())
 }
 
@@ -2684,9 +2689,19 @@ fn map_into(
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
-                    let sketch_id = operation(feature)
-                        .pointer("/sketch/sketch")
-                        .and_then(Value::as_str);
+                    let binding = operation(feature);
+                    let spatial = binding.get("sketch").and_then(Value::as_str);
+                    // The source can state a 3D sketch's curves and none of them be written.
+                    if spatial.is_some_and(|id| {
+                        ctx.arena("spatial_sketch_entities")
+                            .iter()
+                            .any(|row| row.get("sketch").and_then(Value::as_str) == Some(id))
+                    }) {
+                        return "Empty sketch placeholder: none of its curves could be written"
+                            .to_owned();
+                    }
+                    let sketch_id = spatial
+                        .or_else(|| binding.pointer("/sketch/sketch").and_then(Value::as_str));
                     source_losses
                         .iter()
                         .find(|loss| sketch_id.is_some_and(|id| loss.subject == id))
@@ -7033,6 +7048,17 @@ mod tests {
             Ok(true)
         );
         assert!(history.features[0].get("flip").is_none());
+    }
+
+    #[test]
+    fn a_3d_sketch_is_empty_only_without_wires_and_points() {
+        let sketch = |wires: Value| {
+            serde_json::json!({"type": "sketch", "sketch": {
+                "points": [{"id": "origin"}], "curves": [], "wires": wires}})
+        };
+        let empty = empty_sketch_reason(&sketch(serde_json::json!([])));
+        assert!(empty.is_some_and(|why| why.contains("no drawable sketch geometry")));
+        assert!(empty_sketch_reason(&sketch(serde_json::json!([{"id": "w1"}]))).is_none());
     }
 }
 
