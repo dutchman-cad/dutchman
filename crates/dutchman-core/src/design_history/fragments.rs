@@ -132,6 +132,15 @@ impl Curve {
             _ => self == other,
         }
     }
+    // Carrier identity alone is insufficient: the caller also proves the
+    // endpoints and the interior of the selected path.
+    fn same_line_or_circle(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Line(..), Self::Line(..)) => self.shares_stretch(other),
+            (Self::Round(c, r, ..), Self::Round(d, s, ..)) => one_circle(c, r, d, s),
+            _ => false,
+        }
+    }
     // Whether two lines on one line, or two arcs on one circle, run together
     // over some length. Meeting end to end is not sharing.
     fn shares_stretch(self, other: Self) -> bool {
@@ -638,6 +647,18 @@ pub(super) fn ring(
         // Several picks can name the same bounded carrier and interval. Keep
         // one operand, but never collapse distinct spans merely by endpoints
         // (the two halves of a circle have the same endpoints).
+        if matches!(c, Curve::Oval(_))
+            && uses.iter().any(|(row, _, _): &(Value, P, P)| {
+                text(row, "entity").is_some_and(|other_id| {
+                    other_id != id
+                        && curves
+                            .get(other_id)
+                            .is_some_and(|other| c.same_carrier(*other))
+                })
+            })
+        {
+            return Err("coincident ellipse curves are not supported yet".into());
+        }
         let duplicate = uses.iter().any(|(row, start, end): &(Value, P, P)| {
             let Some(other) = text(row, "entity").and_then(|id| curves.get(id)) else {
                 return false;
@@ -646,7 +667,7 @@ pub(super) fn ring(
                 .get("interval")
                 .and_then(Value::as_array)
                 .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
-            c.same_carrier(*other)
+            (c.same_carrier(*other) || c.same_line_or_circle(*other))
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
@@ -655,8 +676,8 @@ pub(super) fn ring(
             duplicates += 1;
             continue;
         }
-        // Two carriers offering one stretch of the boundary leave no proof of
-        // which of them bounds it.
+        // Only the complete same path above can be merged. Partial overlaps
+        // still lack proof of a single boundary.
         let span = c.span(a, b);
         if spans
             .iter()
@@ -666,6 +687,17 @@ pub(super) fn ring(
                 "{}: two picked pieces run along one stretch",
                 c.coincident_refusal()
             ));
+        }
+        if spans.iter().any(|(carrier, used)| {
+            matches!((c, carrier), (Curve::Round(..), Curve::Round(..)))
+                && !c.same_carrier(*carrier)
+                && c.same_line_or_circle(*carrier)
+                && ((near(span.at(a), used.at(used.bounds().0))
+                    && near(span.at(b), used.at(used.bounds().1)))
+                    || (near(span.at(a), used.at(used.bounds().1))
+                        && near(span.at(b), used.at(used.bounds().0))))
+        }) {
+            return Err("complementary fragment arcs on one circle are not supported yet".into());
         }
         spans.push((c, span));
         uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
@@ -915,7 +947,9 @@ mod tests {
             assert_coincident(&boundary, &curves, "carriers");
         }
         let both = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
-        assert_coincident(&both, &curves, "carriers");
+        assert_eq!(ring(&both, &curves).unwrap().as_array().unwrap().len(), 5);
+        let partial = json!([{"entity":"bottom"},{"entity":"extra"}]);
+        assert_coincident(&partial, &curves, "carriers");
     }
 
     #[test]
@@ -947,7 +981,9 @@ mod tests {
         let resolved = ring(&close(&pieces), &curves).unwrap();
         assert_eq!(resolved.as_array().unwrap().len(), 8);
         let both = close(&[("a", 0, 2), ("a", 1, 2), ("b", 0, 3)]);
-        assert_coincident(&both, &curves, "carriers");
+        assert!(ring(&both, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
     }
 
     #[test]
@@ -1004,7 +1040,9 @@ mod tests {
         );
         assert_coincident(&json!([edge("a", 0, 3)]), &curves, "circles");
         let both = json!([edge("a", 1, 2), edge("b", 0, 2)]);
-        assert_coincident(&both, &curves, "circles");
+        assert!(ring(&both, &curves)
+            .unwrap_err()
+            .contains("not uniquely closed"));
     }
 
     #[test]
@@ -1028,7 +1066,46 @@ mod tests {
         let resolved = ring(&json!([edge("a", 0, 1)]), &curves).unwrap();
         assert_eq!(resolved[0]["interval"], json!([0., TAU]));
         let both = json!([edge("a", 0, 1), edge("b", 0, 1)]);
-        assert_coincident(&both, &curves, "circles");
+        assert_eq!(ring(&both, &curves).unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn shared_arc_keeps_one_edge_and_complementary_paths_are_named() {
+        let curves = sketch(&[
+            ("a", arc(0., 180.)),
+            ("b", arc(90., 270.)),
+            ("chord", line((0., 10.), (-10., 0.))),
+        ]);
+        let boundary = json!([edge("a", 1, 2), edge("b", 0, 2), {"entity":"chord"}]);
+        assert_eq!(
+            ring(&boundary, &curves).unwrap().as_array().unwrap().len(),
+            2
+        );
+        let halves = sketch(&[("a", arc(0., 180.)), ("b", arc(180., 360.))]);
+        assert!(ring(&json!([{"entity":"a"},{"entity":"b"}]), &halves)
+            .unwrap_err()
+            .contains("complementary fragment arcs"));
+    }
+
+    #[test]
+    fn shared_stretch_does_not_absorb_hole_boundaries() {
+        let mut curves = open_square(&[
+            ("bottom", line((0., 0.), (10., 0.))),
+            ("extra", line((4., 0.), (14., 0.))),
+        ]);
+        for (id, x) in [("hole_a", 3.), ("hole_b", 7.)] {
+            curves.insert(
+                id.into(),
+                json!({"kind":"circle", "center":{"u":x,"v":5.},"radius":1.}),
+            );
+        }
+        let outer = close(&[("bottom", 0, 2), ("bottom", 1, 2), ("extra", 0, 2)]);
+        assert_eq!(ring(&outer, &curves).unwrap().as_array().unwrap().len(), 5);
+        for id in ["hole_a", "hole_b"] {
+            let hole = ring(&json!([{"entity":id}]), &curves).unwrap();
+            assert_eq!(hole.as_array().unwrap().len(), 1);
+            assert_eq!(hole[0]["entity"], id);
+        }
     }
 
     #[test]
@@ -1163,6 +1240,18 @@ mod ellipse_tests {
         let far = Curve::Round((100., 100.), 1., 0., TAU, true);
         assert!(intersections(a, far).unwrap().is_empty());
         assert!(intersections(far, a).unwrap().is_empty());
+    }
+    #[test]
+    fn distinct_coincident_ellipse_picks_remain_named_refusals() {
+        let curves = BTreeMap::from([
+            ("first".into(), ellipse(0., None)),
+            ("second".into(), ellipse(0., None)),
+        ]);
+        assert!(
+            ring(&json!([{"entity":"first"},{"entity":"second"}]), &curves)
+                .unwrap_err()
+                .contains("coincident ellipse")
+        );
     }
     #[test]
     fn unproved_ellipse_intersections_are_refused() {
