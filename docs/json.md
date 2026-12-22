@@ -3126,6 +3126,18 @@ report names the work limit. Completed checkpoint batches remain checked if a la
 batch or the final opening check reaches a limit. No verification result rewrites this
 finished archive.
 
+The loss code `edge.check-failed` has stage `project` and severity `degraded`. It is
+emitted once per repaired edge, only after the repaired model passes cadmpeg's full check.
+Its subject names the edge, such as `edge 12`, or gives its whole CADIR identity when two
+edges have the same number. Its detail says which copy of the edge was wrong, by how much it
+missed the edge's ends, what was dropped, what is used instead, and which check failed, such as
+`its curve on face 7 missed the edge's ends by 0.8 mm and was dropped; the edge's 3D curve is
+used (check geometry_consistency.pcurve-mapped-through-face-surface-misses)`. When only the
+edge's direction was wrong, the direction is reversed and no curve is dropped. Two wrong copies
+of one edge are listed together, separated by `; `. The JSON report lists every repaired edge;
+the default text output names the first 20 and gives the count of the rest. No report fields
+are added.
+
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
 Its subject names the omitted body and its owning part when recorded (their CADIR identities if unnamed); its detail says
 `left out: <check> failed; not supported yet`. It is emitted once per omitted body,

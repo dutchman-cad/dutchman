@@ -2107,6 +2107,17 @@ If a CATPart file looks incomplete, open it in CATIA and save it again, then ret
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.
 
+When one saved copy of an edge fails cadmpeg's model checks and the other copies prove it
+wrong, we drop that copy and check the whole model again. A curve on a face, or a face's own
+3D curve for the edge, is dropped only when the edge's 3D curve meets both vertices. The 3D
+curve is dropped only when the curves on both faces meet the vertices and agree along the
+edge. An edge that runs against its curve is reversed only when that makes its ends meet.
+The repaired model is used only when it passes every check, each repaired body is still one
+closed solid with the same number of faces, and any volume the file states matches. A
+degraded `edge.check-failed` loss names the edge, the check, the distance, and the dropped
+copy. Seam edges, edges whose copies all disagree, and every other kind of failure are
+handled as before. No tolerance changes, and a file that passes the checks converts as before.
+
 When cadmpeg's model checks identify failing bodies, we leave out those bodies
 and convert the rest only if the retained design passes the checks again. Each omitted
 body is named in a loss with the failed check. Failures without a body attribution, or
