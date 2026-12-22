@@ -389,6 +389,11 @@ fn native_picks_refuse_what_their_identity_does_not_settle() {
     )
     .unwrap_err()
     .contains("differs from that face"));
+    // A normal rounded in its tenth digit, stated from an origin 500 mm along the plane.
+    let rounded = json!({"witness":{"curves":[],"surface":{"kind":"plane",
+        "origin":{"x":500.0,"y":0.0,"z":7.0},"normal":{"x":1e-10,"y":0.0,"z":1.0},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+    assert!(historical(Some(&selection(json!([face]), rounded)), "consumer", &plan).is_ok());
     // A face whose surface the state does not state has nothing to differ from.
     let other = json!([{"kind":"face","value":"test:brep:face#2"}]);
     assert!(historical(

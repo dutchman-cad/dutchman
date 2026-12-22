@@ -358,8 +358,11 @@ fn input_surface<'a>(state: &'a Value, face: &str) -> Option<&'a Value> {
         .filter(|surface| !matches!(kind(surface), None | Some("unknown")))
 }
 
-/// How far two statements of one plane may differ, in normals and in millimeters.
-const SAME_PLANE: f64 = 1e-8;
+/// How far the normals of two statements of one plane may differ, per cross component.
+const SAME_NORMAL: f64 = 1e-8;
+/// How far, in millimeters, the origin of one statement may lie from the plane of the other.
+/// Rounding in a normal grows with the distance between the origins.
+const SAME_OFFSET: f64 = 1e-6;
 
 /// Planes agree as planes: parallel normals of either sense, and one passing through the
 /// other's origin. Any other surface must be stated identically.
@@ -385,7 +388,7 @@ fn same_surface(first: &Value, second: &Value) -> bool {
         .zip(other_normal)
         .map(|((here, there), along)| (here - there) * along)
         .sum();
-    cross.iter().all(|part| part.abs() <= SAME_PLANE) && offset.abs() <= SAME_PLANE
+    cross.iter().all(|part| part.abs() <= SAME_NORMAL) && offset.abs() <= SAME_OFFSET
 }
 
 /// Refuses a face profile with a face the input topology states as curved.
