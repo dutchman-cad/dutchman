@@ -909,10 +909,9 @@ pub(super) fn swept_profile(
         .and_then(Value::as_array)
         .is_some_and(|picks| picks.iter().any(|pick| pick.get("resolved").is_some()))
     {
-        return Ok((
-            super::body::historical(selection, feature, plan)?,
-            Vec::new(),
-        ));
+        let faces = super::body::historical(selection, feature, plan)?;
+        super::body::require_planar(&faces, feature, plan)?;
+        return Ok((faces, Vec::new()));
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     let selection = sketches.profile_selection(selection.unwrap_or(&Value::Null), sketch)?;
@@ -1101,6 +1100,10 @@ fn extrude(
         }
         profile => swept_profile(profile, feature, plan, sketches)?,
     };
+    // A face has no sketch side to default to, so the design must state the travel.
+    if kind(&selected) == Some("historical") && operation.get("direction").is_none() {
+        return Err("it states no extrusion direction, which an extrude of a face needs".into());
+    }
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     if let Some(outside) = operation.get("outside") {
@@ -3138,6 +3141,82 @@ mod face_extent_tests {
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));
+    }
+
+    #[test]
+    fn a_native_face_pick_is_a_profile_for_extrude_revolve_and_sweep() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let mut plan = Plan::new(&d).unwrap();
+        let plane = json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},
+            "normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}});
+        plan.input_topologies = vec![json!({"id":"input","input_of":feature_id(2),
+            "faces":["test:brep:face#1"],
+            "face_geometry":[{"face":"test:brep:face#1","surface":plane}]})];
+        let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+            "witness":{"curves":[],"surface":plane},
+            "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        let sketches = Sketches::new(&d);
+        let binder = Binder::new(&d);
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"amount","value":{"kind":"literal","value":3.0}}});
+
+        let mut operation = json!({"profile":faces,"direction":{"kind":"profile_normal"},
+            "span":span,"output":output});
+        let (row, _) = extrude(&operation, &feature_id(2), &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+        operation.as_object_mut().unwrap().remove("direction");
+        assert!(
+            extrude(&operation, &feature_id(2), &plan, &sketches, &binder)
+                .unwrap_err()
+                .contains("no extrusion direction")
+        );
+
+        let operation = json!({"profile":faces,"output":output});
+        let (row, _) = revolve(&operation, &feature_id(2), &plan, &sketches, &binder).unwrap();
+        assert_eq!(
+            row["value"]["construction"]["value"]["profile"]["kind"],
+            "historical"
+        );
+
+        let mut section = faces.clone();
+        section["kind"] = json!("profile");
+        let operation = json!({"section":section,"path":super::super::tests::whole_sketch(1),
+            "controls":{},"guides":[],"limits":{},"output":output,
+            "native_options":{},"source_settings":{}});
+        let (row, _) = crate::design_history::sweep::project(
+            &operation,
+            &feature_id(2),
+            &plan,
+            &sketches,
+            &binder,
+        )
+        .unwrap();
+        assert_eq!(
+            row["value"]["shape"]["section"]["value"]["value"]["kind"],
+            "historical"
+        );
+
+        // A face the input states as curved is no profile.
+        plan.input_topologies[0]["face_geometry"][0]["surface"] = json!({"kind":"sphere"});
+        let mut unwitnessed = faces.clone();
+        unwitnessed["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("witness");
+        assert!(
+            swept_profile(Some(&unwitnessed), &feature_id(2), &plan, &sketches)
+                .unwrap_err()
+                .contains("not planar")
+        );
     }
 }
 

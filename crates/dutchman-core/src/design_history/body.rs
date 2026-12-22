@@ -335,7 +335,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -348,9 +348,98 @@ pub(super) fn historical(
     {
         return Err("some of its faces are not resolved in its input topology".into());
     }
+    // `faces` holds one face per pick, in pick order.
+    let picks = selection
+        .and_then(|selection| selection.pointer("/picks/value"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for (pick, face) in picks.zip(&faces) {
+        let cached = pick
+            .pointer("/witness/surface")
+            .filter(|surface| !surface.is_null());
+        if cached
+            .zip(input_surface(state, face))
+            .is_some_and(|(cached, held)| !same_surface(cached, held))
+        {
+            return Err(
+                "the surface the source cached for a picked face differs from that face in its input topology"
+                    .into(),
+            );
+        }
+    }
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
     )
+}
+
+/// The surface the input topology states for `face`, where it states one.
+fn input_surface<'a>(state: &'a Value, face: &str) -> Option<&'a Value> {
+    state
+        .get("face_geometry")?
+        .as_array()?
+        .iter()
+        .find(|row| text(row, "face") == Some(face))?
+        .get("surface")
+        .filter(|surface| !matches!(kind(surface), None | Some("unknown")))
+}
+
+/// How far the normals of two statements of one plane may differ, per cross component.
+const SAME_NORMAL: f64 = 1e-8;
+/// How far, in millimeters, the origin of one statement may lie from the plane of the other.
+/// Rounding in a normal grows with the distance between the origins.
+const SAME_OFFSET: f64 = 1e-6;
+
+/// Planes agree as planes: parallel normals of either sense, and one passing through the
+/// other's origin. Any other surface must be stated identically.
+fn same_surface(first: &Value, second: &Value) -> bool {
+    if kind(first) != Some("plane") || kind(second) != Some("plane") {
+        return first == second;
+    }
+    let read = |surface: &Value, key: &str| surface.get(key).and_then(vector);
+    let (Some(origin), Some(normal), Some(other_origin), Some(other_normal)) = (
+        read(first, "origin"),
+        read(first, "normal"),
+        read(second, "origin"),
+        read(second, "normal"),
+    ) else {
+        return false;
+    };
+    let [a, b, c] = normal;
+    let [d, e, f] = other_normal;
+    let cross = [b * f - c * e, c * d - a * f, a * e - b * d];
+    let offset: f64 = origin
+        .iter()
+        .zip(other_origin)
+        .zip(other_normal)
+        .map(|((here, there), along)| (here - there) * along)
+        .sum();
+    cross.iter().all(|part| part.abs() <= SAME_NORMAL) && offset.abs() <= SAME_OFFSET
+}
+
+/// Refuses a face profile with a face the input topology states as curved.
+pub(super) fn require_planar(selection: &Value, feature: &str, plan: &Plan) -> Result<(), String> {
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| text(state, "input_of") == Some(feature));
+    let curved = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|face| input_surface(state?, face))
+        .any(|surface| {
+            matches!(
+                kind(surface),
+                Some("cylinder" | "cone" | "sphere" | "torus" | "nurbs")
+            )
+        });
+    if curved {
+        return Err("a face profile that is not planar is not supported yet".into());
+    }
+    Ok(())
 }
 fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
@@ -632,11 +721,12 @@ fn named_with_resolved_native(
     for pick in picks {
         let target = pick.get("target").ok_or("its body target is missing")?;
         // A native target's source name sits beside it. It is provenance: the resolved
-        // identity alone binds the body.
-        let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
-        } else {
-            &["target", "resolved"]
+        // identity alone binds the pick. Cached geometry is allowed on face picks only,
+        // whose one caller proves the face is in the input state and compares the two.
+        let known: &[&str] = match (allow_native && kind(target) == Some("native"), expected) {
+            (true, "face") => &["target", "resolved", "native", "witness"],
+            (true, _) => &["target", "resolved", "native"],
+            (false, _) => &["target", "resolved"],
         };
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {

@@ -2490,6 +2490,7 @@ fn map_into(
         ctx.curved_end = false;
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
+            .or_else(|| base::assumed_pick(feature, ctx.design, source_losses))
         {
             Err(reason)
         } else {

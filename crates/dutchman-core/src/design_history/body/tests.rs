@@ -759,3 +759,128 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+#[test]
+fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","faces":["test:brep:face#1"]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "witness":{"point":{"x":1.0,"y":2.0,"z":3.0},"curves":[]},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap()["value"]["faces"],
+        json!(["test:brep:face#1"])
+    );
+
+    // A part of the entity changes what is picked, so it is still refused.
+    let mut restricted = selection.clone();
+    restricted["picks"]["value"][0]["domain"] =
+        json!({"kind":"fragment","value":{"index":0,"count":2}});
+    assert!(historical(Some(&restricted), "consumer", &plan).is_err());
+
+    // Without a resolved identity the name alone picks nothing.
+    selection["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap_err(),
+        "a native face reference is not supported yet"
+    );
+}
+
+#[test]
+fn native_picks_refuse_what_their_identity_does_not_settle() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane = json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":7.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["test:brep:face#1","test:brep:face#2"],"bodies":["test:model:body#1"],
+        "face_geometry":[{"face":"test:brep:face#1","surface":plane}]})];
+    let face = json!({"kind":"face","value":"test:brep:face#1"});
+    let selection = |resolved: Value, extra: Value| {
+        let mut pick = json!({"target":{"kind":"native","value":{}},"resolved":resolved});
+        pick.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+    };
+    let context = json!({"context":{"kind":"definition","value":{"definition":"test:model:product-definition#1"}}});
+    let resolution = json!({"resolution":{"kind":"alias"}});
+    for extra in [context, resolution] {
+        assert!(historical(
+            Some(&selection(json!([face]), extra.clone())),
+            "consumer",
+            &plan
+        )
+        .is_err());
+        let body = json!([{"kind":"body","value":"test:model:body#1"}]);
+        assert!(input_bodies(&selection(body, extra), "consumer", &plan).is_err());
+    }
+    let outside = json!([{"kind":"face","value":"test:brep:face#9"}]);
+    assert_eq!(
+        historical(Some(&selection(outside, json!({}))), "consumer", &plan).unwrap_err(),
+        "some of its faces are not resolved in its input topology"
+    );
+    let two = json!([face, {"kind":"face","value":"test:brep:face#2"}]);
+    assert!(historical(Some(&selection(two, json!({}))), "consumer", &plan).is_err());
+
+    // The same plane stated from another of its points, facing the other way, agrees.
+    let witness = |z: f64, normal: f64| {
+        json!({"witness":{"curves":[],"surface":{"kind":"plane",
+        "origin":{"x":4.0,"y":5.0,"z":z},"normal":{"x":0.0,"y":0.0,"z":normal},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}})
+    };
+    assert!(historical(
+        Some(&selection(json!([face]), witness(7.0, -1.0))),
+        "consumer",
+        &plan
+    )
+    .is_ok());
+    assert!(historical(
+        Some(&selection(json!([face]), witness(8.0, 1.0))),
+        "consumer",
+        &plan
+    )
+    .unwrap_err()
+    .contains("differs from that face"));
+    // A normal rounded in its tenth digit, stated from an origin 500 mm along the plane.
+    let rounded = json!({"witness":{"curves":[],"surface":{"kind":"plane",
+        "origin":{"x":500.0,"y":0.0,"z":7.0},"normal":{"x":1e-10,"y":0.0,"z":1.0},
+        "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+    assert!(historical(Some(&selection(json!([face]), rounded)), "consumer", &plan).is_ok());
+    // A face whose surface the state does not state has nothing to differ from.
+    let other = json!([{"kind":"face","value":"test:brep:face#2"}]);
+    assert!(historical(
+        Some(&selection(other, witness(8.0, 1.0))),
+        "consumer",
+        &plan
+    )
+    .is_ok());
+}
+
+#[test]
+fn an_earlier_result_is_not_bound_by_a_witnessed_native_pick() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions.insert("maker".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#1"}]})];
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
+    assert!(combine_selection(Some(&selection), "consumer", &plan)
+        .unwrap_err()
+        .contains("native body reference"));
+    selection["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("witness");
+    let (row, _) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    assert_eq!(row["kind"], "generated");
+}

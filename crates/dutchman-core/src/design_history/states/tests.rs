@@ -1033,3 +1033,82 @@ fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
     let own = refusal(&itself, Value::clone);
     assert!(own.contains("does not come earlier"), "{own}");
 }
+
+/// Projects [`history`] with its second feature restated as `operation`, given a native
+/// pick of one face and of the body of the state before it, and returns that feature's row.
+fn restated_second_feature(operation: impl FnOnce(&Value, &Value) -> Value) -> Value {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let held = &input["face_geometry"][0];
+    let native = json!({"codec":"f3d","value":{"kind":"integers","value":[3]}});
+    let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"native":native,
+        "witness":{"curves":[],"surface":held["surface"]},
+        "resolved":[{"kind":"face","value":held["face"]}]}]}});
+    let bodies = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"native":native,
+        "resolved":[{"kind":"body","value":input["bodies"][0]}]}]}});
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let current = &mut wire["design"]["features"][1]["definition"]["operation"];
+    let mut restated = operation(&faces, &bodies);
+    // An extrude keeps everything the history states but its profile.
+    if restated["kind"] == "extrude" {
+        let profile = restated["value"]["profile"].take();
+        restated = current.clone();
+        restated["value"]["profile"] = profile;
+    }
+    *current = restated;
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Hole")
+        .unwrap()["definition"]["value"]
+        .clone()
+}
+
+#[test]
+fn a_delete_face_with_a_native_pick_is_projected() {
+    let row = restated_second_feature(|faces, _| {
+        json!({"kind":"delete_faces","value":{"faces":faces,"heal":{"kind":"extend"},
+            "native_options":{},"source_settings":{}}})
+    });
+    assert_eq!(row["kind"], "delete_face", "{row}");
+    assert_eq!(row["value"]["faces"]["kind"], "historical");
+}
+
+#[test]
+fn an_extrude_of_a_natively_picked_face_is_projected() {
+    let row =
+        restated_second_feature(|faces, _| json!({"kind":"extrude","value":{"profile":faces}}));
+    assert_eq!(row["kind"], "extrude", "{row}");
+    assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+}
+
+#[test]
+fn mirrors_and_linear_patterns_of_a_natively_picked_body_are_projected() {
+    let vector = |x: f64, y: f64, z: f64| json!({"x":x,"y":y,"z":z});
+    let construction =
+        |resolved: Value| json!({"inputs":[],"after":[],"resolved_in":{},"resolved":resolved});
+    let mirror = json!({"kind":"mirror","value":{"plane":construction(json!({
+        "origin":vector(0.0, 0.0, 0.0),"normal":vector(1.0, 0.0, 0.0),
+        "x_axis":vector(0.0, 1.0, 0.0)}))}});
+    let linear = json!({"kind":"linear","value":{"first":{
+        "direction":construction(vector(1.0, 0.0, 0.0)),
+        "run":{"spacing":{"kind":"pitch","value":{
+            "count":{"kind":"literal","value":3},"pitch":{"kind":"literal","value":20.0}}},
+            "increments":[]}}}});
+    for layout in [mirror, linear] {
+        let row = restated_second_feature(|_, bodies| {
+            json!({"kind":"pattern","value":{
+                "seeds":{"kind":"bodies","bodies":bodies},"layout":layout,
+                "instances":{"kind":"implicit","value":[]},
+                "native_options":{},"source_settings":{}}})
+        });
+        assert_eq!(row["kind"], "pattern", "{row}");
+        assert_eq!(row["value"]["seeds"][0]["value"]["kind"], "historical");
+    }
+}
