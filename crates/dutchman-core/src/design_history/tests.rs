@@ -1148,6 +1148,39 @@ fn creo_datum_provenance_converts_with_an_info_note() {
 }
 
 #[test]
+fn a_plane_with_construction_identifiers_stays_at_its_stored_position_with_a_note() {
+    let integer = |id: i64| json!({"kind":"integer","value":{"kind":"literal","value":id}});
+    let mut row = creo_datum();
+    row["definition"]["operation"]["value"]["native_options"] = json!({
+        "solidedge:plane-construction-selector-object": integer(11),
+        "solidedge:plane-first-parent-object": integer(12),
+        "solidedge:plane-second-parent-object": integer(0),
+        "solidedge:plane-third-parent-object": integer(0)
+    });
+    let mut ir = design_only(vec![row.clone()], vec![], None);
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    assert_eq!(
+        operation(&rows(&ir)[0])["value"]["frame"]["origin"]["z"],
+        4.0
+    );
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/option-ignored")
+            && loss.severity == crate::Severity::Info
+            && loss.detail.contains("keeps its stored position")
+    }));
+
+    row["definition"]["operation"]["value"]["native_options"]["solidedge:unknown"] = integer(1);
+    let mut ir = design_only(vec![row], vec![], None);
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 1);
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("design-history/option-ignored")));
+}
+
+#[test]
 fn inventor_datum_display_flags_preserve_the_resolved_plane() {
     for flag in [true, false] {
         let mut row = creo_datum();

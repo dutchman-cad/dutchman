@@ -1090,6 +1090,10 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
+                report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
+                    "the plane keeps its stored position; the link to what the plane was made from isn't kept");
+            }
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
