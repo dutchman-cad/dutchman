@@ -476,3 +476,6 @@ silently importing only one of them. Missing or ambiguous evidence keeps the
 original geometry and a named reason.
 
 Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
+
+Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.
