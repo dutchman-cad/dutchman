@@ -734,8 +734,7 @@ fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     let legacy = |row: &Value| {
         // Retain the existing single-document fallback only for non-stream IDs.
         // Stream identities must agree on member, stream, and record.
-        key.is_none()
-            && text(row, "id").is_some_and(|c| unqualified(c) == wanted)
+        key.is_none() && text(row, "id").is_some_and(|c| unqualified(c) == wanted)
     };
     let has_legacy = all().any(legacy);
     let mut near = all().filter(|row| {
