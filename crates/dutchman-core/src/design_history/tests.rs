@@ -3862,12 +3862,12 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
 #[test]
 fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
     for family in ["joint", "rigid_group"] {
-        for suppressed in [false, true] {
+        for (suppressed, rolled_back) in [(false, false), (true, false), (false, true)] {
             let unread = json!({"kind":"unresolved",
                 "value":{"family":family,"native_options":{},"source_settings":{}}});
             let mut step = feature(1, "Step", unread);
             step["suppressed"] = json!({"kind":"literal","value":suppressed});
-            let ir = design_only(vec![step], Vec::new(), None);
+            let ir = design_only(vec![step], Vec::new(), rolled_back.then_some(1));
             let mut report = Report::default();
             let (projected, counts) = super::project(&ir, &mut report).unwrap();
             assert_eq!(counts.unprojected, 0, "{family}");
@@ -3880,8 +3880,8 @@ fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
                     .iter()
                     .filter(|loss| loss.detail.contains(super::UNREAD_JOINT))
                     .count(),
-                usize::from(!suppressed),
-                "{family} {suppressed}"
+                usize::from(!suppressed && !rolled_back),
+                "{family} {suppressed} {rolled_back}"
             );
         }
     }

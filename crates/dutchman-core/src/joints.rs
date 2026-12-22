@@ -144,6 +144,17 @@ fn feature_rows(
     // Export reads mixed part and assembly timelines. Only these steps can hold parts
     // together; the history projection reads the others and reports their gaps.
     if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        // A suppressed joint that can't be read holds nothing, so nothing is missing. Its
+        // stored state is the real one here: a configuration that overrides it never gets
+        // this far.
+        if operation_kind == "unresolved"
+            && feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Ok(());
+        }
         out.extend(unread_feature(
             id,
             feature,
@@ -248,12 +259,7 @@ fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
             let family = operation
                 .and_then(|operation| operation.pointer("/value/family"))
                 .and_then(Value::as_str);
-            // A suppressed step holds nothing, so there is nothing to report as missing.
-            let suppressed = feature
-                .pointer("/suppressed/value")
-                .and_then(Value::as_bool)
-                == Some(true);
-            usize::from(!suppressed && matches!(family, Some("joint" | "rigid_group")))
+            usize::from(matches!(family, Some("joint" | "rigid_group")))
         }
         Some("rigid_group") => {
             count("/value/members").map_or(1, |members| members.saturating_sub(1).max(1))

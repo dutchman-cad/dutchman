@@ -190,7 +190,7 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 /// What the report says of a joint or rigid group that the design reader could not decode.
-pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts it holds may sit where Fusion last stored them";
+pub const UNREAD_JOINT: &str = "this joint can't be read yet. It changes no body, but parts may not sit where the joint puts them.";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -946,7 +946,8 @@ impl Plan {
                 {
                     properties.insert("unread_joint".into(), json!("true"));
                 }
-                if header.suppressed != Some(true) {
+                // A suppressed or rolled back step holds nothing, so nothing is missing.
+                if header.suppressed != Some(true) && !header.rolled_back {
                     report.push_coded(
                         Severity::Degraded,
                         &header.name,
