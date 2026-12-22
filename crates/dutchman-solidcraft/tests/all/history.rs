@@ -21368,7 +21368,7 @@ fn face_extrudes_start_on_their_own_proven_profile_face() {
     );
     for (offset, target, mapped) in [
         (0.0, "0.52.0", true),
-        (1.0, "0.52.0", false),
+        (1.0, "0.51.2", false),
         (0.0, "0.51.2", false),
     ] {
         let model = face_extrude(true, |definition| {
@@ -33388,4 +33388,99 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         "{}",
         history_line(&report)
     );
+}
+
+#[test]
+fn object_offset_face_extrude_to_work_plane_preserves_world_travel() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for up in [true, false] {
+        for cut in [true, false] {
+            let z = match (up, cut) {
+                (true, false) => 14.0,
+                (false, false) => -4.0,
+                (true, true) => 6.0,
+                (false, true) => 4.0,
+            };
+            let model = face_extrude(up, |definition| {
+                definition["op"] = json!(if cut { "cut" } else { "join" });
+                definition["extent"]["side"]["termination"] = json!({"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":z},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+            });
+            let (bytes, report) = written_with(&model, &replaying(&cli));
+            assert!(
+                history_line(&report).starts_with("3 of 3 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
+            let volume = volumes(&cli, &bytes);
+            assert_eq!(volume.len(), 1);
+            let expected = if cut { 600.0 } else { 1400.0 };
+            assert!(
+                (volume[0] - expected).abs() < 1e-3,
+                "{up} {cut}: {volume:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn object_offset_face_start_with_offset_refuses_an_object_end() {
+    let _integration_test = crate::parallel_test();
+    let model = face_extrude(true, |definition| {
+        definition["start"] = json!({"kind":"from_face", "offset":1.0,
+            "face":{"kind":"historical", "value":{
+                "state":"test:face:feature-input#3",
+                "faces":["test:face:historical-face#target"],
+                "native":"synthetic start face"}}});
+        definition["extent"]["side"]["termination"] = json!({"kind":"to_plane", "native":"synthetic plane", "plane":{"origin":{"x":0.0,"y":0.0,"z":14.0},"normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}});
+    });
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.52.0".parse().unwrap()));
+    let (_, report) = convert(&model, &writer);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/face-extrude-object")));
+}
+
+#[test]
+fn object_offset_normal_planes_and_curved_refusals() {
+    let _integration_test = crate::parallel_test();
+    for (kind, expected) in [
+        ("plane", None),
+        ("torus", Some("torus")),
+        ("slanted", Some("slanted plane")),
+    ] {
+        let surface = if matches!(kind, "plane" | "slanted") {
+            json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
+                "normal":{"x":0.0,"y":if kind == "slanted" { 0.6 } else { 0.0 },"z":0.8},"u_axis":{"x":1.0,"y":0.0,"z":0.0}})
+        } else {
+            torus_ring()
+        };
+        let model = historical_curved_end("join", surface);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]
+            ["extent"]["side"]["termination"];
+        termination["offset_kind"] = json!("distance");
+        termination["offset"] = json!(2.0);
+        let model = cube_model(&wire);
+        let (document, report) = convert(&model, &trim_extent_writer());
+        if let Some(surface) = expected {
+            assert!(
+                history_line(&report).contains(&format!("normal offset of a {surface}")),
+                "{}",
+                history_line(&report)
+            );
+        } else {
+            let row = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == "Face extent")
+                .unwrap();
+            assert!(row["extent"].get("distance").is_some(), "{row}");
+            assert!(row["extent"].get("to_offset").is_none());
+        }
+    }
 }

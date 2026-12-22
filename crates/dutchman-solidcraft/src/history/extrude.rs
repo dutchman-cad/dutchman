@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::profile::profile;
-use super::sketch::{dot, number, unit, v3};
+use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
@@ -26,6 +26,9 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
+
+/// Object geometry stays fixed when replay mirrors the profile sketch.
+pub(super) const OBJECT_FRAME: &str = "_face_object_frame";
 
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
@@ -283,6 +286,24 @@ pub(crate) fn map(
         }
     }
     let definition = &reduced_definition;
+    if face_profile {
+        for path in [
+            "/extent/side/termination/face",
+            "/extent/side/termination/target",
+        ] {
+            if let Some(value) = definition
+                .pointer(path)
+                .filter(|selection| {
+                    selection.get("kind").and_then(Value::as_str) == Some("historical")
+                })
+                .and_then(|selection| selection.get("value"))
+            {
+                if super::face_profile::is_cylinder_end(feature, value, ctx) {
+                    return Err("a face-profile extrude to a cylinder is not supported yet: its terminal side needs a travel proof independent of the assumed profile normal".to_owned());
+                }
+            }
+        }
+    }
     let mut extent = extent(
         feature,
         definition.get("extent"),
@@ -290,13 +311,21 @@ pub(crate) fn map(
         ctx,
         sketch.normal,
     )?;
-    if face_profile
+    let object_frame = face_profile
         && (extent.contains_key("to")
             || extent.contains_key(PLANE_END)
             || extent.contains_key("from")
-            || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face"))
-    {
-        return Err("an extrude of a face to or from an object is not mapped yet".to_owned());
+            || matches!(
+                definition.pointer("/start/kind").and_then(Value::as_str),
+                Some("from_face" | "from_plane")
+            ));
+    // A start plane alone is a start offset, which every target takes.
+    let object_ends = extent.contains_key("to")
+        || extent.contains_key(PLANE_END)
+        || extent.contains_key("from")
+        || definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face");
+    if object_ends && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+        return Err("an extrude of a face to or from an object is not mapped yet on this target; choose SolidCraft 0.52 or newer".to_owned());
     }
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens the extrude.
@@ -419,6 +448,42 @@ pub(crate) fn map(
             let offset = if forward { offset } else { -offset };
             start_height += offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
+        }
+    }
+    // The end's side is read from world geometry here, not from the profile normal.
+    let mut world_side = false;
+    if object_frame {
+        if let Some(point) = extent.get("to").or_else(|| extent.get(PLANE_END)) {
+            // The start offset follows the true travel, which only the replay settles.
+            if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
+                && number(definition.pointer("/start/offset")).is_some_and(|offset| offset != 0.0)
+            {
+                return Err(
+                    "an extrude of a face to or from an object with an offset starting face is not supported yet"
+                        .to_owned(),
+                );
+            }
+            world_side = true;
+            let point = v3(Some(point))
+                .or_else(|| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+                .ok_or("its terminating object point is malformed")?;
+            let height: f64 = point
+                .iter()
+                .zip(sketch.origin)
+                .zip(sketch.normal)
+                .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
+                .sum();
+            let travel = height - start_height;
+            if !travel.is_finite() || travel.abs() <= 1e-9 {
+                return Err(
+                    "its terminating object has no uniquely resolved travel from the starting face"
+                        .to_owned(),
+                );
+            }
+            extent.insert(
+                "direction".to_owned(),
+                json!(if travel > 0.0 { "positive" } else { "negative" }),
+            );
         }
     }
     if let Some(plane) = extent.remove(PLANE_END) {
@@ -583,6 +648,16 @@ pub(crate) fn map(
             fields.insert("curves".to_owned(), json!(curves));
         }
     }
+    if object_frame {
+        if let Some(fields) = out.as_object_mut() {
+            let offset =
+                definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane");
+            fields.insert(
+                OBJECT_FRAME.to_owned(),
+                json!({"offset": offset, "base": base, "terminal": world_side}),
+            );
+        }
+    }
     if outside_proof {
         let targets = definition
             .get("targets")
@@ -642,6 +717,53 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
+}
+
+/// Keep world-space starts and travel unchanged when the face sketch is mirrored.
+pub(super) fn mirror_object_extent(feature: &mut Value) {
+    if feature.get(OBJECT_FRAME).is_none() {
+        return;
+    }
+    let offset_frame = feature
+        .pointer("/_face_object_frame/offset")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let terminal = feature
+        .pointer("/_face_object_frame/terminal")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let frame_base = number(feature.pointer("/_face_object_frame/base")).unwrap_or(0.0);
+    if let Some(extent) = feature.get_mut("extent").and_then(Value::as_object_mut) {
+        if let Some(direction) = extent
+            .get("direction")
+            .and_then(Value::as_str)
+            .filter(|_| terminal)
+        {
+            let flipped = match direction {
+                "positive" => "negative",
+                "negative" => "positive",
+                _ => direction,
+            };
+            extent.insert("direction".to_owned(), json!(flipped));
+        }
+        if let Some(offset) = extent
+            .get("start_offset")
+            .and_then(Value::as_str)
+            .filter(|_| offset_frame)
+        {
+            // Only the plane's height changes sign; `base` runs along the profile normal.
+            let base = frame_base;
+            let flipped = offset
+                .strip_suffix(" mm")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|_| base != 0.0)
+                .map_or_else(
+                    || super::revolve::negated(offset),
+                    |value| mm(2.0 * base - value),
+                );
+            extent.insert("start_offset".to_owned(), json!(flipped));
+        }
+    }
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
@@ -1064,6 +1186,26 @@ fn side(
                     );
                 }
             }
+            if termination.get("offset_kind").and_then(Value::as_str) == Some("distance") {
+                let historical = selection.and_then(|s| s.get("value"));
+                let surface = super::faces::historical_surface(ctx, feature, historical)
+                    .unwrap_or("unresolved");
+                normal_offset_surface(surface)?;
+                let (origin, face_normal) = super::faces::start_plane(ctx, feature, selection)?;
+                if dot(face_normal, normal).abs() < ALONG_NORMAL {
+                    return Err("a normal offset of a slanted plane extent face is not supported yet".into());
+                }
+                let amount = number(termination.get("offset"))
+                    .ok_or("its normal object offset is malformed")?;
+                let point = normal_offset_point(origin, face_normal, amount)?;
+                if ctx.builds {
+                    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+                        return Err("a normal-offset plane extent requires SolidCraft 0.46 or newer; choose a newer target".into());
+                    }
+                    return Ok(Side::ToPlane(point));
+                }
+                return Ok(Side::ToObject(point, None));
+            }
             let point = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -1177,6 +1319,29 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
                 json!({"x": point[0], "y": point[1], "z": point[2]}),
             );
         }
+    }
+}
+
+fn normal_offset_surface(surface: &str) -> Result<(), String> {
+    if surface == "plane" {
+        Ok(())
+    } else {
+        Err(format!(
+            "a normal offset of {} {surface} extent face is not supported yet",
+            if surface == "unresolved" { "an" } else { "a" }
+        ))
+    }
+}
+
+/// CADIR Distance moves the target along its own normals, independently of travel.
+fn normal_offset_point(origin: V3, normal: V3, amount: f64) -> Result<V3, String> {
+    let [x, y, z] = origin;
+    let [nx, ny, nz] = normal;
+    let point = [x + nx * amount, y + ny * amount, z + nz * amount];
+    if point.iter().all(|v| v.is_finite()) {
+        Ok(point)
+    } else {
+        Err("its normal object offset is too large; not supported yet".into())
     }
 }
 
@@ -1977,5 +2142,57 @@ mod measured_outside_tests {
         let before = history.features.clone();
         assert!(rebuild_outside(&mut history, 1, &[oversized]).is_err());
         assert_eq!(history.features, before);
+    }
+}
+
+#[cfg(test)]
+mod normal_object_offset_tests {
+    use super::*;
+
+    #[test]
+    fn object_offset_surface_refusals_name_the_carrier() {
+        assert!(normal_offset_surface("plane").is_ok());
+        for kind in ["cylinder", "cone", "sphere", "torus", "nurbs", "unresolved"] {
+            assert!(normal_offset_surface(kind).unwrap_err().contains(kind));
+        }
+    }
+
+    #[test]
+    fn object_offset_plane_sign_and_overflow() {
+        for sign in [-1.0, 1.0] {
+            for amount in [-2.5, 2.5] {
+                assert_eq!(
+                    normal_offset_point([3.0, 4.0, 9.0], [0.0, 0.0, sign], amount).unwrap(),
+                    [3.0, 4.0, 9.0 + sign * amount]
+                );
+            }
+        }
+        let origin = [0.0, 0.0, f64::MAX];
+        assert!(normal_offset_point(origin, [0.0, 0.0, 1.0], f64::MAX).is_err());
+    }
+
+    #[test]
+    fn object_offset_mirror_keeps_the_side_base() {
+        let mut feature = json!({"_face_object_frame":{"offset":true,"base":2.0,"terminal":false},
+            "extent":{"direction":"positive","start_offset":"5 mm"}});
+        mirror_object_extent(&mut feature);
+        assert_eq!(feature["extent"]["start_offset"], mm(-1.0));
+        assert_eq!(feature["extent"]["direction"], "positive");
+    }
+
+    #[test]
+    fn object_offset_mirror_preserves_world_frame() {
+        let mut feature = json!({"_face_object_frame":{"offset":true,"terminal":true},
+            "extent":{"direction":"positive","start_offset":"3 mm","to":[0.0,0.0,12.0]}});
+        mirror_object_extent(&mut feature);
+        assert_eq!(feature["extent"]["direction"], "negative");
+        assert_eq!(feature["extent"]["to"], json!([0.0, 0.0, 12.0]));
+        let once = feature.clone();
+        mirror_object_extent(&mut feature);
+        assert_eq!(feature["extent"]["direction"], "positive");
+        assert_ne!(
+            feature["extent"]["start_offset"],
+            once["extent"]["start_offset"]
+        );
     }
 }

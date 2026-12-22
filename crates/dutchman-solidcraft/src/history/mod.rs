@@ -3409,6 +3409,12 @@ pub(crate) fn prove_blends(
                             fields.insert(key.to_owned(), value.clone());
                         }
                     }
+                    if let Some(feature) = history
+                        .features
+                        .get_mut(pending.feature.saturating_add(inserted))
+                    {
+                        extrude::mirror_object_extent(feature);
+                    }
                     // A one-sided partial revolve was signed for the assumed side.
                     if let Some(fields) = history
                         .features
@@ -3496,6 +3502,7 @@ pub(crate) fn prove_blends(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
+            fields.remove(extrude::OBJECT_FRAME);
             fields.remove(extrude::OUTSIDE_RESULT);
         }
         let shape_result = history
