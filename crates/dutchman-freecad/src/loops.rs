@@ -101,6 +101,37 @@ pub(crate) fn join_ends(sketch: &mut Value) {
     }
 }
 
+/// Leaves out a tangent between two curves that meet at a corner. The macro already joins their
+/// ends there, and FreeCAD's solver calls a whole-curve tangent on top of that redundant, which
+/// fails the feature. The curves are saved where they solved, so the shape does not change.
+pub(crate) fn drop_joined_tangents(sketch: &mut Value) {
+    let ends_of: Vec<Vec<u64>> = sketch
+        .get("curves")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|curve| {
+            ends(curve)
+                .into_iter()
+                .flat_map(|(a, b)| [a, b])
+                .filter_map(Value::as_u64)
+                .collect()
+        })
+        .collect();
+    let meet = |constraint: &Value| {
+        let curve = |key: &str| {
+            let index = usize::try_from(constraint.get(key)?.as_u64()?).ok()?;
+            ends_of.get(index)
+        };
+        matches!((curve("a"), curve("b")), (Some(a), Some(b)) if a.iter().any(|end| b.contains(end)))
+    };
+    if let Some(constraints) = sketch.get_mut("constraints").and_then(Value::as_array_mut) {
+        constraints.retain(|constraint| {
+            constraint.get("type").and_then(Value::as_str) != Some("tangent") || !meet(constraint)
+        });
+    }
+}
+
 /// A closed loop of a sketch: its curves, and points along it in order.
 struct Loop {
     ids: Vec<String>,
@@ -356,5 +387,20 @@ mod tests {
         assert!(outermost(&sketch).is_err());
         sketch["curves"].as_array_mut().unwrap().remove(4);
         assert_eq!(outermost(&sketch).unwrap(), None);
+    }
+
+    #[test]
+    fn only_tangents_between_curves_that_meet_are_left_out() {
+        let mut sketch = json!({"curves": [
+                {"id": "l1", "type": "line", "a": 0, "b": 1},
+                {"id": "a1", "type": "arc", "a": 1, "b": 2, "c": 3},
+                {"id": "c1", "type": "circle", "c": 4, "r": 1}],
+            "constraints": [{"type": "tangent", "a": 0, "b": 1},
+                {"type": "tangent", "a": 0, "b": 2}, {"type": "equal", "a": 0, "b": 1}]});
+        drop_joined_tangents(&mut sketch);
+        assert_eq!(
+            sketch["constraints"],
+            json!([{"type": "tangent", "a": 0, "b": 2}, {"type": "equal", "a": 0, "b": 1}])
+        );
     }
 }

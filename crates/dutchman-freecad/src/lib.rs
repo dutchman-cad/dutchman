@@ -4,6 +4,7 @@ mod bodies;
 mod generate;
 mod loops;
 mod prefix;
+mod primitives;
 mod revolve;
 mod rows;
 pub mod run;

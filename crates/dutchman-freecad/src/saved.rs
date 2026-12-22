@@ -1,13 +1,13 @@
 //! The macro for a history read from a saved design, where there is no decoded model.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use dutchman_core::{Check, Error, FeatureStatus, Mode, Outcome, Report, Severity};
 use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, loops, revolve, run, FreeCadWriter, SHOW};
+use crate::{bodies, generate, loops, primitives, revolve, run, FreeCadWriter, SHOW};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str =
@@ -151,7 +151,8 @@ impl FreeCadWriter {
     }
 }
 
-/// The rows as the generator takes them: expressions as values, symmetric distances as totals,
+/// The rows as the generator takes them: boxes and cylinders as sketches and extrudes,
+/// expressions as values, symmetric distances as totals,
 /// patterned features by name, axes as lines, and offset planes as custom ones. Refuses what
 /// the generator would silently get wrong. `bounds` is the finished shape's box, when there is
 /// a finished shape to compare the rebuild with.
@@ -172,22 +173,42 @@ fn prepared(
     if rows.iter().all(|row| kind_of(row) == "sketch") {
         return Err("the part has no feature to rebuild".to_owned());
     }
-    let mut rows = evaluated_rows(rows, parameters)?;
+    let mut taken: HashSet<String> = names.values().cloned().collect();
+    let mut last = names.keys().copied().max().unwrap_or(0);
     let mut sketches: HashMap<u64, Value> = HashMap::new();
-    for row in &mut rows {
+    let mut ready = Vec::new();
+    for row in evaluated_rows(rows, parameters)? {
         let name = row
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("feature")
             .to_owned();
-        adapt(row, &names, &sketches, bounds).map_err(|why| format!("feature {name:?}: {why}"))?;
-        if kind_of(row) == "sketch" {
-            if let Some(id) = row.get("id").and_then(Value::as_u64) {
-                sketches.insert(id, row.clone());
+        let named = |why: String| format!("feature {name:?}: {why}");
+        let steps = match kind_of(&row) {
+            kind @ ("box" | "cylinder") => {
+                only(&row, used(kind).unwrap_or_default(), NEUTRAL).map_err(named)?;
+                last = last
+                    .checked_add(1)
+                    .ok_or_else(|| named("the design has no id left".to_owned()))?;
+                let mut label = format!("{name} sketch");
+                while !taken.insert(label.clone()) {
+                    label.push('_');
+                }
+                Vec::from(primitives::split(&row, last, &label).map_err(named)?)
             }
+            _ => vec![row],
+        };
+        for mut row in steps {
+            adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
+            if kind_of(&row) == "sketch" {
+                if let Some(id) = row.get("id").and_then(Value::as_u64) {
+                    sketches.insert(id, row.clone());
+                }
+            }
+            ready.push(row);
         }
     }
-    Ok(rows)
+    Ok(ready)
 }
 
 fn kind_of(row: &Value) -> &str {
@@ -217,6 +238,16 @@ const NEUTRAL: &[&str] = &[
 fn used(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
         "sketch" => &["plane", "sketch"],
+        "box" => &[
+            "corner",
+            "length",
+            "width",
+            "height",
+            "operation",
+            "centred",
+            "turn",
+        ],
+        "cylinder" => &["base", "axis", "radius", "height", "operation"],
         "extrude" => &["sketch", "profiles", "extent", "operation"],
         "revolve" => &[
             "sketch",
@@ -315,11 +346,18 @@ fn adapt(
             }
             if let Some(sketch) = row.get_mut("sketch") {
                 loops::join_ends(sketch);
+                loops::drop_joined_tangents(sketch);
             }
         }
         "extrude" => {
             profiles(row, sketches)?;
-            extrude(row.get_mut("extent").ok_or("it has no extent")?)?;
+            let cut = row.get("operation").and_then(Value::as_str) == Some("cut");
+            let extent = row.get_mut("extent").ok_or("it has no extent")?;
+            // How far a through-all join reaches, which says nothing about a cut.
+            if let Some(fields) = extent.as_object_mut().filter(|_| cut) {
+                fields.remove("through_all_to_corner");
+            }
+            extrude(extent)?;
         }
         "revolve" => {
             profiles(row, sketches)?;
@@ -494,17 +532,8 @@ fn drill(
     if blind && dot(frame.origin, back) > reach(back).1 + ON_BOUNDS {
         return Err("blind holes that start off the part are not supported yet".to_owned());
     }
-    // The macro cannot ask FreeCAD for a through hole, so it is given a depth that leaves the
-    // box, which cuts the same.
-    let through = (!blind).then(|| {
-        let past = reach(direction).1 - dot(frame.origin, direction);
-        format!("{} mm", past.max(0.0) + 1.0)
-    });
     if let Some(fields) = row.as_object_mut() {
         fields.insert("direction".into(), json!(direction));
-        if let Some(depth) = through {
-            fields.insert("depth".into(), depth.into());
-        }
     }
     Ok(())
 }
@@ -737,9 +766,9 @@ mod tests {
         let up = json!([0.0, 0.0, 1.0]);
         // The saved direction points up, out of the part, and is not what SolidCraft uses.
         assert_eq!(way("10", json!({})), down);
-        // A through hole leaves the box by 1 mm.
+        // A through hole stays one.
         let rows = prepared(&drilled("10", &json!({})), &[], BOX).unwrap();
-        assert_eq!(rows[1]["depth"], "11 mm");
+        assert!(rows[1].get("depth").is_none());
         assert_eq!(way("5", json!({"depth": "4"})), down);
         assert_eq!(way("0", json!({"direction": [0, 0, -1]})), up);
         let flip = json!({"points": {"sketch": 1, "ids": ["p1"], "flip": true}});
@@ -849,5 +878,99 @@ mod tests {
             row[key] = json!("45 deg");
             assert!(refused(row).contains(key), "{key}");
         }
+    }
+
+    fn solid(row: Value) -> (Value, Value) {
+        let mut rows = prepared(&[row], &[], None).unwrap();
+        let extrude = rows.pop().unwrap();
+        (rows.pop().unwrap(), extrude)
+    }
+
+    fn block(extra: &Value) -> Value {
+        let mut row = json!({"id": 1, "name": "Stock", "type": "box", "corner": [1, 2, 3],
+            "length": "10", "width": "20", "height": "5", "operation": "new_body",
+            "body_names": ["Base"]});
+        for (key, value) in extra.as_object().unwrap() {
+            row[key.as_str()] = value.clone();
+        }
+        row
+    }
+
+    #[test]
+    fn a_box_becomes_its_base_rectangle_and_an_extrude_with_its_name() {
+        let origin = |extra: Value| solid(block(&extra)).0["plane"]["plane"]["origin"].clone();
+        assert_eq!(origin(json!({})), json!([1.0, 2.0, 3.0]));
+        assert_eq!(origin(json!({"centred": true})), json!([-4.0, -8.0, 0.5]));
+        assert_eq!(
+            origin(json!({"length": "-10", "height": "-5"})),
+            json!([-9.0, 2.0, -2.0])
+        );
+        let (sketch, extrude) = solid(block(&json!({})));
+        assert_eq!(sketch["name"], "Stock sketch");
+        assert_eq!(sketch["sketch"]["points"][2]["pos"], json!([10.0, 20.0]));
+        assert_eq!(extrude["name"], "Stock");
+        assert_eq!(extrude["id"], 1);
+        assert_eq!(extrude["sketch"], sketch["id"]);
+        assert_eq!(extrude["extent"]["distance"], "5 mm");
+        assert_eq!(extrude["body_names"], json!(["Base"]));
+        // A quarter turn about Z: the box's X is the model's Y.
+        let turn = json!({"turn": [[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]});
+        let (sketch, _) = solid(block(&turn));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(sketch["plane"]["plane"]["y_dir"], json!([-1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_cylinder_becomes_its_base_circle_and_a_negative_height_turns_it_over() {
+        let row = |height: &str| {
+            json!({"id": 1, "name": "Pin", "type": "cylinder", "base": [1, 2, 3],
+                "radius": "3", "height": height, "operation": "cut"})
+        };
+        let (sketch, extrude) = solid(row("5"));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(sketch["plane"]["plane"]["y_dir"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(sketch["sketch"]["curves"][0]["r"], 3.0);
+        assert_eq!(extrude["operation"], "cut");
+        let (sketch, extrude) = solid(row("-5"));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([-1.0, 0.0, 0.0]));
+        assert_eq!(extrude["extent"]["distance"], "5 mm");
+    }
+
+    #[test]
+    fn a_box_that_cannot_be_placed_is_refused_by_name() {
+        let why = |extra: Value| prepared(&[block(&extra)], &[], None).unwrap_err();
+        assert!(why(json!({"height": "0"})).contains("height"));
+        assert!(
+            why(json!({"turn": [[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}))
+                .contains("rotation")
+        );
+        assert!(why(json!({"keep_removed": true})).contains("keep_removed"));
+    }
+
+    #[test]
+    fn a_pattern_finds_a_box_and_the_report_shows_one_step() {
+        let rows = json!([
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Row", "type": "pattern", "features": [1], "pattern":
+                {"type": "rectangular", "dir1": [1, 0, 0], "count1": "2", "spacing1": "10"}}]);
+        let (script, report) = written(rows, None);
+        let script = script.unwrap();
+        assert!(script.contains(r#"\"features\":[\"Stock\"]"#));
+        let steps = &report.outcome().unwrap().features;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].kind, "box");
+    }
+
+    #[test]
+    fn a_through_all_cut_is_taken_whatever_its_join_reach() {
+        let row = |operation: &str| {
+            json!({"id": 1, "name": "E", "type": "extrude", "operation": operation,
+                "extent": {"distance": "1 mm", "direction": "positive", "through_all": true,
+                    "through_all_to_corner": true}})
+        };
+        assert!(prepared(&[row("cut")], &[], None).is_ok());
+        let why = prepared(&[row("join")], &[], None).unwrap_err();
+        assert!(why.contains("through_all_to_corner"), "{why}");
     }
 }
