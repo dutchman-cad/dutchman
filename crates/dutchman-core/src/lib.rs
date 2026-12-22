@@ -1045,6 +1045,18 @@ fn convert_impl(
         sink.model(&model);
     }
 
+    // Readable curves still convert; explain that they contain no editable solid or surface.
+    if format == Format::Step
+        && model.ir.geometry.bodies.is_empty()
+        && model.ir.geometry.faces.is_empty()
+    {
+        report.push(
+            Severity::Degraded,
+            "geometry",
+            decode::NO_STEP_SHAPES_MESSAGE,
+        );
+    }
+
     // Encode in memory so a failed conversion never leaves a partial file behind.
     let mut bytes = Vec::new();
     stage(Stage::Map);

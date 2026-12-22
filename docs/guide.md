@@ -2189,3 +2189,6 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+When a readable STEP file holds only curves and no solids or surfaces, conversion keeps
+its existing behavior and the report explains how to export solid bodies or surfaces.
