@@ -974,7 +974,8 @@ writer gate. No command we write changed.
 
 Planar solid cuts with a stated left or right open profile material side use tangent
 extensions and helper boundary lines to close one chain of lines and arcs, or the
-overlap of two noncrossing chains. Extension and boundary lines are helper lines.
+overlap of two noncrossing chains. The side is seen along the first curve of each chain;
+the others can be stored in either direction and in any order. Extension and boundary lines are helper lines.
 The helper region is rebuilt when the input body grows, with the same containment
 check as an outside cut. Ambiguous chains retain the original geometry with a reason;
 open profile joins and new bodies still need the body surface as a boundary.

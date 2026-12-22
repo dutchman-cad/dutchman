@@ -1060,7 +1060,8 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     Ok(scaled.map(|part| part / length))
 }
 
-/// Material side, viewed along the stored chain with its normal toward the viewer.
+/// Material side, seen along the first listed curve of a chain as it is stored, with the
+/// profile's normal toward the viewer.
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
 /// Never discard a stated material side while mapping an extrusion as closed loops.

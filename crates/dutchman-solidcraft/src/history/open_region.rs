@@ -68,6 +68,15 @@ impl Curve {
             arc,
         })
     }
+    /// The curve walked the other way; its row keeps the stored direction.
+    fn reversed(&self) -> Self {
+        Self {
+            row: self.row.clone(),
+            a: self.b,
+            b: self.a,
+            arc: self.arc.map(|(c, r, s, e)| (c, r, e, s)),
+        }
+    }
     fn tangent(&self, end: bool) -> P {
         if let Some((_, _, s, e)) = self.arc {
             let t = if end { e } else { s };
@@ -278,37 +287,49 @@ pub(super) fn enclose(
                 "an open profile chain does not have two free ends; not supported yet".into(),
             );
         }
-        let start = free.iter().find(|(_, end)| !end).copied().ok_or(
-            "an open profile chain has reversed curves; all curves must run in one direction",
-        )?;
-        if free.iter().filter(|(_, end)| !end).count() != 1 {
-            return Err(
-                "an open profile chain has reversed curves; all curves must run in one direction"
-                    .into(),
-            );
-        }
-        let mut path = Vec::new();
-        let mut next = Some(start.0);
-        while let Some(i) = next {
-            if path.len() >= component.len() {
-                return Err("an open profile chain cannot be walked in one direction".into());
+        // Curves are stored in any direction. The stated side belongs to the stored direction of
+        // the chain's first listed curve, so the walk follows that one.
+        let &(mut next, mut backward) = free.first().ok_or("an open profile has no curves")?;
+        let mut path: Vec<Curve> = Vec::new();
+        let mut walked = vec![false; curves.len()];
+        let mut along = true;
+        loop {
+            if let Some(done) = walked.get_mut(next) {
+                *done = true;
             }
             let c = curves
-                .get(i)
-                .ok_or("an open profile chain is unresolved")?
-                .clone();
+                .get(next)
+                .ok_or("an open profile chain is unresolved")?;
+            if next == seed {
+                along = !backward;
+            }
+            let c = if backward { c.reversed() } else { c.clone() };
             let end = c.b;
             path.push(c);
-            next = component
+            let Some((j, at_end)) = component
                 .iter()
-                .copied()
-                .find(|&j| curves.get(j).is_some_and(|d| near(end, d.a)));
+                .filter(|j| walked.get(**j) == Some(&false))
+                .filter_map(|&j| curves.get(j).map(|d| (j, d)))
+                .find_map(|(j, d)| {
+                    if near(end, d.a) {
+                        Some((j, false))
+                    } else if near(end, d.b) {
+                        Some((j, true))
+                    } else {
+                        None
+                    }
+                })
+            else {
+                break;
+            };
+            (next, backward) = (j, at_end);
         }
         if path.len() != component.len() {
-            return Err(
-                "an open profile chain has reversed curves; all curves must run in one direction"
-                    .into(),
-            );
+            return Err("an open profile chain is unresolved; not supported yet".into());
+        }
+        if !along {
+            path.reverse();
+            path = path.iter().map(Curve::reversed).collect();
         }
         let first = path.first().ok_or("an open profile has no curves")?;
         let last = path.last().ok_or("an open profile has no curves")?;
@@ -442,44 +463,100 @@ pub(super) fn enclose(
 mod tests {
     use super::*;
     const BOX: [P; 4] = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    /// The area `enclose` leaves inside its one closed loop.
+    fn area(rows: &[Value], side: &str) -> f64 {
+        let result = enclose(rows, BOX, Some(side)).unwrap();
+        let mut rest: Vec<_> = result.iter().map(|r| Curve::read(r).unwrap()).collect();
+        for c in &rest {
+            let meets = rest
+                .iter()
+                .filter(|d| near(c.b, d.a) || near(c.b, d.b))
+                .count();
+            assert_eq!(meets, 2);
+        }
+        // Source curves keep their stored direction; orient each by a boundary walk.
+        let first = rest.remove(0);
+        let origin = first.a;
+        let mut p = first.b;
+        let mut twice = cross(origin, p);
+        while !rest.is_empty() {
+            let i = rest
+                .iter()
+                .position(|c| near(p, c.a) || near(p, c.b))
+                .unwrap();
+            let c = rest.remove(i);
+            let q = if near(p, c.a) { c.b } else { c.a };
+            twice += cross(p, q);
+            p = q;
+        }
+        assert!(near(p, origin));
+        twice.abs() / 2.0
+    }
+    /// The side belongs to the first listed curve as it is stored, however the others run.
+    #[test]
+    fn the_first_listed_curve_gives_the_direction_of_its_chain() {
+        const P0: P = [-3.0, -1.0];
+        const P1: P = [-1.0, 1.0];
+        const P2: P = [1.0, 1.0];
+        const P3: P = [3.0, -0.5];
+        let rows = |ends: &[(P, P)]| -> Vec<Value> {
+            ends.iter()
+                .enumerate()
+                .map(|(id, (a, b))| line(*a, *b, id).row)
+                .collect()
+        };
+        let forward = rows(&[(P0, P1), (P1, P2), (P2, P3)]);
+        let (above, below) = (area(&forward, "left"), area(&forward, "right"));
+        assert!((above + below - 100.0).abs() < EPS && (above - below).abs() > 1.0);
+        for along in [
+            [(P0, P1), (P2, P1), (P2, P3)],
+            [(P0, P1), (P3, P2), (P2, P1)],
+            [(P1, P2), (P0, P1), (P2, P3)],
+            [(P1, P2), (P3, P2), (P1, P0)],
+            [(P2, P3), (P1, P2), (P0, P1)],
+        ] {
+            assert!(
+                (area(&rows(&along), "left") - above).abs() < EPS,
+                "{along:?}"
+            );
+            assert!(
+                (area(&rows(&along), "right") - below).abs() < EPS,
+                "{along:?}"
+            );
+        }
+        for against in [
+            [(P1, P0), (P1, P2), (P2, P3)],
+            [(P2, P1), (P0, P1), (P2, P3)],
+            [(P3, P2), (P2, P1), (P1, P0)],
+        ] {
+            assert!(
+                (area(&rows(&against), "left") - below).abs() < EPS,
+                "{against:?}"
+            );
+            assert!(
+                (area(&rows(&against), "right") - above).abs() < EPS,
+                "{against:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_reversed_arc_closes_the_same_region() {
+        let quarter = |start: f64, end: f64| json!({"id":"arc","geometry":{"kind":"arc","center":{"u":1.0,"v":1.0},"radius":1.0,"start_angle":start,"end_angle":end}});
+        let straight = line([-1.0, 0.0], [1.0, 0.0], 0).row;
+        let turn = std::f64::consts::FRAC_PI_2;
+        for side in ["left", "right"] {
+            let forward = area(&[straight.clone(), quarter(-turn, 0.0)], side);
+            let backward = area(&[straight.clone(), quarter(0.0, -turn)], side);
+            assert!((forward - backward).abs() < EPS, "{side}");
+        }
+    }
     #[test]
     fn l_chain_sides_partition_the_rectangle() {
         let rows = vec![
             line([-2.0, 0.0], [0.0, 0.0], 0).row,
             line([0.0, 0.0], [0.0, 2.0], 1).row,
         ];
-        let mut areas = Vec::new();
-        for side in ["left", "right"] {
-            let result = enclose(&rows, BOX, Some(side)).unwrap();
-            let curves: Vec<_> = result.iter().map(|r| Curve::read(r).unwrap()).collect();
-            for c in &curves {
-                assert_eq!(
-                    curves
-                        .iter()
-                        .filter(|d| near(c.b, d.a) || near(c.b, d.b))
-                        .count(),
-                    2
-                );
-            }
-            // Source curves keep their stored direction; orient each by a boundary walk.
-            let mut rest = curves.clone();
-            let first = rest.remove(0);
-            let origin = first.a;
-            let mut p = first.b;
-            let mut twice = cross(origin, p);
-            while !rest.is_empty() {
-                let i = rest
-                    .iter()
-                    .position(|c| near(p, c.a) || near(p, c.b))
-                    .unwrap();
-                let c = rest.remove(i);
-                let q = if near(p, c.a) { c.b } else { c.a };
-                twice += cross(p, q);
-                p = q;
-            }
-            assert!(near(p, origin));
-            areas.push(twice.abs() / 2.0);
-        }
+        let areas = ["left", "right"].map(|side| area(&rows, side));
         assert!((areas.iter().sum::<f64>() - 100.0).abs() < EPS);
     }
     #[test]
@@ -504,7 +581,7 @@ mod tests {
             .contains("no unique overlapping"));
     }
     #[test]
-    fn extensions_reversed_curves_and_mixed_loops_are_refused() {
+    fn crossing_extensions_and_mixed_loops_are_refused() {
         let crossing = vec![
             line([-1.0, 0.0], [-2.0, 1.0], 0).row,
             line([-2.0, 1.0], [2.0, 1.0], 1).row,
@@ -513,13 +590,6 @@ mod tests {
         assert!(enclose(&crossing, BOX, Some("left"))
             .unwrap_err()
             .contains("extension crosses"));
-        let reversed = vec![
-            line([-1.0, 0.0], [0.0, 0.0], 0).row,
-            line([1.0, 1.0], [0.0, 0.0], 1).row,
-        ];
-        assert!(enclose(&reversed, BOX, Some("left"))
-            .unwrap_err()
-            .contains("reversed"));
         let mut mixed = vec![
             line([-1.0, -1.0], [1.0, -1.0], 0).row,
             line([1.0, -1.0], [0.0, 1.0], 1).row,
@@ -529,7 +599,7 @@ mod tests {
         assert!(enclose(&mixed, BOX, Some("left"))
             .unwrap_err()
             .contains("closed loop mixed"));
-        assert!(enclose(&reversed, BOX, None)
+        assert!(enclose(&crossing, BOX, None)
             .unwrap_err()
             .contains("material side"));
     }
