@@ -30,6 +30,17 @@ service retain their supplied language. The Discord bot message also stays Engli
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
+Result cards translate the converter's sentences that have their own catalog entry: the status
+word, the history outcome, plain notes, the circuit board card, the SolidCraft version notice,
+and the progress of a running conversion. A converter sentence without an entry, including a
+reason inside a translated one, stays as the converter wrote it.
+The app recognizes these sentences by their English, so reword one in the code and in `en.json`
+together; the Rust tests take the sentences from the code and fail when the two part.
+
+A sentence that can stand without a design's name has a text of its own for that case. Don't
+put words such as "the design" into `{name}`: they need a different grammatical form in each
+sentence.
+
 Errors shown in a window or a notification are in the selected language, including install,
 update-check, link-record, and CAD Lifeboat errors. A failed update's card shortens an error by
 the recovery advice of its language, so an error and its advice (`update_package.advice_*`)
@@ -218,7 +229,7 @@ need a window to start in another language run themselves again with the variabl
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
 
-SolidCraft check estimates and running-check messages use German catalog templates at the
+SolidCraft check estimates and running-check messages use the catalog templates at the
 desktop boundary. Design names remain unchanged. The ignored `check_estimate_bilingual_screenshots`
 and `running_step_bilingual_screenshots` UI tests render English and German in both themes at 1280×800.
 
