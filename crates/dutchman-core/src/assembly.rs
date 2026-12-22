@@ -1371,6 +1371,29 @@ fn local_components_in_document(
         report,
     );
     crate::rss_mark("after the parts are cut");
+    let sizes = |ir: &cadmpeg_ir::CadIr| {
+        [
+            crate::json_mb(&ir.design.evaluations),
+            crate::json_mb(&ir.design),
+            crate::json_mb(&ir.geometry),
+            crate::json_mb(&ir.model),
+            crate::json_mb(&ir.native),
+        ]
+    };
+    let mut parts: Vec<[f64; 5]> = prepared.values().map(|part| sizes(&part.ir)).collect();
+    parts.sort_by(|a, b| b[0].total_cmp(&a[0]));
+    let sum = parts.iter().fold([0.0; 5], |mut sum, part| {
+        for (sum, part) in sum.iter_mut().zip(part) {
+            *sum += part;
+        }
+        sum
+    });
+    eprintln!("rss size as JSON in MB [states, design with states, geometry, model, native]");
+    eprintln!("rss size source {:.0?}", sizes(&model.ir));
+    eprintln!("rss size {} parts {sum:.0?}", parts.len());
+    for part in parts.iter().take(4) {
+        eprintln!("rss size largest {part:.0?}");
+    }
     let mut layouts = Layouts::default();
     for occurrence in &occurrences {
         layouts.classify(occurrence, &children, external, 0);

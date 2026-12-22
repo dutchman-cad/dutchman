@@ -646,6 +646,23 @@ pub fn rss_mark(stage: &str) {
     eprintln!("rss {now:>6} peak {peak:>6} in use {used:>6}{after} MB  {stage}");
 }
 
+/// Profiling only: the size of `value` as JSON text in MB, without keeping the text.
+pub(crate) fn json_mb(value: &impl serde::Serialize) -> f64 {
+    struct Count(f64);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len() as f64;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0.0);
+    let _ = serde_json::to_writer(&mut count, value);
+    count.0 / 1e6
+}
+
 /// Gathers the components a single file places itself into `model.assembly`, and records the
 /// assembly's completeness.
 fn local_components(
