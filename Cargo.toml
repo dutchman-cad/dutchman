@@ -22,16 +22,16 @@ dutchman-solidworks = { path = "crates/dutchman-solidworks", version = "0.6.2" }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cadeeaadf22b343e936c38f9dd4fc007dcfc3" }
 aho-corasick = "1.1"
-# cadmpeg main 8763b86798 plus one validation fix, on our fork. Move back to cadmpeg main when
-# the fix is merged there (dutchman issue 1942).
-cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
-cadmpeg-codec-onshape = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
-cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
-cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
-cadmpeg-measure = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300" }
+# The branch for cadmpeg issue 1777 (SolidWorks sheet metal). Move back to the pin of main once
+# that pin includes the merge (dutchman issue 873).
+cadmpeg-codec-f3d = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864" }
+cadmpeg-codec-onshape = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864" }
+cadmpeg-core = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864" }
+cadmpeg-ir = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864" }
+cadmpeg-measure = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "de2ca232ff7e2eb76a2e221b1bf1ca775a481300", default-features = false }
+cadmpeg-registry = { git = "https://github.com/volcanonotorious/cadmpeg", rev = "3ee5d3315dcbe2a471276da717b5720b114c5864", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
