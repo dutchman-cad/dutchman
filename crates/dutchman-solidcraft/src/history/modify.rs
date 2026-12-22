@@ -1135,9 +1135,22 @@ fn face_tool(
 
 fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("targets").unwrap_or(&Value::Null);
-    let targets = match consumed_target(source, selection, ctx)? {
-        Some(name) => vec![name],
-        None => body_names(source, selection, ctx)?,
+    let targets = if selection.get("kind").and_then(Value::as_str) == Some("only_body") {
+        let names: std::collections::BTreeSet<_> = ctx
+            .named_bodies
+            .iter()
+            .map(|(_, name)| name.clone())
+            .chain(ctx.generated_bodies.iter().map(|(_, name)| name.clone()))
+            .collect();
+        if ctx.unnamed_bodies || names.len() != 1 {
+            return Err("its split target is not the only earlier named body".into());
+        }
+        names.into_iter().collect::<Vec<_>>()
+    } else {
+        match consumed_target(source, selection, ctx)? {
+            Some(name) => vec![name],
+            None => body_names(source, selection, ctx)?,
+        }
     };
     let target = match targets.as_slice() {
         [target] => target.clone(),
@@ -1165,6 +1178,25 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             "a body",
         )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
+    };
+    let kept_side = match definition.get("kept").filter(|v| !v.is_null()) {
+        None => None,
+        Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("all") => None,
+        Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("side") => {
+            if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
+                return Err("keeping one split side needs SolidCraft 0.40 or newer".into());
+            }
+            let flag = kept
+                .pointer("/value/side/value")
+                .and_then(Value::as_bool)
+                .filter(|_| {
+                    kept.pointer("/value/side/kind").and_then(Value::as_str) == Some("literal")
+                })
+                .ok_or("its split kept side is not a literal Boolean")?;
+            // CADIR design/ops/body.rs: true means the OTHER side of the normal.
+            Some(!flag)
+        }
+        _ => return Err("its split kept pieces are not supported yet".into()),
     };
     let plane = plane(origin, normal)?;
     let outputs: Vec<String> = source
@@ -1205,12 +1237,28 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         ctx.named_bodies.push((kept.clone(), target.clone()));
         ctx.named_bodies.push((cut.clone(), piece.clone()));
     }
-    Ok(feature(
+    let split = feature(
         source,
         ctx,
         "split",
         json!({"body": target, "plane": plane, "body_names": [piece]}),
-    ))
+    );
+    if let Some(positive) = kept_side {
+        let (keep, discard) = if positive {
+            (&target, &piece)
+        } else {
+            (&piece, &target)
+        };
+        ctx.named_bodies.retain(|(_, name)| name != discard);
+        ctx.generated_bodies.retain(|(_, name)| name != discard);
+        if let [output] = outputs.as_slice() {
+            ctx.named_bodies.push((output.clone(), keep.clone()));
+        }
+        ctx.extra.push(split);
+        Ok(feature(source, ctx, "remove", json!({"bodies":[discard]})))
+    } else {
+        Ok(split)
+    }
 }
 
 #[cfg(test)]
@@ -1327,5 +1375,54 @@ mod tests {
         assert_eq!(removed["bodies"], json!(["Kept", "Omitted"]));
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.generated_bodies.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod kept_split_tests {
+    use super::*;
+
+    #[test]
+    fn kept_sides_follow_cadir_orientation_and_all_keeps_both() {
+        for flag in [None, Some(false), Some(true)] {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            ctx.planes.insert(
+                "datum".into(),
+                super::super::datum::Frame {
+                    origin: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                },
+            );
+            let kept = flag.map_or_else(
+                || json!({"kind":"all","value":{}}),
+                |flag| json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}}),
+            );
+            let out = split(&json!({"id":"split","outputs":["result"]}), &json!({"targets":{"kind":"bodies","value":["input"]},"tool":{"kind":"plane","value":{"plane":"datum"}},"kept":kept}), &mut ctx).unwrap();
+            match flag {
+                None => {
+                    assert_eq!(out["type"], "split");
+                    assert!(ctx.extra.is_empty());
+                }
+                Some(flag) => {
+                    assert_eq!(ctx.extra.last().unwrap()["type"], "split");
+                    assert_eq!(out["type"], "remove");
+                    assert_eq!(
+                        out["bodies"],
+                        if flag {
+                            json!(["Block"])
+                        } else {
+                            json!(["Block (split)"])
+                        }
+                    );
+                    assert_eq!(
+                        ctx.named_bodies.last().unwrap().1,
+                        if flag { "Block (split)" } else { "Block" }
+                    );
+                }
+            }
+        }
     }
 }

@@ -371,3 +371,9 @@ joins the one body that a stored input state holds. It can make a new body only 
 and no stored input state holds a body. Earlier unread steps or imported
 bodies keep the refusal, as do cut and intersect with unread targets. Replay and
 geometry verification still apply.
+
+A split by an earlier coincident work plane can retain all pieces or one stated
+side. The known Inventor side Boolean must agree with the typed kept choice;
+other options stay unsupported. An unread body target requires a one-body timeline
+proof; a resolved producer target must identify an earlier body. One-side retention
+requires SolidCraft 0.40 or newer. Replay and geometry verification remain enabled.

@@ -1027,3 +1027,12 @@ joins the one body that a stored input state holds. It can make a new body only 
 and no stored input state holds a body. Earlier unread steps or imported
 bodies keep the refusal, as do cut and intersect with unread targets. Replay and
 geometry verification still apply.
+
+Inventor splits by one earlier coincident datum plane retain stated kept pieces.
+All keeps both pieces; a literal side flag keeps the normal side when false and
+its opposite when true (CADIR's oriented-side convention). The known Inventor
+Boolean must complement a stated side; either Boolean is accepted for all pieces.
+Contradicting controls, unread tools and unproven body targets stop history.
+Replay and geometry verification still decide whether the rebuilt history stays.
+A stated all-pieces form must request separate bodies; grouped regions and face
+forms remain not supported yet.
