@@ -1832,7 +1832,6 @@ pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Valu
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }
 
-<<<<<<< f17b7c6e1a25a8cb75eb46098e2fa1b07f3b53c6
 /// Resolved carriers already state the geometry their provenance refers to. An omitted
 /// helper must otherwise be refused by its consumer, rather than cutting at the helper.
 fn unresolved_body_free_reference(
@@ -1862,7 +1861,9 @@ fn unresolved_body_free_reference(
                 .find_map(|(_, v)| unresolved_body_free_reference(v, features))
         }
         _ => None,
-=======
+    }
+}
+
 /// Preserve a typed operation when only its stored input topology is absent.
 /// The source selection is provenance, never a substitute topology identity.
 fn unresolved_topology(
@@ -1883,6 +1884,5 @@ fn unresolved_topology(
             }}))
         }
         other => other,
->>>>>>> origin/dm-inv-edge-picks
     }
 }
