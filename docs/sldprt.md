@@ -455,3 +455,14 @@ Reference planes can reuse a complete stored frame despite unread definition mem
 with a warning. Result placements, driving features and assembly definitions remain
 unsupported. Unmodified whole-plane coincidence can also reuse a stored built plane
 or a preceding datum plane; an unresolved axis still needs explicit line evidence.
+
+### Helix paths and Wrap
+
+A sweep can use an earlier helix curve with a resolved start plane, radius (or
+diameter), start angle and constant pitch law. A single circular section must
+match that start point and lie in an axial plane or normal to the start tangent.
+Unconsumed helix curves remain reference helpers; they do not create solids.
+Twist, guide curves, tapered paths and unresolved operands keep named refusals.
+A radius mismatch still refuses: the exact radius must come from the helix's
+defining sketch circle, pending cadmpeg's defining-sketch support and its pin.
+Wrap remains unsupported because the writer has no surface-wrap command.
