@@ -989,3 +989,9 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.

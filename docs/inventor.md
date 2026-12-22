@@ -341,3 +341,9 @@ mapping for extrusion and base-flange edges. The generating sketch entity and
 edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.
