@@ -1829,6 +1829,7 @@ fn map_into(
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
             variant: variant(feature),
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -3063,6 +3064,32 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// Marks each kept source row that builds or edits a body as not confirmed against the source,
+/// and counts them. Sketches make no body, and an import is the source's own geometry.
+pub(crate) fn mark_unchecked(mapping: &mut Mapping) -> usize {
+    let Ok(history) = &mapping.result else {
+        return 0;
+    };
+    let rows: BTreeSet<usize> = history
+        .features
+        .iter()
+        .filter(|feature| {
+            !matches!(
+                feature.get("type").and_then(Value::as_str),
+                Some("sketch" | "import")
+            )
+        })
+        .filter_map(|feature| history.sources.get(&feature.get("id")?.as_u64()?).copied())
+        .collect();
+    let mut count = 0;
+    for (index, feature) in mapping.features.iter_mut().enumerate() {
+        feature.body_unchecked =
+            feature.status == FeatureStatus::Mapped && !feature.reapplied && rows.contains(&index);
+        count += usize::from(feature.body_unchecked);
+    }
+    count
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping
@@ -3781,6 +3808,7 @@ mod tests {
                 ordinal: None,
                 variant: None,
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -4983,6 +5011,7 @@ mod tests {
             ordinal: Some(0),
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body,
             inferred: None,

@@ -29336,3 +29336,51 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+#[test]
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
+    let model = design_cube(
+        vec![
+            design_feature(
+                1,
+                "Box",
+                design_extrude(
+                    1,
+                    design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                    json!({"kind":"new_body"}),
+                ),
+            ),
+            design_feature(
+                2,
+                "Vendor step",
+                json!({"kind": "native", "value": {"kind": "test:vendor", "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    );
+    let mut model = model;
+    dutchman_core::design_history::project(&mut model.ir, &mut Report::default());
+    let writer = match solidcraft() {
+        Some(cli) => SolidCraftWriter::new().verification(Verification::With(cli)),
+        None => SolidCraftWriter::new().verification(Verification::Off),
+    };
+    let (_, report) = convert(&model, &writer);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let unchecked: Vec<_> = outcome
+        .features
+        .iter()
+        .filter(|feature| feature.body_unchecked)
+        .map(|feature| feature.name.clone().unwrap())
+        .collect();
+    assert_eq!(unchecked, ["Box"]);
+    assert!(
+        history_line(&report).ends_with(
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}
