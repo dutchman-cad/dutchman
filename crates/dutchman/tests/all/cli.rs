@@ -4343,10 +4343,9 @@ fn diagnose_json_cube_report_shape_matches_golden() {
     assert_eq!(result["ok"], true);
     assert_eq!(result["status"], "complete");
     assert_eq!(result["report"]["summary"]["ok"], 1);
-    let saved: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
-    )
-    .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("diagnose/report.json")).unwrap())
+            .unwrap();
     assert_eq!(result["report"], saved);
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("../golden/diagnose_cube_shape.json")).unwrap();
@@ -4569,8 +4568,8 @@ fn diagnose_written_files_are_documented_and_stay_in_the_requested_folder() {
         ]
     );
     let docs = [
-        include_str!("../../../docs/guide.md"),
-        include_str!("../../../docs/json.md"),
+        include_str!("../../../../docs/guide.md"),
+        include_str!("../../../../docs/json.md"),
     ];
     for file in &files {
         let filename = file.file_name().unwrap().to_str().unwrap();
@@ -6227,11 +6226,7 @@ fn documented_exit_codes_match_synthetic_cli_cases() {
             1,
             vec!["convert", missing.to_str().unwrap(), output],
         ),
-        (
-            "bad option",
-            2,
-            vec!["convert", "--not-a-dutchman-option"],
-        ),
+        ("bad option", 2, vec!["convert", "--not-a-dutchman-option"]),
     ] {
         assert!(codes.contains_key(&code), "document {name}: exit {code}");
         let result = dutchman(&args);
