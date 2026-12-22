@@ -23,6 +23,16 @@ pub fn clamp_periodic<const N: usize>(
     if start >= end || !(end - start).is_finite() {
         return None;
     }
+    // No knot, also not an inner one, may repeat more often than the order.
+    let mut run = 0usize;
+    let mut previous = None;
+    for &knot in &knots {
+        run = if previous == Some(knot) { run + 1 } else { 1 };
+        if run > degree + 1 {
+            return None;
+        }
+        previous = Some(knot);
+    }
     for boundary in [start, end] {
         let multiplicity = knots.iter().filter(|k| **k == boundary).count();
         if multiplicity > degree + 1 {
