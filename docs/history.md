@@ -343,8 +343,10 @@ cutting it elsewhere either way round are refused, saying which. Inventor and So
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
 reference face (on the other face when the chamfer is flipped), and the order must still match the
-source's final body. Edges of one chamfer that need different sides, or a reference face that is
-not proven, keep the refusal. Variable fillets need a stated
+source's final body. A reference face the file does not identify (an unread or source-only
+record) leaves the order to the source's final body alone: the chamfer maps only when that body
+shows exactly one order. Edges of one chamfer that need different sides, or a reference face that
+is identified but not proven, keep the refusal. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical

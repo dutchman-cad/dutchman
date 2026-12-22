@@ -120,9 +120,11 @@ both faces of each picked edge are planes through the edge, and the reference fa
 one of them. The first distance (or the distance of a distance-and-angle chamfer) then belongs
 to the reference face, or to the other face when the chamfer is flipped, and SolidCraft's face
 order is chosen to match. That order must also put the chamfer where the source's final body has
-it, so a body that disagrees keeps the refusal. A reference face that is not proven, a face that
-is not a plane, and edges of one chamfer that need different sides keep a named refusal rather
-than being discarded.
+it, so a body that disagrees keeps the refusal. A reference face the file does not identify (an
+unread or source-only record) leaves the order to the source's final body alone: the chamfer maps
+only when that body shows exactly one order. A reference face that is identified but not proven,
+a face that is not a plane, and edges of one chamfer that need different sides keep a named
+refusal rather than being discarded.
 
 Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
 including maps on referenced sheet rules. Dutchman reports that the options were not

@@ -1407,6 +1407,27 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
+/// Whether a reference selection identifies no face at all: its picks are unread, or each
+/// is the source's own record, with no face target, resolved face or witness.
+fn unidentified(reference: &Value) -> bool {
+    match reference.get("picks").and_then(super::json::kind) {
+        Some("unread") => true,
+        Some("named") => reference
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
+            .is_some_and(|picks| {
+                picks.iter().all(|pick| {
+                    pick.get("target").and_then(super::json::kind) == Some("native")
+                        && ["resolved", "witness"]
+                            .iter()
+                            .all(|key| pick.get(*key).is_none_or(Value::is_null))
+                })
+            }),
+        _ => false,
+    }
+}
+
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
@@ -1494,19 +1515,34 @@ fn blend(
                     // each edge when the set flips. Keep the faces the input topology proves;
                     // the writer decides whether SolidCraft's faces and the source's body agree.
                     const UNPROVEN: &str = "its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face";
-                    let faces = extent::input_faces(reference, feature, topologies)
-                        .map_err(|why| format!("{UNPROVEN}; here, {why}"))?;
-                    let flip = match set.get("flip") {
-                        None => false,
-                        Some(value) => {
-                            literal(value).and_then(Value::as_bool).ok_or_else(|| {
-                                format!("{UNPROVEN}; here, its flip is bound to a parameter")
-                            })?
+                    if unidentified(reference) {
+                        // Nothing to hold the source's body against: the writer takes only
+                        // the order that body shows.
+                        refuse_stated(reference, &["at", "picks", "native"], &[])
+                            .map_err(|why| format!("{UNPROVEN}; here, {why}"))?;
+                        if let Some(map) = row.as_object_mut() {
+                            map.insert("reference".to_owned(), json!({"kind":"unread"}));
                         }
-                    };
-                    if let Some(map) = row.as_object_mut() {
-                        map.insert("reference".to_owned(), faces);
-                        map.insert("reference_flip".to_owned(), json!(flip));
+                    } else {
+                        let faces =
+                            extent::input_faces(reference, feature, topologies).map_err(|why| {
+                                let why = why
+                                    .replace("extent face", "reference face")
+                                    .replace("its extent", "its reference face");
+                                format!("{UNPROVEN}; here, {why}")
+                            })?;
+                        let flip = match set.get("flip") {
+                            None => false,
+                            Some(value) => {
+                                literal(value).and_then(Value::as_bool).ok_or_else(|| {
+                                    format!("{UNPROVEN}; here, its flip is bound to a parameter")
+                                })?
+                            }
+                        };
+                        if let Some(map) = row.as_object_mut() {
+                            map.insert("reference".to_owned(), faces);
+                            map.insert("reference_flip".to_owned(), json!(flip));
+                        }
                     }
                 } else if let Some(value) = set.get("flip") {
                     if flip.as_ref().is_some_and(|previous| previous != value) {
@@ -3543,6 +3579,26 @@ mod chamfer_reference_tests {
             assert_eq!(group["reference"]["value"]["state"], "before");
             assert_eq!(group["reference_flip"], json!(flip == Some(true)));
             assert_eq!(group["edges"]["value"]["edges"], json!(["e"]));
+        }
+    }
+
+    #[test]
+    fn a_reference_face_that_identifies_nothing_leaves_the_order_to_the_body() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        let size = json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":3.0}}});
+        let record = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native"},"native":{"codec":"synthetic","value":{"integers":[7]}}}]}});
+        let unread = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+        let mut text = unread.clone();
+        text["native"] = json!(["a source record"]);
+        for reference in [record, unread, text] {
+            let operation = operation(reference, Some(true), size.clone());
+            let (row, _) =
+                blend("chamfer", &operation, "f", &[topology()], false, &binder).unwrap();
+            let group = &row["value"]["groups"][0];
+            assert_eq!(group["reference"], json!({"kind":"unread"}));
+            assert!(group.get("reference_flip").is_none());
         }
     }
 

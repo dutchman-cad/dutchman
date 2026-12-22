@@ -206,6 +206,9 @@ pub(crate) struct Unequal {
     /// For an input edge the source's reference face settles: its midpoint, the unit normal of
     /// the plane the first distance runs along, and that of the plane the second runs along.
     firsts: Vec<(V3, V3, V3)>,
+    /// The source states a reference face that Dutchman cannot identify: the source's final
+    /// body alone settles the order, as where none is stated.
+    unnamed: bool,
     /// A two-offset fillet: each offset ends on its own support face, not on one blend face.
     pub(super) fillet: bool,
     pub(super) evidence: &'static str,
@@ -1033,7 +1036,10 @@ fn group(
                 .to_owned(),
         ),
         Some((distance, second)) => {
-            let firsts = match group.get("reference").filter(|v| !v.is_null()) {
+            let reference = group.get("reference").filter(|v| !v.is_null());
+            let unnamed = reference
+                .is_some_and(|r| r.get("kind").and_then(Value::as_str) == Some("unread"));
+            let firsts = match reference.filter(|_| !unnamed) {
                 Some(reference) => {
                     first_planes(feature, group, reference, selection, &inputs, ctx)?
                 }
@@ -1043,6 +1049,7 @@ fn group(
                 distance,
                 second,
                 firsts,
+                unnamed,
                 faces: if inputs.iter().any(|input| input.straight) {
                     proof_ctx.iter().map(source_faces).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
                 } else {
@@ -1206,10 +1213,13 @@ fn first_planes(
         };
         let ((origin, on_reference), (other_origin, on_other)) =
             (plane(reference_face)?, plane(other)?);
-        let through =
-            |origin: V3, normal: V3| dot(sub(input.point, origin), normal).abs() <= TOLERANCE;
-        if !through(origin, on_reference)
-            || !through(other_origin, on_other)
+        // A face of the edge passes through its midpoint and runs along its tangent.
+        let holds = |origin: V3, normal: V3| {
+            dot(sub(input.point, origin), normal).abs() <= TOLERANCE
+                && dot(input.tangent, normal).abs() <= ANGLE
+        };
+        if !holds(origin, on_reference)
+            || !holds(other_origin, on_other)
             || parallel(on_reference, on_other)
         {
             return Err(refuse(
@@ -2482,19 +2492,18 @@ pub(crate) fn cuts(
                     if (second - unequal.distance).abs() <= PLANE);
             if orders.len() > 1 && !equal {
                 return Err(if unequal.fillet {
-                    TWO_OFFSET_BOTH
+                    TWO_OFFSET_BOTH.to_owned()
                 } else {
-                    BOTH
-                }
-                .to_owned());
+                    unequal.unsettled(BOTH)
+                });
             }
             orders.pop().ok_or_else(|| {
                 if unequal.fillet {
                     TWO_OFFSET_UNSHOWN.to_owned()
                 } else if unequal.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
-                    format!("{REFERENCE}; here, the source's final body has no chamfer face on the side its reference face puts the first distance")
+                    unequal.contradiction(input, body, [a, b])
                 } else {
-                    UNSHOWN.to_owned()
+                    unequal.unsettled(UNSHOWN)
                 }
             })
         })
@@ -2789,8 +2798,42 @@ impl Unequal {
             .iter()
             .filter(|(at, ..)| near(*at, input.point))
             .all(|(_, on_first, on_second)| {
-                dot(first, *on_first).abs() <= ANGLE && dot(second, *on_second).abs() <= ANGLE
+                // The plane holds both the edge and the direction the face runs from it.
+                let holds = |normal: V3, run: V3| {
+                    dot(normal, input.tangent).abs() <= ANGLE && dot(normal, run).abs() <= ANGLE
+                };
+                holds(*on_first, first) && holds(*on_second, second)
             })
+    }
+
+    /// Why neither order of `a` and `b` is both what the reference face states and what the
+    /// source's final body shows.
+    fn contradiction(&self, input: &Input, body: &str, [a, b]: [V3; 2]) -> String {
+        let orders = [(a, b), (b, a)];
+        let why = if !orders
+            .iter()
+            .any(|&(first, second)| self.follows_reference(input, first, second))
+        {
+            "its reference face and the other face of the edge are not the two faces SolidCraft rebuilds there"
+        } else if orders.iter().any(|&(first, second)| {
+            self.cut(input, body, first, second)
+                .is_some_and(|cut| cut.shown(self))
+        }) {
+            "the source's final body has the first distance on the other face than its reference face states"
+        } else {
+            "the source's final body has no chamfer face where its reference face puts the distances"
+        };
+        format!("{REFERENCE}; here, {why}")
+    }
+
+    /// `why` the source's final body does not settle the order, naming the reference face
+    /// where the source states one that cannot be identified.
+    fn unsettled(&self, why: &str) -> String {
+        if self.unnamed {
+            format!("{REFERENCE}; here, which face the file names cannot be read yet, and {why}")
+        } else {
+            why.to_owned()
+        }
     }
 
     /// Where the chamfer meets the faces running `first` and `second` from the `input` edge of
@@ -4966,6 +5009,14 @@ mod tests {
         let error =
             super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx);
         assert!(error.unwrap_err().contains("do not meet at an angle"));
+        // Nor is a plane across the edge, though it passes through its midpoint.
+        let across =
+            json!({"kind": "plane", "origin": p([5.0, 0.0, 0.0]), "normal": p([1.0, 0.0, 0.0])});
+        let model = two_faced_model(across);
+        let ctx = Context::testing(&model);
+        let error =
+            super::first_planes(&feature, &json!({}), &reference, &selection, &inputs, &ctx);
+        assert!(error.unwrap_err().contains("do not meet at an angle"));
     }
 
     #[test]
@@ -5780,6 +5831,7 @@ mod tests {
             faces,
             circles: Vec::new(),
             firsts: Vec::new(),
+            unnamed: false,
             fillet: false,
             evidence: "final faces",
             binding: None,
@@ -6109,16 +6161,36 @@ mod tests {
         // Planes that are neither of the edge's faces.
         both.firsts = vec![(at, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])];
         let error = cuts(&both).unwrap_err();
-        assert!(error.contains("no reference-face selector"), "{error}");
+        assert!(error.contains("not the two faces"), "{error}");
         // The source's body shows the top face first only, so a reference putting the front
         // face first contradicts it.
         let mut shown = unequal(two, vec![top_first(0.0)]);
         shown.firsts = vec![(at, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
         let error = cuts(&shown).unwrap_err();
-        assert!(error.contains("no reference-face selector"), "{error}");
+        assert!(error.starts_with(super::REFERENCE), "{error}");
+        assert!(error.contains("on the other face"), "{error}");
+        // A body that shows neither order bears out no reference.
+        shown.faces = Vec::new();
+        let error = cuts(&shown).unwrap_err();
+        assert!(error.contains("no chamfer face where"), "{error}");
+        shown.faces = vec![top_first(0.0)];
         // A reference for another edge leaves this one to the body alone.
         shown.firsts = vec![([50.0, 0.0, 10.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])];
         assert!(cuts(&shown).is_ok());
+        // A reference that cannot be identified leaves the order to the body, and is named
+        // where the body does not settle it.
+        let mut unnamed = unequal(two, vec![top_first(0.0)]);
+        unnamed.unnamed = true;
+        assert!(cuts(&unnamed).is_ok());
+        for (faces, why) in [
+            (vec![top_first(0.0), front_first(0.0)], "both ways round"),
+            (Vec::new(), "either face order"),
+        ] {
+            unnamed.faces = faces;
+            let error = cuts(&unnamed).unwrap_err();
+            assert!(error.starts_with(super::REFERENCE), "{error}");
+            assert!(error.contains(why), "{error}");
+        }
     }
 
     /// Two cubes whose top front edges lie on one line, chamfered the opposite way round: A with
@@ -6402,6 +6474,7 @@ mod tests {
             faces: Vec::new(),
             circles,
             firsts: Vec::new(),
+            unnamed: false,
             fillet: false,
             evidence: "final faces",
             binding: None,
@@ -6480,6 +6553,7 @@ mod tests {
             faces: Vec::new(),
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
             firsts: Vec::new(),
+            unnamed: false,
             fillet: false,
             evidence: "final faces",
             binding: None,
