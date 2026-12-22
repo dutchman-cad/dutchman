@@ -808,6 +808,22 @@ fn other_extrusion_ends_call_their_own_helpers() {
     assert!(pockets.contains("Private Function Cut(") && !pockets.contains("Ends("));
 }
 
+/// SolidCraft saves how a symmetric distance is measured on one-sided extrusions as well,
+/// where it changes nothing.
+#[test]
+fn a_one_sided_extrusion_ignores_how_a_symmetric_distance_is_measured() {
+    let with = |extent: Value| {
+        let mut rows = extent_rows();
+        rows[1]["extent"] = extent;
+        generated(&rows).unwrap()
+    };
+    let plain = with(json!({"direction": "positive", "distance": "10 mm"}));
+    for convention in ["total_distance", "legacy_per_side"] {
+        let row = json!({"direction": "positive", "convention": convention, "distance": "10 mm"});
+        assert_eq!(with(row), plain, "{convention}");
+    }
+}
+
 #[test]
 fn extrusion_ends_without_a_safe_placement_are_refused_by_name() {
     let base = extent_rows();
@@ -823,13 +839,6 @@ fn extrusion_ends_without_a_safe_placement_are_refused_by_name() {
                 json!({"direction": "symmetric", "convention": "half", "distance": "10 mm"}),
             ),
             "not measured by their total distance",
-        ),
-        (
-            with(
-                1,
-                json!({"direction": "positive", "convention": "total_distance", "distance": "10 mm"}),
-            ),
-            "these extrusion extents",
         ),
         (
             with(
