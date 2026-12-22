@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
 use super::parameters::Binder;
+use super::pick::{states_only, NAME_AND_WITNESS};
 use super::sketch::Sketches;
 use super::Plan;
 
@@ -311,9 +312,7 @@ fn operation(
             let mut entities = Vec::new();
             for pick in picks {
                 let target = pick.get("target").ok_or("its contour target is missing")?;
-                if kind(target) != Some("sketch_entity")
-                    || pick.as_object().is_none_or(|v| v.len() != 1)
-                {
+                if kind(target) != Some("sketch_entity") || !states_only(pick, NAME_AND_WITNESS) {
                     return Err("its contour profile is not an ordered sketch-entity chain".into());
                 }
                 let id = payload(target)
@@ -485,7 +484,7 @@ fn profile(value: &Value) -> Result<Value, String> {
     let target = pick
         .get("target")
         .ok_or("its sheet profile target is missing")?;
-    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
+    if kind(target) != Some("sketch") || !states_only(pick, NAME_AND_WITNESS) {
         return Err("its sheet profile is not one whole sketch".into());
     }
     Ok(json!({"kind":"sketch", "value":payload(target)}))
@@ -567,7 +566,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             }
             payload(identity)
         } else {
-            if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+            if kind(target) != Some("edge") || !states_only(pick, NAME_AND_WITNESS) {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(target)

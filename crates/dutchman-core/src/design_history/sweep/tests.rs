@@ -282,4 +282,14 @@ fn a_sketch_curve_path_pick_may_carry_its_native_name_and_cache() {
     assert_eq!(row["value"]["curves"], json!(["test:model:entity#c"]));
     let why = with(json!({"context":{"kind":"occurrence","value":[]}})).unwrap_err();
     assert!(why.contains("occurrence or orientation"), "{why}");
+    assert_eq!(
+        with(json!({"witness":{"curves":[]}})).unwrap(),
+        with(json!({})).unwrap()
+    );
+    for field in ["domain", "resolution", "other"] {
+        let mut extra = json!({"native":{"kind":"name","value":"n"}});
+        extra[field] = json!({});
+        let why = with(extra).unwrap_err();
+        assert!(why.contains("occurrence or orientation"), "{field}: {why}");
+    }
 }

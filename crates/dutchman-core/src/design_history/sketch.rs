@@ -314,6 +314,79 @@ impl<'a> Sketches<'a> {
         text(self.sketches.get(sketch)?, "name")
     }
 
+    /// Prove that the picked straight carrier and resolved directed axis share a line.
+    pub(super) fn check_axis(
+        &self,
+        sketch: &str,
+        entity: &str,
+        origin: [f64; 3],
+        direction: [f64; 3],
+    ) -> Result<(), String> {
+        let (row, curves, _) = self.build(sketch)?;
+        let geometry = curves
+            .iter()
+            .find(|row| text(row, "id") == Some(entity))
+            .and_then(|row| row.get("geometry"))
+            .filter(|g| kind(g) == Some("line"))
+            .ok_or("its revolve axis must be a straight line")?;
+        let frame = row
+            .pointer("/placement/frame")
+            .ok_or("its revolve axis sketch frame is not resolved")?;
+        let o = frame
+            .get("origin")
+            .and_then(vector)
+            .ok_or("its axis frame has no origin")?;
+        let u = frame
+            .get("u_axis")
+            .and_then(vector)
+            .ok_or("its axis frame has no horizontal direction")?;
+        let n = frame
+            .get("normal")
+            .and_then(vector)
+            .ok_or("its axis frame has no normal")?;
+        let cross = |[a, b, c]: [f64; 3], [d, e, f]: [f64; 3]| {
+            [b * f - c * e, c * d - a * f, a * e - b * d]
+        };
+        let norm = |v: [f64; 3]| v.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+        let sub = |[a, b, c]: [f64; 3], [d, e, f]: [f64; 3]| [a - d, b - e, c - f];
+        let v = cross(n, u);
+        let world = |key| -> Result<[f64; 3], String> {
+            let p = geometry
+                .get(key)
+                .ok_or("its axis line endpoint is missing")?;
+            let x = scalar(p, "u")?;
+            let y = scalar(p, "v")?;
+            let [ox, oy, oz] = o;
+            let [ux, uy, uz] = u;
+            let [vx, vy, vz] = v;
+            Ok([
+                ox + x * ux + y * vx,
+                oy + x * uy + y * vy,
+                oz + x * uz + y * vz,
+            ])
+        };
+        let start = world("start")?;
+        let line = sub(world("end")?, start);
+        let length = norm(line);
+        let magnitude = norm(direction);
+        if !start
+            .into_iter()
+            .chain(origin)
+            .chain(direction)
+            .chain(line)
+            .all(f64::is_finite)
+            || !length.is_finite()
+            || !magnitude.is_finite()
+            || length <= 1e-12
+            || magnitude <= 1e-12
+            || norm(cross(line, direction)) > 1e-8 * length * magnitude
+            || norm(cross(sub(origin, start), direction)) > 1e-7 * magnitude
+        {
+            return Err("its resolved revolve axis contradicts the picked straight line".into());
+        }
+        Ok(())
+    }
+
     /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
         let record = self
