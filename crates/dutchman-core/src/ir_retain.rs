@@ -132,7 +132,8 @@ pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
         #[cfg(test)]
-        pub(crate) const DESIGN_ARENAS: &[&str] = &[$(concat!("design.", stringify!($field))),*];
+        pub(crate) const DESIGN_ARENAS: &[&str] =
+            &[$(concat!("design.", stringify!($field)),)* "design.evaluations"];
         /// The design records of `source` whose identity `keep` accepts, and the names of the
         /// entities `keep` accepts. A design record shares the identity of the `model` record it
         /// restates, so a slice that keeps a model row keeps its design record. Naming every
@@ -140,6 +141,7 @@ macro_rules! design_arenas {
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
             let mut selected = Design::default();
             $(selected.$field = pick(&source.$field, keep);)*
+            selected.evaluations = pick(&source.evaluations, keep);
             selected.names = source.names
                     .entries()
                     .iter()
@@ -148,6 +150,28 @@ macro_rules! design_arenas {
                     .collect::<std::collections::BTreeMap<_, _>>()
                     .into();
             selected
+        }
+
+        /// `source` with every evaluation reduced to what it is a state of, without the
+        /// records the state holds.
+        pub(crate) fn outline(source: &Design) -> Design {
+            let mut outline = Design::default();
+            $(outline.$field.clone_from(&source.$field);)*
+            outline.names = source.names.clone();
+            outline.evaluations = source
+                .evaluations
+                .iter()
+                .map(|evaluation| cadmpeg_ir::design::evaluation::Evaluation {
+                    id: evaluation.id.clone(),
+                    scope: evaluation.scope.clone(),
+                    configuration: evaluation.configuration.clone(),
+                    of: evaluation.of.clone(),
+                    status: evaluation.status,
+                    content: None,
+                    native_ref: evaluation.native_ref.clone(),
+                })
+                .collect();
+            outline
         }
     };
 }
@@ -169,7 +193,6 @@ design_arenas!(
     configurations,
     arrangements,
     publications,
-    evaluations,
 );
 
 macro_rules! model_arenas {

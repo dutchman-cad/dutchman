@@ -475,7 +475,7 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = dutchman_core::ir_wire::to_value(&model.ir)
+    let endpoints_unstated = dutchman_core::ir_wire::outline(&model.ir)
         .ok()
         .and_then(|wire| bounds::endpoints_unstated(&wire))
         .unwrap_or(0);

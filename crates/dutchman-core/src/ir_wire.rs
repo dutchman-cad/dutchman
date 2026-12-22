@@ -13,7 +13,33 @@ use serde_json::Value;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
-    let mut document = serde_json::to_value(ir)?;
+    with_history(ir, serde_json::to_value(ir)?)
+}
+
+/// [`to_value`] without the geometry of the stored history states: each evaluation says what it
+/// is a state of, and not what the state holds. The history mappers read stored states from the
+/// typed design, and their JSON form is many times the size of the rest of the document.
+pub fn outline(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    let mut head = CadIr::empty();
+    head.fragment = ir.fragment;
+    head.set_scope(ir.scope());
+    head.omitted_mut().clone_from(ir.omitted());
+    head.source.clone_from(&ir.source);
+    head.tolerances = ir.tolerances;
+    head.up_axis = ir.up_axis;
+    head.design = crate::ir_retain::outline(&ir.design);
+    let mut document = serde_json::to_value(&head)?;
+    drop(head);
+    if let Some(fields) = document.as_object_mut() {
+        fields.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
+        fields.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
+        fields.insert("process".to_owned(), serde_json::to_value(&ir.process)?);
+        fields.insert("native".to_owned(), serde_json::to_value(&ir.native)?);
+    }
+    with_history(ir, document)
+}
+
+fn with_history(ir: &CadIr, mut document: Value) -> Result<Value, serde_json::Error> {
     if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
@@ -24,7 +50,7 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     }
     parameter_history(ir, &mut document);
     onshape_history(&mut document);
-    let joints = design_joints(&document);
+    let joints = design_joints(&mut document);
     if let (Some(model), false) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         joints.is_empty(),
@@ -56,8 +82,9 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
         })
         .collect();
     // Read from the document built so far: ReadView::new would call to_value again.
-    let view = crate::ir_read::ReadView::from_document(document.clone());
+    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
     let mut parameters = crate::design_history::parameters_in(&view);
+    *document = view.into_document();
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let mut ordinals = std::collections::BTreeMap::new();
     let rows: Vec<Value> = parameters
@@ -145,7 +172,7 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
 
 /// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
 /// can't be read is a row that says why, so the report names every joint that isn't written.
-fn design_joints(document: &Value) -> Vec<Value> {
+fn design_joints(document: &mut Value) -> Vec<Value> {
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
         .and_then(Value::as_array)
@@ -160,8 +187,8 @@ fn design_joints(document: &Value) -> Vec<Value> {
     // Each definition is read once: a reading already covers all of its scopes.
     let mut read_already = std::collections::BTreeSet::new();
     use crate::ir_read::Fallback;
-    let view = crate::ir_read::ReadView::from_document(document.clone());
-    scopes
+    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
+    let joints = scopes
         .iter()
         .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
@@ -174,14 +201,21 @@ fn design_joints(document: &Value) -> Vec<Value> {
                 }
                 Some(Fallback::Incomplete(reason)) => reason,
             };
-            crate::joints::unread(document, definition, &reason)
+            crate::joints::unread(view.document(), definition, &reason)
         })
-        .collect()
+        .collect();
+    *document = view.into_document();
+    joints
 }
 
 /// [`to_value`], as text.
 pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
     serde_json::to_string(&to_value(ir)?)
+}
+
+/// [`outline`], as text.
+pub(crate) fn outline_string(ir: &CadIr) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&outline(ir)?)
 }
 
 /// The document `value` states, read as `CadIr::from_json` reads it.
@@ -399,6 +433,32 @@ mod tests {
             serde_json::to_value(&again).unwrap(),
             serde_json::to_value(&ir).unwrap()
         );
+    }
+
+    #[test]
+    fn an_outline_is_the_document_without_what_the_stored_states_hold() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        wire["up_axis"] = serde_json::json!("z");
+        let records = wire["geometry"].clone();
+        let scope = wire["model"]["product_definitions"][0]["id"].clone();
+        wire["design"]["evaluations"] = serde_json::json!([
+            {"id": "f3d:model:evaluation#1", "scope": scope, "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": "f3d:model:feature#1"}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "poses": [], "members": {}, "owners": {},
+                    "instance_bodies": []}}},
+            {"id": "f3d:model:evaluation#2", "scope": scope, "status": "failed",
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": "f3d:model:feature#2"}}}}
+        ]);
+        let ir = from_value(wire).unwrap();
+        assert!(ir.design.evaluations[0].content.is_some());
+        let mut expected = to_value(&ir).unwrap();
+        let rows = expected["design"]["evaluations"].as_array_mut().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].as_object_mut().unwrap().remove("content").is_some());
+        assert_eq!(outline(&ir).unwrap(), expected);
     }
 
     #[test]

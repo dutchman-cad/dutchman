@@ -39,7 +39,7 @@ pub(super) fn only_arenas(
     ir: &cadmpeg_ir::CadIr,
     keep: &[&str],
 ) -> Result<Value, serde_json::Error> {
-    let document = dutchman_core::ir_wire::to_value(ir)?;
+    let document = dutchman_core::ir_wire::outline(ir)?;
     let mut kept = serde_json::Map::new();
     if let Some(Value::Object(model)) = document.get("model") {
         for (name, rows) in model {
