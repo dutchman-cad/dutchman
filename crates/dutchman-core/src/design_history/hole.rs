@@ -403,6 +403,10 @@ fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut faces = Vec::new();
     for pick in picks {
+        if pick.get("resolution").is_some_and(|v| !v.is_null()) {
+            return None;
+        }
+
         let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
             return None;
         };
@@ -1160,4 +1164,22 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         return Err("its target is not the unique earlier extrusion body".into());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod unresolved_pick_tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_faces_never_reuse_the_cached_resolved_list() {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+        assert_eq!(
+            resolved_faces(&selection),
+            Some(vec!["test:brep:face#1".to_owned()])
+        );
+        selection["picks"]["value"][0]["resolution"] =
+            json!({"kind":"unresolved","reason":"different_evaluation"});
+        assert!(resolved_faces(&selection).is_none());
+    }
 }

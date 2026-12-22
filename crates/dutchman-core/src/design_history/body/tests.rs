@@ -73,7 +73,10 @@ fn resolved_face_profiles_require_input_membership() {
 #[test]
 fn unresolved_native_body_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
-    assert!(moved_bodies(Some(&selection))
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&design).unwrap();
+    assert!(moved_bodies(Some(&selection), "move", &plan)
         .unwrap_err()
         .contains("native body reference"));
     assert!(named(Some(&selection), "body")
@@ -314,4 +317,34 @@ fn delete_face_missing_input_topology_keeps_heal_and_native_operand() {
     assert_eq!(row["value"]["heal"], true);
     assert_eq!(row["value"]["faces"]["kind"], "unresolved");
     assert_eq!(row["value"]["faces"]["value"]["source"], faces);
+}
+
+#[test]
+fn a_move_projects_a_native_resolved_body_only_from_its_own_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "mode":{"kind":"move"},"transformation":{"steps":[{"kind":"point_to_point","value":{
+            "from":{"resolved":{"x":0.0,"y":0.0,"z":0.0}},
+            "to":{"resolved":{"x":3.0,"y":0.0,"z":0.0}}}}]}}});
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"move","bodies":["test:model:body#1"]})];
+    let (mapped, _) =
+        super::super::ops::project(&operation, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(mapped["kind"], "move_body");
+    assert_eq!(
+        mapped["value"]["bodies"]["value"]["bodies"],
+        json!(["test:model:body#1"])
+    );
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
+    assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#1"]);
+    plan.input_topologies[0]["input_of"] = json!("other");
+    assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
 }

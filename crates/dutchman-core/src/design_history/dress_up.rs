@@ -310,6 +310,23 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, topology, Some(target_kind), true)
+        {
+            for identity in &resolved {
+                let id = payload(identity)
+                    .as_str()
+                    .ok_or("its dress-up target has no id")?;
+                if !seen.insert(id.to_owned()) {
+                    return Err(
+                        "its dress-up picks are not unique members of its input topology".into(),
+                    );
+                }
+                ids.push(id.to_owned());
+            }
+            continue;
+        }
+
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
         let identity = if let Some(resolved) = pick.get("resolved") {
@@ -332,11 +349,11 @@ fn selection_ids(
             .ok_or("its dress-up target has no id")?;
         if kind(identity) != Some(target_kind)
             || !members.iter().any(|member| member.as_str() == Some(id))
-            || !seen.insert(id)
+            || !seen.insert(id.to_owned())
         {
             return Err("its dress-up picks are not unique members of its input topology".into());
         }
-        ids.push(id);
+        ids.push(id.to_owned());
     }
     if target_kind == "body" {
         Ok(json!({"kind":"bodies","value":ids}))

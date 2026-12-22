@@ -3767,11 +3767,14 @@ mod tests {
 
     #[test]
     fn a_color_with_a_blank_owner_does_not_refuse_the_design() {
-        use crate::design_history::tests::{design_only, square_sketch};
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, new_body, square_sketch,
+        };
         use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
         use serde_json::json;
         for (owner, kept) in [("", 0), (" ", 0), ("Boss", 1)] {
-            let mut ir = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
+            let boss = feature(1, "Boss", extrude(1, Some(blind(2.0)), new_body()));
+            let mut ir = design_only(vec![boss], vec![square_sketch(1, 1)], None);
             let appearance: Appearance = serde_json::from_value(json!({
                 "id": "test:model:appearance#red", "properties": {}, "textures": []
             }))
@@ -3790,6 +3793,7 @@ mod tests {
             let mut report = Report::default();
             validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
             assert_eq!(ir.model.appearance_bindings.len(), kept);
+            assert_eq!(ir.design.features.len(), 1);
             assert_eq!(ir.design.sketches.len(), 1);
             let told = report
                 .losses()
