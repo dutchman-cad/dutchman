@@ -33263,3 +33263,110 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Coincident independent cubes make an unscoped drill change both solids.
+fn scoped_hole_model() -> Model {
+    let base = scoped_extrude("join");
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["features"].as_array_mut().unwrap().pop();
+    let drilled = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, -1.0]);
+    let source = dutchman_core::ir_wire::to_value(&drilled.ir).unwrap();
+    wire["model"]["sketches"].as_array_mut().unwrap().push(
+        source["model"]["sketches"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone(),
+    );
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(
+            source["model"]["sketch_entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["sketch"] == HOLE_SKETCH)
+                .cloned(),
+        );
+    for (offset, row) in source["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .enumerate()
+    {
+        let mut row = row.clone();
+        row["ordinal"] = json!(3 + offset);
+        if row["definition"]["value"]["kind"] == "hole" {
+            row["definition"]["value"]["value"]["targets"] =
+                json!({"kind":"bodies","value":["synthetic:cube:body#0"]});
+        }
+        wire["model"]["features"].as_array_mut().unwrap().push(row);
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn scoped_holes_require_the_scoped_body_version() {
+    let _integration_test = crate::parallel_test();
+    for target in ["0.43.0", "0.60.0"] {
+        let (document, report) = convert(
+            &scoped_hole_model(),
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(target.parse().unwrap())),
+        );
+        let hole = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["type"] == "hole");
+        if target == "0.60.0" {
+            assert_eq!(hole.unwrap()["targets"], json!(["unit cube"]), "{report:?}");
+        } else {
+            assert!(hole.is_none(), "{report:?}");
+            assert!(
+                history_line(&report).contains("scoped hole targets"),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let (document, report) = convert(
+        &scoped_hole_model(),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.60.0".parse().unwrap())),
+    );
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["type"] == "hole"),
+        "{report:?}"
+    );
+    let (bytes, _) = written_with(
+        &scoped_hole_model(),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.60.0".parse().unwrap())),
+    );
+    let mut measured = volumes(&cli, &bytes);
+    measured.sort_by(f64::total_cmp);
+    assert_eq!(measured.len(), 2);
+    assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1);
+    assert!((measured[1] - 1000.0).abs() < 0.1);
+}

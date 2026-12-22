@@ -404,6 +404,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 }
             })
             .collect();
+        plan.collect_hole_proofs(&outputs_index);
         // Blends may pin their picks to a specific historical input position. Keep those
         // separate from the implicit input so a missing pin cannot use a nearby state.
         for id in &plan.order.members {
@@ -724,6 +725,7 @@ struct Plan {
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     proven_joins: BTreeMap<String, String>,
+    hole_targets: BTreeMap<String, Result<String, String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -744,6 +746,33 @@ struct Plan {
 }
 
 impl Plan {
+    fn collect_hole_proofs(&mut self, index: &states::StateIndex<'_>) {
+        self.hole_targets = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.input_topologies.iter().any(|state| {
+                    implicit_input_of(state, id)
+                        && state
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .is_some_and(|b| b.len() > 1)
+                }) && self.features.get(*id).is_some_and(|feature| {
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("hole")
+                        && feature.pointer("/definition/operation/value/targets")
+                            == Some(&serde_json::json!({
+                                "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
+                            }))
+                })
+            })
+            .map(|id| (id.clone(), index.unique_hole_target(id)))
+            .collect();
+    }
+
     fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
         self.proven_joins = self
             .order
@@ -831,6 +860,7 @@ impl Plan {
             input_topology_limit_exceeded: false,
             input_topologies_by_feature: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            hole_targets: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),

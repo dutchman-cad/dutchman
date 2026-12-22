@@ -989,3 +989,11 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+
+An unread hole target in a multibody input can map when the hole's own stored input
+and output states prove exactly one changed body and preserve every body identity.
+The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
+0.44 or newer). Missing states, unchanged bodies, several changed bodies, and bodies
+appearing or vanishing retain the original geometry with a named reason. Stored
+evaluation bases are storage dependencies, not the hole's input state.

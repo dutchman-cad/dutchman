@@ -690,6 +690,26 @@ impl<'a> StateIndex<'a> {
         target
     }
 
+    /// A single modified body, using the feature's timeline endpoints rather than
+    /// the storage base (which may point forward in the timeline).
+    pub(super) fn unique_hole_target(&self, feature: &str) -> Result<String, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        let (_, before, input) = bodies(self, place.scope, &place.before).ok_or(missing)?;
+        let (_, after, output) = bodies(self, place.scope, &place.after).ok_or(missing)?;
+        if !before.keys().eq(after.keys()) {
+            return Err("a body appeared or vanished across the hole".into());
+        }
+        let old = body_records(input.state.records()).ok_or(missing)?;
+        let new = body_records(output.state.records()).ok_or(missing)?;
+        let mut changed = before.keys().filter(|id| old.get(*id) != new.get(*id));
+        let target = changed.next().ok_or("no body changed across the hole")?;
+        if changed.next().is_some() {
+            return Err("several bodies changed across the hole; multiple hole targets are not supported yet".into());
+        }
+        Ok(target.clone())
+    }
+
     /// Exact equality of two uniquely stored, current states, including topology,
     /// names, ownership, membership, and placements. Missing content is no proof.
     pub(super) fn unchanged(&self, feature: &str) -> bool {
@@ -817,6 +837,63 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
+}
+
+/// Compare complete reachable topology, including edits that retain face identities.
+/// Parent links supply the downward ownership edges; record references supply
+/// geometry and boundary dependencies. Shared carriers are included in both bodies.
+fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+    let wire = serde_json::to_value(topology).ok()?;
+    let rows: BTreeMap<&str, &Value> = wire
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in rows.values() {
+        for key in ["body", "region", "shell", "face", "loop"] {
+            if let Some(parent) = row.get(key).and_then(Value::as_str) {
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push(row.get("id")?.as_str()?);
+            }
+        }
+    }
+    fn references<'a>(value: &'a Value, rows: &BTreeMap<&str, &Value>, queue: &mut Vec<&'a str>) {
+        match value {
+            Value::String(id) if rows.contains_key(id.as_str()) => queue.push(id),
+            Value::Array(values) => {
+                for value in values {
+                    references(value, rows, queue);
+                }
+            }
+            Value::Object(values) => {
+                for value in values.values() {
+                    references(value, rows, queue);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut result = BTreeMap::new();
+    for body in &topology.bodies {
+        let mut queue = vec![body.id.as_str()];
+        let mut records = BTreeMap::new();
+        while let Some(id) = queue.pop() {
+            if records.contains_key(id) {
+                continue;
+            }
+            let row = rows.get(id)?;
+            records.insert(id.to_owned(), (*row).clone());
+            queue.extend(children.get(id).into_iter().flatten().copied());
+            references(row, &rows, &mut queue);
+        }
+        result.insert(body.id.as_str().to_owned(), records);
+    }
+    Some(result)
 }
 
 /// The ids of the faces of `body` in `topology`.

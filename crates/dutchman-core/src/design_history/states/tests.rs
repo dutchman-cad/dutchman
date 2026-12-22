@@ -990,3 +990,86 @@ fn assert_unresolved_blend(operation: Value) {
         );
     }
 }
+
+#[test]
+fn hole_target_uses_complete_topology_at_its_own_endpoints() {
+    for case in [
+        "one",
+        "none",
+        "both",
+        "missing",
+        "appeared",
+        "vanished",
+        "forward_base",
+    ] {
+        let ir = history(|earlier, nothing| {
+            let second: Value = serde_json::from_str(
+                &earlier
+                    .to_string()
+                    .replace("synthetic:earlier:", "synthetic:second:"),
+            )
+            .unwrap();
+            let mut before = earlier.clone();
+            for (arena, rows) in second.as_object().unwrap() {
+                before[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().clone());
+            }
+            let mut after = before.clone();
+            // Retain all topology identities: a changed carrier is still a change.
+            if case != "none" {
+                after["points"][0]["position"]["x"] = json!(19.0);
+            }
+            if case == "both" {
+                let point = after["points"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|p| p["id"].as_str().unwrap().starts_with("synthetic:second:"))
+                    .unwrap();
+                point["position"]["x"] = json!(23.0);
+            }
+            if case == "missing" {
+                return vec![state(1, 1, &before)];
+            }
+            if case == "appeared" {
+                before = earlier.clone();
+            }
+            if case == "vanished" {
+                after = earlier.clone();
+            }
+            if case == "forward_base" {
+                let output = state(2, 2, &after);
+                let mut input = state(1, 1, nothing);
+                input["content"]["base"] =
+                    json!({"kind":"evaluation","value":"test:design:evaluation#2"});
+                input["content"]["delta"]["records"] = before;
+                return vec![output, input];
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let index = super::StateIndex::new(&ir);
+        let result = index.unique_hole_target(&feature_id(2));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] = json!({
+            "kind":"hole", "value":{"targets":{
+                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}
+            }}
+        });
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_hole_proofs(&index);
+        assert!(plan.hole_targets.is_empty());
+        plan.input_topologies.push(json!({"input_of":feature_id(2),
+            "bodies":["synthetic:earlier:body#0","synthetic:second:body#0"]}));
+        plan.collect_hole_proofs(&index);
+        assert_eq!(plan.hole_targets.get(&feature_id(2)), Some(&result));
+        match case {
+            "one" | "forward_base" => assert_eq!(result.unwrap(), "synthetic:earlier:body#0"),
+            "none" => assert!(result.unwrap_err().contains("no body changed")),
+            "both" => assert!(result.unwrap_err().contains("several bodies changed")),
+            "missing" => assert!(result.unwrap_err().contains("state is missing")),
+            _ => assert!(result.unwrap_err().contains("appeared or vanished")),
+        }
+    }
+}

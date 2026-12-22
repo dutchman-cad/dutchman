@@ -16,6 +16,18 @@ pub(crate) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let targets = definition
+        .get("targets")
+        .map(|selection| {
+            if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+                return Err(
+                    "scoped hole targets are not supported yet by this SolidCraft version"
+                        .to_owned(),
+                );
+            }
+            super::modify::body_names(feature, selection, ctx)
+        })
+        .transpose()?;
     let normalized = datum_start(definition, ctx)?;
     let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
@@ -235,6 +247,11 @@ pub(crate) fn map(
     });
     if let (Some(depth), Some(fields)) = (depth, out.as_object_mut()) {
         fields.insert("depth".to_owned(), json!(format!("{depth} mm")));
+    }
+    if let Some(targets) = targets {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("targets".to_owned(), json!(targets));
+        }
     }
     let thread_note = tapped.fields(form, depth, ctx, &mut out);
     if let Some(fields) = out.as_object_mut() {
