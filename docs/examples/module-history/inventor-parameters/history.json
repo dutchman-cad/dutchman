@@ -6,6 +6,80 @@
       "name": "Solid1"
     }
   ],
+  "notes": [
+    {
+      "code": "inventor/rse.auxiliary-section-untyped",
+      "message": "Retained metadata section 6 as exact bytes with unresolved item semantics.",
+      "severity": "degraded"
+    },
+    {
+      "code": "inventor/rse.segment-pair-untyped",
+      "message": "Retained 8 structurally paired RSe segments without record semantics.",
+      "severity": "degraded"
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-13"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-14"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-15"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-16"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-17"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-18"
+      ]
+    },
+    {
+      "code": "design-history/native-options-kept",
+      "message": "datum provenance kept as notes: inventor:origin_folder, inventor:work_item_shown",
+      "severity": "info",
+      "steps": [
+        "inventor:design:feature#tsf3cygpsuyub1e5vf5s1wd2nk-19"
+      ]
+    },
+    {
+      "about": "design history",
+      "code": "design-history/parts-unbound",
+      "message": "1 final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows",
+      "severity": "degraded"
+    }
+  ],
   "parameters": [
     {
       "expression": "0 deg",
@@ -345,7 +419,7 @@
             0.0,
             0.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-29",
           "kind": "point"
         },
@@ -354,7 +428,7 @@
             40.0,
             25.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-30",
           "kind": "point"
         },
@@ -363,7 +437,7 @@
             40.0,
             0.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-31",
           "kind": "point"
         },
@@ -372,7 +446,7 @@
             0.0,
             25.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-32",
           "kind": "point"
         },
@@ -433,7 +507,7 @@
             20.0,
             12.5
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-49",
           "kind": "point"
         },
@@ -442,7 +516,7 @@
             20.0,
             12.5
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-50",
           "kind": "circle",
           "radius": 2.9999999999999982
@@ -452,7 +526,7 @@
             32.0,
             12.5
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-52",
           "kind": "point"
         },
@@ -461,7 +535,7 @@
             32.0,
             12.5
           ],
-          "construction": false,
+          "construction": null,
           "id": "inventor:design:sketch-entity#tsf3cygpsuyub1e5vf5s1wd2nk-53",
           "kind": "circle",
           "radius": 6.000000000000001

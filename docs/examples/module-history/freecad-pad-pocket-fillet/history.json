@@ -5,6 +5,130 @@
       "kind": "solid"
     }
   ],
+  "notes": [
+    {
+      "about": "Body",
+      "code": "freecad/expression-binding",
+      "message": "Body: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "CorpusMetadata",
+      "code": "freecad/expression-binding",
+      "message": "CorpusMetadata: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Fillet: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Fillet"
+      ]
+    },
+    {
+      "about": "Origin",
+      "code": "freecad/expression-binding",
+      "message": "Origin: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Origin001",
+      "code": "freecad/expression-binding",
+      "message": "Origin001: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Pad: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Pad"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "PadSketch: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PadSketch"
+      ]
+    },
+    {
+      "code": "freecad/sketch-reference",
+      "message": "PadSketch: associative sketch reference (external geometry or carbon copy) left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PadSketch"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "Pocket: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#Pocket"
+      ]
+    },
+    {
+      "code": "freecad/expression-binding",
+      "message": "PocketSketch: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PocketSketch"
+      ]
+    },
+    {
+      "code": "freecad/sketch-reference",
+      "message": "PocketSketch: associative sketch reference (external geometry or carbon copy) left out; not supported yet",
+      "severity": "dropped",
+      "steps": [
+        "fcstd:design:feature#PocketSketch"
+      ]
+    },
+    {
+      "about": "XY_Plane",
+      "code": "freecad/expression-binding",
+      "message": "XY_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "XZ_Plane",
+      "code": "freecad/expression-binding",
+      "message": "XZ_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "X_Axis",
+      "code": "freecad/expression-binding",
+      "message": "X_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "YZ_Plane",
+      "code": "freecad/expression-binding",
+      "message": "YZ_Plane: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Y_Axis",
+      "code": "freecad/expression-binding",
+      "message": "Y_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "Z_Axis",
+      "code": "freecad/expression-binding",
+      "message": "Z_Axis: source expression bindings that the decoder does not resolve (including named sketch constraints); resolved values and supported parameter formulas can still convert left out; not supported yet",
+      "severity": "dropped"
+    },
+    {
+      "about": "design history",
+      "code": "design-history/parts-unbound",
+      "message": "1 final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows",
+      "severity": "degraded"
+    }
+  ],
   "parameters": [
     {
       "expression": "1 mm",
@@ -217,7 +341,7 @@
             24.0,
             0.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "fcstd:design:sketch-entity#PadSketch:1:end",
           "kind": "point"
         },
@@ -226,7 +350,7 @@
             0.0,
             0.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "fcstd:design:sketch-entity#PadSketch:1:start",
           "kind": "point"
         },
@@ -248,7 +372,7 @@
             24.0,
             16.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "fcstd:design:sketch-entity#PadSketch:2:end",
           "kind": "point"
         },
@@ -257,7 +381,7 @@
             24.0,
             0.0
           ],
-          "construction": false,
+          "construction": null,
           "id": "fcstd:design:sketch-entity#PadSketch:2:start",
           "kind": "point"
         },
@@ -579,13 +703,13 @@
               {
                 "edge": {
                   "curve": {
-                    "direction": [
+                    "end": [
                       0.0,
                       0.0,
-                      1.0
+                      10.0
                     ],
                     "kind": "line",
-                    "through": [
+                    "start": [
                       0.0,
                       0.0,
                       0.0
@@ -649,20 +773,18 @@
                       }
                     }
                   ],
+                  "from": 0.0,
                   "middle": [
                     0.0,
                     0.0,
                     5.0
                   ],
-                  "range": [
-                    0.0,
-                    10.0
-                  ],
                   "start": [
                     0.0,
                     0.0,
                     0.0
-                  ]
+                  ],
+                  "to": 1.0
                 },
                 "id": "fcstd:model:edge#Pad:Shape:Pad.Shape.brp:2%40location1",
                 "known": "stored",
