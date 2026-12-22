@@ -1300,7 +1300,7 @@ The timeline of an inserted design with several components belongs to the design
 which can hold no bodies of its own. Dutchman gives such a step to the part whose bodies
 its stored states change, when they change bodies of that part only and the part sits where
 the timeline's design does. Historical bodies are followed to the finished ones through the
-topology their stored states share. Names, timeline order and similar shapes prove nothing.
+topology their stored states share. Neither a name, nor timeline order, nor a similar shape proves anything.
 
 Every other step gets a row in the report with its reason: no stored state shows what it
 changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
