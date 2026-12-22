@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_HIDDEN_PATHS: usize = 4096;
 
 use dutchman_core::placement::{compose, rigid, IDENTITY};
-use dutchman_core::{Assembly, Joint, Motion};
+use dutchman_core::{Assembly, Motion};
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, PartHistory, Report,
     Severity, Stage,
@@ -242,7 +242,7 @@ pub(crate) fn write(
     let top = builder.assembly(assembly, 0)?;
     builder.hold(&assembly.held, &top);
     let joints = if writer.joints {
-        builder.joints(&assembly.joints, &top)
+        builder.joints(assembly, &top)
     } else {
         Vec::new()
     };
@@ -566,8 +566,26 @@ fn hidden_paths(
     (paths, left)
 }
 
-/// What writing an assembly would do with its parts' histories, without restating geometry,
-/// writing anything or running SolidCraft.
+/// The name of the part or sub-assembly that placement indices lead to, for a message.
+fn joined_part(assembly: &Assembly, path: &[usize]) -> String {
+    let mut level = Some(assembly);
+    let mut name = None;
+    for index in path {
+        let Some((placement, part)) = level.and_then(|level| {
+            let placement = level.placements.get(*index)?;
+            Some((placement, level.parts.get(placement.part)?))
+        }) else {
+            return "a part with no name".to_owned();
+        };
+        name = Some(placement.name.as_deref().unwrap_or(&part.name));
+        level = part.assembly.as_ref();
+    }
+    name.map_or_else(
+        || "the top assembly".to_owned(),
+        |name| format!("\"{name}\""),
+    )
+}
+
 /// Reports each joint the assembly leaves out or changes: SolidCraft gets the joints Dutchman
 /// converted and no other.
 fn joint_notes(assembly: &Assembly, report: &mut Report) {
@@ -576,6 +594,8 @@ fn joint_notes(assembly: &Assembly, report: &mut Report) {
     }
 }
 
+/// What writing an assembly would do with its parts' histories, without restating geometry,
+/// writing anything or running SolidCraft.
 pub(crate) fn plan(
     writer: &SolidCraftWriter,
     model: &Model,
@@ -1349,17 +1369,21 @@ impl Builder<'_> {
     /// Joints in the frames the core places their parts by. Source offsets are already
     /// folded into those frames; write both snaps and the frame sense unchanged so the
     /// SolidCraft solver closes A * motion * facing = B at those placements.
-    fn joints(&mut self, joints: &[Joint], top: &[Option<u64>]) -> Vec<Value> {
+    fn joints(&mut self, assembly: &Assembly, top: &[Option<u64>]) -> Vec<Value> {
         let mut out = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for joint in joints {
+        for joint in &assembly.joints {
             let (Some((a, _)), Some((b, _))) =
                 (self.resolve(&joint.a, top), self.resolve(&joint.b, top))
             else {
                 self.report.push(
                     Severity::Dropped,
                     "joints",
-                    "a joint is left out: a part it joins was left out".to_owned(),
+                    format!(
+                        "the joint between {} and {} is left out: a part it joins was left out",
+                        joined_part(assembly, &joint.a),
+                        joined_part(assembly, &joint.b)
+                    ),
                 );
                 continue;
             };
@@ -2459,6 +2483,46 @@ mod hidden_tests {
 mod prepare_tests {
     use super::*;
     use dutchman_core::{Format, Writer};
+
+    #[test]
+    fn a_left_out_joint_names_both_parts() {
+        let cube = dutchman_core::read(
+            Format::InventorPart,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let place = |name: Option<&str>, part| dutchman_core::Placement {
+            unproven: false,
+            hidden: false,
+            name: name.map(str::to_owned),
+            part,
+            transform: IDENTITY,
+        };
+        let holding = |parts, placements| Assembly {
+            parts,
+            placements,
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        };
+        let mut arm = cube.clone();
+        arm.name = "Arm".to_owned();
+        let mut frame = cube;
+        frame.name = "Frame".to_owned();
+        frame.assembly = Some(holding(vec![arm], vec![place(None, 0)]));
+        let assembly = holding(vec![frame], vec![place(Some("Frame:2"), 0)]);
+        assert_eq!(joined_part(&assembly, &[0]), "\"Frame:2\"");
+        assert_eq!(joined_part(&assembly, &[0, 0]), "\"Arm\"");
+        assert_eq!(joined_part(&assembly, &[]), "the top assembly");
+        assert_eq!(joined_part(&assembly, &[3]), "a part with no name");
+    }
 
     #[test]
     fn a_worker_panic_retries_the_part_serially_without_changing_the_design() {
