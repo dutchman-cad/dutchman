@@ -615,3 +615,22 @@ fn a_rigid_group_member_inside_a_linked_design_keeps_its_whole_path_and_frame() 
     );
     assert_eq!(inner["frame"][0][3], 5.0);
 }
+
+#[test]
+fn a_root_with_an_empty_path_keeps_its_stated_frame() {
+    for stated in [true, false] {
+        let mut wire = anchored_group("");
+        if stated {
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!([]));
+        }
+        let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+        assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+        assert!(reasons(&result.rows).is_empty());
+        let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+        assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
+        assert_eq!(connectors[0]["frame"][0][3], 7.0);
+    }
+}

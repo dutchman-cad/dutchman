@@ -453,19 +453,21 @@ fn rigid_members_in_locator_order<'a>(
             .count();
         return Ok((unordered(), unplaced));
     }
-    // The root is named alone, or below the occurrence that places this definition.
+    // The root is an empty path, or named alone, or below the occurrence that places this definition.
     let names_root = |path: &str| {
         let mut steps = path.rsplit('/');
-        steps.next() == Some(ROOT_COMPONENT)
-            && match (steps.next(), steps.next()) {
-                (None, _) => true,
-                (Some(holder), None) => occurrences
-                    .get(holder)
-                    .and_then(|row| row.get("prototype"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|prototype| prototype == owner),
-                _ => false,
-            }
+        let last = steps.next();
+        path.is_empty()
+            || last == Some(ROOT_COMPONENT)
+                && match (steps.next(), steps.next()) {
+                    (None, _) => true,
+                    (Some(holder), None) => occurrences
+                        .get(holder)
+                        .and_then(|row| row.get("prototype"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|prototype| prototype == owner),
+                    _ => false,
+                }
     };
     let mut by_path = Vec::new();
     for member in members {

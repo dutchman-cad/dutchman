@@ -98,28 +98,12 @@ def compare(golden, current, tolerance=TOLERANCE_MM):
     return moved, sorted(old.keys() - new.keys()), sorted(new.keys() - old.keys())
 
 
-def split_known(moved, known, tolerance=TOLERANCE_MM):
-    """(unexpected, expected): a move is expected only when `known` names that path and it went
-    exactly where `known` says. The same part anywhere else is still a failure."""
-    unexpected, expected = [], []
-    for row in moved:
-        at = known.get(row[1])
-        near = at is not None and sum((a - b) ** 2 for a, b in zip(at, row[3])) ** 0.5 <= tolerance
-        (expected if near else unexpected).append(row)
-    return unexpected, expected
-
-
-def report(golden, current, tolerance=TOLERANCE_MM, worst=20, known=None):
+def report(golden, current, tolerance=TOLERANCE_MM, worst=20):
     moved, missing, extra = compare(golden, current, tolerance)
-    known = known or {"placements": {}}
-    moved, expected = split_known(moved, known["placements"], tolerance)
     shared = len(golden["placements"].keys() & current["placements"].keys())
     lines = ["occurrences: golden %d, now %d, shared %d" % (golden["count"], current["count"], shared),
              "moved more than %g mm: %d, disappeared: %d, appeared: %d"
              % (tolerance, len(moved), len(missing), len(extra))]
-    if known["placements"]:
-        lines.append("known differences (%s): %d of %d still there"
-                     % (known["issue"], len(expected), len(known["placements"])))
     for d, path, a, b in moved[:worst]:
         lines.append("  moved %.3f mm  %s  %s -> %s" % (d, path, a, b))
     if len(moved) > worst:
@@ -137,8 +121,6 @@ def main(argv=None):
     ap.add_argument("design")
     ap.add_argument("--out", help="write the placements here (.gz is compressed)")
     ap.add_argument("--check", metavar="GOLDEN", help="compare with this golden; exit 1 on a difference")
-    ap.add_argument("--known", metavar="FILE",
-                    help="differences with an open issue: exactly these paths at exactly these places pass")
     ap.add_argument("--tolerance", type=float, default=TOLERANCE_MM)
     args = ap.parse_args(argv)
     current = golden_of(load_document(args.design))
@@ -148,8 +130,7 @@ def main(argv=None):
             dump(current, f)
         print("wrote %d placements to %s" % (current["count"], args.out))
     if args.check:
-        known = read_golden(args.known) if args.known else None
-        failed, text = report(read_golden(args.check), current, args.tolerance, known=known)
+        failed, text = report(read_golden(args.check), current, args.tolerance)
         print(text)
         if failed:
             print("FAIL: placements differ from %s" % args.check)

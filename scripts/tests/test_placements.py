@@ -72,22 +72,6 @@ class PlacementsTest(unittest.TestCase):
         self.assertIn("Frame/Bolt#2", text)
         self.assertIn("moved more than 0.01 mm: 1", text)
 
-    def test_a_known_difference_passes_only_at_its_exact_place(self):
-        golden = placements.golden_of(doc())
-        moved = placements.golden_of(doc(second_x=35.0))
-        path, place = next((p, at) for p, at in moved["placements"].items()
-                           if at != golden["placements"][p])
-        known = {"issue": "#1", "placements": {path: place}}
-        failed, text = placements.report(golden, moved, known=known)
-        self.assertFalse(failed)
-        self.assertIn("known differences (#1): 1 of 1 still there", text)
-        # Back where it belongs also passes; anywhere else, or another part, doesn't.
-        self.assertFalse(placements.report(golden, golden, known=known)[0])
-        elsewhere = placements.golden_of(doc(second_x=40.0))
-        self.assertTrue(placements.report(golden, elsewhere, known=known)[0])
-        other = {"issue": "#1", "placements": {"Plate": place}}
-        self.assertTrue(placements.report(golden, moved, known=other)[0])
-
     def test_missing_and_extra_paths_fail(self):
         golden = placements.golden_of(doc())
         smaller = doc()
