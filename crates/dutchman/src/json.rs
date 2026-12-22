@@ -196,7 +196,7 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
                 .and_then(Value::as_str)
                 .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
             return Some(if replayed {
-                "Only part of this history was checked: SolidCraft replayed the features that were kept and they match the original shape. The rest is the imported final shape, so the full history was not compared. It is not a warning that the history is wrong.".to_owned()
+                kept_features_note(report)
             } else {
                 let help = if command_line {
                     "A STEP export of the same design beside the file gives the check an original shape to compare with."
@@ -213,6 +213,40 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
         }
     };
     Some(message.to_owned())
+}
+
+/// What the check says about the kept features of a history that stops early, once SolidCraft
+/// has replayed them. A replay without errors does not show that they match the original.
+fn kept_features_note(report: &Value) -> String {
+    const REST: &str = "The rest is the imported final shape, which is not affected.";
+    let builds = report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .is_some_and(|features| {
+            features.iter().any(|feature| {
+                feature.get("status").and_then(Value::as_str) == Some("mapped")
+                    && !matches!(
+                        feature.get("kind").and_then(Value::as_str),
+                        Some("sketch" | "spatial_sketch")
+                    )
+            })
+        });
+    let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
+        // A report from an older version, which did not record it.
+        None => "This report does not say whether they match the original.".to_owned(),
+        Some(0) if builds => {
+            "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        Some(0) => "They are sketches, which build no shape to compare.".to_owned(),
+        Some(1) => "The position and shape of 1 of them could not be confirmed against the \
+                    original, so check it before you edit it."
+            .to_owned(),
+        Some(n) => format!(
+            "The position and shape of {n} of them could not be confirmed against the original, \
+             so check them before you edit them."
+        ),
+    };
+    format!("SolidCraft replayed the features that were kept. {found} {REST}")
 }
 
 /// How a loss reads in the default view: its plain sentence (see `dutchman_core::PLAIN_NOTES`)
@@ -1191,6 +1225,7 @@ fn part_fields(parts: &[dutchman_core::PartHistory]) -> Value {
                 "rebuilt": part.rebuilt,
                 "needing": part.needing,
                 "reapplied": part.reapplied,
+                "unchecked": part.unchecked,
             })
         })
         .collect()
@@ -1252,6 +1287,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
+            if let (true, Some(fields)) = (feature.body_unchecked, row.as_object_mut()) {
+                fields.insert("body_unchecked".to_owned(), json!(true));
+            }
             if let (true, Some(fields)) = (feature.reapplied, row.as_object_mut()) {
                 fields.insert("reapplied".to_owned(), json!(true));
             }
@@ -1287,6 +1325,11 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         .iter()
         .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
         .count();
+    let unchecked = outcome
+        .features
+        .iter()
+        .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
+        .count();
     let needing = outcome
         .features
         .iter()
@@ -1307,7 +1350,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         json!({"status": status, "reason": reason}),
     );
     let mut history = json!({"mapped": mapped, "total": total, "rebuilt": rebuilt,
-        "needing": needing, "reapplied": reapplied, "features": features});
+        "needing": needing, "reapplied": reapplied, "unchecked": unchecked, "features": features});
     // The first feature not converted: from it on, the design is one imported body.
     if let (Mode::PartialHistory, Some(rest), Some(fields)) = (
         outcome.mode,
@@ -2069,6 +2112,7 @@ mod tests {
         mapped.source_id = Some("feature-1".into());
         mapped.selected_face_ids = vec!["face-1".into()];
         mapped.profile_unverified = true;
+        mapped.body_unchecked = true;
         mapped.reapplied = true;
         mapped.final_body = true;
         mapped.inferred = Some(Inferred {
@@ -2093,6 +2137,7 @@ mod tests {
             rebuilt: 0,
             needing: 2,
             reapplied: 1,
+            unchecked: 0,
         });
         report.record_missing_geometry(dutchman_core::MissingGeometry {
             name: "Test".into(),
@@ -2516,6 +2561,7 @@ mod tests {
                 ordinal: Some(3),
                 variant: Some("fillet, 1 radius group".to_owned()),
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -2855,6 +2901,7 @@ mod tests {
             ordinal: None,
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -2966,6 +3013,7 @@ mod tests {
             rebuilt: 1,
             needing: 2,
             reapplied: 0,
+            unchecked: 0,
         });
         report.push_part(dutchman_core::PartHistory {
             name: "Rail".to_owned(),
@@ -2975,13 +3023,14 @@ mod tests {
             rebuilt: 0,
             needing: 0,
             reapplied: 0,
+            unchecked: 0,
         });
         let out = Value::Object(success(CONVERT, json!({}), &report));
         assert_eq!(
             out["history"]["parts"],
             json!([
-                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0},
-                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0},
+                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0, "unchecked": 0},
+                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0, "unchecked": 0},
             ])
         );
     }
@@ -3160,6 +3209,7 @@ mod compact_loss_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3427,6 +3477,7 @@ mod output_link_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3609,13 +3660,30 @@ mod plain_note_tests {
             app.contains("Add matching STEP") && !app.contains("turn on"),
             "{app}"
         );
-        // Checking on, the kept part replayed and matches: say what was checked.
+        // Checking on, the kept part replayed: say what was confirmed, never more.
         let replayed = partial(
             "history stopped at Hole1 (2 of 3 features rebuilt); the rest is the imported final shape; retained features replay in SolidCraft; the full history is not verified",
             "partial_history",
         );
         let cli = unverified_history(&replayed, true).unwrap();
         assert!(cli.contains("replayed the features that were kept"));
+        assert!(cli.contains("does not say whether they match"), "{cli}");
+        let counted = |unchecked: u64, kind: &str| {
+            let mut report = replayed.clone();
+            report["history"] = json!({"unchecked": unchecked,
+                "features": [{"kind": kind, "status": "mapped"}]});
+            unverified_history(&report, true).unwrap()
+        };
+        for count in [1, 2] {
+            let note = counted(count, "extrude");
+            assert!(
+                note.contains(&format!("{count} of them could not be confirmed"))
+                    && !note.contains("match"),
+                "{note}"
+            );
+        }
+        assert!(counted(0, "extrude").contains("match the ones the original stores"));
+        assert!(!counted(0, "sketch").contains("match"));
         assert!(
             !cli.contains("--no-verify") && !cli.contains("STEP export"),
             "{cli}"

@@ -1038,8 +1038,8 @@ impl SolidCraftWriter {
         Some(results.first()?.get("profiles")?.as_array()?.len())
     }
 
-    /// Keeps the prefix before SolidCraft's first error or a measured geometry difference.
-    /// Replaying successfully cannot establish that a differing body is correct.
+    /// Keeps the prefix before SolidCraft's first error or a measured geometry difference,
+    /// and says which kept features nothing compared with the source.
     fn partial(
         &self,
         model: &Model,
@@ -1048,6 +1048,44 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<Check, Error> {
+        let mut compared = false;
+        let check =
+            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+        let Check::Partial(message) = check else {
+            return Ok(check);
+        };
+        let unchecked = if compared {
+            0
+        } else {
+            history::mark_unchecked(mapping)
+        };
+        Ok(Check::Partial(match unchecked {
+            0 => message,
+            1 => format!(
+                "{message}; the position and shape of 1 rebuilt feature could not be confirmed \
+                 against the original"
+            ),
+            n => format!(
+                "{message}; the position and shape of {n} rebuilt features could not be \
+                 confirmed against the original"
+            ),
+        }))
+    }
+
+    /// [`Self::partial`]'s check. `compared` is set only when every body the kept features
+    /// make was measured against the bodies the source stores at that point: replaying
+    /// successfully cannot establish that a differing body is correct.
+    #[allow(clippy::too_many_arguments)]
+    fn partial_prefix(
+        &self,
+        model: &Model,
+        mapping: &mut history::Mapping,
+        step: &str,
+        why: Option<String>,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        compared: &mut bool,
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
@@ -1156,6 +1194,14 @@ impl SolidCraftWriter {
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
+                    // A body without a center or box was not compared: that proves nothing.
+                    let measured = confirmed
+                        && stored.is_some_and(|stored| !stored.is_empty())
+                        && bodies.as_ref().is_some_and(|bodies| {
+                            bodies
+                                .iter()
+                                .all(|body| body.center.is_some() && body.size.is_some())
+                        });
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1235,6 +1281,7 @@ impl SolidCraftWriter {
                         history.replayed_bodies = names;
                         history.rest_from = rest;
                     }
+                    *compared = measured;
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
