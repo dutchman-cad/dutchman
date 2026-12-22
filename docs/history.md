@@ -506,6 +506,12 @@ or mirrors of joins, cuts, or holes, as long as the history has one original sol
 body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
 that Dutchman cannot follow.
 
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet. A cut
+outside a profile that runs to both sides checks each half on its own region and its own
+input body. A cut outside a profile that ends at the next face is not rebuilt: the first
+face is proven only over the drawn profile.
+
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
 That is not mapped yet, and the report says its profile is several selected regions merged into

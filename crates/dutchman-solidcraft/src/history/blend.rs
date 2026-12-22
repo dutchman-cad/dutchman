@@ -159,6 +159,14 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// Whether it states no input edge or face, so only the feature's result can be checked.
+    pub(crate) fn result_only(&self) -> bool {
+        self.face.is_none()
+            && self.edges.is_empty()
+            && self.named_edges.is_empty()
+            && self.carriers.is_empty()
+    }
+
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
