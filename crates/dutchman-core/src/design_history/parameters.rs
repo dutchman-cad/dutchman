@@ -661,17 +661,6 @@ fn fusion_parameter_key(id: &str) -> Option<(String, String, u32)> {
     fusion_stream_key(member, stream, record)
 }
 
-/// The independently retained native record, without rebuilding a neutral ID.
-fn fusion_native_parameter_key(row: &Value) -> Option<(String, String, u32)> {
-    let native = text(row, "native_ref")?.strip_prefix("f3d:")?;
-    let (stream, record) = native.rsplit_once(":design-parameter#")?;
-    let (member, stream) = match stream.split_once('@') {
-        Some((member, stream)) => (Some(member), stream),
-        None => (None, stream),
-    };
-    fusion_stream_key(member, stream, record.parse().ok()?)
-}
-
 fn fusion_stream_key(
     member: Option<&str>,
     stream: &str,
@@ -724,17 +713,18 @@ fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
     }
     let key = fusion_parameter_key(id);
     let canonical = |row: &Value| {
-        key.as_ref().is_some_and(|key| {
-            text(row, "id").and_then(fusion_parameter_key).as_ref() == Some(key)
-                || fusion_native_parameter_key(row).as_ref() == Some(key)
-        })
+        key.as_ref()
+            .is_some_and(|key| text(row, "id").and_then(fusion_parameter_key).as_ref() == Some(key))
     };
     let has_canonical = all().any(canonical);
     let wanted = unqualified(id);
+    let qualified = |id: &str| matches!(unqualified(id), std::borrow::Cow::Owned(_));
     let legacy = |row: &Value| {
-        // Retain the existing single-document fallback only for non-stream IDs.
-        // Stream identities must agree on member, stream, and record.
-        key.is_none() && text(row, "id").is_some_and(|c| unqualified(c) == wanted)
+        // A document read alone leaves the member unstated. Two stream
+        // identities that state different members never match.
+        text(row, "id").is_some_and(|c| {
+            unqualified(c) == wanted && (key.is_none() || !(qualified(id) && qualified(c)))
+        })
     };
     let has_legacy = all().any(legacy);
     let mut near = all().filter(|row| {

@@ -1293,6 +1293,8 @@ Infinite reference lines and retained construction curves remain available as di
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
 
-Dimension parameter bindings resolve scope- and owner-qualified names and member-qualified
-stream identities, including encoded prefixes and retained native parameter records. Exact
-identities take precedence; missing or ambiguous references retain a named refusal.
+Feature dimension bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes. Exact identities take precedence. A stream
+identity that states no member matches one that does, but two different members never match.
+Missing or ambiguous references retain a named refusal. Sketch dimension constraints match
+exact parameter identities only.

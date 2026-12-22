@@ -4161,24 +4161,3 @@ fn dimension_parameter_lookup_preserves_member_qualifiers() {
         -9.0
     );
 }
-
-#[test]
-fn dimension_parameter_lookup_matches_member_identities_exactly() {
-    let mut left = length_parameter(1, "Depth", Some(4.0));
-    left["id"] = json!("f3d:left@model:parameter#1");
-    let mut right = length_parameter(2, "Depth", Some(8.0));
-    right["id"] = json!("f3d:right@model:parameter#1");
-    let design = json!({"parameters": [left, right]});
-    for (id, value) in [
-        ("f3d:left@model:parameter#1", 4.0),
-        ("f3d:right@model:parameter#1", 8.0),
-    ] {
-        assert_eq!(
-            super::parameters::bound(&design, &json!({"kind": "parameter", "value": id}))
-                .unwrap()
-                .unwrap()
-                .value,
-            value
-        );
-    }
-}

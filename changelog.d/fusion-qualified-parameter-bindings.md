@@ -1,4 +1,4 @@
 ### History
 
-- Fusion dimension bindings resolve qualified names, encoded stream identities, and retained
-  native parameter records while preserving exact-match priority and member identity.
+- Fusion feature dimension bindings resolve qualified names and encoded stream identities.
+  An exact identity wins, and a stream identity never binds another member's parameter.

@@ -704,57 +704,64 @@ fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
 }
 
 #[test]
-fn fusion_dimension_matches_retained_native_parameter_record() {
-    use cadmpeg_ir::design::{dimension::Dimension, ids::ParameterId, parameter::DesignParameter};
+fn a_native_record_offset_is_not_read_as_a_parameter_record_number() {
+    let id = |record: u32| format!("f3d:model:parameter#16:f3d%3ADesign.dat{record}");
+    let mut row = scoped(&id(12), "root", Some(5.0));
+    // A native record is keyed by its byte offset, not by its record number.
+    row["native_ref"] = json!("f3d:Design.dat:design-parameter#707");
+    let wanted = id(707);
+    assert_eq!(
+        bound(
+            &json!({"parameters": [row]}),
+            &json!({"kind":"parameter","value":wanted})
+        ),
+        Err(format!("dimension parameter {wanted} is missing"))
+    );
+}
 
-    // 52 bytes of encoded stream, then record 707: the final 7 in a
-    // feature's ID is its own record number, not part of the stream name.
-    let lookup =
-        "f3d:left@model:parameter#52:f3d%3AFusionAssetName[Active]/Design1/BulkStream.dat707";
-    let canonical = fusion_parameter_key(lookup).unwrap();
-    assert_eq!(
-        canonical,
-        (
-            "left".into(),
-            "FusionAssetName[Active]/Design1/BulkStream.dat".into(),
-            707
+#[test]
+fn a_stream_identity_may_omit_the_member_but_never_names_another() {
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let value = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
         )
-    );
-    let dimension = Dimension::<f64>::Parameter(ParameterId::mint(lookup).unwrap());
-    let dimension = serde_json::to_value(dimension).unwrap();
-    let make_row = |member: &str, id: &str| {
-        let mut row = parameter(id, 0, None);
-        row["scope"] = json!("f3d:root:product-definition#1");
-        row["native_ref"] = json!(format!(
-            "f3d:{member}@FusionAssetName[Active]/Design1/BulkStream.dat:design-parameter#707"
-        ));
-        row["native_options"] = json!({});
-        row["source_settings"] = json!({});
-        let typed: DesignParameter = serde_json::from_value(row).unwrap();
-        serde_json::to_value(typed).unwrap()
+        .map(|found| found.map(|found| found.value))
     };
-    let row = make_row("left", "f3d:left@model:parameter#retained");
-    assert_eq!(fusion_native_parameter_key(&row), Some(canonical));
-    let design = json!({"parameters": [row.clone(), make_row("right", "f3d:right@model:parameter#retained")]});
-    assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, 7.0);
-    let other = json!({"parameters": [make_row("right", "f3d:right@model:parameter#retained")]});
-    assert!(bound(&other, &dimension)
-        .unwrap_err()
-        .ends_with("is missing"));
-    assert!(
-        bound(&json!({"parameters": [row.clone(), row]}), &dimension)
-            .unwrap_err()
-            .ends_with("is ambiguous")
-    );
-    // The canonical producer spelling already works without any fallback.
-    let exact = make_row("left", lookup);
+    assert_eq!(value(&[left], alone), Ok(Some(5.0)));
+    assert_eq!(value(&[alone], left), Ok(Some(5.0)));
     assert_eq!(
-        bound(&json!({"parameters": [exact]}), &dimension)
-            .unwrap()
-            .unwrap()
-            .value,
-        7.0
+        value(&[left, right], alone),
+        Err(format!("dimension parameter {alone} is ambiguous"))
     );
+    assert_eq!(
+        value(&[right], left),
+        Err(format!("dimension parameter {left} is missing"))
+    );
+}
+
+#[test]
+fn a_name_qualified_by_its_owner_binds_that_owners_parameter() {
+    let owned = |id: &str, kind: &str, owner: &str, value: f64| {
+        let mut row = scoped(id, "part", Some(value));
+        row["owner"] = json!({"kind": kind, "value": owner});
+        row
+    };
+    let design = json!({
+        "features": [{"id":"a","name":"Pad"}],
+        "containers": [{"kind":"ordered","value":{"id":"b","name":"Group"}}],
+        "parameters": [owned("p1", "feature", "a", 2.0), owned("p2", "container", "b", 3.0)]});
+    for (name, value) in [("Pad:Depth", 2.0), ("Group:Depth", 3.0), ("b:Depth", 3.0)] {
+        let found = bound(&design, &json!({"kind":"parameter","value":name}));
+        assert_eq!(found.unwrap().unwrap().value, value, "{name}");
+    }
 }
 
 #[test]
@@ -777,5 +784,5 @@ fn canonical_stream_lookup_keeps_exact_priority_and_refuses_conflicting_members(
     )
     .unwrap_err()
     .ends_with("is missing"));
-    assert!(fusion_parameter_key("f3d:left@model:parameter#17:f3d%3Aright@Stream7").is_none());
+    assert!(fusion_parameter_key("f3d:left@model:parameter#18:f3d%3Aright@Stream7").is_none());
 }
