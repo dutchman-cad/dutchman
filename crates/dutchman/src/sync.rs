@@ -599,7 +599,7 @@ fn reconvert(
                 ),
             }
         });
-    if report.get("ok").and_then(Value::as_bool) != Some(true) {
+    if !crate::json::usable(&report) {
         let message = report
             .pointer("/error/message")
             .and_then(Value::as_str)

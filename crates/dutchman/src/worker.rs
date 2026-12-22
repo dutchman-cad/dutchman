@@ -707,7 +707,7 @@ pub(crate) fn mark_left_out(
         fields.insert("input".into(), json::input(input));
         fields.insert("left_out_designs".into(), serde_json::json!(left_out));
     }
-    let ok = report.get("ok").and_then(Value::as_bool) == Some(true);
+    let ok = crate::json::usable(report);
     if ok {
         let losses: Vec<Value> = left_out
             .iter()

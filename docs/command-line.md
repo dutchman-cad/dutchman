@@ -389,14 +389,16 @@ read-only folder or volume fails with exit code `1`; the message names the folde
 you to choose a writable folder or enable write access. For a new folder, the check uses
 its nearest existing parent. Write access can still change after this check.
 
-- **Exit code:** `0` when the design was written; `3` when it was written but some parts
-  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
-  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
+- **Exit code:** `0` when the design was written complete; `3` when it was written but is
+  incomplete: a linked part or part file was not supplied, a part couldn't be placed, or
+  geometry is missing (the JSON report says which); `1` when it was not written (missing or
+  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code
+  first. A part that the source design suppresses is not missing.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `true` when the design was written complete, including a
+  design written as geometry only. To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -450,7 +452,8 @@ file names and paths; keep them private. For an issue, request `--report-anon FI
 it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files in the folders that are not in
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
 when no conversions failed, including when there is nothing to convert, and 1 when
-one or more conversions failed. Skipped files do not count as failures. A memory-budget
+one or more conversions failed. A design that was written but is incomplete (exit code 3
+for `convert`) counts as failed. Skipped files do not count as failures. A memory-budget
 refusal uses exit code 2. An empty folder or a folder containing only unsupported files
 says "No designs were found," with a pointer to `dutchman formats` for supported
 extensions. If a converter crashes or is killed before writing a complete report,
@@ -784,7 +787,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced, but parts are unplaced or geometry is missing (`verification.status` is `partial`). The message says which. |
+| 3 | Converted, but incomplete: an output was produced, but linked parts were not supplied, parts are unplaced, or geometry is missing (`verification.status` is `partial`). The message says which. |
 | 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
 | 141 | The program reading stdout closed the pipe early. |

@@ -683,7 +683,10 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
-    let missing = missing_links_message(report);
+    let missing: Vec<String> = [missing_links_message(report), missing_parts_message(report)]
+        .into_iter()
+        .flatten()
+        .collect();
     let geometry = missing_geometry_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
@@ -694,12 +697,13 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
-        if let Some(why) = missing {
-            // Linked components absent from the file are the cause; its sentence already
-            // carries the count and what to do.
-            let message = [Some(why), unplaced, geometry]
+        if !missing.is_empty() {
+            // Parts that were not supplied are the cause; their sentence already carries
+            // the count.
+            let message = missing
                 .into_iter()
-                .flatten()
+                .chain(unplaced)
+                .chain(geometry)
                 .collect::<Vec<_>>()
                 .join(" ");
             fields.insert(
@@ -895,6 +899,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"count": count, "message": message, "names": report.missing_link_names(), "designs": report.missing_link_designs().iter().map(|(name, copies)| json!({"name": name, "copies": copies})).collect::<Vec<_>>(), "design_count": report.missing_link_design_count()}),
         );
     }
+    if let Some(missing) = report.missing_parts() {
+        out.insert(
+            "missing_parts".to_owned(),
+            json!({"count": missing.count, "names": missing.names, "message": missing.message}),
+        );
+    }
     if let Some(message) = report.missing_geometry_message() {
         let parts: Vec<Value> = report
             .missing_geometry()
@@ -1016,51 +1026,45 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// Why a written design is incomplete, apart from missing linked components
+/// ([`missing_links_message`]): part files not supplied, parts without a place, or missing
+/// geometry.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        missing_parts_message(report),
+        unplaced_message(report),
+        missing_geometry_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// Names the parts an assembly was written without, when nothing else makes it incomplete: a
-/// part file that was not supplied. The exit code stays 0, so the text has to say it.
+/// Names the part files an assembly was written without, from `missing_parts`.
 pub fn missing_parts_message(report: &Value) -> Option<String> {
-    const NAMED: usize = 5;
-    if incomplete_message(report).is_some() || missing_links_message(report).is_some() {
-        return None;
-    }
-    let groups = report.pointer("/completeness/left_out")?.as_array()?;
-    let mut names: Vec<String> = Vec::new();
-    let mut unnamed = 0u64;
-    for group in groups {
-        match group.get("file").and_then(Value::as_str) {
-            Some(file) if names.iter().any(|known| known == file) => {}
-            Some(file) => names.push(file.to_owned()),
-            None => {
-                let count = group.get("count").and_then(Value::as_u64).unwrap_or(1);
-                unnamed = unnamed.saturating_add(count);
-            }
-        }
-    }
-    let total = (names.len() as u64).saturating_add(unnamed);
-    if total == 0 {
-        return None;
-    }
-    let mut text = format!("The assembly is missing {total} part{}", plural(total));
-    if !names.is_empty() {
-        let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
-        let more = total.saturating_sub(shown.len() as u64);
-        if more > 0 {
-            shown.push(format!("{more} more"));
-        }
-        let listed = dutchman_core::join_list(&shown, dutchman_core::Conjunction::And);
-        text.push_str(&format!(": {listed}"));
-    }
-    text.push('.');
-    Some(text)
+    report
+        .pointer("/missing_parts/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Whether a design was written but is incomplete, so the report is of a result, not of a
+/// failure.
+pub fn written_incomplete(report: &Value) -> bool {
+    report.get("error").is_none()
+        && (incomplete_message(report).is_some() || missing_links_message(report).is_some())
+}
+
+/// Whether there is a design to use: converted whole, or lacking only parts that were not
+/// supplied. The latter is `ok: false` and exit code 3, so that a script does not take it for
+/// complete, while watch mode, sync, the apps, and the MCP server still deliver it.
+pub fn usable(report: &Value) -> bool {
+    report.get("ok") == Some(&Value::Bool(true))
+        || (report.get("error").is_none()
+            && (missing_links_message(report).is_some() || missing_parts_message(report).is_some())
+            && unplaced_message(report).is_none()
+            && report.get("missing_geometry").is_none())
 }
 
 /// What a report's assembly brought across, in words, when it is of an assembly: `41
@@ -2056,16 +2060,25 @@ mod tests {
             1,
         );
         report.record_missing_links(&["linked.ipt".into()]);
+        // A part file that was not found gives `missing_parts`.
         report.set_completeness(Completeness {
             placed: 1,
             placed_empty: 0,
             unplaced: BTreeMap::new(),
-            left_out: vec![LeftOutGroup {
-                file: Some("linked.ipt".into()),
-                reason: "Not included".into(),
-                stage: Stage::Project,
-                count: 1,
-            }],
+            left_out: vec![
+                LeftOutGroup {
+                    file: Some("linked.ipt".into()),
+                    reason: "Not included".into(),
+                    stage: Stage::Project,
+                    count: 1,
+                },
+                LeftOutGroup {
+                    file: Some("missing.ipt".into()),
+                    reason: "missing.ipt: not found".into(),
+                    stage: Stage::Input,
+                    count: 1,
+                },
+            ],
         });
         report.set_joints(BTreeMap::from([("fixed".into(), 1)]));
         report.record_part_positions(PartPositions::Smart, PartPositionCounts::default());

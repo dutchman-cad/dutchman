@@ -628,8 +628,20 @@ fn keep_solid_edge_empty(
         hidden: occurrence_hidden(occurrence, false),
         unproven: false,
     });
-    report.push_at(Stage::Input, Severity::Dropped, name.as_deref().unwrap_or(file),
-        format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display()));
+    let subject = name.as_deref().unwrap_or(file);
+    let detail = format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display());
+    if suppresses(occurrence) {
+        // The source leaves it out itself: nothing is missing from the design.
+        report.push_at(Stage::Input, Severity::Dropped, subject, detail);
+    } else {
+        report.push_coded_at(
+            Stage::Input,
+            Severity::Dropped,
+            subject,
+            crate::report::PART_NOT_SUPPLIED,
+            detail,
+        );
+    }
     Ok(())
 }
 
@@ -772,6 +784,16 @@ pub(crate) fn resolve(
                         )?;
                         continue;
                     }
+                    if suppresses(occurrence) {
+                        // The source leaves it out itself: nothing is missing from the design.
+                        report.push_at(
+                            Stage::Input,
+                            Severity::Info,
+                            subject.clone(),
+                            format!("{file}: {missing}; the source suppresses it"),
+                        );
+                        continue;
+                    }
                     leave_out(
                         report,
                         &mut left_out,
@@ -818,6 +840,9 @@ pub(crate) fn resolve(
                     subject.clone(),
                     format!("{file} could not be read"),
                 );
+                if suppresses(occurrence) {
+                    continue;
+                }
                 left_out.push(LeftOut {
                     name: name.clone(),
                     file: Some(file.to_owned()),
@@ -871,7 +896,7 @@ pub(crate) fn resolve(
             "assembly",
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
-    } else if placements.is_empty() {
+    } else if placements.is_empty() && !left_out.is_empty() {
         let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
         for left in &left_out {
             // Remove the per-file prefix so repeated failures count together.
@@ -3877,7 +3902,10 @@ impl<'a> Tree<'a> {
         for occurrence in occurrences {
             let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
             if let Some(Err(left)) = self.external.get(id) {
-                self.left_out.push(left.clone());
+                // A suppressed component is not missing: the source leaves it out itself.
+                if !suppresses(occurrence) {
+                    self.left_out.push(left.clone());
+                }
                 self.placed += 1;
                 continue;
             }
@@ -5007,6 +5035,7 @@ mod tests {
             .map(|loss| loss.detail.as_str())
             .collect();
         assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
+        assert_eq!(report.missing_parts().unwrap().names, ["Occurrence:2"]);
         assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
     }
 
@@ -5276,6 +5305,29 @@ mod tests {
         assert!(completeness.left_out[0]
             .reason
             .starts_with("lost.ipt: not found"));
+        let mut report = Report::default();
+        report.set_completeness(completeness);
+        let missing = report.missing_parts().unwrap();
+        assert_eq!(missing.count, 3);
+        assert_eq!(missing.names, ["lost.ipt", "gone.ipt", "notes.txt"]);
+        assert_eq!(report.incomplete_message(), Some(missing.message));
+    }
+
+    #[test]
+    fn a_suppressed_part_that_is_not_supplied_is_not_missing() {
+        let mut suppressed = occurrence(1, "gone.ipt", root(), 30.0);
+        suppressed["suppressed"] = json!(true);
+        let project = Project::new(&[(
+            "top.iam",
+            vec![occurrence(0, "cube.ipt", root(), 0.0), suppressed],
+        )]);
+        let mut report = Report::default();
+        let top = project.read("top.iam", &mut report).unwrap();
+        let completeness = top.assembly.unwrap().completeness();
+        assert!(completeness.left_out.is_empty());
+        report.set_completeness(completeness);
+        assert!(report.missing_parts().is_none());
+        assert!(report.incomplete_message().is_none());
     }
 
     #[test]

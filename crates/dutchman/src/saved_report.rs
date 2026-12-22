@@ -35,7 +35,7 @@ pub fn mark(report: &mut Value) {
 
 /// Publish a complete report, keeping the previous report if writing fails.
 pub fn save(output: &Path, report: &Value) -> Result<(), String> {
-    let target = path(output, report.get("ok") == Some(&Value::Bool(true)));
+    let target = path(output, crate::json::usable(report));
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;

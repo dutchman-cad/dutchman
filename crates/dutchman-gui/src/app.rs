@@ -1939,7 +1939,7 @@ impl App {
         let Some((anonymous, id, report)) = self.anonymous(index)? else {
             return Ok(());
         };
-        let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+        let converted = dutchman::json::usable(report);
         let error = anonymous.pointer("/errors/0");
         let field = |key| {
             error
@@ -2134,7 +2134,7 @@ impl App {
                 present::step_known(report)
             },
         };
-        let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+        let converted = dutchman::json::usable(report);
         let log = self.row_logs.get(&index).map(|log| {
             log.file_name()
                 .unwrap_or_default()
@@ -2737,17 +2737,16 @@ impl App {
                             row.status = Status::NotStarted;
                             row.report = None;
                         } else {
-                            if let Some((path, stamp)) = report
-                                .get("ok")
-                                .filter(|ok| **ok == Value::Bool(true))
-                                .and_then(|_| report.pointer("/output/path"))
+                            if let Some((path, stamp)) = Some(&report)
+                                .filter(|report| dutchman::json::usable(report))
+                                .and_then(|report| report.pointer("/output/path"))
                                 .and_then(Value::as_str)
                                 .map(PathBuf::from)
                                 .and_then(|path| file_stamp(&path).map(|stamp| (path, stamp)))
                             {
                                 self.written.insert(path, stamp);
                             }
-                            row.status = if report.get("ok") == Some(&Value::Bool(true)) {
+                            row.status = if dutchman::json::usable(&report) {
                                 Status::Converted
                             } else {
                                 Status::Failed

@@ -180,7 +180,7 @@ pub fn convert_unread(input_path: &Path) -> Value {
 /// input holds: FreeCAD TechDraw pages are written into the converted design; the drawings
 /// of a Fusion multi-document archive are listed as not decoded.
 pub fn attach(input: &Path, options: &crate::ConvertOptions, report: &mut Value) {
-    if report.get("ok").and_then(Value::as_bool) != Some(true) || has_section(report) {
+    if !crate::json::usable(report) || has_section(report) {
         return;
     }
     let section = match Format::from_path(input) {

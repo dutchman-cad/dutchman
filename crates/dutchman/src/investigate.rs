@@ -374,7 +374,7 @@ fn investigate(
         &serde_json::to_vec_pretty(&json!({"salt": salt.hex(), "files": key}))
             .map_err(|e| e.to_string())?,
     )?;
-    let narrowed = if report.get("ok") == Some(&Value::Bool(true)) {
+    let narrowed = if crate::json::usable(&report) {
         None
     } else {
         on_progress("narrowing the failure down to its first failing feature");
@@ -568,7 +568,7 @@ fn summary(
 ) -> Md {
     let mut md = Md::default();
     md.fixed("# Dutchman investigation\n\n");
-    if report.get("ok") != Some(&Value::Bool(true)) {
+    if !crate::json::usable(report) {
         md.fixed(match text(report, "/error/stage") {
             Some("decode" | "read") => "Dutchman could not read the design. ",
             Some("write" | "encode") => "Dutchman could not write the converted design. ",
@@ -588,15 +588,15 @@ fn summary(
     if let Some(name) = text(report, "/input/format_name") {
         md.fixed(&format!("- Format: {name}\n"));
     }
-    match report.get("ok") {
-        Some(Value::Bool(true)) => {
+    match crate::json::usable(report) {
+        true => {
             md.fixed("- Outcome: converted");
             if let Some(status) = text(report, "/verification/status") {
                 md.fixed(&format!(", check {status}"));
             }
             md.line();
         }
-        _ => {
+        false => {
             md.fixed("- Outcome: failed");
             if let Some(stage) = text(report, "/error/stage") {
                 md.fixed(&format!(" in the {stage} stage", stage = word(stage)));
@@ -711,7 +711,7 @@ fn summary(
         }
     }
 
-    if report.get("ok") != Some(&Value::Bool(true)) {
+    if !crate::json::usable(report) {
         md.fixed("\n## The failure\n\n");
         md.fixed("- ");
         md.design(

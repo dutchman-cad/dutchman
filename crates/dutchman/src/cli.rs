@@ -3504,6 +3504,38 @@ mod activity_option_tests {
 #[cfg(test)]
 mod partial_body_exit_tests {
     #[test]
+    fn parts_that_were_not_supplied_return_exit_code_three() {
+        let _guard = crate::test_guard();
+        let mut linked = dutchman_core::Report::default();
+        linked.record_missing_links(&["Pin".into()]);
+        let mut not_found = dutchman_core::Report::default();
+        not_found.set_completeness(dutchman_core::Completeness {
+            placed: 2,
+            placed_empty: 0,
+            unplaced: Default::default(),
+            left_out: vec![dutchman_core::LeftOutGroup {
+                file: Some("pin.ipt".into()),
+                reason: "pin.ipt: not found".into(),
+                stage: dutchman_core::Stage::Input,
+                count: 2,
+            }],
+        });
+        for report in [linked, not_found] {
+            let mut json = serde_json::Value::Object(crate::json::success(
+                "dutchman.convert/1",
+                serde_json::json!({}),
+                &report,
+            ));
+            crate::json::ensure_reason(&mut json);
+            assert_eq!(json["ok"], false);
+            assert_eq!(json["verification"]["status"], "partial");
+            assert_eq!(json["reason"]["code"], "missing_linked_components");
+            assert!(crate::json::usable(&json));
+            assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+        }
+    }
+
+    #[test]
     fn omitted_bodies_return_exit_code_three() {
         for code in ["body.check-failed", "body.voids-not-closed"] {
             let mut report = dutchman_core::Report::default();

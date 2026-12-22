@@ -74,7 +74,7 @@ pub fn fill(report: &Value, anonymous: &Value) -> Issue {
     .filter_map(|(key, label)| field(key).map(|value| format!("{label}: {value}")))
     .collect();
     let anonymous_report = serde_json::to_string_pretty(anonymous).unwrap_or_default();
-    let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+    let converted = crate::json::usable(report);
     let title = if converted {
         format!("[file] {format} converted incorrectly")
     } else {

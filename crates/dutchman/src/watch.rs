@@ -314,7 +314,7 @@ fn run_loop(
             // skipped and reported, never replaced and never written under a numbered name (a
             // changed upload would pile up copies). Its own earlier output is refreshed.
             let output = &pending.job.output;
-            let success = report.get("ok") == Some(&json!(true));
+            let success = crate::json::usable(&report);
             let sidecar = output.with_extension(if success {
                 "report.json"
             } else {

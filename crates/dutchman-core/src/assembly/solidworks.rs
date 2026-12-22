@@ -214,7 +214,9 @@ pub(super) fn resolve(
         if scope(row) == Some("external") {
             external.insert(id.to_owned(), result);
         } else if let Err(left) = result {
-            unresolved.push(left);
+            if row.get("suppressed").and_then(Value::as_bool) != Some(true) {
+                unresolved.push(left);
+            }
         }
     }
     // Every referenced part file was left out and the assembly holds no bodies of its own:

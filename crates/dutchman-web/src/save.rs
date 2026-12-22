@@ -15,7 +15,7 @@ pub fn save_all(report: &mut Value, out_dir: &Path, folder: &Path) {
         return;
     };
     for result in results {
-        if result.get("ok") != Some(&json!(true)) {
+        if !dutchman::json::usable(result) {
             continue;
         }
         let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) else {

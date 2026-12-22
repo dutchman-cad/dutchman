@@ -223,7 +223,7 @@ impl SendSteps {
                 SEND_TOOLS_INTRO.to_owned()
             } else if let Some(intro) = drawing_intro(report) {
                 intro
-            } else if report.get("ok").and_then(Value::as_bool) == Some(true) {
+            } else if json::usable(report) {
                 SEND_CONVERTED_INTRO.to_owned()
             } else {
                 SEND_INTRO.to_owned()
@@ -337,7 +337,7 @@ impl FileView {
         };
         let input = path("/input/path").unwrap_or_default();
         let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
-            || (json::incomplete_message(report).is_some() && report.get("error").is_none())
+            || json::written_incomplete(report)
         {
             Progress::Converted
         } else {
@@ -835,11 +835,11 @@ pub fn outcome(report: &Value) -> String {
         }
     }
     if let Some(message) = json::incomplete_message(report) {
-        text.push_str(&format!(" {message}"));
+        if !text.contains(&message) {
+            text.push_str(&format!(" {message}"));
+        }
     }
-    if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
-        && report.get("ok") == Some(&Value::Bool(true))
-    {
+    if report.get("retried_after_low_memory") == Some(&Value::Bool(true)) && json::usable(report) {
         text.push_str(" Converted on its own after running out of memory alongside other files.");
     }
     if let Some(message) = report

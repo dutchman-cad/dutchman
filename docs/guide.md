@@ -901,7 +901,8 @@ For ordinary folder runs, both text and `--json` output use the same exit codes:
 | All designs failed | `1` |
 | Nothing to convert (empty folder or only skipped files) | `0` |
 
-Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+Skipped files do not count as failures. A design that was written but is incomplete counts
+as failed. A memory-budget refusal uses exit code `2`.
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
 `first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
@@ -2149,8 +2150,11 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
-A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
-code. The result line then starts with "incomplete" and names the part.
+A linked part or part file that an assembly refers to, but that wasn't supplied, also makes
+the result partial: the design is written without it, the result line starts with
+"incomplete" and names it, and the command line exits with code 3. `convert-all` counts the
+design as failed. A part that the source design suppresses is not missing. Watch mode, sync,
+the desktop and web apps, and the MCP server still deliver such a design.
 
 ### SolidCraft discovery on Linux
 

@@ -50,7 +50,7 @@ pub fn open_links(report: &mut Value, address: &str, prefix: &str) {
         return;
     };
     for result in results {
-        if result.get("ok") != Some(&json!(true)) {
+        if !dutchman::json::usable(result) {
             continue;
         }
         let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) else {
@@ -96,7 +96,7 @@ pub fn mark_failures(report: &mut Value, salt: &Salt) {
         return;
     };
     for result in results {
-        if result.get("ok") == Some(&json!(true)) {
+        if dutchman::json::usable(result) {
             continue;
         }
         let Some(input) = result.pointer("/input/path").and_then(Value::as_str) else {
@@ -209,7 +209,7 @@ fn card(result: &Value) -> Card {
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let ok = result.get("ok") == Some(&json!(true));
+    let ok = dutchman::json::usable(result);
     let mut losses: Vec<(String, String, String)> = result
         .get("losses")
         .and_then(Value::as_array)

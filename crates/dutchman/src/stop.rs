@@ -135,7 +135,7 @@ pub fn stopped_for_memory(report: &serde_json::Value) -> bool {
 /// Records on a report that its file was stopped for memory alongside others, and converted
 /// again alone.
 pub fn note_retried_alone(report: &mut serde_json::Value) {
-    let converted = report.get("ok") == Some(&serde_json::json!(true));
+    let converted = crate::json::usable(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };

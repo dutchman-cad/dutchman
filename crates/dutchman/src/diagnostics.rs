@@ -293,12 +293,10 @@ impl Log {
             .map(|s| s.member_decodes.clone())
             .unwrap_or_default();
         let redecoded: u64 = member_decodes.values().map(|n| n.saturating_sub(1)).sum();
-        self.record(
-            json!({"type": "end", "ok": report.get("ok") == Some(&Value::Bool(true)),
+        self.record(json!({"type": "end", "ok": crate::json::usable(report),
             "stage": stage.id(), "losses": counts, "repeated_losses": repeats,
             "member_decodes": member_decodes, "redecoded": redecoded,
-            "error": anonymous_failure(report)}),
-        );
+            "error": anonymous_failure(report)}));
         self.check()
     }
 
@@ -401,7 +399,7 @@ impl MemberObserver for Sink {
 
 /// Build from allowlisted categories even when the report came across a worker boundary.
 pub(crate) fn anonymous_failure(report: &Value) -> Value {
-    if report.get("ok") == Some(&Value::Bool(true)) {
+    if crate::json::usable(report) {
         return Value::Null;
     }
     let error = &report["error"];
@@ -583,7 +581,7 @@ pub(crate) fn run(
         if let Some(path) = &options.diagnostics {
             finish_default_log(
                 path,
-                if report.get("ok") == Some(&Value::Bool(true)) {
+                if crate::json::usable(&report) {
                     "converted"
                 } else {
                     "failed"

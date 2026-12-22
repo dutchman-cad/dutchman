@@ -209,9 +209,9 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
-    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
-    HISTORY_CUT,
+    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry,
+    MissingParts, Mode, Outcome, OutputMatch, PartHistory, Report, RestImported, Severity,
+    SourceError, Stage, HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -734,6 +734,8 @@ fn missing_linked_component_names(
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|id| inserted.contains_key(id))
         })
+        // A suppressed component is not missing: the source leaves it out itself.
+        .filter(|row| row.get("suppressed").and_then(serde_json::Value::as_bool) != Some(true))
         .filter_map(|row| {
             // Definition-owned products name the prototype directly by id. Keep the older
             // tagged forms too; an unresolved suffix alone must not hide stored geometry.
@@ -1355,6 +1357,13 @@ mod tests {
             ),
             vec!["Component"]
         );
+        assert!(missing_linked_component_names(
+            &json!([]),
+            &json!([{"id": "synthetic:assembly:occurrence#1", "name": "Component",
+                "suppressed": true, "prototype": {"kind": "unresolved"}}]),
+            &assembly::ExternalParts::new()
+        )
+        .is_empty());
         let body = model.ir.geometry.bodies[0].id.clone();
         // A missing design, then a component embedded
         // after breaking its link. All identities and product structure are synthetic.
@@ -1404,10 +1413,7 @@ mod tests {
             if missing {
                 assert_eq!(losses.len(), 1);
                 assert_eq!(losses[0].severity, Severity::Dropped);
-                assert!(matches!(
-                    report.outcome().unwrap().check,
-                    Check::Unverified(_)
-                ));
+                assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
                 assert_eq!(report.completeness().unwrap().left_out[0].count, 1);
             } else {
                 assert!(losses.is_empty());
@@ -1514,10 +1520,7 @@ mod tests {
             check: Check::Verified,
             features: Vec::new(),
         });
-        assert!(matches!(
-            report.outcome().unwrap().check,
-            Check::Unverified(_)
-        ));
+        assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
     }
 }
 

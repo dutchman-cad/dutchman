@@ -406,7 +406,7 @@ impl<'a> File<'a> {
         File {
             id,
             format,
-            ok: report.get("ok") == Some(&json!(true)),
+            ok: crate::json::usable(report),
             elapsed_ms: report.get("elapsed_ms").and_then(Value::as_u64),
             report,
         }

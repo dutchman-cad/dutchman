@@ -714,9 +714,7 @@ fn line_of(result: &Value) -> String {
         .pointer("/input/path")
         .and_then(Value::as_str)
         .unwrap_or("?");
-    if result.get("ok") == Some(&json!(true))
-        || (report::incomplete_message(result).is_some() && result.get("error").is_none())
-    {
+    if result.get("ok") == Some(&json!(true)) || report::written_incomplete(result) {
         if let Some(pages) = result.get("pages").and_then(Value::as_array) {
             let paths = pages
                 .iter()
@@ -785,7 +783,6 @@ fn line_of(result: &Value) -> String {
         let message = [
             report::missing_links_message(result),
             report::incomplete_message(result),
-            report::missing_parts_message(result),
         ]
         .into_iter()
         .flatten()
@@ -1784,7 +1781,7 @@ impl Journal {
     /// design, if it converted, is still where the journal says.
     fn recorded(&self, job: &Job) -> Option<Value> {
         let report = self.known.get(&identity(job)?)?;
-        let converted = report.get("ok") == Some(&json!(true));
+        let converted = report::usable(report);
         // The design may have been given a numbered name when its own was taken.
         let still_there = report
             .pointer("/output/path")
@@ -1907,7 +1904,7 @@ fn kept_history_lost_only_geometry(result: &Value) -> bool {
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
-    if result.get("ok").and_then(Value::as_bool) == Some(true) {
+    if report::usable(&result) {
         return result;
     }
     // A collision needs a replacement decision, not a second conversion attempt.
@@ -2483,17 +2480,21 @@ mod tests {
 
     #[test]
     fn a_part_file_that_was_not_supplied_is_named_in_the_result_line() {
-        let mut result = json!({"ok": true, "mode": "import",
+        let mut result = json!({"ok": false, "mode": "import",
             "input": {"path": "frame.iam"}, "output": {"path": "frame.sc"},
-            "completeness": {"placed": 18, "placements": 20, "left_out": [
-                {"file": "pin.ipt", "reason": "pin.ipt: not found", "count": 2}]}});
+            "missing_parts": {"count": 1, "names": ["pin.ipt"],
+                "message": "The assembly is missing 1 part: pin.ipt."}});
         assert_eq!(
             line_of(&result),
             "incomplete frame.iam -> frame.sc (geometry without history). \
              The assembly is missing 1 part: pin.ipt."
         );
-        result["completeness"]["left_out"] = json!([]);
-        assert!(line_of(&result).starts_with("converted "));
+        assert!(report::usable(&result));
+        result["missing_geometry"] = json!({"message": "2 faces are missing.", "parts": []});
+        assert!(!report::usable(&result));
+        report::ensure_reason(&mut result);
+        assert_eq!(result["reason"]["code"], "missing_linked_components");
+        assert!(result.get("error").is_none());
     }
 
     #[test]

@@ -107,10 +107,7 @@ pub(crate) fn write_for_report(
     source: Option<&Source>,
     report: &mut Value,
 ) {
-    if options.no_link_record
-        || report.get("ok").and_then(Value::as_bool) != Some(true)
-        || !output.is_file()
-    {
+    if options.no_link_record || !crate::json::usable(report) || !output.is_file() {
         return;
     }
     let owned;

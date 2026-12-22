@@ -250,6 +250,7 @@ impl Adapter<'_> {
                 // cadmpeg has already converted the source meters to millimeters.
                 let world = compose(&transform, &local.affine_rows());
                 let before = self.assembly.placements.len();
+                let missed = self.assembly.left_out.len();
                 self.walk(
                     occurrence.prototype.as_str(),
                     world,
@@ -258,6 +259,10 @@ impl Adapter<'_> {
                         || occurrence.suppressed == Some(true),
                     depth + 1,
                 )?;
+                // What a suppressed instance lacks is not missing: the source leaves it out.
+                if occurrence.suppressed == Some(true) {
+                    self.assembly.left_out.truncate(missed);
+                }
                 if self.assembly.placements.len() == before.saturating_add(1) {
                     if let Some(placement) = self.assembly.placements.get_mut(before) {
                         placement.name.clone_from(&occurrence.name);

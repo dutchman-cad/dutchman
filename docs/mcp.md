@@ -1764,9 +1764,9 @@ number type). Dutchman stops the conversion worker and returns a tool error with
 output name; an existing output is preserved. The server continues serving requests.
 Cancellation arriving after a conversion completes does not undo its output.
 
-When running the CLI as a process, exit code `3` means **converted with unplaced
-parts**. Keep the output and report the part names and counts in
-`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+When running the CLI as a process, exit code `3` means **converted, but incomplete**:
+linked parts were not supplied, parts could not be placed, or geometry is missing. Keep the
+output and report `reason.message`. Codes `0` and `3` both produce a design; see the
 [exit-code table](command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed

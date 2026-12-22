@@ -820,7 +820,7 @@ Each JSON `results` entry maps `input.path` to the actual `output.path`.
 Existing files can require an additional free-name suffix.
 
 Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error,
-3 converted but some parts couldn't be placed (the design is written; `ok` is `false` and `reason` says why).
+3 converted but incomplete: linked parts not supplied, parts not placed, or geometry missing (the design is written; `ok` is `false` and `reason` says why).
 `convert-all` also exits 0 when no designs are found in an empty folder or a folder
 with only unsupported files. Its text report points to `dutchman formats` for the
 supported file extensions.
@@ -1619,9 +1619,9 @@ Onshape API-key JSON config diagnostics name the file, line, and key and describ
 what value is expected, without printing credential values. Unknown keys produce a
 warning and are ignored; existing API-key settings continue to work.
 
-When running the CLI as a process, exit code `3` means **converted with unplaced
-parts**. Keep the output and report the part names and counts in
-`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+When running the CLI as a process, exit code `3` means **converted, but incomplete**:
+linked parts were not supplied, parts could not be placed, or geometry is missing. Keep the
+output and report `reason.message`. Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed

@@ -337,6 +337,20 @@ pub struct Completeness {
     pub left_out: Vec<LeftOutGroup>,
 }
 
+/// The loss code of a part that was not supplied and is kept as an empty occurrence.
+pub(crate) const PART_NOT_SUPPLIED: &str = "dutchman/assembly.part-not-supplied";
+
+/// The part files an assembly places that were not supplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingParts {
+    /// The distinct files missing, plus the placements that name no file.
+    pub count: u64,
+    /// The files' names (the occurrence's, where only that is known), at most 200.
+    pub names: Vec<String>,
+    /// The sentence saying so.
+    pub message: String,
+}
+
 /// Placements of one file left out for one reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeftOutGroup {
@@ -1371,10 +1385,6 @@ impl Report {
                 outcome.check = Check::Flattened(why.to_owned());
             }
         }
-        // A design missing linked components is never verified complete, whatever its replay says.
-        if let (Some((_, why)), Check::Verified) = (&self.missing_links, &outcome.check) {
-            outcome.check = Check::Unverified(why.clone());
-        }
         self.written_check = Some(outcome.check.clone());
         self.outcome = Some(outcome);
         self.refresh_check();
@@ -1392,18 +1402,73 @@ impl Report {
     /// Why the written design lacks parts or geometry of the source, when it does. The result
     /// is then partial, whatever the history's check says.
     pub fn incomplete_message(&self) -> Option<String> {
+        // The parts that were not supplied are the larger cause: say so first.
+        let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
+        let parts = self.missing_parts().map(|missing| missing.message);
         let unplaced = self
             .completeness
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let said: Vec<String> = [links, parts, unplaced, geometry]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
+    /// The part files the design places that were not supplied: not found, or not readable
+    /// from disk. Linked components a file places but doesn't contain are
+    /// [`Report::missing_links`].
+    pub fn missing_parts(&self) -> Option<MissingParts> {
+        const NAMED: usize = 5;
+        const KEPT: usize = 200;
+        let mut names: Vec<String> = Vec::new();
+        let mut unnamed = 0u64;
+        // A part whose file was not found is left out, or, in a Solid Edge assembly, kept as
+        // an empty occurrence with a loss that says so.
+        let left_out = self
+            .completeness
+            .iter()
+            .flat_map(|known| &known.left_out)
+            .filter(|group| group.stage == Stage::Input)
+            .map(|group| (group.file.as_deref(), group.count));
+        let kept_empty = self
+            .losses
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some(PART_NOT_SUPPLIED))
+            .map(|loss| (Some(loss.subject.as_str()), 1));
+        for (file, count) in left_out.chain(kept_empty) {
+            match file {
+                Some(file) if names.iter().any(|known| known == file) => {}
+                Some(file) => names.push(file.to_owned()),
+                None => unnamed = unnamed.saturating_add(count),
+            }
+        }
+        let count = (names.len() as u64).saturating_add(unnamed);
+        if count == 0 {
             return None;
         }
-        // The missing designs are the larger cause: say so first.
-        let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
-        Some(said.join(" "))
+        let mut message = format!(
+            "The assembly is missing {count} part{}",
+            if count == 1 { "" } else { "s" }
+        );
+        if !names.is_empty() {
+            let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
+            let more = count.saturating_sub(shown.len() as u64);
+            if more > 0 {
+                shown.push(format!("{more} more"));
+            }
+            let listed = crate::join_list(&shown, crate::Conjunction::And);
+            message.push_str(&format!(": {listed}"));
+        }
+        message.push('.');
+        names.truncate(KEPT);
+        Some(MissingParts {
+            count,
+            names,
+            message,
+        })
     }
 
     /// Records what a part's written geometry lacks. A later record of the same part replaces
@@ -1715,9 +1780,14 @@ mod tests {
             check: Check::Verified,
             features: Vec::new(),
         });
-        let Some(Check::Unverified(why)) = report.outcome().map(|outcome| &outcome.check) else {
-            panic!("expected unverified");
+        let Some(Check::Partial(why)) = report.outcome().map(|outcome| &outcome.check) else {
+            panic!("expected partial");
         };
+        assert_eq!(
+            report.incomplete_message().as_deref(),
+            report.missing_links_message()
+        );
+        assert!(report.missing_parts().is_none());
         assert!(
             why.contains("1 linked component isn't in this file (Pin)"),
             "{why}"

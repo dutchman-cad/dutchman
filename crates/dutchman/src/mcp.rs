@@ -358,7 +358,7 @@ fn result(report: &Value) -> Value {
     json!({
         "content": [{"type": "text", "text": report.to_string()}],
         "structuredContent": report,
-        "isError": report.get("ok") != Some(&Value::Bool(true)),
+        "isError": !crate::json::usable(report),
     })
 }
 

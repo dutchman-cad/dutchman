@@ -382,7 +382,7 @@ pub fn report(input: &Value) -> Report {
                 document,
                 Verification::read(field(file, "/verification/status")),
                 timing,
-                file.get("ok").and_then(Value::as_bool) == Some(true),
+                crate::json::usable(file),
             ),
         );
         if let Some(rows) = file.pointer("/history/features").and_then(Value::as_array) {

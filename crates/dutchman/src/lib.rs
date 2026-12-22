@@ -998,7 +998,7 @@ fn convert_prepared(
             report
         }
     };
-    if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
+    if options.write_replay && json::usable(&report) {
         write_replay_script(output, replace, refused, &mut report);
     }
     if let (Some(solidcraft), Some(fields)) = (writer.solidcraft, report.as_object_mut()) {

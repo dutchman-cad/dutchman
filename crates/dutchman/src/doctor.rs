@@ -167,7 +167,7 @@ pub fn run(
                             .pointer("/conversion/ok")
                             .and_then(Value::as_bool)
                             .is_some()
-                        && (value.pointer("/conversion/ok") != Some(&json!(true))
+                        && (!value.get("conversion").is_some_and(crate::json::usable)
                             || job.output.is_file())
                     {
                         return value;
@@ -189,7 +189,7 @@ pub fn run(
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .filter(|report| {
                     report.get("ok").and_then(Value::as_bool).is_some()
-                        && (report.get("ok") != Some(&json!(true)) || job.output.is_file())
+                        && (!crate::json::usable(report) || job.output.is_file())
                 });
             let conversion = cached.unwrap_or_else(|| {
                 batch::convert_isolated_job(
@@ -210,7 +210,7 @@ pub fn run(
             {
                 return json!({"ok": false, "check_error": "checkpoint_write_failed", "conversion": conversion});
             }
-            if conversion.get("ok") == Some(&json!(true))
+            if crate::json::usable(&conversion)
                 && settings.options.to == crate::OutputFormat::Solidcraft
                 && conversion.get("mode").and_then(Value::as_str) != Some("partial_history")
             {
@@ -357,7 +357,7 @@ fn summarize(
             }
         };
         let conversion = result.get("conversion").unwrap_or(&Value::Null);
-        if conversion.get("ok") != Some(&json!(true)) {
+        if !crate::json::usable(conversion) {
             let error = conversion.get("error").unwrap_or(&Value::Null);
             add(
                 None,
@@ -517,7 +517,7 @@ fn summarize(
                 );
             }
         }
-        files.push(json!({"file": index+1, "converted": conversion.get("ok") == Some(&json!(true)),
+        files.push(json!({"file": index+1, "converted": crate::json::usable(conversion),
             "completeness": completeness,
             "check_status": result.get("check_error").cloned().unwrap_or_else(|| diagnose.get("status").cloned().unwrap_or(json!("unavailable"))),
             "step_comparison": diagnose.get("step_comparison"), "target_part": diagnose.get("target_part"),
