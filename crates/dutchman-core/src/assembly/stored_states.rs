@@ -156,7 +156,7 @@ impl Index {
 
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
     /// those to the edges and carriers they name. A record that another body owns is not followed:
-    /// a reference to a neighbour does not bring the neighbour along.
+    /// a reference to an adjacent body does not bring that body along.
     fn reaches(&mut self, held: &[&Topology]) -> Result<(), String> {
         let count = self.ids.len();
         let mut below: Vec<Vec<usize>> = vec![Vec::new(); count];
