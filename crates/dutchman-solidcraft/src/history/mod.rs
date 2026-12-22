@@ -5436,6 +5436,7 @@ mod tests {
             features: kinds.map(row).into(),
             references: History::default(),
             keep_sketches: true,
+            withdrawn: Vec::new(),
         };
         for (confirmed, marked) in [
             (vec![], vec![1, 2, 3]),
@@ -6048,6 +6049,7 @@ mod tests {
                 features: Vec::new(),
                 references: History::default(),
                 keep_sketches: false,
+                withdrawn: Vec::new(),
             };
             shorten(&mut mapping, source, "it failed".into());
             mapping.result.unwrap()
