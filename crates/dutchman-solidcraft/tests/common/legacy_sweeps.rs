@@ -103,8 +103,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 "unresolved" => {
                     json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"unread"}})
                 }
-                "generated" => json!({"kind":"generated","shape":{"kind":"circle","value":{
-                    "diameter":lit(json!(2.0 * section.pointer("/value/region/outer_radius")?.as_f64()?))}}}),
+                "generated" => match section.pointer("/value/region/outer_radius") {
+                    Some(radius) => json!({"kind":"generated","shape":{"kind":"circle","value":{
+                        "diameter":lit(json!(2.0 * radius.as_f64()?))}}}),
+                    // A design section shape, stated as it is.
+                    None => json!({"kind":"generated","shape":section.get("value")?}),
+                },
                 _ => return None,
             };
             if let Some(e) = v.get("path_extent") {
