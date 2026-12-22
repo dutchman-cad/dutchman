@@ -1287,6 +1287,16 @@ fn an_unread_edge_selection_cannot_use_an_unplaced_plane() {
 }
 
 #[test]
+fn an_unread_boolean_target_cannot_use_an_unplaced_plane() {
+    let mut later = block_feature(2);
+    later["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply",
+        "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+        "picks": {"kind": "unread"}}});
+    let (left_out, report) = behind_unplaced_plane(vec![later], vec![square_sketch(1, 2)]);
+    assert!(left_out, "{report:?}");
+}
+
+#[test]
 fn an_unplaced_plane_a_sketch_uses_is_refused() {
     let (mut sketch, entities) = square_sketch(1, 2);
     sketch["plane"]["inputs"] = pick_of(1);

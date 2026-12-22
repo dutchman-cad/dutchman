@@ -446,8 +446,13 @@ fn hides_reference(value: &Value) -> bool {
                 .is_some_and(|target| super::json::kind(target) == Some("native"))
                 || (fields.contains_key("at") && fields.get("native").is_some_and(|v| !v.is_null()))
                 || fields.iter().any(|(key, value)| {
-                    // An edge selection can't hold a datum plane.
-                    key != "edges" && !(settled && key == "inputs") && hides_reference(value)
+                    // An edge selection can't hold a datum plane, nor can the bodies a
+                    // Boolean takes.
+                    key != "edges"
+                        && !(settled && key == "inputs")
+                        && !(key == "targets"
+                            && fields.get("kind").and_then(Value::as_str) == Some("apply"))
+                        && hides_reference(value)
                 })
         }
         _ => false,
