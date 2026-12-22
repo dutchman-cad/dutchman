@@ -362,7 +362,20 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             {
                 outputs_index.input_bodies(id)
             } else {
-                let topology = outputs_index.input_topology(id)?;
+                let mut topology = outputs_index.input_topology(id)?;
+                if plan
+                    .features
+                    .get(id)
+                    .and_then(|f| f.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    == Some("shell")
+                {
+                    if let Some(result) = outputs_index.shell_result(id) {
+                        topology
+                            .as_object_mut()?
+                            .insert("shell_result".into(), result);
+                    }
+                }
                 if let Some(operation) = plan
                     .features
                     .get(id)
@@ -1574,9 +1587,15 @@ impl Rows {
             unprojected: self.unprojected,
         };
         let constraints = sketch::constraints(&plan.design, &self.sketches);
+        // What a shell's side was proved from isn't part of the written design.
+        let mut inputs = plan.input_topologies.clone();
+        for fields in inputs.iter_mut().filter_map(Value::as_object_mut) {
+            fields.remove("shell_complete");
+            fields.remove("shell_result");
+        }
         let rows = json!({
             "sketch_constraints": constraints,
-            "feature_input_topologies": plan.input_topologies,
+            "feature_input_topologies": inputs,
             "feature_result_topologies": plan.result_topologies,
             "features": self.features,
             "sketches": self.sketches,
