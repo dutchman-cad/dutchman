@@ -1045,6 +1045,7 @@ fn prepare_parts(
         report.set_threads(1, 1);
         return Vec::new();
     }
+    dutchman_core::rss_mark("before the parts are prepared");
     let mut parts = Vec::new();
     repeats::leaves(assembly, repeats, &mut Vec::new(), &mut parts);
     // Include geometry density, not just bodies: preparing one detailed body can keep
@@ -1104,7 +1105,15 @@ fn prepare_parts(
         if let Some(hook) = writer.prepare_hook {
             hook(part);
         }
+        dutchman_core::rss_mark(&format!(
+            "part start, {} features",
+            part.ir.design.features.len()
+        ));
         let result = prepare_part(writer, part, source_losses, progress);
+        dutchman_core::rss_mark(&format!(
+            "part end, {} features",
+            part.ir.design.features.len()
+        ));
         if result.is_ok() {
             if let Some(p) = progress {
                 p.finish_work_for(part, (part.ir.design.features.len() as u64).max(1));
