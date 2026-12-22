@@ -1061,6 +1061,10 @@ impl SolidCraftWriter {
             history::mark_unchecked(mapping)
         };
         Ok(Check::Partial(match unchecked {
+            // Said only here: a count of 0 without a comparison proves nothing.
+            0 if compared => format!(
+                "{message}; the bodies they make match the ones the original stores at that point"
+            ),
             0 => message,
             1 => format!(
                 "{message}; the position and shape of 1 rebuilt feature could not be confirmed \
