@@ -2063,6 +2063,19 @@ fn segment_witness(pick: &Value) -> Option<Value> {
     if (dot.abs() - 1.0).abs() > 1e-12 {
         return None;
     }
+    // An arc's tangent at its middle is parallel to its chord too: a stated point must lie
+    // between the ends.
+    if let Some(point) = pick.pointer("/witness/point").filter(|v| !v.is_null()) {
+        let [px, py, pz] = vector(point)?;
+        let from = [px - ax, py - ay, pz - az];
+        let along: f64 = from.iter().zip(delta).map(|(a, b)| a * (b / length)).sum();
+        let [fx, fy, fz] = from;
+        let away = fx.hypot(fy).hypot(fz);
+        let off = (away * away - along * along).max(0.0).sqrt();
+        if !(off <= 1e-6 && along >= -1e-6 && along <= length + 1e-6) {
+            return None;
+        }
+    }
     Some(json!({"start":start,"end":end}))
 }
 
@@ -2429,6 +2442,12 @@ mod blend_tests {
             let mapped = carrier_edges(&selection(&pick)).unwrap().unwrap();
             assert_eq!(mapped["value"]["edges"][0]["segment"]["end"]["x"], 6.0);
         }
+        pick["witness"]["point"] = json!({"x":3.0,"y":0.0,"z":0.0});
+        assert!(carrier_edges(&selection(&pick)).is_some());
+        // The middle of a semicircle over the same ends has the same tangent.
+        pick["witness"]["point"] = json!({"x":3.0,"y":3.0,"z":0.0});
+        assert!(carrier_edges(&selection(&pick)).is_none());
+        pick["witness"]["point"] = Value::Null;
         pick["witness"]["direction"] = json!({"x":0.0,"y":1.0,"z":0.0});
         assert!(carrier_edges(&selection(&pick)).is_none());
         pick["witness"]["direction"] = json!({"x":1.0,"y":0.0,"z":0.0});
