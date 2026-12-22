@@ -2781,6 +2781,9 @@ impl App {
                     if let Some(row) = self.rows.get_mut(self.offset + index) {
                         if row.status == Status::Converted {
                             row.status = Status::Failed;
+                            if let Some(report) = &mut row.report {
+                                say_not_published(report);
+                            }
                         }
                     }
                 }
@@ -7198,6 +7201,30 @@ fn row_ui(
     action
 }
 
+/// Gives a written but incomplete Sync update, which did not reach its output, the error that
+/// makes it a failure: the card says why, and its totals and what is sent about it agree.
+/// The saved report is not changed.
+fn say_not_published(report: &mut Value) {
+    if !dutchman::json::written_incomplete(report) {
+        return;
+    }
+    let (stage, code) = if dutchman::json::unplaced_message(report).is_some() {
+        ("project", "unplaced_parts")
+    } else {
+        ("write", "missing_geometry")
+    };
+    let why = dutchman::json::incomplete_message(report).unwrap_or_default();
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert(
+            "error".to_owned(),
+            serde_json::json!({"stage": stage, "kind": "incomplete", "code": code,
+            "message": format!(
+                "The update was incomplete, so Sync kept the previous design. {why}"
+            )}),
+        );
+    }
+}
+
 /// The short, fill-in-the-blanks prompt for the user's AI assistant. Everything else it needs is
 /// in the saved report, the run's log and the guidance bundled beside the app.
 fn ai_prompt(
@@ -9534,27 +9561,76 @@ mod tests {
 
     #[test]
     fn an_incomplete_design_that_sync_did_not_publish_stays_failed() {
-        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        use egui_kittest::kittest::Queryable;
+        let out = tempfile::tempdir().unwrap();
+        let input = out.path().join("synthetic.f3d");
+        let output = out.path().join("synthetic.sc");
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1180.0, 800.0))
+            .build_eframe(|cc| App::new(cc));
         let app = harness.state_mut();
-        let input = PathBuf::from("synthetic.f3d");
-        let output = PathBuf::from("synthetic.sc");
+        app.out_dir = Some(out.path().to_path_buf());
         app.rows = vec![Row {
             input: input.clone(),
-            output: Some(output.clone()),
+            output: Some(output),
             status: Status::Converting,
             report: None,
             progress: None,
             job: None,
             size: None,
         }];
-        let report = incomplete_report(&input, &PathBuf::from("staged.sc"));
+        let report = incomplete_report(&input, &out.path().join("staged.sc"));
         app.sender
-            .send(Message::Progress(Event::Finished(0, report.clone())))
+            .send(Message::Progress(Event::Finished(0, report)))
             .unwrap();
         app.sender.send(Message::NotPublished(0)).unwrap();
         app.receive(&egui::Context::default());
+
         assert_eq!(app.rows[0].status, Status::Failed);
-        assert!(!app.design_written(0, &report));
+        let view = app.view();
+        assert_eq!(view.files[0].1.status, present::Status::Failed);
+        assert_eq!(view.counts.failed, 1);
+        assert_eq!(view.counts.converted, 0);
+        assert_eq!(view.counts.incomplete, 0);
+
+        // The anonymous report and the signature sent with it say the same: one failure.
+        let (anonymous, _, _) = app.anonymous(0).unwrap().unwrap();
+        assert_eq!(anonymous["totals"]["failed"], 1, "{anonymous}");
+        assert_eq!(anonymous["totals"]["converted"], 0, "{anonymous}");
+        assert_eq!(anonymous["totals"]["incomplete"], 0, "{anonymous}");
+        assert_eq!(anonymous["errors"][0]["stage"], "project");
+        app.prepare_consent(0, false).unwrap();
+        let sent = app
+            .consent
+            .card
+            .take()
+            .unwrap()
+            .prepared
+            .metadata("summary", false);
+        let expected = dutchman::diagnose::signature::Signature::new(
+            dutchman::diagnose::signature::ErrorCode {
+                outcome: "failed".into(),
+                stage: Some("project".into()),
+                kind: None,
+                codes: Vec::new(),
+            },
+            None,
+        );
+        assert_eq!(sent["signature"], expected.hash.as_str());
+
+        harness.run_steps(8);
+        assert!(harness
+            .query_all_by_label_contains(
+                "The update was incomplete, so Sync kept the previous design."
+            )
+            .next()
+            .is_some());
+        harness.get_by_label("0 converted, 1 failed");
+        assert!(harness
+            .query_all_by_label(REPORT_THIS_FILE)
+            .next()
+            .is_some());
+        assert!(harness.query_by_label("Open in SolidCraft").is_none());
     }
 
     #[test]

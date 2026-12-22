@@ -1839,9 +1839,10 @@ and `convert_all`, and the desktop app. See [locations and sharing](troubleshoot
 `--diagnostics-default` creates a unique UTC timestamp file in the platform's diagnostic
 folder, retaining 50 logs, including legacy time-only names. Automatic names include the
 Dutchman version and `running`, then change to `converted`, `failed`, or `stopped` after all
-writers close. A design written without some parts or geometry counts as `converted`. A crash
-or rename failure leaves `running`; a rename failure never changes
-the conversion result. `--diagnostics PATH` appends to an explicit file without retention
+writers close. A design written without some parts or geometry counts as `converted`, except
+where it is not published: `watch` and Sync keep no incomplete design, so a `watch` log with
+one is named `failed`, as is a desktop Sync update's. A crash or rename failure leaves
+`running`; a rename failure never changes the conversion result. `--diagnostics PATH` appends to an explicit file without retention
 or renaming. Reusing an older version's log gives an advisory version notice.
 MCP uses `diagnostics_default: true` or `diagnostics: "/absolute/path/run.jsonl"`.
 

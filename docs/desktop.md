@@ -431,7 +431,8 @@ the other cards linked to their original run.
 Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
 completed runs use `converted`, `failed`, or `stopped`; a design written without some parts or
-geometry counts as `converted`. **Open diagnostics folder** opens the
+geometry counts as `converted`, except a Sync update, which does not publish it and is
+`failed`. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.
