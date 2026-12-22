@@ -1000,9 +1000,32 @@ face, and has two complete circular rims. The report says that the link to the f
 kept, and the replay must match the stored result. The sketch that holds a hole's places
 stays before the hole when the history stops at a later step.
 Planar solid cuts with a stated left or right open profile material side use tangent
-extensions and helper boundary lines to close one chain of lines and arcs, or the
-overlap of two noncrossing chains. The side is seen along the first curve of each chain;
-the others can be stored in either direction and in any order. Extension and boundary lines are helper lines.
+extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
+the overlap of two noncrossing chains. The stated side belongs to the first listed curve
+of a chain, and the curves may be stored in any direction and order. Two parallel lines
+keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
+with equal weights, and its control points must prove that it stays clear of itself, of
+every other curve, and of the helper rectangle; an unproven spline is refused. Extension
+and boundary lines are helper lines, and the source curves are written unchanged.
 The helper region is rebuilt when the input body grows, with the same containment
-check as an outside cut. Ambiguous chains retain the original geometry with a reason;
-open profile joins and new bodies still need the body surface as a boundary.
+check as an outside cut. Where the file stores no result for the step, a cut that names no
+target body is refused when several bodies exist before it. Ambiguous chains retain the
+original geometry with a reason.
+
+When the two tangent extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.
+
+An open profile join uses no helper rectangle. It closes inside the material of one
+earlier extrude that is itself rebuilt. That extrude has a closed profile of lines, arcs,
+and circles, a straight fixed depth, no draft, and no thin wall. It runs parallel to the
+join and holds the join's whole depth. The open ends run on along their own direction
+until they are inside that material, and the closing edge is straight or on a line parallel
+to the chord of the profile. The whole closing edge must be inside the material, holes
+excluded; an edge on the boundary counts as inside. The closed region must lie on the
+stated side, except between two parallel lines. When a step in between can have removed
+material, the report says so. A join always needs the comparison with the stored result of
+the step or the final body, because the region it adds can also fill a hole or a gap that
+the profile spans. An open profile that makes a new body retains the original geometry.

@@ -2612,7 +2612,11 @@ fn map_into(
                     report.push(
                         Severity::Info,
                         describe(feature),
-                        "Open profile cut extension and boundary lines are helper lines.",
+                        if operation(feature).get("op").and_then(Value::as_str) == Some("join") {
+                            "Open profile join extension and boundary lines are helper lines."
+                        } else {
+                            "Open profile cut extension and boundary lines are helper lines."
+                        },
                     );
                 }
                 history.features.push(mapped);
@@ -3547,14 +3551,25 @@ pub(crate) fn prove_blends(
                 let fit = id
                     .map(|id| result(history, id, final_result, outside))
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
+                let subject = if history
+                    .features
+                    .get(at)
+                    .and_then(|feature| feature.get("operation"))
+                    .and_then(Value::as_str)
+                    == Some("join")
+                {
+                    "an open profile join"
+                } else {
+                    "an outside cut"
+                };
                 let why = if outside {
                     match fit {
                         Ok(infer::Fit::Matches(_)) => None,
                         Ok(infer::Fit::Exhausted(why)) => Some(why),
                         Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
-                            "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
+                            "{subject} is not proved against the recorded result or final solid; not supported yet: {why}"
                         )),
-                        Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
+                        Ok(infer::Fit::Unknown) => Some(format!("{subject} is not proved against the recorded result or final solid; not supported yet: result verification is unavailable")),
                     }
                 } else {
                     match fit {
@@ -4810,8 +4825,15 @@ fn map_feature(
             let proven = feature_profile_cap(feature, ctx).inspect_err(|_| {
                 ctx.profile_mismatch = true;
             })?;
-            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven { ctx.profile_unverified = false; }
+            if mapped.as_object_mut().and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL)).is_some() {
+                report.push(
+                    Severity::Info,
+                    describe(feature),
+                    "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
+                );
+            }
             Ok(Mapped::Feature(mapped))
         },
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),

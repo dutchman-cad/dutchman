@@ -6,6 +6,8 @@ use super::profile::profile;
 use super::sketch::{dot, number, unit, v3};
 use super::{name, Context};
 
+mod open_join;
+
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
 
@@ -19,6 +21,9 @@ pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
 const OUTSIDE_PROFILES: &str = "_outside_profiles";
 
 pub(super) const SHAPE_RESULT: &str = "_shape_result";
+
+/// A join closed inside an earlier extrude, after a step that can have removed material there.
+pub(super) const EARLIER_REMOVAL: &str = "_earlier_removal";
 
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
@@ -123,6 +128,7 @@ pub(crate) fn map(
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
+    let mut closing_over_removed = false;
     let mut outside_bounds = None;
     let open_side = definition.get("open_side");
     if open_side.is_some()
@@ -140,16 +146,20 @@ pub(crate) fn map(
                 "an outside cut with an unresolved outside setting is not supported yet".to_owned(),
             );
         }
-        if definition.get("op").and_then(Value::as_str) != Some("cut")
-            || surface
+        if !matches!(
+            definition.get("op").and_then(Value::as_str),
+            Some("cut" | "join")
+        ) || surface
             || thin.is_some()
             || face_profile
             || spatial_profile
         {
-            return Err(
+            return Err(if open_side.is_some() {
+                "an open profile cut or join needs a planar solid profile; not supported yet for this profile"
+            } else {
                 "an outside cut needs a planar solid profile; not supported yet for this profile"
-                    .to_owned(),
-            );
+            }
+            .to_owned());
         }
         let mut enclosure_profiles = profiles.clone();
         if let Some(side) = open_side {
@@ -158,7 +168,17 @@ pub(crate) fn map(
                 .ok_or("an open cut has no profile selection")?
                 .insert("open_side".to_owned(), side.clone());
         }
-        let (region, proof) = outside_region(feature, &sketch_id, &enclosure_profiles, ctx)?;
+        let (region, proof) = if definition.get("op").and_then(Value::as_str) == Some("join") {
+            if open_side.is_none() {
+                return Err("an outside join is not supported yet".to_owned());
+            }
+            let (region, removed) =
+                open_join::region(feature, definition, &sketch_id, &enclosure_profiles, ctx)?;
+            closing_over_removed = removed;
+            (region, true)
+        } else {
+            outside_region(feature, &sketch_id, &enclosure_profiles, ctx)?
+        };
         sketch_feature = region;
         outside_proof = proof || open_side.is_some();
         let fields = ctx
@@ -629,6 +649,11 @@ pub(crate) fn map(
             path: false,
             chain: false,
         });
+    }
+    if closing_over_removed {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(EARLIER_REMOVAL.to_owned(), Value::Bool(true));
+        }
     }
     if reduced {
         if let Some(fields) = out.as_object_mut() {
@@ -1817,8 +1842,10 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
+    let mut meeting = None;
     if let Some(side) = open_side {
-        entities = super::open_region::enclose(&entities, corners, side.as_str())?;
+        let closed = super::open_region::enclose(&entities, corners, side.as_str())?;
+        (entities, meeting) = (closed.rows, closed.meeting);
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -1835,9 +1862,28 @@ fn enclosed_sketch_side(
     }
     let (mut copy, mapped) =
         super::sketch::synthesized(id, "Outside cut region", frame, &entities)?;
-    let selection = source
-        .filter(|_| open_side.is_none())
-        .and_then(|row| super::profile::outside_selection(row, &entities, &mapped));
+    let crossing_source = json!({"profiles": [entities.iter()
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .filter(|id| !id.starts_with("outside-boundary-"))
+        .map(|id| json!({"entity": id, "reversed": false}))
+        .collect::<Vec<_>>() ]});
+    let complement = open_side.is_some()
+        && entities.iter().any(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("outside-boundary-"))
+        });
+    let selection = if complement {
+        Some(
+            super::profile::outside_selection(&crossing_source, &entities, &mapped).ok_or(
+                "an open profile crossing has no resolved complementary region; not supported yet",
+            )?,
+        )
+    } else {
+        source
+            .filter(|_| open_side.is_none())
+            .and_then(|row| super::profile::outside_selection(row, &entities, &mapped))
+    };
     if let Some(fields) = copy.as_object_mut() {
         if let Some(selection) = selection {
             fields.insert(OUTSIDE_PROFILES.to_owned(), selection);
@@ -1855,6 +1901,9 @@ fn enclosed_sketch_side(
     if let Some(side) = open_side {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
+            if let Some(meeting) = meeting {
+                bounds.insert("meeting".to_owned(), json!(meeting));
+            }
         }
     }
     Ok(copy)
@@ -1990,8 +2039,9 @@ pub(crate) fn rebuild_outside(
             .map_err(|_| refused.to_owned())
     };
     let frame = (read("origin")?, read("x")?, read("y")?);
-    let entities = serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
-        .map_err(|_| refused.to_owned())?;
+    let entities: Vec<Value> =
+        serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
     let margin = bounds
         .get("margin")
         .and_then(Value::as_f64)
@@ -2001,6 +2051,16 @@ pub(crate) fn rebuild_outside(
         return Err(refused.to_owned());
     }
     let mut points = Vec::new();
+    if bounds.get("open_side").is_some() {
+        let (origin, x, y) = frame;
+        for [u, v] in super::open_region::spline_poles(&entities) {
+            let mut point = origin;
+            for ((value, x), y) in point.iter_mut().zip(x).zip(y) {
+                *value += u * x + v * y;
+            }
+            points.push(point);
+        }
+    }
     for body in bodies {
         let center = body.center.ok_or(refused)?;
         let lengths = body.lengths.ok_or(refused)?;
@@ -2025,6 +2085,9 @@ pub(crate) fn rebuild_outside(
         None,
         bounds.get("open_side"),
     )?;
+    let crossing_selection = copy
+        .as_object_mut()
+        .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
     let bounds = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_BOUNDS))
@@ -2046,6 +2109,12 @@ pub(crate) fn rebuild_outside(
         .get_mut(at)
         .and_then(Value::as_object_mut)
         .ok_or(refused)?;
+    if bounds.get("open_side").is_some() {
+        cut.insert(
+            "profiles".to_owned(),
+            crossing_selection.unwrap_or_else(|| json!({"type":"all"})),
+        );
+    }
     cut.insert(OUTSIDE_BOUNDS.to_owned(), bounds);
     Ok(())
 }
@@ -2119,6 +2188,120 @@ mod measured_outside_tests {
 #[cfg(test)]
 mod open_cut_tests {
     use super::*;
+
+    #[test]
+    fn a_spline_cut_rebuilds_after_body_growth() {
+        let entities = vec![
+            json!({"id":"first","geometry":{"kind":"line","start":{"u":-3.0,"v":0.0},"end":{"u":-1.0,"v":0.0}}}),
+            json!({"id":"second","geometry":{"kind":"nurbs","curve":{"degree":3,"periodic":false,
+                "knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"poles":{"kind":"polynomial","points":[
+                {"u":-1.0,"v":0.0},{"u":0.0,"v":0.0},{"u":1.0,"v":1.0},{"u":1.0,"v":2.0}]}}}}),
+        ];
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        for side in ["left", "right"] {
+            let region = enclosed_sketch_side(
+                1,
+                frame,
+                entities.clone(),
+                vec![[-4.0; 3], [4.0; 3]],
+                0.01,
+                None,
+                Some(&json!(side)),
+            )
+            .unwrap();
+            let outline = region["sketch"].clone();
+            let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:region[OUTSIDE_BOUNDS]});
+            let mut history = super::super::History {
+                features: vec![region, cut],
+                ..Default::default()
+            };
+            let body = crate::verify::Placed {
+                center: Some([0.0; 3]),
+                lengths: Some([40.0; 3]),
+                size: None,
+                volume: None,
+                faces: None,
+            };
+            rebuild_outside(&mut history, 1, &[body]).unwrap();
+            assert_ne!(history.features[0]["sketch"], outline);
+            assert_eq!(history.features[1][OUTSIDE_BOUNDS]["open_side"], side);
+            assert_eq!(
+                history.features[1][OUTSIDE_BOUNDS]["entities"],
+                json!(entities)
+            );
+        }
+    }
+
+    #[test]
+    fn crossing_complement_uses_a_hole_selection() {
+        let arc = json!({"id":"arc","geometry":{"kind":"arc",
+            "center":{"u":0.0,"v":0.0},"radius":1.0,
+            "start_angle":0.0,"end_angle":3.0 * std::f64::consts::FRAC_PI_2}});
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let region = enclosed_sketch_side(
+            1,
+            frame,
+            vec![arc],
+            vec![[-3.0; 3], [3.0; 3]],
+            0.01,
+            None,
+            Some(&json!("right")),
+        )
+        .unwrap();
+        let selection = &region[OUTSIDE_PROFILES];
+        let meeting: [f64; 2] =
+            serde_json::from_value(region[OUTSIDE_BOUNDS]["meeting"].clone()).unwrap();
+        assert!((meeting[0] - 1.0).abs() < 1e-9 && (meeting[1] + 1.0).abs() < 1e-9);
+        assert_eq!(selection["type"], "whole_boundaries");
+        assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            selection["profiles"][0]["holes"].as_array().unwrap().len(),
+            1
+        );
+    }
+
+    /// Two parallel lines give the strip between them for either stated side, also after a rebuild.
+    #[test]
+    fn a_strip_is_rebuilt_for_either_stated_side() {
+        let row = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id":id,"geometry":{"kind":"line",
+                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+        };
+        // Both lines have the strip on their left.
+        let entities = vec![
+            row("first", [-1.0, 1.0], [-1.0, -1.0]),
+            row("second", [1.0, -1.0], [1.0, 1.0]),
+        ];
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        for side in ["left", "right"] {
+            let region = enclosed_sketch_side(
+                1,
+                frame,
+                entities.clone(),
+                vec![[-4.0; 3], [4.0; 3]],
+                0.01,
+                None,
+                Some(&json!(side)),
+            )
+            .unwrap();
+            let bounds = &region[OUTSIDE_BOUNDS];
+            let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:bounds});
+            let mut history = super::super::History {
+                features: vec![region, cut],
+                ..Default::default()
+            };
+            let body = crate::verify::Placed {
+                center: Some([0.0; 3]),
+                lengths: Some([40.0; 3]),
+                size: None,
+                volume: None,
+                faces: None,
+            };
+            rebuild_outside(&mut history, 1, &[body]).unwrap();
+            let bounds = &history.features[1][OUTSIDE_BOUNDS];
+            assert_eq!(bounds["open_side"], side);
+        }
+    }
 
     #[test]
     fn full_l_cut_row_maps_and_rebuilds_after_body_growth() {
