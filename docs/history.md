@@ -441,7 +441,10 @@ yet, and the report says which.
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
 their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
-points. A spline is written as a dense curve through the source curve with fit points along
+points. Fusion curves and points projected, intersected, or included from model geometry, such
+as onto a curved face, are kept where the source last solved them and no longer follow the
+model; the report says how many. A Fusion constraint that cannot be read is reported and does
+not drop the sketch. A spline is written as a dense curve through the source curve with fit points along
 it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
@@ -695,8 +698,8 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
-A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
-face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
+A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
+plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
 

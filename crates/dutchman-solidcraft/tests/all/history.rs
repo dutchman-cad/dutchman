@@ -11025,6 +11025,146 @@ fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
         && loss.detail.contains("plane")));
 }
 
+/// The design feature `name` of `wire` as a Fusion Sketch item that places no sketch.
+fn as_unread_sketch_item(wire: &mut Value, name: &str) {
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == name)
+        .unwrap();
+    feature["definition"]["operation"] = json!({"kind":"unresolved",
+        "value":{"family":"sketch","native_options":{},"source_settings":{}}});
+}
+
+fn without_sketch_records(wire: &mut Value) {
+    for arena in ["sketches", "sketch_entities", "sketch_constraints"] {
+        wire["design"][arena] = json!([]);
+    }
+}
+
+fn with_design(model: &Model, edit: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    edit(&mut wire);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model.clone()
+    }
+}
+
+fn status_and_reason(report: &Report, name: &str) -> (dutchman_core::FeatureStatus, String) {
+    let feature = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .unwrap();
+    (feature.status, feature.reason.clone().unwrap_or_default())
+}
+
+#[test]
+fn a_sketch_item_with_nothing_readable_is_left_out_and_later_features_map() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        let id = "f3d:design:feature#unread";
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"name":"Unread","definition":{"operation":
+                    {"kind":"sketch","value":"f3d:design:sketch#unread"}}}));
+        as_unread_sketch_item(wire, "Unread");
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|container| container["kind"] == "ordered")
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"kind":"feature","value":id}));
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (status, _) = status_and_reason(&report, "Unread");
+    assert_eq!(status, dutchman_core::FeatureStatus::LeftOut);
+    let (status, reason) = status_and_reason(&report, "Block");
+    assert_eq!(status, dutchman_core::FeatureStatus::Mapped, "{reason}");
+    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+        == Some("history/sketch-unresolved")
+        && loss.detail.contains("could be read")));
+}
+
+#[test]
+fn a_feature_that_uses_an_unread_sketch_is_refused_with_a_reason() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        let sketch = wire["design"]["sketches"][0]["id"].clone();
+        as_unread_sketch_item(wire, "Base sketch");
+        without_sketch_records(wire);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["name"] == "Block")
+            .unwrap()["definition"]["operation"]["value"]["profile"] = json!({
+                "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"sketch","value":sketch}}]}});
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (status, reason) = status_and_reason(&report, "Block");
+    assert_eq!(status, dutchman_core::FeatureStatus::Blocked);
+    assert!(reason.contains("is not part of the history"), "{reason}");
+}
+
+#[test]
+fn a_history_of_left_out_sketches_is_not_claimed_as_kept() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&cube_with_history(10.0, first_profile(), None), |wire| {
+        as_unread_sketch_item(wire, "Base sketch");
+        as_unread_sketch_item(wire, "Block");
+        without_sketch_records(wire);
+    });
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    assert!(
+        !history_line(&report).contains("features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_fusion_curve_made_from_model_geometry_is_written_and_reported() {
+    let _integration_test = crate::parallel_test();
+    let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let definition = &mut wire["design"]["spatial_sketch_entities"][0]["definition"];
+        let solved = definition["value"].clone();
+        *definition = json!({"kind":"defined","value":{"solved":solved,"form":{"kind":"derived",
+            "value":{"mode":{"kind":"project"},
+                "source":{"at":{"kind":"input"},"picks":{"kind":"unread"}}}}}});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.44.0".parse().unwrap())),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f["type"] == "sweep"));
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .starts_with("1 3D sketch curve made from model geometry")));
+}
+
 #[test]
 fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
     let _integration_test = crate::parallel_test();

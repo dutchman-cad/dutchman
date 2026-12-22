@@ -2497,8 +2497,9 @@ time budget before native decoding; a refusal returns an importer error, without
 and directs the user to the desktop app download.
 
 `history/sketch-unresolved` is a `Degraded` loss naming a sketch feature in `subject` whose
-plane or 3D curves the source does not state. The feature row has status `left_out` with that
-reason, and the history continues: later features that name the sketch's curves map with them.
+plane or 3D curves the source does not state, or a Fusion Sketch item with no plane or curves
+that could be read. The feature row has status `left_out` with that reason, and the history
+continues: later features that name curves of another record of the sketch map with them.
 
 `history/body-fallback-imported` is a `Degraded` loss naming the feature in `subject`.
 Its stored result becomes a timeline Import and the feature row has status
