@@ -1,4 +1,11 @@
 use super::*;
+
+fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+    let plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap();
+    super::project(value, "consumer", &plan, binder)
+}
 #[test]
 fn missing_shape_is_refused() {
     let design = json!({});
