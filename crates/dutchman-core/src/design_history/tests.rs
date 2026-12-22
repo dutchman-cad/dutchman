@@ -2532,11 +2532,27 @@ fn a_native_derived_insert_explains_why_no_companion_is_written() {
 }
 
 #[test]
+fn stored_plane_with_unread_members_projects_with_a_warning() {
+    let plane = json!({"origin":xyz([0.0,0.0,3.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
+    let mut source = datum(1, "Synthetic plane", "plane", construction(plane));
+    source["unstated"] = json!("members");
+    let ir = design_only(vec![source], vec![], None);
+    let mut report = Report::default();
+    let (rows, _) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(operation(&rows["features"][0])["kind"], "datum_plane");
+    assert!(report.losses.iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/datum-members-unread")
+            && loss.severity == crate::report::Severity::Degraded
+    }));
+}
+
+#[test]
 fn linked_planes_use_resolved_source_or_current_input_witness() {
     let plane = json!({"origin":xyz([0.0,0.0,20.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
     for mode in [
         "resolved",
         "source",
+        "coincident",
         "pinned",
         "witness",
         "surface",
@@ -2572,6 +2588,17 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
                 .as_object_mut()
                 .unwrap()
                 .remove("resolved");
+        }
+        if mode == "coincident" {
+            let selection = linked["definition"]["operation"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("link")
+                .unwrap()["source"]
+                .clone();
+            linked["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":selection}}]);
         }
         let mut ir = design_only(vec![source, linked], vec![], None);
         if matches!(mode, "witness" | "surface" | "stale") {

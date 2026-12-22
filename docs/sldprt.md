@@ -434,3 +434,8 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+Reference planes can reuse a complete stored frame despite unread definition members,
+with a warning. Result placements, driving features and assembly definitions remain
+unsupported. Unmodified whole-plane coincidence can also reuse a stored built plane
+or a preceding datum plane; an unresolved axis still needs explicit line evidence.
