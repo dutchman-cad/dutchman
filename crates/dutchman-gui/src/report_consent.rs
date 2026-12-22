@@ -817,7 +817,7 @@ impl Batch {
                 let ctx = ui.ctx().clone();
                 let (tx, rx) = channel();
                 card.rx = Some(rx);
-                card.status = "Sending…".into();
+                card.status = i18n::text(locale, Text::ReportConsentSending).into();
                 if !ids.contains(&prepared.report_id) {
                     ids.push(prepared.report_id.clone());
                 }
