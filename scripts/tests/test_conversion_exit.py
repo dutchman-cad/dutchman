@@ -51,6 +51,6 @@ class ConversionExitTests(unittest.TestCase):
             result = subprocess.run(['bash', str(ROOT / 'scripts/solidcraft-roundtrip.sh'),
                                      str(evaluator), str(converter), 'synthetic=1:6:0,0,0:1,1,1'],
                                     capture_output=True, text=True)
-            self.assertIn('Converted with unplaced parts', result.stderr)
+            self.assertIn('Converted but incomplete', result.stderr)
             self.assertIn('opened', result.stderr)
             self.assertEqual(result.returncode, 1)  # Evaluation failures still fail.

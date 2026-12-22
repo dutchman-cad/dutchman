@@ -27,7 +27,7 @@ for case in "$@"; do
         exit "$conversion_status"
     fi
     if [ "$conversion_status" -eq 3 ]; then
-        echo "Converted with unplaced parts: $input; see the conversion report above" >&2
+        echo "Converted but incomplete: $input; see the conversion report above" >&2
     fi
     if ! "$sc" eval "$output" > "$work/$name.json"; then
         echo "FAIL $input: SolidCraft could not open the design" >&2
