@@ -3261,3 +3261,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+`design-history/expression-evaluated` is an informational diagnostic naming a bound parameter
+whose missing number the consumer evaluated from a neutral expression. It does not indicate a
+stored source value; `bound_parameter` continues to name the editable binding.

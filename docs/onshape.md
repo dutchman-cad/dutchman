@@ -938,3 +938,6 @@ scoped-body support and identity checks.
 
 Variable assignment steps with decoded design parameters retain their expressions without
 changing geometry. Position-scoped reassignment of the same variable name is not supported yet.
+Feature dimensions without stored numbers can use neutral CADIR expressions evaluated by
+cadmpeg's evaluator. The history report names evaluated parameters; stored numbers and editable
+parameter bindings are retained. Source-language expressions still require a stored value.

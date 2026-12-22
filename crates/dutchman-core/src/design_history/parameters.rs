@@ -667,14 +667,18 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 /// Resolves the dimensions of one feature at a time and remembers which parameters they
 /// bound, so the projected row can name them.
 pub(super) struct Binder<'a> {
-    design: &'a Value,
+    design: std::borrow::Cow<'a, Value>,
+    evaluated: BTreeSet<String>,
     used: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Binder<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
+        let mut resolved = design.clone();
+        let evaluated = resolve_expressions(&mut resolved);
         Self {
-            design,
+            design: std::borrow::Cow::Owned(resolved),
+            evaluated,
             used: RefCell::new(BTreeSet::new()),
         }
     }
@@ -684,13 +688,22 @@ impl<'a> Binder<'a> {
         if self.design.is_null() {
             return super::json::number(dimension);
         }
-        match bound(self.design, dimension)? {
+        match bound(&self.design, dimension)? {
             None => super::json::number(dimension),
             Some(found) => {
                 self.used.borrow_mut().insert(found.name);
                 Ok(found.value)
             }
         }
+    }
+
+    /// Evaluated bindings used by this feature, before `take` clears them.
+    pub(super) fn evaluated(&self) -> Vec<String> {
+        self.used
+            .borrow()
+            .intersection(&self.evaluated)
+            .cloned()
+            .collect()
     }
 
     /// The names of the parameters bound since the last call, in name order.
@@ -700,6 +713,9 @@ impl<'a> Binder<'a> {
             .collect()
     }
 }
+
+mod resolve;
+use resolve::resolve_expressions;
 
 #[cfg(test)]
 mod tests;

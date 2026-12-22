@@ -1227,9 +1227,18 @@ impl Plan {
         });
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
+        let evaluated = binder.evaluated();
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            for name in evaluated {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    "design-history/expression-evaluated",
+                    format!("the parameter {name} was worked out from its neutral expression"),
+                );
+            }
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
