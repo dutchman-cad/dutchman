@@ -158,6 +158,8 @@ jobs:
             file: Assem1.f3z
             url: https://raw.githubusercontent.com/Adriaeik/fusion2URDF/4411ffbdffc0364dc6f5922c40b3e14fd7b642f8/examples/Assem1_description/Assem1.f3z
             sha256: 3fd57697437949374b76df74dbc69342d286512f0ef8f4580b5dca7c1d6dfe44
+            # 0.6.2 wrote 39. The written number goes back up with #1951.
+            joints: --written 26 --accounted 39
     steps:
       # A flyer runner's reused workspace can hold a clone missing objects it claims
       # ("remote did not send all necessary objects"); start that workspace clean.
