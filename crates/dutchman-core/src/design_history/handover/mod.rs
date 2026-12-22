@@ -175,8 +175,8 @@ pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
 /// The most notes handed over.
 const MAX_NOTES: usize = 10_000;
 
-/// What was assumed, approximated, or left out on the way here. A note belongs to a step when it
-/// names exactly one of them.
+/// What was assumed, approximated, or left out on the way here. A note belongs to the steps whose
+/// ids its message names, as whole words, or to the one step it is reported about by name.
 fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut owners: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for step in steps {
@@ -193,6 +193,8 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
                 .or_insert(Some(id));
         }
     }
+    let ids: std::collections::BTreeSet<&str> =
+        steps.iter().filter_map(|step| text(step, "id")).collect();
     let mut out: Vec<Value> = Vec::new();
     let mut said = std::collections::BTreeSet::new();
     for loss in reports.iter().flat_map(|report| report.losses()) {
@@ -215,8 +217,18 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
             if let Some(code) = &loss.code {
                 fields.insert("code".into(), json!(code));
             }
-            if let Some(Some(step)) = owners.get(loss.subject.as_str()) {
-                fields.insert("step".into(), json!(step));
+            let mut named: Vec<&str> = Vec::new();
+            for word in loss.detail.split_whitespace() {
+                let word = word.trim_matches(|c: char| ".,;:!?()[]{}\"'`".contains(c));
+                if let Some(id) = ids.get(word).filter(|id| !named.contains(*id)) {
+                    named.push(id);
+                }
+            }
+            if named.is_empty() {
+                named.extend(owners.get(loss.subject.as_str()).copied().flatten());
+            }
+            if !named.is_empty() {
+                fields.insert("steps".into(), json!(named));
             } else if loss.code.as_deref() != Some(loss.subject.as_str()) {
                 fields.insert("about".into(), json!(loss.subject));
             }
@@ -380,4 +392,49 @@ fn sketch_rows(
             Some(Value::Object(out))
         })
         .collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn said(message: &str, subject: &str) -> Value {
+        let steps = [
+            json!({"id": "f3d:design:feature#1", "name": "Pad"}),
+            json!({"id": "f3d:design:feature#12", "name": "Pad"}),
+            json!({"id": "f3d:design:feature#2", "name": "Cut"}),
+        ];
+        let mut report = Report::default();
+        report.push_coded(Severity::Degraded, subject, "test/assumed", message);
+        notes(&steps, &[&report])[0]["steps"].clone()
+    }
+
+    #[test]
+    fn a_note_belongs_to_the_steps_its_message_names_as_whole_words() {
+        assert_eq!(
+            said(
+                "the extrude (f3d:design:feature#12), assumed",
+                "test/assumed"
+            ),
+            json!(["f3d:design:feature#12"])
+        );
+        assert_eq!(
+            said(
+                "f3d:design:feature#2 and f3d:design:feature#1 share a state",
+                "test/assumed"
+            ),
+            json!(["f3d:design:feature#2", "f3d:design:feature#1"])
+        );
+        assert_eq!(
+            said("scope f3d:design:scope#1", "test/assumed"),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn a_note_about_a_name_belongs_to_a_step_only_when_one_step_has_it() {
+        assert_eq!(said("left out", "Cut"), json!(["f3d:design:feature#2"]));
+        assert_eq!(said("left out", "Pad"), Value::Null);
+    }
 }

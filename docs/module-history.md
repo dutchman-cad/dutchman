@@ -196,10 +196,11 @@ pointing at you. We turn them around if the source has them the other way.
 | `severity` | `info`, `degraded`, or `dropped`. |
 | `message` | What happened, for a person to read. |
 | `code` | A stable name for this kind of note, when it has one. Many codes for an assumption end in `-assumed`. |
-| `step` | The step it is about, when it names exactly one. |
+| `steps` | The steps it is about, when it names any. |
 | `about` | Otherwise, what it is about in the source's words. |
 
-Most notes from the reader name no step. A note without one can matter for any step.
+A note without `steps` is about the file, a component, a sketch, or something else, so it can matter
+for any step.
 
 ## What you'll find in practice
 

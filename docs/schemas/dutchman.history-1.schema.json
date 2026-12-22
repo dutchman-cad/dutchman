@@ -36,7 +36,7 @@
         "severity": {"enum": ["info", "degraded", "dropped"]},
         "code": {"type": "string"},
         "message": {"type": "string"},
-        "step": {"$ref": "#/$defs/id"},
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}},
         "about": {"type": "string"}
       }
     },

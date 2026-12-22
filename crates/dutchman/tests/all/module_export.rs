@@ -240,3 +240,26 @@ fn an_assembly_is_refused_with_what_to_do() {
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("Use one of its part files"), "{said}");
 }
+
+#[test]
+fn a_note_names_only_steps_that_are_in_the_list() {
+    let _integration_test = crate::parallel_test();
+    for name in [
+        "onshape-derived.onshape-bundle",
+        "design_sketch_constraints.f3d",
+    ] {
+        let (_dir, history) = history(name);
+        let ids: Vec<&Value> = history["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| &step["id"])
+            .collect();
+        for note in history["notes"].as_array().unwrap() {
+            assert!(!note["message"].as_str().unwrap().is_empty());
+            for step in note["steps"].as_array().into_iter().flatten() {
+                assert!(ids.contains(&step), "{note}");
+            }
+        }
+    }
+}
