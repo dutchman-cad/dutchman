@@ -256,7 +256,12 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
     let Some(groups) = groups else {
         return Vec::new();
     };
-    let input = feature.get("id").and_then(Value::as_str).zip(ctx.states());
+    let id = feature.get("id").and_then(Value::as_str);
+    let input = id.zip(ctx.states());
+    // Without a state index the input is read directly, as `binding` does.
+    let topology = id.filter(|_| input.is_none()).and_then(|id| {
+        dutchman_core::design_history::resolve_blend_input(&ctx.source?.ir, id).ok()
+    });
     groups
         .iter()
         .take(LIMIT)
@@ -296,14 +301,22 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
                 Some("distance_angle") => "distance_angle",
                 _ => "unknown",
             };
-            let resolved = input.is_some_and(|(id, states)| {
-                group
-                    .pointer("/edges/value/edges")
-                    .and_then(Value::as_array)
-                    .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
-                    .and_then(|ids| ids.iter().map(Value::as_str).collect::<Option<_>>())
-                    .is_some_and(|edges| states.blend_input_holds_edges(id, &edges))
-            });
+            let resolved = group
+                .pointer("/edges/value/edges")
+                .and_then(Value::as_array)
+                .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
+                .and_then(|ids| {
+                    ids.iter()
+                        .map(Value::as_str)
+                        .collect::<Option<std::collections::BTreeSet<_>>>()
+                })
+                .is_some_and(|edges| match (input, topology.as_ref()) {
+                    (Some((id, states)), _) => states.blend_input_holds_edges(id, &edges),
+                    (None, Some(topology)) => {
+                        edges.iter().all(|id| row(topology, "edges", id).is_some())
+                    }
+                    (None, None) => false,
+                });
             [
                 kind.to_owned(),
                 section.to_owned(),
