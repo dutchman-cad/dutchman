@@ -1071,7 +1071,11 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     else {
         return Ok(None);
     };
-    if !matches!(side.as_str(), Some("left" | "right")) {
+    let side = (kind(side) == Some("text")
+        && side.pointer("/value/kind").and_then(Value::as_str) == Some("literal"))
+    .then(|| side.pointer("/value/value").and_then(Value::as_str))
+    .flatten();
+    if !matches!(side, Some("left" | "right")) {
         return Err(
             "its open profile material side is not resolved; keep the original geometry".into(),
         );
@@ -1080,7 +1084,7 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     if operation_of(output)? != Some("cut") {
         return Err("an open profile join or new body is not supported yet: it needs the body surface as a boundary; keep the original geometry".into());
     }
-    Ok(side.as_str())
+    Ok(side)
 }
 
 fn extrude(
@@ -3601,13 +3605,20 @@ mod base_mesh_tests {
 mod open_profile_side_tests {
     use super::*;
 
+    /// The option as cadmpeg itself serializes it.
+    fn stated(side: &str) -> Value {
+        use cadmpeg_ir::design::{dimension::Dimension, options::NativeOption};
+        let text = cadmpeg_core::text::NonBlankString::new(side.to_owned()).unwrap();
+        serde_json::to_value(NativeOption::Text(Dimension::Literal(text))).unwrap()
+    }
+
     #[test]
     fn stated_cut_sides_are_never_silently_discarded() {
         for side in ["left", "right"] {
             let mut operation = json!({"output":{"boolean":{
                 "kind":"apply","op":{"kind":"cut"}}}});
             let mut options = Map::new();
-            options.insert(OPEN_PROFILE_SIDE.into(), json!(side));
+            options.insert(OPEN_PROFILE_SIDE.into(), stated(side));
             operation
                 .as_object_mut()
                 .unwrap()
@@ -3623,7 +3634,7 @@ mod open_profile_side_tests {
             json!({"kind":"apply","op":{"kind":"join"}}),
         ] {
             let mut options = Map::new();
-            options.insert(OPEN_PROFILE_SIDE.into(), json!("left"));
+            options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
             let operation = json!({"output":{"boolean":boolean},"native_options":options});
             assert!(open_profile_side(&operation)
                 .unwrap_err()
@@ -3633,7 +3644,13 @@ mod open_profile_side_tests {
 
     #[test]
     fn unresolved_material_sides_are_refused() {
-        for side in [json!(null), json!("both"), json!(false)] {
+        for side in [
+            json!(null),
+            json!("left"),
+            json!(false),
+            stated("both"),
+            json!({"kind":"text","value":{"kind":"parameter","value":"left"}}),
+        ] {
             let operation = json!({"native_options":{OPEN_PROFILE_SIDE:side}});
             assert!(open_profile_side(&operation)
                 .unwrap_err()
