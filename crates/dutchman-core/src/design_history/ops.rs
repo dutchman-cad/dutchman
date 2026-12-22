@@ -1060,6 +1060,34 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     Ok(scaled.map(|part| part / length))
 }
 
+/// Material side, seen along the first listed curve of a chain as it is stored, with the
+/// profile's normal toward the viewer.
+const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
+
+/// Never discard a stated material side while mapping an extrusion as closed loops.
+fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
+    let Some(side) = operation
+        .get("native_options")
+        .and_then(|options| options.get(OPEN_PROFILE_SIDE))
+    else {
+        return Ok(None);
+    };
+    let side = (kind(side) == Some("text")
+        && side.pointer("/value/kind").and_then(Value::as_str) == Some("literal"))
+    .then(|| side.pointer("/value/value").and_then(Value::as_str))
+    .flatten();
+    if !matches!(side, Some("left" | "right")) {
+        return Err(
+            "its open profile material side is not resolved; keep the original geometry".into(),
+        );
+    }
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if operation_of(output)? != Some("cut") {
+        return Err("an open profile join or new body is not supported yet: it needs the body surface as a boundary; keep the original geometry".into());
+    }
+    Ok(side)
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -1067,6 +1095,7 @@ fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    let open_side = open_profile_side(operation)?.map(str::to_owned);
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
     if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
@@ -1103,6 +1132,9 @@ fn extrude(
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
+    if let Some(side) = open_side {
+        row.insert("open_side".to_owned(), json!(side));
+    }
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
     }
@@ -3595,5 +3627,67 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+}
+#[cfg(test)]
+mod open_profile_side_tests {
+    use super::*;
+
+    /// The option as cadmpeg itself serializes it.
+    fn stated(side: &str) -> Value {
+        use cadmpeg_ir::design::{dimension::Dimension, options::NativeOption};
+        let text = cadmpeg_core::text::NonBlankString::new(side.to_owned()).unwrap();
+        serde_json::to_value(NativeOption::Text(Dimension::Literal(text))).unwrap()
+    }
+
+    #[test]
+    fn stated_cut_sides_are_never_silently_discarded() {
+        for side in ["left", "right"] {
+            let mut operation = json!({"output":{"boolean":{
+                "kind":"apply","op":{"kind":"cut"}}}});
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), stated(side));
+            operation
+                .as_object_mut()
+                .unwrap()
+                .insert("native_options".into(), json!(options));
+            assert_eq!(open_profile_side(&operation).unwrap(), Some(side));
+        }
+    }
+
+    #[test]
+    fn joins_and_new_bodies_need_a_surface_boundary() {
+        for boolean in [
+            json!({"kind":"new_body"}),
+            json!({"kind":"apply","op":{"kind":"join"}}),
+        ] {
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
+            let operation = json!({"output":{"boolean":boolean},"native_options":options});
+            assert!(open_profile_side(&operation)
+                .unwrap_err()
+                .contains("body surface"));
+        }
+    }
+
+    #[test]
+    fn unresolved_material_sides_are_refused() {
+        for side in [
+            json!(null),
+            json!("left"),
+            json!(false),
+            stated("both"),
+            json!({"kind":"text","value":{"kind":"parameter","value":"left"}}),
+        ] {
+            let operation = json!({"native_options":{OPEN_PROFILE_SIDE:side}});
+            assert!(open_profile_side(&operation)
+                .unwrap_err()
+                .contains("not resolved"));
+        }
+    }
+
+    #[test]
+    fn ordinary_profiles_keep_the_existing_mapping() {
+        assert!(open_profile_side(&json!({})).is_ok());
     }
 }

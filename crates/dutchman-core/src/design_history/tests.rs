@@ -4117,3 +4117,26 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn open_cut_sides_reach_the_projected_row() {
+    for side in ["left", "right"] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.truncate(2);
+        let mut cut_op = extrude(1, Some(blind(3.0)), cut());
+        cut_op["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+        let mut ir = design_only(
+            vec![feature(1, "Cut", cut_op)],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let cut_row = rows(&ir)
+            .into_iter()
+            .find(|r| operation(r)["value"]["open_side"] == side)
+            .unwrap();
+        assert_eq!(operation(&cut_row)["value"]["op"], "cut");
+    }
+}
