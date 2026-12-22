@@ -2752,6 +2752,25 @@ fn apply_recovery(
             .attributes
             .retain(|row| keep(row.record_identity()));
     }
+    // The design layer also names current geometry; a name must not outlive its record.
+    if !plan.bodies.is_empty() || !plan.records.is_empty() {
+        let mut removed = std::collections::BTreeSet::new();
+        crate::ir_retain::each_identity(&ir.geometry, &mut |id| {
+            removed.insert(id.to_owned());
+        });
+        crate::ir_retain::each_identity(&candidate.geometry, &mut |id| {
+            removed.remove(id);
+        });
+        candidate.design.names = candidate
+            .design
+            .names
+            .entries()
+            .iter()
+            .filter(|(entity, _)| !removed.contains(entity.id()))
+            .map(|(entity, entry)| (entity.clone(), entry.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into();
+    }
     if !plan.design.is_empty() {
         let keep = |id: &str| !plan.design.contains_key(id);
         let design = &mut candidate.design;
@@ -2773,14 +2792,6 @@ fn apply_recovery(
             spatial_sketch_constraints,
             parameters
         );
-        design.names = design
-            .names
-            .entries()
-            .iter()
-            .filter(|(entity, _)| member(entity.id()))
-            .map(|(entity, entry)| (entity.clone(), entry.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>()
-            .into();
         for state in &mut design.evaluations {
             if !keep(state.id.as_str()) {
                 state.content = None;
