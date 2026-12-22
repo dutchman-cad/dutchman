@@ -6722,6 +6722,7 @@ fn row_ui(
         .as_ref()
         .and_then(present::linked_components_headline)
     {
+        let headline = crate::notes::lines(crate::i18n::current_locale(), &headline);
         ui.label(RichText::new(headline).strong().color(p.ink));
     }
     let stopped = row.status == Status::Stopped;
@@ -7034,7 +7035,11 @@ fn row_ui(
         }
     }
     if let Some(text) = &view.missing_summary {
-        missing_ui(ui, p, text);
+        missing_ui(
+            ui,
+            p,
+            &crate::notes::sentence(crate::i18n::current_locale(), text),
+        );
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!running && row.job.is_some(), |ui| {
                 if ui
@@ -7100,6 +7105,8 @@ fn row_ui(
             .map(|message| view.outcome.replace(&message, ""))
             .unwrap_or_else(|| view.outcome.clone());
         let (outcome, history) = outcome_and_history(&outcome_text, row.report.as_ref());
+        let outcome =
+            crate::notes::within(crate::i18n::current_locale(), row.report.as_ref(), &outcome);
         if let Some(outcome) = row
             .report
             .as_ref()
@@ -7134,12 +7141,16 @@ fn row_ui(
             ui.label(RichText::new(meaning.as_str()).small().color(p.tide));
         }
         for loss in history {
+            let loss = crate::notes::sentence(crate::i18n::current_locale(), loss);
             ui.label(RichText::new(loss).color(p.tide));
         }
         if let Some(summary) = &view.assembly {
             let colour = if view.incomplete { p.danger } else { p.tide };
+            let language = crate::i18n::current_locale();
+            let summary = crate::notes::assembly(language, row.report.as_ref(), summary);
             ui.label(RichText::new(summary).color(colour));
             for cause in &view.assembly_causes {
+                let cause = crate::notes::sentence(language, cause);
                 ui.label(RichText::new(cause).small().color(p.ink));
             }
         }
@@ -7164,7 +7175,8 @@ fn row_ui(
                         1 => p.lantern_text,
                         _ => p.tide,
                     };
-                    egui::CollapsingHeader::new(wrapped_heading(ui, &component.heading, colour))
+                    let heading = crate::notes::heading(crate::i18n::current_locale(), component);
+                    egui::CollapsingHeader::new(wrapped_heading(ui, &heading, colour))
                         .id_salt(("component", index, n))
                         .show(ui, |ui| {
                             for loss in &component.lines {
@@ -7595,11 +7607,9 @@ fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
         ..Default::default()
     };
     job.append(&crate::i18n::result_text(level), 0.0, format(colour));
-    job.append(
-        &crate::i18n::result_text(&loss.text),
-        theme::SPACE_1,
-        format(p.ink),
-    );
+    let text = crate::notes::line(crate::i18n::current_locale(), loss)
+        .unwrap_or_else(|| crate::i18n::result_text(&loss.text));
+    job.append(&text, theme::SPACE_1, format(p.ink));
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap());
 }
@@ -9949,6 +9959,7 @@ mod tests {
                     level: "Info".into(),
                     text: "ordinary words should wrap at spaces whenever they fit on a line".into(),
                     full_text: String::new(),
+                    source: None,
                 },
             );
         });

@@ -236,6 +236,8 @@ mod cjk;
 
 mod module_update;
 
+mod notes;
+
 pub mod send_to_app;
 
 pub mod desktop_instance;

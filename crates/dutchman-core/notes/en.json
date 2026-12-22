@@ -532,6 +532,84 @@
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "SolidCraft didn't check the result"
   },
+  "missing.stored_path": {
+    "text": "not found at its stored path or in the project folder {path}",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.stored_path_other": {
+    "text": "not found at its stored path or in the project folder {path} or the other folder given",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.stored_path_others": {
+    "text": "not found at its stored path or in the project folder {path} or the {count} other folders given",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.input_folder": {
+    "text": "not found in the input folder; keep the referenced part there with its expected name and relative path",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found in the input folder; keep the referenced part there with its expected name and relative path"
+  },
+  "missing.file.stored_path": {
+    "text": "{file}: not found at its stored path or in the project folder {path}",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.file.stored_path_other": {
+    "text": "{file}: not found at its stored path or in the project folder {path} or the other folder given",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.file.stored_path_others": {
+    "text": "{file}: not found at its stored path or in the project folder {path} or the {count} other folders given",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found at its stored path or in the project folder {}"
+  },
+  "missing.file.input_folder": {
+    "text": "{file}: not found in the input folder; keep the referenced part there with its expected name and relative path",
+    "file": "crates/dutchman-core/src/locate.rs",
+    "anchor": "not found in the input folder; keep the referenced part there with its expected name and relative path"
+  },
+  "inserted.component": {
+    "text": "the component {what} is inserted from another Fusion design that this .f3d doesn't contain, so it is left out",
+    "file": "crates/dutchman-core/src/report.rs"
+  },
+  "subject.inserted": {
+    "text": "inserted design {what}",
+    "file": "crates/dutchman-core/src/report.rs"
+  },
+  "inserted.one": {
+    "text": "1 inserted component comes from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} inserted component{} {} from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export."
+  },
+  "inserted.many": {
+    "text": "{count} inserted components come from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} inserted component{} {} from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export."
+  },
+  "linked.why_one": {
+    "text": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} linked component{} {} in this file{named}. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"
+  },
+  "linked.why_one_named": {
+    "text": "1 linked component isn't in this file ({names}). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} linked component{} {} in this file{named}. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"
+  },
+  "linked.why_many": {
+    "text": "{count} linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} linked component{} {} in this file{named}. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"
+  },
+  "linked.why_many_named": {
+    "text": "{count} linked components aren't in this file ({names}). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{count} linked component{} {} in this file{named}. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it"
+  },
   "assembly.no_joints": {
     "text": "{components}, no joints",
     "file": "crates/dutchman/src/json.rs",

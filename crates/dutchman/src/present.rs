@@ -47,6 +47,17 @@ pub struct LossLine {
     /// `dutchman_core::PLAIN_NOTES` covers it, else its subject and message.
     pub text: String,
     pub full_text: String,
+    /// The note `text` was made from, for a front end that translates it; `None` when `text`
+    /// is the plain sentence.
+    pub source: Option<NoteSource>,
+}
+
+/// A note's parts as the report has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSource {
+    pub code: Option<String>,
+    pub subject: String,
+    pub message: String,
 }
 
 /// Losses at one level, in their original order.
@@ -62,6 +73,13 @@ pub struct LossGroup {
 pub struct ComponentView {
     pub heading: String,
     pub severity_rank: u8,
+    /// What `heading` was made from: the part file (`None` for the design), why its history
+    /// was flattened, and its counts.
+    pub file: Option<String>,
+    pub flattened: Option<String>,
+    pub dropped: usize,
+    pub degraded: usize,
+    pub info: usize,
     pub lines: Vec<LossLine>,
 }
 
@@ -310,6 +328,7 @@ pub fn loss_line(loss: &Value) -> LossLine {
     if view.rewritten {
         return LossLine {
             text: view.summary,
+            source: None,
             ..raw_loss_line(loss)
         };
     }
@@ -323,6 +342,11 @@ pub fn raw_loss_line(loss: &Value) -> LossLine {
         level: field("level").to_owned(),
         text: format!("{}: {}", field("subject"), field("message")),
         full_text: json::loss_line(loss, true).0,
+        source: Some(NoteSource {
+            code: loss.get("code").and_then(Value::as_str).map(str::to_owned),
+            subject: field("subject").to_owned(),
+            message: field("message").to_owned(),
+        }),
     }
 }
 
@@ -462,6 +486,11 @@ impl FileView {
                 } else {
                     2
                 },
+                file: c.file.clone(),
+                flattened: c.flattened.clone(),
+                dropped: c.dropped,
+                degraded: c.degraded,
+                info: c.info,
                 lines: c.losses.into_iter().map(loss_line).collect(),
             })
             .collect();
