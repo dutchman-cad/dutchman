@@ -57,6 +57,7 @@ impl State {
                         | "extent"
                         | "operation"
                         | "_of"
+                        | "_turns"
                 ) && !unset(value)
                     && !bookkeeping(key, value)
             })
@@ -246,6 +247,12 @@ impl State {
             (false, reverse) => reverse.to_owned(),
             (true, "True") => format!("Not Flips({sketch})"),
             (true, _) => format!("Flips({sketch})"),
+        };
+        // A hole at sketch points cuts whichever way its starts showed.
+        let reverse = if row.get("_turns").is_some() {
+            format!("({reverse}) Xor (DrillSide < 0)")
+        } else {
+            reverse
         };
         let tapered = first_taper != 0.0 || second_taper != 0.0;
         let blind = end1 == "0" && end2 == "-1";

@@ -21,6 +21,9 @@ fn rows(design: &str) -> Vec<Value> {
         "shared-edge" => include_str!("../tests/rows/shared-edge.json"),
         "sphere-new" => include_str!("../tests/rows/sphere-new.json"),
         "torus-new" => include_str!("../tests/rows/torus-new.json"),
+        "up-counterbore" => include_str!("../tests/rows/up-counterbore.json"),
+        "up-countersink" => include_str!("../tests/rows/up-countersink.json"),
+        "up-drilled" => include_str!("../tests/rows/up-drilled.json"),
         "up-plate" => include_str!("../tests/rows/up-plate.json"),
         other => panic!("no rows for {other}"),
     };
@@ -45,18 +48,70 @@ fn count(script: &str, start: &str) -> usize {
         .count()
 }
 
+/// The lines that cut whichever way the starts showed.
+fn turned_cuts(script: &str) -> usize {
+    script
+        .lines()
+        .filter(|line| line.contains("Xor (DrillSide < 0)"))
+        .count()
+}
+
 #[test]
-fn sketch_point_holes_drill_against_the_sketch_normal_whatever_the_row_says() {
-    // The plate is pulled up from the holes' sketch: the macro must not drill away from it
-    // unnoticed, so each start has to prove that the part lies ahead.
+fn sketch_point_holes_take_the_side_the_start_faces_show() {
+    // The plate is pulled up from the holes' own sketch, so SolidCraft drills up into it.
     let script = generated(&rows("up-plate"));
-    assert!(script.contains("    RequireEntry -0.01, 0.003, 0, 0, 0, -1\n"));
-    assert!(script.contains("    RequireEntry 0.012, -0.006, 0, 0, 0, -1\n"));
-    assert!(script.contains("Fail \"a hole would not drill into the part from its start\""));
+    assert!(script.contains("Dim DrillSide As Long\n"));
+    let reset = script.find("    DrillSide = 0\n").unwrap();
+    let first = script
+        .find("    TakeSide -0.01, 0.003, 0, 0, 0, -1\n")
+        .unwrap();
+    let second = script
+        .find("    TakeSide 0.012, -0.006, 0, 0, 0, -1\n")
+        .unwrap();
+    assert!(reset < first && first < second);
+    assert_eq!(turned_cuts(&script), 1);
+    for stop in [
+        "on both sides of a hole's start, or on neither",
+        "the holes of one step would drill opposite ways",
+    ] {
+        assert!(script.contains(stop), "{stop}");
+    }
+    // SolidCraft ignores the saved direction of these holes.
     assert_eq!(
         script,
         generated(&with("up-plate", 3, "direction", json!([0.0, 0.0, 1.0])))
     );
+    // A sketch on the top face takes the same route.
+    let top = generated(&rows("hole-sketch-points"));
+    assert!(top.contains("    TakeSide -0.01, 0.003, 0.01, 0, 0, -1\n"));
+    assert_eq!(turned_cuts(&top), 1);
+}
+
+#[test]
+fn each_kind_of_sketch_point_hole_turns_with_its_side() {
+    // Straight cuts turn by their direction; revolved profiles by their points' depths.
+    let counterbore = generated(&rows("up-counterbore"));
+    assert_eq!(turned_cuts(&counterbore), 2);
+    assert!(!counterbore.contains("DrillSide * "));
+    let countersink = generated(&rows("up-countersink"));
+    assert_eq!(turned_cuts(&countersink), 1);
+    assert!(countersink.contains("DrillSide * -0.003"));
+    let drilled = generated(&rows("up-drilled"));
+    assert_eq!(turned_cuts(&drilled), 1);
+    assert!(drilled.contains("DrillSide * -0.006"));
+}
+
+#[test]
+fn a_sketch_point_hole_up_to_a_point_needs_the_side_that_reaches_it() {
+    let up = generated(&with("up-plate", 3, "to", json!([-10.0, 3.0, 4.0])));
+    assert!(up.contains("If DrillSide <> -1 Then Fail"));
+    let down = generated(&with(
+        "hole-sketch-points",
+        2,
+        "to",
+        json!([-10.0, 3.0, 4.0]),
+    ));
+    assert!(down.contains("If DrillSide <> 1 Then Fail"));
 }
 
 #[test]
@@ -64,7 +119,7 @@ fn a_hole_that_starts_in_the_air_stops_before_it_cuts() {
     // The sketch lies 2 mm above the plate.
     let script = generated(&rows("air"));
     let check = script
-        .find("    RequireEntry -0.01, 0.003, 0.012, 0, 0, -1\n")
+        .find("    TakeSide -0.01, 0.003, 0.012, 0, 0, -1\n")
         .unwrap();
     assert!(check < script.rfind("= Cut(").unwrap());
     // A hole placed at a position is checked too.
@@ -192,13 +247,13 @@ fn many_hole_starts_are_checked_in_procedures_of_their_own() {
     rows[2]["diameter"] = json!("0.5");
     let script = generated(&rows);
     assert!(script.contains("Part3()\n"));
-    assert_eq!(count(&script, "RequireEntry "), 450);
+    assert_eq!(count(&script, "TakeSide "), 450);
     let mut lines = 0;
     for line in script.lines() {
         if line.starts_with("Private Sub HoleStarts") {
             lines = 0;
         }
-        lines += usize::from(line.trim_start().starts_with("RequireEntry "));
+        lines += usize::from(line.trim_start().starts_with("TakeSide "));
         assert!(lines <= 200);
     }
 }

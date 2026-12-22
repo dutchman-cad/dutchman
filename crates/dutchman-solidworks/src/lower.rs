@@ -556,8 +556,9 @@ impl<'a> Lowering<'a> {
         let diameter = self.positive(row, "diameter", what)?;
         let radius = diameter / 2.0;
         // At the points of a sketch (not a Single hole), SolidCraft ignores the saved direction
-        // and drills toward the material: against the sketch normal whenever that side has any.
-        // The macro takes that side, and stops where a start does not prove it.
+        // and drills toward the material: against the sketch normal when that side has any. The
+        // macro lays the hole out that way, and turns it at run time where the faces at the
+        // starts show the material is the other way.
         let spots = row
             .get("points")
             .filter(|p| !p.is_null() && p.get("single").and_then(Value::as_bool) != Some(true));
@@ -569,7 +570,7 @@ impl<'a> Lowering<'a> {
         }
         .ok_or_else(|| unsupported("holes without a direction"))?;
         let entry =
-            spots.is_some() || row.get("mirror_outward").and_then(Value::as_bool) == Some(true);
+            spots.is_none() && row.get("mirror_outward").and_then(Value::as_bool) == Some(true);
         let centers = match row.get("points").filter(|p| !p.is_null()) {
             Some(points) => self.hole_points(points).ok_or_else(|| unsupported(what))?,
             None => {
@@ -598,13 +599,23 @@ impl<'a> Lowering<'a> {
             let from = along(c, first, -1.0);
             (dot(from, x), dot(from, y))
         };
+        // A hole at sketch points may reach its end point on either side; the macro then
+        // requires the side that reaches it.
+        let mut to_side = None;
         let to = match row.get("to").filter(|to| !to.is_null()) {
-            Some(to) => Some(
-                coordinates(Some(to), self.parameters)
-                    .map(|to| dot(along(to, first, -1.0), direction))
-                    .filter(|depth| *depth > 0.0)
-                    .ok_or_else(|| unsupported("holes up to this face"))?,
-            ),
+            Some(to) => {
+                let ahead = coordinates(Some(to), self.parameters)
+                    .map(|to| dot(along(to, first, -1.0), direction));
+                if spots.is_some() {
+                    to_side = ahead.map(|depth| if depth < 0.0 { -1 } else { 1 });
+                }
+                Some(
+                    ahead
+                        .map(|depth| if spots.is_some() { depth.abs() } else { depth })
+                        .filter(|depth| *depth > 0.0)
+                        .ok_or_else(|| unsupported("holes up to this face"))?,
+                )
+            }
             None => None,
         };
         let depth = match (to, row.get("depth").filter(|d| !d.is_null())) {
@@ -699,6 +710,18 @@ impl<'a> Lowering<'a> {
             first.insert("_on_faces".to_owned(), json!(centers));
             if entry {
                 first.insert("_into".to_owned(), json!(direction));
+            }
+            if spots.is_some() {
+                first.insert("_sides".to_owned(), json!(direction));
+                if let Some(side) = to_side {
+                    first.insert("_to_side".to_owned(), json!(side));
+                }
+            }
+        }
+        if spots.is_some() {
+            let turns = json!({"at": first, "along": direction});
+            for made in out.iter_mut().filter_map(Value::as_object_mut) {
+                made.insert("_turns".to_owned(), turns.clone());
             }
         }
         Ok(out)

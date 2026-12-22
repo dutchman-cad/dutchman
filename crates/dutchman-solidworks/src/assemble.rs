@@ -45,6 +45,7 @@ pub(crate) struct Helpers {
     origin_pick: bool,
     pub(crate) on_face: bool,
     pub(crate) entry: bool,
+    pub(crate) side: bool,
 }
 
 /// A macro, and what it leaves out.
@@ -350,6 +351,9 @@ fn assemble(
     if revolves {
         let _ = writeln!(out, "Dim Axes(0 To {}) As Object", axes - 1);
     }
+    if helpers.side {
+        out.push_str("Dim DrillSide As Long\n");
+    }
     if helpers.made_planes {
         out.push_str("Dim Turned As Boolean\n");
         let _ = writeln!(
@@ -401,6 +405,7 @@ fn assemble(
         (helpers.pick, features::PICK_PRELUDE),
         (helpers.on_face, features::ON_FACE_PRELUDE),
         (helpers.entry, features::ENTRY_PRELUDE),
+        (helpers.side, features::SIDE_PRELUDE),
         (helpers.fillet, features::FILLET_PRELUDE),
         (helpers.chamfer, features::CHAMFER_PRELUDE),
         (helpers.shell, features::SHELL_PRELUDE),

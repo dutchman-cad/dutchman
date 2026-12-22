@@ -167,6 +167,14 @@ fn frame_at(
     Ok(Frame { x, y, ..made })
 }
 
+/// The start face of a hole that may drill either way: a point on it, and the axis the macro
+/// drills along when `DrillSide` is 1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turns {
+    pub(crate) at: [f64; 3],
+    pub(crate) along: [f64; 3],
+}
+
 /// The plane a sketch is drawn on.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SketchPlane {
@@ -213,6 +221,43 @@ impl SketchPlane {
         }
     }
 
+    /// [`Self::arguments`] in a sketch of a hole that may drill either way: what a point
+    /// stands off the start face, along the axis, is multiplied by the macro's `DrillSide`.
+    pub(crate) fn turned_arguments(
+        self,
+        (u, v): (f64, f64),
+        turns: Option<Turns>,
+    ) -> Result<String, String> {
+        let Some(turns) = turns else {
+            return self.arguments((u, v));
+        };
+        let depth = dot(along(self.world((u, v)), turns.at, -1.0), turns.along);
+        if depth.abs() <= 1e-6 {
+            return self.arguments((u, v));
+        }
+        let zero = self.world((0.0, 0.0));
+        let lean = |point| dot(along(self.world(point), zero, -1.0), turns.along);
+        let base = (u - depth * lean((1.0, 0.0)), v - depth * lean((0.0, 1.0)));
+        let numbers = |point: (f64, f64)| match self {
+            Self::Origin(_) => vec![point.0, point.1],
+            Self::Made(frame) => frame.point(point).to_vec(),
+        };
+        let arguments = numbers((u, v))
+            .into_iter()
+            .zip(numbers(base))
+            .map(|(whole, base)| {
+                let turned = meters(whole - base)?;
+                let base = meters(base)?;
+                Ok(if turned == "0" {
+                    base
+                } else {
+                    format!("{base} + DrillSide * {turned}")
+                })
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        Ok(arguments.join(", "))
+    }
+
     /// The suffix of the drawing helpers that take [`Self::arguments`].
     pub(crate) fn suffix(self) -> &'static str {
         match self {
@@ -256,12 +301,13 @@ pub(crate) fn model_point([x, y, z]: [f64; 3]) -> Result<String, String> {
 }
 
 /// The call that opens a sketch on a made plane.
-pub(crate) fn open_call(frame: Frame) -> Result<String, String> {
+pub(crate) fn open_call(frame: Frame, turns: Option<Turns>) -> Result<String, String> {
+    let plane = SketchPlane::Made(frame);
     Ok(format!(
         "    OpenSketchAt {}, {}, {}\n",
-        model_point(frame.origin)?,
-        model_point(along(frame.origin, frame.x, 10.0))?,
-        model_point(along(frame.origin, frame.y, 10.0))?
+        plane.turned_arguments((0.0, 0.0), turns)?,
+        plane.turned_arguments((10.0, 0.0), turns)?,
+        plane.turned_arguments((0.0, 10.0), turns)?
     ))
 }
 

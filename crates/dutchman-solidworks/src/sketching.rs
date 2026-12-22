@@ -6,7 +6,7 @@ use crate::generate::{
     crosses, decimal, meters, radius_mm, string_variable, text, vector, AxisSpec, Extent, Plane,
     Procedure, Side,
 };
-use crate::planes::{self, SketchPlane};
+use crate::planes::{self, SketchPlane, Turns};
 use crate::relations::{self, Drawn};
 
 impl State {
@@ -47,8 +47,14 @@ impl State {
                     "a sketch curve refers to a point the sketch does not have".to_owned()
                 })
         };
+        let turns = row.get("_turns").and_then(|turns| {
+            Some(Turns {
+                at: vector(turns.get("at"))?,
+                along: vector(turns.get("along"))?,
+            })
+        });
         let point = |curve: &Value, key: &str| -> Result<String, String> {
-            plane.arguments(at(curve, key)?)
+            plane.turned_arguments(at(curve, key)?, turns)
         };
         let suffix = plane.suffix();
         let constraints = geometry
@@ -172,8 +178,8 @@ impl State {
             };
             lines.push(format!(
                 "    Set Axes({axis}) = AxisLine{suffix}({}, {}, True)\n",
-                plane.arguments(a)?,
-                plane.arguments(b)?
+                plane.turned_arguments(a, turns)?,
+                plane.turned_arguments(b, turns)?
             ));
             drawn.push((*axis, a, b));
         }
@@ -189,7 +195,11 @@ impl State {
         }
         let mut head = Vec::new();
         let into = vector(row.get("_into"));
+        let sides = vector(row.get("_sides"));
         let mut checks = Vec::new();
+        if sides.is_some() {
+            checks.push("    DrillSide = 0\n".to_owned());
+        }
         for start in row
             .get("_on_faces")
             .and_then(Value::as_array)
@@ -198,8 +208,17 @@ impl State {
         {
             let start = vector(Some(start)).ok_or("a hole has no start")?;
             let at = planes::model_point(start)?;
-            checks.push(match into {
-                Some([x, y, z]) => {
+            checks.push(match (sides, into) {
+                (Some([x, y, z]), _) => {
+                    self.helpers.side = true;
+                    format!(
+                        "    TakeSide {at}, {}, {}, {}\n",
+                        decimal(x),
+                        decimal(y),
+                        decimal(z)
+                    )
+                }
+                (None, Some([x, y, z])) => {
                     self.helpers.entry = true;
                     format!(
                         "    RequireEntry {at}, {}, {}, {}\n",
@@ -208,12 +227,18 @@ impl State {
                         decimal(z)
                     )
                 }
-                None => {
+                (None, None) => {
                     self.helpers.on_face = true;
                     format!("    RequireFace {at}\n")
                 }
             });
             self.helpers.pick = true;
+        }
+        // A hole up to a point reaches it on one side only.
+        if let Some(side) = row.get("_to_side").and_then(Value::as_i64) {
+            checks.push(format!(
+                "    If DrillSide <> {side} Then Fail \"a hole would drill away from where it ends\"\n"
+            ));
         }
         // Many holes are checked in procedures of their own, ahead of the sketch.
         for (chunk, body) in parts(&mut checks).into_iter().enumerate() {
@@ -227,7 +252,7 @@ impl State {
             SketchPlane::Origin(Plane::Front) => "    OpenSketch\n".to_owned(),
             SketchPlane::Origin(Plane::Top) => "    OpenSketchOn 2\n".to_owned(),
             SketchPlane::Origin(Plane::Right) => "    OpenSketchOn 3\n".to_owned(),
-            SketchPlane::Made(frame) => planes::open_call(frame)?,
+            SketchPlane::Made(frame) => planes::open_call(frame, turns)?,
         });
         match plane {
             SketchPlane::Origin(plane) => self.helpers.planes |= plane != Plane::Front,

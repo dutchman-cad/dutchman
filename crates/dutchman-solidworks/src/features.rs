@@ -729,6 +729,42 @@ Private Sub RequireEntry(ByVal X As Double, ByVal Y As Double, ByVal Z As Double
 End Sub
 "#;
 
+/// Which side the holes at a step's sketch points drill to.
+pub(crate) const SIDE_PRELUDE: &str = r#"
+' DrillSide is 1 when the part lies along (DX, DY, DZ) from the start, a flat face, and -1 when
+' it lies the other way. SolidCraft takes one side for all of a step's holes.
+Private Sub TakeSide(ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal DX As Double, ByVal DY As Double, ByVal DZ As Double)
+    Dim Ahead As Boolean
+    Dim Behind As Boolean
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, False)
+    If Not IsEmpty(Bodies) Then
+        Dim I As Long
+        Dim J As Long
+        For I = 0 To UBound(Bodies)
+            Dim Faces As Variant
+            Faces = Bodies(I).GetFaces()
+            For J = 0 To UBound(Faces)
+                If Near(Faces(J), X, Y, Z) Then
+                    Dim Outward As Variant
+                    Outward = Faces(J).Normal
+                    Dim Lean As Double
+                    Lean = Outward(0) * DX + Outward(1) * DY + Outward(2) * DZ
+                    If Lean < -0.000001 Then Ahead = True
+                    If Lean > 0.000001 Then Behind = True
+                End If
+            Next J
+        Next I
+    End If
+    If Ahead = Behind Then Fail "the part lies on both sides of a hole's start, or on neither"
+    Dim Side As Long
+    Side = 1
+    If Behind Then Side = -1
+    If DrillSide <> 0 And DrillSide <> Side Then Fail "the holes of one step would drill opposite ways"
+    DrillSide = Side
+End Sub
+"#;
+
 pub(crate) const PLANE_PICK_PRELUDE: &str = r#"
 Private Sub PickPlane(ByVal OX As Double, ByVal OY As Double, ByVal OZ As Double, ByVal PX As Double, ByVal PY As Double, ByVal PZ As Double, ByVal QX As Double, ByVal QY As Double, ByVal QZ As Double, ByVal Mark As Long)
     Dim Plane As Object

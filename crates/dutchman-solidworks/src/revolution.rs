@@ -53,6 +53,7 @@ impl State {
                         | "symmetric"
                         | "angle2"
                         | "_of"
+                        | "_turns"
                 ) && !value.is_null()
                     && !bookkeeping(key, value)
             })
