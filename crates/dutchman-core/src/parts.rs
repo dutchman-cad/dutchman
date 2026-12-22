@@ -172,6 +172,9 @@ pub fn select(model: &Model, number: usize, children: bool) -> Result<Model, Sel
 /// How many features of `model`'s history a conversion would try: those of its design layer's
 /// timeline that are not suppressed.
 pub fn history_length(model: &Model) -> usize {
+    if let Some(order) = reader_order(model) {
+        return order.iter().filter(|(_, suppressed)| !suppressed).count();
+    }
     let suppressed = crate::contents::suppressed(model);
     let Ok(view) = crate::ir_read::ReadView::new(&model.ir) else {
         return 0;
@@ -249,6 +252,10 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     if number == total {
         return Ok(());
     }
+    if let Some(order) = reader_order(model) {
+        cut_reader_rows(model, &order, number);
+        return Ok(());
+    }
     if number == 0 {
         model.ir.design = Default::default();
         return Ok(());
@@ -306,6 +313,63 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     }
     model.ir = ir;
     Ok(())
+}
+
+/// The arena of the Onshape bundle reader's own history rows that holds its features.
+const READER_FEATURES: &str = "features";
+
+/// The storage ids of the features Dutchman's own Onshape reader keeps in the document's native
+/// records, in history order, with whether each is suppressed. A conversion maps those rows
+/// instead of the design layer's, so they decide where its history ends. `None` when no such
+/// reader made the model.
+fn reader_order(model: &Model) -> Option<Vec<(String, bool)>> {
+    let namespace = model.ir.native.namespace("onshape")?;
+    let (_, records) = namespace
+        .arenas()
+        .iter()
+        .find(|(name, _)| name.as_str() == READER_FEATURES)?;
+    let mut order: Vec<_> = records
+        .iter()
+        .map(|record| {
+            let ordinal = record.field("ordinal").and_then(|value| value.as_u64());
+            let suppressed = record.field("suppressed").and_then(|value| value.as_bool());
+            (ordinal, record.id().to_owned(), suppressed == Some(true))
+        })
+        .collect();
+    order.sort();
+    Some(
+        order
+            .into_iter()
+            .map(|(_, id, suppressed)| (id, suppressed))
+            .collect(),
+    )
+}
+
+/// Cuts the Onshape bundle reader's rows after the unsuppressed feature `number` (none stay at
+/// 0). The design layer beside them describes the whole history, so it goes: nothing converts
+/// from it here, and it would still name the features that were cut.
+fn cut_reader_rows(model: &mut Model, order: &[(String, bool)], number: usize) {
+    let mut active = 0usize;
+    let mut kept = std::collections::BTreeSet::new();
+    for (id, suppressed) in order {
+        if active == number {
+            break;
+        }
+        if !suppressed {
+            active += 1;
+        }
+        kept.insert(id.as_str());
+    }
+    let namespace = model
+        .ir
+        .native
+        .namespace_mut(cadmpeg_ir::codec_id!("onshape"));
+    for (name, records) in namespace.arenas_mut() {
+        if name.as_str() == READER_FEATURES {
+            records.retain(|record| kept.contains(record.id()));
+        }
+    }
+    model.ir.design = Default::default();
 }
 
 /// The features of `model`'s history in order, when its design layer states one timeline for
