@@ -819,8 +819,8 @@ When a written coil or flat entry-recess tip uses the newer mapping, the history
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
 for targets 0.22.1 or newer, retaining the source's flat bottom.
 
-Conical and spiral helices report
-`conical and spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil
+Conical helices report
+`conical helical sweeps are not supported yet: SolidCraft's sketch-profile coil
 has no radial growth or cone angle` in `history.features[].reason`. Dimensions without
 feature parameter bindings produce a `Degraded` loss saying their resolved values were
 kept. These use existing schema fields.

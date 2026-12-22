@@ -689,7 +689,15 @@ pub(super) fn scoped_op(
     if boolean.get("op").and_then(kind) != Some("join") {
         return Err("its helix target bodies are not supported yet for cut or intersect".into());
     }
-    extrude_op(output, feature, plan)
+    coil_op(output, feature, plan)
+}
+
+/// The extrusion rule for a coil, which finds its input states through the plan's index.
+pub(super) fn coil_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    target_op(output, feature, plan, || {
+        plan.input_states(feature)
+            .filter(move |state| super::implicit_input_of(state, feature))
+    })
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -699,6 +707,20 @@ pub(super) fn extrude_op(
     output: &Value,
     feature: &str,
     plan: &Plan,
+) -> Result<&'static str, String> {
+    target_op(output, feature, plan, || {
+        plan.input_topologies
+            .iter()
+            .filter(move |state| super::implicit_input_of(state, feature))
+    })
+}
+
+/// `states` yields every stored input state of `feature`.
+fn target_op<'a, I: Iterator<Item = &'a Value>>(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+    states: impl Fn() -> I,
 ) -> Result<&'static str, String> {
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
@@ -725,9 +747,7 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                let mut inputs = plan
-                    .input_states(feature)
-                    .filter(|state| super::implicit_input_of(state, feature));
+                let mut inputs = states();
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")

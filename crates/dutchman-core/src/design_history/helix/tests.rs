@@ -264,7 +264,7 @@ fn taper_parameter_is_reported_as_bound() {
 }
 
 #[test]
-fn taper_and_spiral_refusals_are_distinct() {
+fn taper_is_refused_and_spiral_has_radial_travel() {
     for (taper, reason) in [
         (
             json!({"kind":"angle","value":{"kind":"literal","value":0.2}}),
@@ -284,7 +284,16 @@ fn taper_and_spiral_refusals_are_distinct() {
     let mut doc = document("pitch_height", "right");
     doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"] = json!({"kind":"spiral","value":{"law":{"kind":"pitch_turns","value":{
             "pitch":{"kind":"literal","value":5.0},"turns":{"kind":"literal","value":4.0}}}}});
-    assert!(operand(&doc).unwrap_err().contains("spiral"));
+    assert_eq!(
+        operand(&doc).unwrap()["construction"]["travel"]["kind"],
+        "radial"
+    );
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["law"]["value"]["pitch"]["value"] = json!(-5.0);
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "a spiral that shrinks toward its axis is not supported yet"
+    );
 }
 
 #[test]

@@ -84,14 +84,6 @@ fn normalize(
     binder: &Binder<'_>,
     resolved: Option<&str>,
 ) -> Result<Value, String> {
-    // A spiral is always refused, including one whose remaining fields are unread.
-    if operation
-        .pointer("/helix/shape/kind")
-        .and_then(Value::as_str)
-        == Some("spiral")
-    {
-        return Err("spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth".into());
-    }
     readable(operation)?;
     if let Some(options) = operation.get("native_options").and_then(Value::as_object) {
         for (key, option) in options {
@@ -196,10 +188,8 @@ fn normalize(
         .and_then(vector)
         .ok_or("its helix axis direction is malformed")?;
     let shape = helix.get("shape").ok_or("its helix travel is missing")?;
-    if kind(shape) == Some("spiral") {
-        return Err("spiral helical sweeps are not supported yet: SolidCraft's sketch-profile coil has no radial growth".into());
-    }
-    if kind(shape) != Some("helix") {
+    let spiral = kind(shape) == Some("spiral");
+    if !matches!(kind(shape), Some("helix" | "spiral")) {
         return Err("its helix shape kind is not supported yet".into());
     }
     if let Some(taper) = payload(shape).get("taper") {
@@ -227,6 +217,8 @@ fn normalize(
         )?;
         if n > 0.0 {
             Ok(n)
+        } else if spiral && key == "pitch" && n < 0.0 {
+            Err("a spiral that shrinks toward its axis is not supported yet".into())
         } else {
             Err(format!("its helix {key} is malformed"))
         }
@@ -286,7 +278,7 @@ fn normalize(
     Ok(
         json!({"op":op,"construction":{"profile":{"kind":"sketch","value":sketch_id},
         "axis_origin":xyz(origin),"axis_direction":xyz(axis),"law":label,"pitch":pitch,
-        "travel":{"kind":"axial","height":height},"turns":turns,"cone_angle":0.0,
+        "travel":{"kind":if spiral { "radial" } else { "axial" },"height":height},"turns":turns,"cone_angle":0.0,
         "left_handed":hand == "left","reversed":false}}),
     )
 }
