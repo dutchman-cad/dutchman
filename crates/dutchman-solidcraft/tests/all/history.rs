@@ -33263,3 +33263,41 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn resolved_inventor_work_plane_start_and_end_verify_in_solidcraft() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for (start, end, reversed) in [(0.0, 10.0, false), (10.0, 0.0, true)] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let construction = |z: f64| {
+            json!({
+            "mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},"native_options":{},"source_settings":{}},
+            "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":{"codec":"inventor","value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+            "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}})
+        };
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["operation"]["kind"] == "extrude")
+            .unwrap();
+        let op = &mut feature["definition"]["operation"]["value"];
+        op["origin"] = json!({"kind":"plane","value":construction(start)});
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_plane","value":construction(end)}});
+        if reversed {
+            op["direction"] =
+                json!({"kind":"profile_normal","reversed":{"kind":"literal","value":true}});
+        }
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (_, report) = written_with(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        assert!(
+            matches!(report.outcome().unwrap().check, Check::Verified),
+            "{report:?}"
+        );
+    }
+}

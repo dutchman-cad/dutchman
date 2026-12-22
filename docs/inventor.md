@@ -356,3 +356,9 @@ history. A fixed constraint on a 3D sketch with stored solved geometry is report
 as not supported yet and left out; its solved curve is retained. A fixed operand
 without stored solved geometry still stops that sketch. Replay and geometry
 verification continue to apply.
+
+Inventor extrudes can use a stored resolved work plane as their start or end when
+its only input is a native work-plane name and it has no options, post steps, or
+configuration-specific results. Parallel planes use the existing signed start offset
+and plane termination mapping; nonparallel planes and unresolved constructions still
+stop the history with a reason.
