@@ -3260,3 +3260,10 @@ the output design.
 A datum plane rebuilt from its complete stored frame despite unread definition members
 reports `design-history/datum-members-unread` at `Degraded` level. The warning says
 that part of the definition was not read; it does not claim the construction was solved.
+
+Resolved design sketch blocks expanded into ordinary editable entities report the
+informational loss code `history/sketch-block-expanded`. Their projected sketch
+feature's existing `source_properties` map includes `block_expansion_note`, stating
+that the target stores expanded geometry without a reusable block definition.
+Unresolved placement or unsupported internal constraint placement retains the named
+sketch refusal.
