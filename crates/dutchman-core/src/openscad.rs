@@ -162,11 +162,6 @@ fn explain(message: &str) -> String {
         );
     }
     match message {
-        "unterminated comment" => {
-            format!("this `/*` comment is never closed with `*/`. {next}")
-        }
-        "unterminated string" => format!("this string is never closed with a quote. {next}"),
-        "unterminated block" => format!("this block is never closed with `}}`. {next}"),
         "invalid number" => format!("this number cannot be read. {next}"),
         "nonfinite literal" | "nonfinite transform" => {
             format!("a number here is too large to use. {next}")
@@ -787,30 +782,34 @@ mod tests {
     #[test]
     fn a_syntax_error_names_the_line_and_what_to_do() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, text, line, wanted) in [
+        for (name, text, line, wanted, next) in [
             (
-                "open.scad",
-                "cube(1);\ncube([1,2,3\n",
+                "bracket.scad",
+                "cube(1);\ncube([1,2,3;\ncube(1);\ncube(1);\n",
                 2,
                 "is expected here",
+                "STEP file",
             ),
             (
                 "comment.scad",
                 "cube(1);\n/* never closed\n",
                 2,
-                "never closed",
+                "comment that starts here never ends",
+                "complete script",
             ),
             (
                 "string.scad",
                 "a = 1;\nb = \"open;\ncube(1);\n",
                 2,
-                "never closed",
+                "string that starts here never ends",
+                "complete script",
             ),
             (
                 "unknown.scad",
                 "cube(1);\nx = nothing_here(2);\ncube(x);\n",
                 2,
                 "not supported yet",
+                "STEP file",
             ),
         ] {
             let path = script(dir.path(), name, text);
@@ -822,7 +821,7 @@ mod tests {
                 .any(|n| message.contains(&format!("line {n},")));
             assert!(near, "{name}: {message}");
             assert!(message.contains(wanted), "{name}: {message}");
-            assert!(message.contains("STEP file"), "{name}: {message}");
+            assert!(message.contains(next), "{name}: {message}");
             for banned in ["invalid", "corrupt"] {
                 assert!(
                     !message.to_lowercase().contains(banned),

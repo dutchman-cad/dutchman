@@ -3,8 +3,8 @@
 mod bounds;
 mod split;
 mod units;
-pub(crate) use units::note as note_length_units;
 pub(crate) use split::split_sheet_edges;
+pub(crate) use units::note as note_length_units;
 
 use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
