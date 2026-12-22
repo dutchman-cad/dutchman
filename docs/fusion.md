@@ -1321,6 +1321,17 @@ applies to both `origin.faces` and the start and end of a span. It never searche
 the final body for a replacement face. Witnesses with additional constraints are
 not supported yet.
 
+A source can also pin an extrude's face to the state after an earlier feature, not the state
+just before the extrude. Dutchman then takes the plane that face has in the pinned state, and
+the extrude starts or ends on that plane, whether or not the face is still there. The face's
+plane in the stored state and the plane the pick records must agree; when only one of the two
+is there, it is used. An end becomes a distance from the start, so it does not follow later
+edits to the face. The history still stops, with its reason, when the pinned feature does not
+come before the extrude in the same timeline, when neither plane is there, when the two or
+several picked faces do not lie on one plane, for a face that is not planar, on a moved body,
+or in a component occurrence, for an offset from the face, and for a plane that is not
+parallel to the sketch.
+
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and
 ambiguous references remain unsupported. Native region text on named sketch picks

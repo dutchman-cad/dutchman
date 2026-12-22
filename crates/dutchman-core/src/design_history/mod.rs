@@ -544,6 +544,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    plan.collect_pinned_faces(&outputs_index);
     outputs_index.release_samples();
     // Features with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated = plan
@@ -803,6 +804,9 @@ struct Plan<'a> {
     input_topologies: Vec<Value>,
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
+    /// The face carriers of states extrude picks are pinned to, by consumer and by the earlier
+    /// feature whose end state is pinned. An absent entry is a pin that is not an earlier one.
+    pinned_faces: BTreeMap<(String, String), states::PinnedFaces>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -989,6 +993,7 @@ impl<'a> Plan<'a> {
             input_topologies: Vec::new(),
             input_topology_limit_exceeded: false,
             input_topologies_by_feature: BTreeMap::new(),
+            pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
@@ -1040,6 +1045,54 @@ impl<'a> Plan<'a> {
             return None;
         }
         json::state_input_after(first)
+    }
+
+    /// Reads the states that extrude start and end faces are pinned to, apart from the
+    /// feature's input. Each consumer keeps one input topology; these are only its proofs.
+    fn collect_pinned_faces(&mut self, index: &states::StateIndex<'_>) {
+        let mut found: BTreeMap<(String, String), states::PinnedFaces> = BTreeMap::new();
+        for id in &self.order.members {
+            let Some(operation) = self
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+                .filter(|operation| kind(operation) == Some("extrude"))
+            else {
+                continue;
+            };
+            for pointer in [
+                "/value/origin/value/faces",
+                "/value/span/start/value/target",
+                "/value/span/end/value/target",
+            ] {
+                let Some(selection) = operation.pointer(pointer) else {
+                    continue;
+                };
+                let Some(after) = extent::pinned_after(selection)
+                    .filter(|after| self.input_after(id) != Some(*after))
+                else {
+                    continue;
+                };
+                let faces: BTreeSet<&str> = selection
+                    .pointer("/picks/value")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .take(10_000)
+                    .filter_map(|pick| pick.pointer("/resolved/0/value").and_then(Value::as_str))
+                    .collect();
+                let Some(at) = selection.get("at") else {
+                    continue;
+                };
+                if let Some(held) = index.pinned_faces(id, at, &faces) {
+                    found
+                        .entry((id.clone(), after.to_owned()))
+                        .or_default()
+                        .extend(held);
+                }
+            }
+        }
+        self.pinned_faces = found;
     }
 
     /// Whether the feature's operation can pick faces or edges of its input state.

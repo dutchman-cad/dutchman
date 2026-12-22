@@ -1430,10 +1430,14 @@ fn extrude(
                 .map(|v| binder.number(v))
                 .transpose()?
                 .unwrap_or(0.0);
-            row.insert(
-                "start".to_owned(),
-                json!({"kind":"from_face","face":face,"offset":offset}),
-            );
+            let start = if kind(&face) != Some(extent::PINNED_PLANE) {
+                json!({"kind":"from_face","face":face,"offset":offset})
+            } else if offset == 0.0 {
+                json!({"kind":"from_plane","plane":face.get("plane")})
+            } else {
+                return Err("its offset from a pinned face is not supported yet".into());
+            };
+            row.insert("start".to_owned(), start);
         }
         Some(origin) if kind(origin) == Some("plane") => {
             row.insert(
