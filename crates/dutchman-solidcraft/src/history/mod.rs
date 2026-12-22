@@ -3372,6 +3372,7 @@ pub(crate) fn prove_blends(
             }
         }
         let admitted = proven.is_ok();
+        let inferred_hole = matches!(&proven, Ok(Proven::InferredHole(_)));
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
                 let (added, changed) = match proven {
@@ -3454,12 +3455,6 @@ pub(crate) fn prove_blends(
                     replayed = replay_for(&mut replay, history, &remaining, later);
                     step = 0;
                 }
-                let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
-                    "its target body is not stated in the file; Dutchman used the only body at this point"
-                } else {
-                    "its target face is not stated in the file; Dutchman used the one face at the hole positions"
-                };
-                mapping.notes.push(Severity::Info, &pending.subject, note);
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -3503,14 +3498,20 @@ pub(crate) fn prove_blends(
             .and_then(Value::as_object_mut)
             .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
             .and_then(|v| v.as_bool());
+        let hole_result = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(hole::ENTRY_RESULT))
+            .and_then(|v| v.as_bool());
         if admitted {
-            if let Some(final_state) = shape_result {
+            if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features
                     .get(at)
                     .and_then(|f| f.get("id"))
                     .and_then(Value::as_u64);
-                let final_result = final_state && history.stop.is_none();
+                let final_result = final_state && (hole_result.is_some() || history.stop.is_none());
                 let fit = id
                     .map(|id| result(history, id, final_result, outside))
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
@@ -3522,6 +3523,13 @@ pub(crate) fn prove_blends(
                             "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
                         )),
                         Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
+                    }
+                } else if hole_result.is_some() {
+                    match fit {
+                        Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Exhausted(why)) => Some(why),
+                        Ok(infer::Fit::Differs(why)) => Some(format!("its inferred hole entry differs from the source result: {why}")),
+                        Ok(infer::Fit::Unknown) | Err(_) => Some("its inferred hole entry needs a verified source checkpoint or final body".to_owned()),
                     }
                 } else {
                     match fit {
@@ -3543,6 +3551,19 @@ pub(crate) fn prove_blends(
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
+        }
+        if inferred_hole
+            && mapping
+                .features
+                .get(pending.outcome)
+                .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped)
+        {
+            let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
+                "its target body is not stated in the file; Dutchman used the only body at this point"
+            } else {
+                "its target face is not stated in the file; Dutchman used the one face at the hole positions"
+            };
+            mapping.notes.push(Severity::Info, &pending.subject, note);
         }
         let result_proof = history
             .features
