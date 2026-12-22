@@ -223,6 +223,14 @@ fn held(target: &Value, state: &Value, expected: Option<&str>) -> Option<Value> 
     (members.iter().filter(|id| *id == payload(target)).count() == 1).then(|| target.clone())
 }
 
+/// Whether the pick is part of a sketch. A body face on the sketch's plane is not that part.
+fn in_sketch(pick: &Value) -> bool {
+    matches!(
+        pick.pointer("/target/value/within").and_then(kind),
+        Some("sketch" | "spatial_sketch")
+    )
+}
+
 /// Whether every resolved identity is an input member and the witness describes another one.
 /// A pick whose two sides cannot be compared does not contradict itself.
 fn contradicts(pick: &Value, state: &Value, expected: Option<&str>) -> bool {
@@ -352,7 +360,7 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
             }
         }
     }
-    if pick.get("target").and_then(kind) != Some("native") {
+    if pick.get("target").and_then(kind) != Some("native") || in_sketch(pick) {
         return None;
     }
     let mut matches = Vec::new();
@@ -823,6 +831,37 @@ mod comparison_tests {
         assert!(resolve(&pick, &state, Some("face")).is_none());
         let operation = operation(&pick);
         assert_eq!(normalize(&operation, "hole", &[state]), operation);
+    }
+
+    #[test]
+    fn a_pick_in_a_sketch_is_not_the_body_face_on_its_plane() {
+        let surface = plane_at(at(0.0, 0.0, 0.0), at(0.0, 0.0, 1.0));
+        let state = json!({"input_of":"hole","faces":["a"],
+            "face_geometry":[{"face":"a","surface":surface}]});
+        let face = json!({"kind":"face","value":"a"});
+        for (owner, expected) in [
+            ("sketch", None),
+            ("spatial_sketch", None),
+            ("feature", Some(&face)),
+        ] {
+            let mut pick = json!({"target":{"kind":"native","value":{
+                    "within":{"kind":owner,"value":"test:design:owner#1"}}},
+                "witness":{"surface":surface,"curves":[]}});
+            for operand in [None, Some("face")] {
+                assert_eq!(
+                    resolve(&pick, &state, operand).as_ref(),
+                    expected,
+                    "{owner}"
+                );
+            }
+            // An identity the source states is not inferred from the plane.
+            pick["resolved"] = json!([face]);
+            assert_eq!(
+                resolve(&pick, &state, None).as_ref(),
+                Some(&face),
+                "{owner}"
+            );
+        }
     }
 
     #[test]

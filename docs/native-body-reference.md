@@ -5,7 +5,8 @@ Resolved body identities, including native targets wrapping a resolved body,
 are accepted when that state holds the body. Resolved faces and edges bind
 through their unique owning body. Face and edge witnesses use the same input
 geometry resolvers as extent faces and blends. A witness alone does not name
-a whole body. Instance and domain selections remain unsupported.
+a whole body. A pick that lies in a sketch is part of that sketch, so its witness
+never selects a body face or edge. Instance and domain selections remain unsupported.
 
 Combine also supports pinned earlier states and bodies named by an earlier
 feature's unique stored result. Existing plain body operands retain their
