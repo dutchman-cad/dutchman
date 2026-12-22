@@ -15,6 +15,8 @@ const INFERRED: &str = "its profile region is inferred from the sketch selection
                         body check confirms it while converting";
 const WHOLE_SKETCH: &str = "it takes the whole of a sketch with several profiles; SolidCraft's \
                             check confirms the result while converting";
+const UNSIDED: &str = "the file does not state on which side of its sketch the sheet lies; \
+                       SolidCraft's check confirms the result while converting";
 const BLEND: &str = "its input edges are found on SolidCraft's replay of the history before it, \
                      while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
@@ -235,6 +237,11 @@ impl SolidCraftWriter {
             for id in &history.unconfirmed {
                 if let Some(&row) = history.sources.get(id) {
                     checks.insert(row, WHOLE_SKETCH);
+                }
+            }
+            for id in &history.unsided {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, UNSIDED);
                 }
             }
             for id in &inferred {

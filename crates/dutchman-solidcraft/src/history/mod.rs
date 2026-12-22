@@ -131,6 +131,10 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
+    /// Ids of flat sheets whose source does not state on which side of the sketch the
+    /// thickness lies. Dutchman takes the sketch's normal, so each is kept only when
+    /// SolidCraft's check confirms the replay, as an unconfirmed profile is.
+    pub(crate) unsided: BTreeSet<u64>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -517,6 +521,12 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
+/// Whether `feature` is a flat sheet that states no side of its sketch for its thickness.
+fn unsided_sheet(feature: &Value) -> bool {
+    operation_kind(feature) == Some("sheet_metal_base_flange")
+        && operation(feature).get("side").is_none_or(Value::is_null)
+}
+
 /// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
@@ -707,6 +717,11 @@ impl History {
                 format!(
                     "feature \"{name}\": its profile is the whole of a sketch with several \
                      profiles, and SolidCraft's check could not confirm which it takes"
+                )
+            } else if self.unsided.contains(&id) {
+                format!(
+                    "feature \"{name}\": the file does not state on which side of its sketch the \
+                     sheet lies, and SolidCraft's check could not confirm the side"
                 )
             } else {
                 let kind = self.measured.get(&id)?;
@@ -2709,6 +2724,9 @@ fn map_into(
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
+                }
+                if unsided_sheet(feature) {
+                    history.unsided.insert(id);
                 }
             }
         }
@@ -6560,6 +6578,23 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_sheet_without_a_stated_side_waits_for_confirmation() {
+        let sheet = |side: Value| {
+            feature(
+                1,
+                0,
+                "Wall",
+                json!({"kind": "sheet_metal_base_flange", "value": {"thickness": 2.0, "side": side}}),
+            )
+        };
+        assert!(unsided_sheet(&sheet(Value::Null)));
+        assert!(!unsided_sheet(&sheet(json!("forward"))));
+        assert!(!unsided_sheet(&sheet(json!("reverse"))));
+        let extrude = feature(1, 0, "Extrude", json!({"kind": "extrude", "value": {}}));
+        assert!(!unsided_sheet(&extrude));
+    }
+
+    #[test]
     fn a_whole_sketch_of_several_profiles_waits_for_confirmation() {
         let model = json!({"sketches": [
             {"id": "two", "profiles": [[{"entity": "a", "reversed": false}], [{"entity": "b", "reversed": false}]]},
@@ -6607,6 +6642,11 @@ mod tests {
             "{why}"
         );
         history.unconfirmed.clear();
+        history.unsided.insert(3);
+        let (source, why) = history.first_unconfirmed().unwrap();
+        assert_eq!(source, 2);
+        assert!(why.contains("could not confirm the side"), "{why}");
+        history.unsided.clear();
         history.measured.insert(3, "profile region");
         let (source, why) = history.first_unconfirmed().unwrap();
         assert_eq!(source, 2);
