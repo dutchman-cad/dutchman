@@ -721,18 +721,24 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
 /// body owners only to detect that contradiction in the saved final geometry;
 /// never use final geometry to assert how many bodies an earlier input held.
 pub(super) fn refuse_body_count_contradiction(plan: &Plan) -> Result<(), String> {
-    let Some(saved) = plan.final_body_count else {
-        return Ok(());
-    };
+    match (plan.final_body_count, stated_body_count(plan)) {
+        (Some(saved), Some(count)) if saved > count => Err("unread Boolean targets are not supported yet: the source keeps more bodies than the stated body owners explain; a Boolean may leave separate bodies".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The body owners that the whole timeline states, or `None` where a step's effect
+/// on the bodies is not known.
+fn stated_body_count(plan: &Plan) -> Option<usize> {
     let mut count = 0usize;
     let mut timeline: Vec<_> = plan.positions.iter().collect();
     timeline.sort_by_key(|(_, position)| **position);
     for (id, _) in timeline {
         let Some(row) = plan.features.get(id) else {
-            return Ok(());
+            return None;
         };
         let Some(op) = row.pointer("/definition/operation") else {
-            return Ok(());
+            return None;
         };
         if matches!(kind(op), Some("sketch" | "datum")) {
             continue;
@@ -741,7 +747,7 @@ pub(super) fn refuse_body_count_contradiction(plan: &Plan) -> Result<(), String>
             continue;
         }
         if super::suppressed(row) != Ok(Some(false)) {
-            return Ok(());
+            return None;
         }
         if count == 1
             && (matches!(kind(op), Some("fillet" | "chamfer" | "hole"))
@@ -752,32 +758,74 @@ pub(super) fn refuse_body_count_contradiction(plan: &Plan) -> Result<(), String>
         if !matches!(kind(op), Some("extrude" | "revolve"))
             || op.pointer("/value/profile").is_none()
         {
-            return Ok(());
+            return None;
         }
         match op.pointer("/value/output/boolean").and_then(kind) {
-            Some("new_body") => {
-                count = count
-                    .checked_add(1)
-                    .ok_or("its body count exceeds the limit")?
-            }
+            Some("new_body") => count = count.checked_add(1)?,
             Some("apply") => match op.pointer("/value/output/boolean/op").and_then(kind) {
                 Some("join") if count == 0 => count = 1,
                 Some("join" | "cut" | "intersect") if count > 0 => {}
-                _ => return Ok(()),
+                _ => return None,
             },
-            _ => return Ok(()),
+            _ => return None,
         }
     }
-    if saved > count {
-        return Err("unread Boolean targets are not supported yet: the source keeps more bodies than the stated body owners explain; a Boolean may leave separate bodies".into());
-    }
-    Ok(())
+    Some(count)
+}
+
+/// Whether all steps that can build a body belong to one component. A sketch or datum
+/// of another component builds none, so it does not hide whose the saved bodies are.
+pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    let mut builders = plan.owners.iter().filter(|(id, _)| {
+        !matches!(
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind),
+            Some("sketch" | "datum")
+        )
+    });
+    let first = builders.next().map(|(_, owner)| owner);
+    builders.all(|(_, owner)| Some(owner) == first)
+}
+
+/// Whether an active step before the feature could leave its body in separate pieces
+/// that the saved bodies do not rule out.
+fn split_not_ruled_out(feature: &str, plan: &Plan) -> bool {
+    let Some(position) = plan.positions.get(feature) else {
+        return true;
+    };
+    let can_split = plan.positions.iter().any(|(id, at)| {
+        at < position
+            && plan.owners.get(id) == plan.owners.get(feature)
+            && plan.features.get(id).is_some_and(|row| {
+                super::suppressed(row) != Ok(Some(true))
+                    && row
+                        .pointer("/definition/operation")
+                        .is_some_and(|op| match kind(op) {
+                            Some("sketch" | "datum" | "fillet" | "chamfer") => false,
+                            Some("extrude" | "revolve") => {
+                                op.pointer("/value/output/boolean").and_then(kind)
+                                    != Some("new_body")
+                            }
+                            _ => true,
+                        })
+            })
+    });
+    can_split
+        && match (plan.final_body_count, stated_body_count(plan)) {
+            (Some(1), _) => false,
+            (Some(saved), Some(count)) => saved > count,
+            _ => true,
+        }
 }
 
 /// Whether the timeline alone proves one input body for a feature whose source
 /// stores no input state. A stored state always decides over the timeline.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
-    timeline_body_without_state(feature, plan) && refuse_body_count_contradiction(plan).is_ok()
+    timeline_body_without_state(feature, plan)
+        && refuse_body_count_contradiction(plan).is_ok()
+        && !split_not_ruled_out(feature, plan)
 }
 
 fn timeline_body_without_state(feature: &str, plan: &Plan) -> bool {
@@ -788,11 +836,54 @@ fn timeline_body_without_state(feature: &str, plan: &Plan) -> bool {
         && single_body_proof(feature, plan).unwrap_or(false)
 }
 
+/// One target body that the source names, but that the decoder could not identify.
+/// Several such targets state more than one body, so they are never read as the only one.
+fn one_unidentified_target(targets: Option<&Value>) -> bool {
+    let Some(targets) = targets else {
+        return false;
+    };
+    targets.get("kind").and_then(Value::as_str) == Some("selected")
+        && targets.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+        && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        && targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| {
+                matches!(picks.as_slice(), [pick]
+                    if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                        && pick.get("resolved").is_none()
+                        && pick.get("witness").is_none())
+            })
+}
+
+/// Whether one unidentified target can only be the one body of its part. Every earlier step
+/// must be read and keep one body, and the source must save exactly one solid: a cut can split
+/// a body, and a step left out of this part can add one, and either leaves a second solid.
+fn unidentified_target_is_sole_body(
+    targets: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<bool, String> {
+    if !one_unidentified_target(targets)
+        || plan
+            .input_topologies
+            .iter()
+            .any(|state| text(state, "input_of") == Some(feature))
+    {
+        return Ok(false);
+    }
+    if plan.final_body_count == Some(1) && timeline_body_without_state(feature, plan) {
+        return Ok(true);
+    }
+    Err("its target body could not be identified, and the earlier steps do not prove that only one body exists".into())
+}
+
 /// The exact unread selection admitted as an existing single body, excluding
 /// the separate empty-part join that starts a new body.
 pub(super) fn inferred_boolean_target(output: &Value, feature: &str, plan: &Plan) -> bool {
-    output.pointer("/boolean/targets")
-        == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+    let targets = output.pointer("/boolean/targets");
+    (targets == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+        || unidentified_target_is_sole_body(targets, feature, plan) == Ok(true))
         && matches!(
             extrude_op(output, feature, plan),
             Ok("join" | "cut" | "intersect")
@@ -853,11 +944,14 @@ pub(super) fn extrude_op(
             .and_then(Value::as_str)
             == Some("named")
     {
-        all_input_bodies(
-            boolean.get("targets").unwrap_or(&Value::Null),
-            feature,
-            plan,
-        )?;
+        // The only body there is must be the one target the source names.
+        if !unidentified_target_is_sole_body(boolean.get("targets"), feature, plan)? {
+            all_input_bodies(
+                boolean.get("targets").unwrap_or(&Value::Null),
+                feature,
+                plan,
+            )?;
+        }
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -873,11 +967,13 @@ pub(super) fn extrude_op(
                     && !plan.proven_joins.contains_key(feature)
                 {
                     refuse_body_count_contradiction(plan)?;
-                    return Ok(match op {
-                        "join" => "join",
-                        "cut" => "cut",
-                        _ => "intersect",
-                    });
+                    if !split_not_ruled_out(feature, plan) {
+                        return Ok(match op {
+                            "join" => "join",
+                            "cut" => "cut",
+                            _ => "intersect",
+                        });
+                    }
                 }
                 let mut inputs = plan
                     .input_topologies
@@ -3888,6 +3984,46 @@ mod timeline_body_tests {
         plan.features.insert("seed".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}}));
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         assert!(sole_body_without_state("consumer", &plan));
+        let unidentified = json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"integers","value":[7]}}});
+        let named = |picks: Value| {
+            let mut output = output.clone();
+            output["boolean"]["targets"]["picks"] = json!({"kind":"named","value":picks});
+            output
+        };
+        let one = named(json!([unidentified]));
+        // Without the saved count, a split or a step left out cannot be ruled out.
+        assert!(extrude_op(&one, "consumer", &plan).is_err());
+        plan.final_body_count = Some(1);
+        assert_eq!(extrude_op(&one, "consumer", &plan).unwrap(), "cut");
+        assert!(inferred_boolean_target(&one, "consumer", &plan));
+        // An unread step before the cut can have made or removed a body: no guessed target.
+        for unread in ["native", "unresolved"] {
+            plan.features.insert("skipped".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":unread,"value":{}}}}));
+            plan.positions.insert("skipped".into(), 0);
+            let refusal = extrude_op(&one, "consumer", &plan).unwrap_err();
+            assert!(
+                refusal.contains("do not prove that only one body exists"),
+                "{refusal}"
+            );
+            assert!(!inferred_boolean_target(&one, "consumer", &plan));
+        }
+        plan.features.remove("skipped");
+        plan.positions.remove("skipped");
+        // A cut that split the body leaves a second saved solid.
+        plan.final_body_count = Some(2);
+        assert!(extrude_op(&one, "consumer", &plan).is_err());
+        plan.final_body_count = Some(1);
+        // Two targets cannot both be the only body, and a second body leaves one target open.
+        let two = named(json!([unidentified, unidentified]));
+        assert!(extrude_op(&two, "consumer", &plan).is_err());
+        assert!(!inferred_boolean_target(&two, "consumer", &plan));
+        let seed = plan.features["seed"].clone();
+        plan.features.insert("second".into(), seed);
+        plan.positions.insert("second".into(), 0);
+        assert!(extrude_op(&one, "consumer", &plan).is_err());
+        plan.features.remove("second");
+        plan.positions.remove("second");
+        plan.final_body_count = None;
         plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["body-1","body-2"]})];
         assert!(!sole_body_without_state("consumer", &plan));
         assert!(!inferred_boolean_target(&output, "consumer", &plan));
@@ -3904,6 +4040,7 @@ mod timeline_body_tests {
         plan.positions.insert("consumer".into(), 2);
         plan.features.insert("seed".into(), seed.clone());
         plan.features.insert("consumer".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"apply","op":{"kind":"join"}}}}}}}));
+        plan.final_body_count = Some(1);
         for middle in ["fillet", "chamfer", "hole"] {
             plan.features.insert("middle".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":middle}}}));
             assert!(single_body_proof("consumer", &plan).unwrap());
@@ -3946,5 +4083,74 @@ mod timeline_body_tests {
         plan.features.get_mut("middle").unwrap()["definition"]["operation"]["kind"] =
             json!("native");
         assert!(!single_body_proof("consumer", &plan).unwrap());
+    }
+
+    #[test]
+    fn only_steps_that_build_bodies_decide_whose_the_saved_bodies_are() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        for (id, owner, kind) in [
+            ("sketch", "other", "sketch"),
+            ("plane", "third", "datum"),
+            ("seed", "part", "extrude"),
+            ("hole", "part", "hole"),
+        ] {
+            plan.owners.insert(id.into(), Some(owner.into()));
+            plan.features
+                .insert(id.into(), json!({"definition":{"operation":{"kind":kind}}}));
+        }
+        assert!(one_component_builds(&plan));
+        plan.owners.insert("hole".into(), Some("other".into()));
+        assert!(!one_component_builds(&plan));
+        // A step whose operation is not stated can build a body.
+        plan.owners.insert("hole".into(), Some("part".into()));
+        plan.owners.insert("unread".into(), Some("other".into()));
+        assert!(!one_component_builds(&plan));
+    }
+
+    #[test]
+    fn an_unread_or_splitting_step_leaves_the_target_unread() {
+        let step = |operation: Value| json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":operation}});
+        let extrude = |boolean: Value| {
+            step(json!({"kind":"extrude","value":{"profile":{},"output":{"boolean":boolean}}}))
+        };
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        for (at, id, row) in [
+            (0, "seed", extrude(json!({"kind":"new_body"}))),
+            (1, "middle", step(json!({"kind":"native","value":{}}))),
+            (2, "consumer", cut.clone()),
+        ] {
+            plan.positions.insert(id.into(), at);
+            plan.features.insert(id.into(), row);
+        }
+        // A step that was not read could do anything, also when one body is saved.
+        for saved in [None, Some(1), Some(2)] {
+            plan.final_body_count = saved;
+            assert!(!sole_body_without_state("consumer", &plan), "{saved:?}");
+        }
+        // A cut can split the body: the saved bodies must rule that out.
+        plan.features.insert("middle".into(), cut);
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+        for (saved, sole) in [(None, false), (Some(1), true), (Some(2), false)] {
+            plan.final_body_count = saved;
+            assert_eq!(inferred_boolean_target(&output, "consumer", &plan), sole);
+            assert_eq!(
+                sole_body_without_state("consumer", &plan),
+                sole,
+                "{saved:?}"
+            );
+        }
+        // A later step that was not read hides which step made the second saved body.
+        plan.positions.insert("later".into(), 3);
+        plan.features
+            .insert("later".into(), step(json!({"kind":"native","value":{}})));
+        assert!(!sole_body_without_state("consumer", &plan));
+        // A fillet cannot split the body.
+        plan.final_body_count = None;
+        plan.features
+            .insert("middle".into(), step(json!({"kind":"fillet"})));
+        assert!(sole_body_without_state("consumer", &plan));
     }
 }

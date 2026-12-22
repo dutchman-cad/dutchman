@@ -1301,3 +1301,10 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+A join, cut or intersect can name one target body whose reference can't be identified. That
+target is the part's only body when the file stores no state before the step, every earlier step
+of the part was read and keeps one body, and the file saves exactly one solid for the part. The
+report says so with the Info code `design-history/target-body-inferred`. An unread or skipped
+earlier step, a second saved solid (a cut can split a body), or two such targets keep the original
+geometry, and the report names the reason. Replay verification still applies.

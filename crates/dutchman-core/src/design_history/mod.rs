@@ -333,7 +333,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
-    if plan.order.scopes.len() == 1 && plan.owners.values().collect::<BTreeSet<_>>().len() <= 1 {
+    if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
         plan.final_body_count = Some(
             ir.geometry
                 .bodies
