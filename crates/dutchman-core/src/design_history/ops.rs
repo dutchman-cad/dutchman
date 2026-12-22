@@ -1082,7 +1082,7 @@ pub(super) fn refuse_stated(
     if operation
         .pointer("/resolution/reason")
         .and_then(Value::as_str)
-        == Some(super::native_picks::DISAGREEMENT)
+        == Some("conflicting_identities")
     {
         return Err(super::native_picks::DISAGREEMENT.to_owned());
     }
@@ -2090,7 +2090,12 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
             Some("alias") => {}
             Some("unresolved") => {
                 if pick.pointer("/resolution/reason").and_then(Value::as_str)
-                    == Some(super::native_picks::DISAGREEMENT)
+                    == Some("different_evaluation")
+                {
+                    return Err("its resolved historical input topology is missing".to_owned());
+                }
+                if pick.pointer("/resolution/reason").and_then(Value::as_str)
+                    == Some("conflicting_identities")
                 {
                     return Err(super::native_picks::DISAGREEMENT.to_owned());
                 }
@@ -2256,13 +2261,25 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Err("its input topology exceeds the blend resolution limit".into());
         }
     }
-    let edges: Result<Vec<_>, _> = picks
-        .iter()
-        .map(|pick| resolve_blend_edge(pick, state, members))
-        .collect();
-    let mut edges = edges?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, state, Some("edge"), true)
+        {
+            for identity in resolved {
+                edges.push(
+                    payload(&identity)
+                        .as_str()
+                        .ok_or("its input edge name is missing")?
+                        .to_owned(),
+                );
+            }
+        } else {
+            edges.push(resolve_blend_edge(pick, state, members)?.to_owned());
+        }
+    }
     let mut seen = std::collections::HashSet::new();
-    edges.retain(|id| seen.insert(*id));
+    edges.retain(|id| seen.insert(id.clone()));
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
@@ -2303,24 +2320,55 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             }
             _ => return None,
         };
-        let curves = pick
-            .pointer("/witness/curves")?
-            .as_array()
-            .filter(|curves| !curves.is_empty())?;
-        let curve = match curves.as_slice() {
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
+        let curves = pick.pointer("/witness/curves")?.as_array()?;
+        let mut edge = match curves.as_slice() {
+            [] => json!({"segment": segment_witness(pick)?}),
+            [curve] if matches!(kind(curve), Some("line" | "circle")) => json!({"curve":curve}),
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
             )),
         };
-        let mut edge = json!({ "curve": curve });
         if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
             row.insert("feature".to_owned(), json!(producer));
         }
         edges.push(edge);
     }
     Some(Ok(json!({"kind":"carrier_edge","value":{"edges":edges}})))
+}
+
+// An empty curve list can still state a bounded straight edge, but only when
+// the direction independently agrees with its two finite, distinct endpoints.
+fn segment_witness(pick: &Value) -> Option<Value> {
+    let ends = pick.pointer("/witness/endpoints")?.as_array()?;
+    let [start, end] = ends.as_slice() else {
+        return None;
+    };
+    let a = vector(start)?;
+    let b = vector(end)?;
+    let d = vector(pick.pointer("/witness/direction")?)?;
+    if !a.iter().chain(&b).chain(&d).all(|v| v.is_finite()) {
+        return None;
+    }
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    let delta = [bx - ax, by - ay, bz - az];
+    let [dx, dy, dz] = delta;
+    let [ux, uy, uz] = d;
+    let length = dx.hypot(dy).hypot(dz);
+    let norm = ux.hypot(uy).hypot(uz);
+    if !length.is_finite() || !norm.is_finite() || length <= 1e-8 || norm <= 1e-12 {
+        return None;
+    }
+    let dot: f64 = delta
+        .iter()
+        .zip(d)
+        .map(|(a, b)| (a / length) * (b / norm))
+        .sum();
+    if (dot.abs() - 1.0).abs() > 1e-12 {
+        return None;
+    }
+    Some(json!({"start":start,"end":end}))
 }
 
 // Resolve only whole edges in the consumer's stored input state. A native name is
@@ -2504,6 +2552,21 @@ pub(super) fn resolve_blend_edge<'a>(
     }
 }
 
+/// Whether an edge witness describes the sampled edge, or `None` when either side lacks the
+/// geometry to compare.
+pub(super) fn blend_witness_compares(witness: &Value, sample: &Value) -> Option<bool> {
+    let stated = |row: &Value, key: &str| row.get(key).is_some_and(|v| !v.is_null());
+    let ends = witness.get("endpoints").and_then(Value::as_array);
+    let curves = witness.get("curves").and_then(Value::as_array);
+    (ends.is_some_and(|ends| ends.len() == 2)
+        && stated(witness, "point")
+        && curves.is_none_or(|curves| curves.len() <= 1)
+        && ["start", "end", "interior"]
+            .iter()
+            .all(|key| stated(sample, key)))
+    .then(|| blend_witness_matches(witness, sample))
+}
+
 fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
     let close = |a: &Value, b: &Value| {
         ["x", "y", "z"].iter().all(|axis| {
@@ -2631,6 +2694,39 @@ pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'stat
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn a_proven_native_edge_list_retains_every_input_member() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"native":{"codec":"synthetic","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"edge","value":"a"},{"kind":"edge","value":"b"}]}]}});
+        let state = json!({"id":"input","input_of":"blend","edges":["a","b"]});
+        assert_eq!(
+            blend_edges(&selection, "blend", &[state]).unwrap()["value"]["edges"],
+            json!(["a", "b"])
+        );
+    }
+
+    #[test]
+    fn segment_witnesses_require_finite_ends_and_parallel_direction() {
+        let mut pick = json!({"target":{"kind":"native","value":{}},"witness":{
+            "curves":[],"endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}],
+            "direction":{"x":1.0,"y":0.0,"z":0.0}}});
+        let selection =
+            |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        for direction in [1.0, -1.0] {
+            pick["witness"]["direction"]["x"] = json!(direction);
+            let mapped = carrier_edges(&selection(&pick)).unwrap().unwrap();
+            assert_eq!(mapped["value"]["edges"][0]["segment"]["end"]["x"], 6.0);
+        }
+        pick["witness"]["direction"] = json!({"x":0.0,"y":1.0,"z":0.0});
+        assert!(carrier_edges(&selection(&pick)).is_none());
+        pick["witness"]["direction"] = json!({"x":1.0,"y":0.0,"z":0.0});
+        pick["witness"]["endpoints"][1] = pick["witness"]["endpoints"][0].clone();
+        assert!(carrier_edges(&selection(&pick)).is_none());
+        pick["witness"]["endpoints"] = json!([]);
+        assert!(carrier_edges(&selection(&pick)).is_none());
+    }
 
     #[test]
     fn inventor_scoped_generated_names_keep_the_released_edge_proof() {
@@ -3537,7 +3633,13 @@ mod face_extent_tests {
         assert!(dependencies.is_empty());
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
-        assert!(run(&operation, &plan).unwrap_err().contains("topology"));
+        let (unresolved, _) = run(&operation, &plan).unwrap();
+        assert_eq!(unresolved["kind"], "extrude");
+        assert_eq!(unresolved["value"]["start"]["face"]["kind"], "unresolved");
+        assert_eq!(
+            unresolved["value"]["extent"]["side"]["termination"]["face"]["kind"],
+            "unresolved"
+        );
     }
 }
 
