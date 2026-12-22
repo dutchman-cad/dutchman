@@ -1939,7 +1939,7 @@ impl App {
         let Some((anonymous, id, report)) = self.anonymous(index)? else {
             return Ok(());
         };
-        let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+        let converted = self.design_written(index, report);
         let error = anonymous.pointer("/errors/0");
         let field = |key| {
             error
@@ -2065,6 +2065,17 @@ impl App {
         Ok(())
     }
 
+    /// Whether the design of the row at `index`, with `report`, was written, whole or
+    /// incomplete: what a message about the file says of it.
+    fn design_written(&self, index: usize, report: &Value) -> bool {
+        report.get("ok").and_then(Value::as_bool) == Some(true)
+            || (dutchman::json::written_incomplete(report)
+                && self
+                    .rows
+                    .get(index)
+                    .is_some_and(|row| row.status == Status::Converted))
+    }
+
     /// Copies the AI prompt for the row at `index` and keeps it shown on its card.
     fn ask_ai(&mut self, index: usize, ctx: &egui::Context) -> Result<(), String> {
         let Some(row) = self.rows.get(index) else {
@@ -2074,10 +2085,17 @@ impl App {
             return Ok(());
         };
         let converted = row.status == Status::Converted;
+        // An incomplete design was written, but its report is saved as `.failed.json`.
+        let saved_as_success = converted
+            && !row
+                .report
+                .as_ref()
+                .is_some_and(dutchman::json::written_incomplete);
         let text = ai_prompt(
             &row.input,
             output,
             converted,
+            saved_as_success,
             self.row_logs.get(&index).map(PathBuf::as_path),
         )?;
         ctx.copy_text(text.clone());
@@ -2134,7 +2152,7 @@ impl App {
                 present::step_known(report)
             },
         };
-        let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+        let converted = self.design_written(index, report);
         let log = self.row_logs.get(&index).map(|log| {
             log.file_name()
                 .unwrap_or_default()
@@ -2737,22 +2755,32 @@ impl App {
                             row.status = Status::NotStarted;
                             row.report = None;
                         } else {
-                            if let Some((path, stamp)) = report
-                                .get("ok")
-                                .filter(|ok| **ok == Value::Bool(true))
-                                .and_then(|_| report.pointer("/output/path"))
+                            // As `FileView::from_report` has it: a design written without some
+                            // of its parts or geometry is converted, and shown as incomplete.
+                            let written = report.get("ok") == Some(&Value::Bool(true))
+                                || dutchman::json::written_incomplete(&report);
+                            if let Some((path, stamp)) = written
+                                .then(|| report.pointer("/output/path"))
+                                .flatten()
                                 .and_then(Value::as_str)
                                 .map(PathBuf::from)
                                 .and_then(|path| file_stamp(&path).map(|stamp| (path, stamp)))
                             {
                                 self.written.insert(path, stamp);
                             }
-                            row.status = if report.get("ok") == Some(&Value::Bool(true)) {
+                            row.status = if written {
                                 Status::Converted
                             } else {
                                 Status::Failed
                             };
                             row.report = Some(report);
+                        }
+                    }
+                }
+                Message::NotPublished(index) => {
+                    if let Some(row) = self.rows.get_mut(self.offset + index) {
+                        if row.status == Status::Converted {
+                            row.status = Status::Failed;
                         }
                     }
                 }
@@ -2772,13 +2800,10 @@ impl App {
                     if let Some(path) = self.diagnostic_path.clone() {
                         let failed = self.row_logs.iter().any(|(index, log)| {
                             log == &path
-                                && self.rows.get(*index).is_some_and(|r| {
-                                    r.status != Status::Converted
-                                        && !r
-                                            .report
-                                            .as_ref()
-                                            .is_some_and(dutchman::json::written_incomplete)
-                                })
+                                && self
+                                    .rows
+                                    .get(*index)
+                                    .is_some_and(|r| r.status != Status::Converted)
                         });
                         let result = if self.diagnostic_stopped {
                             "stopped"
@@ -5918,6 +5943,14 @@ impl App {
         if !self.keep_switch || self.rows.len() != 1 || row.status != Status::Converted {
             return None;
         }
+        // Sync does not publish an incomplete design, so it could not keep this one up to date.
+        if row
+            .report
+            .as_ref()
+            .is_some_and(dutchman::json::written_incomplete)
+        {
+            return None;
+        }
         let output = row.output.as_ref()?;
         if !output
             .extension()
@@ -7171,11 +7204,12 @@ fn ai_prompt(
     input: &Path,
     output: &Path,
     converted: bool,
+    saved_as_success: bool,
     log: Option<&Path>,
 ) -> Result<String, String> {
     let input = std::path::absolute(input).map_err(|err| err.to_string())?;
     let output = std::path::absolute(output).map_err(|err| err.to_string())?;
-    let report = dutchman::saved_report::path(&output, converted);
+    let report = dutchman::saved_report::path(&output, saved_as_success);
     let executable = std::env::current_exe().map_err(|err| {
         format!(
             "Could not locate dutchman beside the app: {err}. Check where Dutchman is installed."
@@ -9414,36 +9448,113 @@ mod tests {
         );
     }
 
+    /// The report of a conversion that wrote `output` with two parts left unplaced.
+    fn incomplete_report(input: &Path, output: &Path) -> Value {
+        let mut report = json!({
+            "schema": "dutchman.convert/1", "ok": false, "mode": "import",
+            "input": {"path": input}, "output": {"path": output}, "losses": [],
+            "completeness": {"placed": 3, "placed_empty": 0, "placements": 5,
+                             "unplaced": {"Gusset": 2}, "left_out": []}
+        });
+        dutchman::json::ensure_reason(&mut report);
+        report
+    }
+
     #[test]
-    fn a_run_with_an_incomplete_design_is_not_logged_as_failed() {
-        let dir = tempfile::tempdir().unwrap();
-        let running = dir
+    fn a_live_incomplete_design_is_shown_and_counted_as_converted() {
+        use egui_kittest::kittest::Queryable;
+        let sources = tempfile::tempdir().unwrap();
+        let outputs = tempfile::tempdir().unwrap();
+        let input = sources.path().join("synthetic.f3d");
+        let output = outputs.path().join("synthetic.sc");
+        let running = outputs
             .path()
             .join("2026-11-02_163710_dutchman-0.2.6_running.jsonl");
-        std::fs::write(&running, "").unwrap();
-        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
-            let mut app = App::new(cc);
-            app.diagnostic_path = Some(running.clone());
-            app.diagnostic_automatic = true;
-            app.row_logs.insert(0, running.clone());
-            app.rows = vec![Row {
-                input: PathBuf::from("synthetic.f3d"),
-                output: None,
-                status: Status::Failed,
-                report: Some(json!({"ok": false,
-                    "completeness": {"placed": 3, "placements": 5,
-                                     "unplaced": {"Gusset": 2}}})),
-                progress: None,
-                job: None,
-                size: None,
-            }];
-            app.sender.send(Message::Done).unwrap();
-            app
-        });
-        harness.run_steps(2);
-        let finished = harness.state().diagnostic_path.clone().unwrap();
-        assert!(finished.to_string_lossy().ends_with("_converted.jsonl"));
-        assert!(finished.is_file());
+        for path in [&input, &output, &running] {
+            std::fs::write(path, "").unwrap();
+        }
+        let report = incomplete_report(&input, &output);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1180.0, 800.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(cc);
+                app.keep_switch = true;
+                app.diagnostic_path = Some(running.clone());
+                app.diagnostic_automatic = true;
+                app.row_logs.insert(0, running.clone());
+                app.rows = vec![Row {
+                    input: input.clone(),
+                    output: Some(output.clone()),
+                    status: Status::Converting,
+                    report: None,
+                    progress: None,
+                    job: None,
+                    size: None,
+                }];
+                app.sender
+                    .send(Message::Progress(Event::Finished(0, report.clone())))
+                    .unwrap();
+                app.sender.send(Message::Done).unwrap();
+                app
+            });
+        harness.run_steps(8);
+
+        let app = harness.state();
+        assert_eq!(app.rows[0].status, Status::Converted);
+        let view = app.view();
+        assert_eq!(view.files[0].1.status, present::Status::Incomplete);
+        assert_eq!(view.counts.converted, 1);
+        assert_eq!(view.counts.incomplete, 1);
+        assert_eq!(view.counts.failed, 0);
+        assert!(app.written.contains_key(&output));
+        assert!(app.design_written(0, &report));
+        assert!(app.sync_offer(&app.rows[0]).is_none());
+        let log = app.diagnostic_path.clone().unwrap();
+        assert!(log.to_string_lossy().ends_with("_converted.jsonl"));
+
+        assert!(harness.query_all_by_label("Incomplete").next().is_some());
+        harness.get_by_label("1 converted (1 incomplete), 0 failed");
+        assert!(harness
+            .query_all_by_label("Open in SolidCraft")
+            .next()
+            .is_some());
+        assert!(harness
+            .query_all_by_label("Show in folder")
+            .next()
+            .is_some());
+
+        harness
+            .state_mut()
+            .ask_ai(0, &egui::Context::default())
+            .unwrap();
+        let prompt = &harness.state().ai_prompts[&0].text;
+        assert!(prompt.contains("Converted design:"), "{prompt}");
+        assert!(prompt.contains("synthetic.failed.json"), "{prompt}");
+    }
+
+    #[test]
+    fn an_incomplete_design_that_sync_did_not_publish_stays_failed() {
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = harness.state_mut();
+        let input = PathBuf::from("synthetic.f3d");
+        let output = PathBuf::from("synthetic.sc");
+        app.rows = vec![Row {
+            input: input.clone(),
+            output: Some(output.clone()),
+            status: Status::Converting,
+            report: None,
+            progress: None,
+            job: None,
+            size: None,
+        }];
+        let report = incomplete_report(&input, &PathBuf::from("staged.sc"));
+        app.sender
+            .send(Message::Progress(Event::Finished(0, report.clone())))
+            .unwrap();
+        app.sender.send(Message::NotPublished(0)).unwrap();
+        app.receive(&egui::Context::default());
+        assert_eq!(app.rows[0].status, Status::Failed);
+        assert!(!app.design_written(0, &report));
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub enum Message {
     ReportSaveFailed(String),
     /// A job of the run started or finished.
     Progress(Event),
+    /// The finished file at this place in the run did not reach its output: a Sync update
+    /// that failed, whatever its report says was converted.
+    NotPublished(usize),
     /// The run is over: every job finished, or it was stopped.
     Done,
     /// What a look at the designs with link records under `folder` found.
@@ -372,6 +375,7 @@ impl Run {
                     let result = dutchman::sync::update(entry, &context, Some(&flag), &|event| {
                         send(Message::Progress(Event::Progress(index, event)));
                     });
+                    let published = result.is_ok();
                     let report = match result {
                         Ok(report) => report,
                         Err((_, Some(report)))
@@ -388,6 +392,9 @@ impl Run {
                     save_report(&entry.output, &report, &send);
                     send(sized(&entry.source));
                     send(Message::Progress(Event::Finished(index, report)));
+                    if !published {
+                        send(Message::NotPublished(index));
+                    }
                 }
             }));
             send(Message::Done);
