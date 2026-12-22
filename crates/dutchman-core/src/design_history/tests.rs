@@ -2655,7 +2655,7 @@ fn opaque_fusion_with_later_input_stays_a_blocker() {
     let mut design = serde_json::to_value(&ir.design).unwrap();
     design["features"][1]["inputs"] = json!([{"kind":"feature", "value":feature_id(1)}]);
     let plan = super::Plan::new(&design).unwrap();
-    let feature = &plan.features[&feature_id(1)];
+    let feature = plan.features[&feature_id(1)];
     assert!(!plan.skippable_opaque(feature, &feature["definition"]["operation"], &feature_id(1)));
 }
 
@@ -4140,4 +4140,67 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     assert!(super::resolve_blend_input(&ir, "missing").is_err());
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
+}
+
+#[test]
+fn a_long_design_is_borrowed_and_only_its_linked_planes_are_copied() {
+    let plane = json!({"origin":xyz([0.0,0.0,20.0]),"normal":xyz([0.0,0.0,1.0]),
+        "x_axis":xyz([1.0,0.0,0.0])});
+    let mut features = vec![datum(
+        1,
+        "Source plane",
+        "plane",
+        construction(plane.clone()),
+    )];
+    let mut sketches = Vec::new();
+    for n in 2..=64 {
+        let mut row = super::datum::tests::principal("xy_plane");
+        row["id"] = json!(feature_id(n));
+        if n % 2 == 0 {
+            row["definition"]["operation"]["value"]["link"] = json!({"source":{
+                "at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"datum","value":{"feature":feature_id(1)}}}]}}});
+        }
+        features.push(row);
+        sketches.push(
+            json!({"id":sketch_id(n),"plane":{"kind":"placed","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{
+                    "kind":"datum","value":{"feature":feature_id(n)}}}]}}}
+        }],"after":[],"resolved_in":{}}}),
+        );
+    }
+    let members: Vec<Value> = (1..=64)
+        .map(|n| json!({"kind":"feature","value":feature_id(n)}))
+        .collect();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":members}}],
+        "features":features,"sketches":sketches});
+    let plan = super::Plan::new(&design).unwrap();
+    assert!(std::ptr::eq(plan.design, &design));
+    for (index, row) in design["features"].as_array().unwrap().iter().enumerate() {
+        assert!(std::ptr::eq(
+            plan.features[&feature_id(index as u32 + 1)],
+            row
+        ));
+    }
+    let linked = plan.linked_planes();
+    assert_eq!(linked.len(), 32);
+    // The same sketches as a whole copy of the design that states each linked plane.
+    let mut whole = design.clone();
+    for n in (2..=64).step_by(2) {
+        whole["features"][n - 1]["definition"]["operation"]["value"]["element"]["value"]
+            ["resolved"] = plane.clone();
+    }
+    let expected = super::sketch::Sketches::new(&whole);
+    let actual = super::sketch::Sketches::with_linked_planes(&design, &linked);
+    for n in 2..=64 {
+        let built = actual.build(&sketch_id(n)).unwrap();
+        assert_eq!(built, expected.build(&sketch_id(n)).unwrap());
+        assert_eq!(
+            built.0["placement"]["frame"]["origin"],
+            xyz([0.0, 0.0, if n % 2 == 0 { 20.0 } else { 0.0 }])
+        );
+    }
 }

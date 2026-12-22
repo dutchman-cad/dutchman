@@ -959,7 +959,11 @@ fn group(
         Some("native" | "resolved") if ctx.source.is_some() => {
             let source = ctx.source.ok_or("its stored source model is missing")?;
             let id = feature.get("id").and_then(Value::as_str).ok_or("its feature identity is missing")?;
-            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id)? else {
+            let order = || {
+                ctx.blend_order
+                    .get_or_init(|| dutchman_core::FeatureOrder::projected(&source.ir))
+            };
+            let Some(state) = dutchman_core::resolved_blend_input(&source.ir, id, order)? else {
                 return Err(if selection.get("kind").and_then(Value::as_str) == Some("resolved") {
                     "its resolved edges are not proven members of an earlier stored feature result; that edge selection is not supported yet".to_owned()
                 } else {
