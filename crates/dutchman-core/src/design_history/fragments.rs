@@ -2,6 +2,8 @@
 use super::{scalar, text};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, f64::consts::TAU};
+#[path = "separate_loops.rs"]
+mod separate;
 const EPS: f64 = 1e-7;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
@@ -187,7 +189,12 @@ impl Curve {
         match self {
             Self::Line(..) => Self::Line(self.at(a), self.at(b)),
             Self::Round(c, r, ..) => Self::Round(c, r, a, b, false),
-            Self::Oval(_) => self,
+            Self::Oval(e) => Self::Oval(Ellipse {
+                start: a,
+                end: b,
+                closed: false,
+                ..e
+            }),
         }
     }
     fn coincident_refusal(self) -> &'static str {
@@ -408,14 +415,23 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
         }
     }
 }
-/// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
-/// without turning whole carriers into trimmed operands or considering unpicked
-/// curves. Other curve families retain their existing whole-loop representation.
-pub(super) fn whole_ring(
+/// What one stated boundary means.
+#[derive(Debug, PartialEq)]
+pub(super) enum Loops {
+    /// One closed loop.
+    One(Value),
+    /// One loop around all the others, which are its holes.
+    Holed { outer: Value, holes: Vec<Value> },
+    /// Loops side by side, each the outline of its own region.
+    Several(Vec<Value>),
+}
+
+/// The curves a boundary of whole carriers names. `None` when it names another curve family,
+/// which keeps its existing whole-loop representation.
+fn whole_carriers(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
-    hole: bool,
-) -> Result<Value, String> {
+) -> Result<Option<BTreeMap<String, Value>>, String> {
     let edges = boundary
         .as_array()
         .ok_or("the selected boundary is not stated")?;
@@ -435,28 +451,73 @@ pub(super) fn whole_ring(
             text(geometry, "kind"),
             Some("line" | "arc" | "circle" | "ellipse")
         ) {
-            return Ok(boundary.clone());
+            return Ok(None);
         }
         selected.insert(id.to_owned(), geometry.clone());
     }
-    let mut result = ring(boundary, &selected)?;
+    Ok(Some(selected))
+}
+
+fn without_intervals(mut ring: Value) -> Value {
+    for edge in ring.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = edge.as_object_mut() {
+            fields.remove("interval");
+        }
+    }
+    ring
+}
+
+fn whole_result(ring: Value, selected: &BTreeMap<String, Value>, hole: bool) -> Value {
+    let mut result = without_intervals(ring);
     let closed_hole = hole
         && selected.len() == 1
         && selected.values().next().is_some_and(|g| {
             text(g, "kind") == Some("circle")
                 || (text(g, "kind") == Some("ellipse") && g.get("bounds").is_none())
         });
-    for edge in result.as_array_mut().into_iter().flatten() {
-        if let Some(fields) = edge.as_object_mut() {
-            fields.remove("interval");
-            // A single closed hole has no endpoint to determine its direction;
-            // its interior lies on the opposite side from the outer boundary.
-            if closed_hole {
+    // A single closed hole has no endpoint to determine its direction;
+    // its interior lies on the opposite side from the outer boundary.
+    if closed_hole {
+        for edge in result.as_array_mut().into_iter().flatten() {
+            if let Some(fields) = edge.as_object_mut() {
                 fields.insert("reversed".into(), json!(true));
             }
         }
     }
-    Ok(result)
+    result
+}
+
+/// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
+/// without turning whole carriers into trimmed operands or considering unpicked
+/// curves. Other curve families retain their existing whole-loop representation.
+pub(super) fn whole_ring(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+) -> Result<Value, String> {
+    let Some(selected) = whole_carriers(boundary, geometries)? else {
+        return Ok(boundary.clone());
+    };
+    Ok(whole_result(ring(boundary, &selected)?, &selected, hole))
+}
+
+/// [`whole_ring`] for a boundary that may state several separate closed loops.
+pub(super) fn whole_loops(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+) -> Result<Loops, String> {
+    let Some(selected) = whole_carriers(boundary, geometries)? else {
+        return Ok(Loops::One(boundary.clone()));
+    };
+    Ok(match loops(boundary, &selected)? {
+        Loops::One(ring) => Loops::One(whole_result(ring, &selected, hole)),
+        Loops::Holed { outer, holes } => Loops::Holed {
+            outer: without_intervals(outer),
+            holes: holes.into_iter().map(without_intervals).collect(),
+        },
+        Loops::Several(rings) => Loops::Several(rings.into_iter().map(without_intervals).collect()),
+    })
 }
 
 // Diagnose only after the existing chain proof fails. These counts never select
@@ -534,10 +595,38 @@ fn boundary_failure(uses: &[(Value, P, P)], duplicates: usize) -> String {
     )
 }
 
+/// The boundary as one closed loop.
 pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
+    let read = uses(boundary, geometries)?;
+    chain(read.rows, read.duplicates)
+}
+
+/// [`ring`] for a boundary that may state several separate closed loops.
+pub(super) fn loops(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+) -> Result<Loops, String> {
+    let read = uses(boundary, geometries)?;
+    match chain(read.rows.clone(), read.duplicates) {
+        Ok(ring) => Ok(Loops::One(ring)),
+        // Two picks of one piece leave no proof that every loop was meant once.
+        Err(reason) if read.duplicates > 0 => Err(reason),
+        Err(reason) => separate::read(&read.rows, &read.spans).unwrap_or(Err(reason)),
+    }
+}
+
+/// The uses of a boundary, each with its ends in use direction.
+struct Uses {
+    rows: Vec<(Value, P, P)>,
+    /// The carrier and the used part of it, for each entry of `rows`.
+    spans: Vec<(Curve, Curve)>,
+    duplicates: usize,
+}
+
+fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, String> {
     let edges = boundary
         .as_array()
         .ok_or("the fragment boundary is not stated")?;
@@ -570,7 +659,6 @@ pub(super) fn ring(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
-    // The carrier and the used part of it, for each entry of `uses`.
     let mut spans: Vec<(Curve, Curve)> = Vec::new();
     let mut duplicates = 0;
     for edge in edges {
@@ -717,6 +805,17 @@ pub(super) fn ring(
             (c.at(a), c.at(b))
         };
         uses.push((row, start, end));
+    }
+    Ok(Uses {
+        rows: uses,
+        spans,
+        duplicates,
+    })
+}
+
+fn chain(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Value, String> {
+    if uses.is_empty() {
+        return Err("the fragment boundary is not stated".into());
     }
     let original = uses.clone();
     let (row, start, mut end) = uses.remove(0);
