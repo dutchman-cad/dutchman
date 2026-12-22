@@ -28778,42 +28778,60 @@ fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
 #[test]
 fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix() {
     let _integration_test = crate::parallel_test();
-    let mut model = partial_history_model();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
-    let rows = wire["model"]["features"].as_array_mut().unwrap();
-    rows.retain(|row| row["id"] == "f3d:model:feature#1");
-    for n in 0..4 {
-        let mut row = template.clone();
-        row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
-        row["ordinal"] = json!(n + 1);
-        row["name"] = json!(format!("Checkpoint edit {}", n + 1));
-        row["source_properties"] = json!({
-            "body_centers": if n == 3 { "1:5,5,12" } else { "1:5,5,5" },
-            "body_centers_exact": "1"
-        });
-        rows.push(row);
+    for wrong in [Some(0), Some(3), Some(4), None] {
+        let mut model = partial_history_model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+        let rows = wire["model"]["features"].as_array_mut().unwrap();
+        rows.retain(|row| row["id"] == "f3d:model:feature#1");
+        for n in 0..4 {
+            let mut row = template.clone();
+            row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+            row["ordinal"] = json!(n + 1);
+            row["name"] = json!(format!("Checkpoint edit {}", n + 1));
+            row["source_properties"] = json!({
+                "body_centers": if Some(n) == wrong { "1:5,5,12" } else { "1:5,5,5" },
+                "body_centers_exact": "1"
+            });
+            rows.push(row);
+        }
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+            different_history: wrong.is_some(),
+            ..RecordedEvaluator::default()
+        }));
+        let (document, report) = convert(&model, &writer);
+        assert_eq!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["type"] == "extrude")
+                .count(),
+            wrong.map_or(4, |index| index.min(3)),
+            "{report:?}"
+        );
+        let outcome = report.outcome().unwrap();
+        match wrong {
+            Some(0) => assert!(matches!(outcome.check, Check::Flattened(_)), "{report:?}"),
+            Some(index) => {
+                assert!(matches!(outcome.check, Check::Partial(_)), "{report:?}");
+                assert!(
+                    history_line(&report).contains("replay differs"),
+                    "{report:?}"
+                );
+                if index < 4 {
+                    assert!(
+                        history_line(&report)
+                            .contains("body differs from the source after this feature"),
+                        "{report:?}"
+                    );
+                }
+                assert_rest_visible(&document, 1);
+            }
+            None => assert_eq!(outcome.check, Check::Verified, "{report:?}"),
+        }
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
-        different_history: true,
-        ..RecordedEvaluator::default()
-    }));
-    let (document, report) = convert(&model, &writer);
-    assert_eq!(
-        document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|f| f["type"] == "extrude")
-            .count(),
-        3,
-        "{report:?}"
-    );
-    assert!(
-        history_line(&report).contains("body differs from the source after this feature"),
-        "{report:?}"
-    );
 }
 
 #[test]
