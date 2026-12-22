@@ -1001,6 +1001,12 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
         "appeared",
         "vanished",
         "forward_base",
+        "name_collision",
+        "two_outputs",
+        "two_outputs_reversed",
+        "two_inputs",
+        "two_inputs_reversed",
+        "stale_input",
     ] {
         let ir = history(|earlier, nothing| {
             let second: Value = serde_json::from_str(
@@ -1016,19 +1022,58 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
                     .unwrap()
                     .extend(rows.as_array().unwrap().clone());
             }
+            if case == "name_collision" {
+                // An unchanged body's name spells the changed body's identity.
+                before["bodies"][1]["name"] = before["bodies"][0]["id"].clone();
+            }
             let mut after = before.clone();
             // Retain all topology identities: a changed carrier is still a change.
             if case != "none" {
                 after["points"][0]["position"]["x"] = json!(19.0);
             }
-            if case == "both" {
-                let point = after["points"]
+            let move_second = |records: &mut Value| {
+                let point = records["points"]
                     .as_array_mut()
                     .unwrap()
                     .iter_mut()
                     .find(|p| p["id"].as_str().unwrap().starts_with("synthetic:second:"))
                     .unwrap();
                 point["position"]["x"] = json!(23.0);
+            };
+            if case == "both" {
+                move_second(&mut after);
+            }
+            // The second capture of a position contradicts the first: it changes the
+            // other body. Arenas are read in id order, so swapping the records swaps
+            // which capture comes first.
+            if case.starts_with("two_outputs") {
+                let mut other = before.clone();
+                move_second(&mut other);
+                if case.ends_with("reversed") {
+                    std::mem::swap(&mut after, &mut other);
+                }
+                return vec![
+                    state(1, 1, &before),
+                    state(2, 2, &after),
+                    state(3, 2, &other),
+                ];
+            }
+            if case.starts_with("two_inputs") {
+                let mut other = before.clone();
+                move_second(&mut other);
+                if case.ends_with("reversed") {
+                    std::mem::swap(&mut before, &mut other);
+                }
+                return vec![
+                    state(1, 1, &before),
+                    state(2, 2, &after),
+                    state(3, 1, &other),
+                ];
+            }
+            if case == "stale_input" {
+                let mut input = state(1, 1, &before);
+                input["status"] = json!("stale");
+                return vec![input, state(2, 2, &after)];
             }
             if case == "missing" {
                 return vec![state(1, 1, &before)];
@@ -1062,10 +1107,26 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
         assert!(plan.hole_targets.is_empty());
         plan.input_topologies.push(json!({"input_of":feature_id(2),
             "bodies":["synthetic:earlier:body#0","synthetic:second:body#0"]}));
+        // The lookup is by the plan's per-feature index, not a scan of every state.
+        plan.collect_hole_proofs(&index);
+        assert!(plan.hole_targets.is_empty());
+        plan.input_topologies_by_feature
+            .insert(feature_id(2), vec![0]);
         plan.collect_hole_proofs(&index);
         assert_eq!(plan.hole_targets.get(&feature_id(2)), Some(&result));
         match case {
-            "one" | "forward_base" => assert_eq!(result.unwrap(), "synthetic:earlier:body#0"),
+            "one" | "forward_base" | "name_collision" => {
+                assert_eq!(result.unwrap(), "synthetic:earlier:body#0", "{case}");
+            }
+            "two_outputs" | "two_outputs_reversed" => {
+                assert!(result.unwrap_err().contains("output state is ambiguous"));
+            }
+            "two_inputs" | "two_inputs_reversed" => {
+                assert!(result.unwrap_err().contains("input state is ambiguous"));
+            }
+            "stale_input" => {
+                assert!(result.unwrap_err().contains("input state is not current"));
+            }
             "none" => assert!(result.unwrap_err().contains("no body changed")),
             "both" => assert!(result.unwrap_err().contains("several bodies changed")),
             "missing" => assert!(result.unwrap_err().contains("state is missing")),

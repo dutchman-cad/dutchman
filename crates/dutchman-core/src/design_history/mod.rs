@@ -404,7 +404,6 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 }
             })
             .collect();
-        plan.collect_hole_proofs(&outputs_index);
         // Blends may pin their picks to a specific historical input position. Keep those
         // separate from the implicit input so a missing pin cannot use a nearby state.
         for id in &plan.order.members {
@@ -470,6 +469,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     .push(index);
             }
         }
+        plan.collect_hole_proofs(&outputs_index);
     }
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
@@ -747,27 +747,35 @@ struct Plan {
 
 impl Plan {
     fn collect_hole_proofs(&mut self, index: &states::StateIndex<'_>) {
+        let unread = serde_json::json!({
+            "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
+        });
         self.hole_targets = self
             .order
             .members
             .iter()
             .filter(|id| {
-                self.input_topologies.iter().any(|state| {
-                    implicit_input_of(state, id)
-                        && state
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|b| b.len() > 1)
-                }) && self.features.get(*id).is_some_and(|feature| {
+                self.features.get(*id).is_some_and(|feature| {
                     feature
                         .pointer("/definition/operation/kind")
                         .and_then(Value::as_str)
                         == Some("hole")
-                        && feature.pointer("/definition/operation/value/targets")
-                            == Some(&serde_json::json!({
-                                "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
-                            }))
+                        && feature.pointer("/definition/operation/value/targets") == Some(&unread)
                 })
+            })
+            .filter(|id| {
+                self.input_topologies_by_feature
+                    .get(*id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&at| self.input_topologies.get(at))
+                    .any(|state| {
+                        implicit_input_of(state, id)
+                            && state
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|bodies| bodies.len() > 1)
+                    })
             })
             .map(|id| (id.clone(), index.unique_hole_target(id)))
             .collect();

@@ -994,6 +994,6 @@ topology retains operation types and dimensions for the history mapper to report
 An unread hole target in a multibody input can map when the hole's own stored input
 and output states prove exactly one changed body and preserve every body identity.
 The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
-0.44 or newer). Missing states, unchanged bodies, several changed bodies, and bodies
+0.44 or newer). Missing, duplicated or non-current states, unchanged bodies, several changed bodies, and bodies
 appearing or vanishing retain the original geometry with a named reason. Stored
 evaluation bases are storage dependencies, not the hole's input state.

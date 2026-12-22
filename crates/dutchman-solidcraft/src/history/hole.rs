@@ -18,6 +18,7 @@ pub(crate) fn map(
 ) -> Result<Value, String> {
     let targets = definition
         .get("targets")
+        .filter(|selection| !selection.is_null())
         .map(|selection| {
             if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
                 return Err(
@@ -1896,6 +1897,39 @@ mod tests {
             &mut ctx,
             &mut Report::default(),
         )
+    }
+
+    fn mapped_for(version: &str, definition: &Value) -> Result<Value, String> {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = version.parse().unwrap();
+        ctx.sketches.insert("s".to_owned(), sketch());
+        ctx.named_bodies = vec![
+            ("first".to_owned(), "First".to_owned()),
+            ("second".to_owned(), "Second".to_owned()),
+        ];
+        map(
+            &json!({"name": "Hole"}),
+            definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+    }
+
+    #[test]
+    fn a_null_hole_target_list_is_an_omitted_one() {
+        for version in ["0.43.0", "0.60.0"] {
+            let omitted = mapped_for(version, &hole(json!({}))).unwrap();
+            let null = mapped_for(version, &hole(json!({"targets": null}))).unwrap();
+            assert_eq!(null, omitted, "{version}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_hole_target_list_names_only_its_bodies() {
+        let definition = hole(json!({"targets": {"kind": "bodies", "value": ["second"]}}));
+        let row = mapped_for("0.60.0", &definition).unwrap();
+        assert_eq!(row["targets"], json!(["Second"]));
     }
 
     #[test]

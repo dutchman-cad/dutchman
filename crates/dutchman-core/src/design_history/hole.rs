@@ -72,15 +72,7 @@ pub(super) fn project(
         row.insert("prove_design_entry".to_owned(), json!(true));
     }
     if infer_body {
-        if let Some(Ok(body)) = plan.hole_targets.get(feature).filter(|_| {
-            plan.input_topologies.iter().any(|state| {
-                super::implicit_input_of(state, feature)
-                    && state
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|b| b.len() > 1)
-            })
-        }) {
+        if let Some(Ok(body)) = plan.hole_targets.get(feature) {
             row.insert(
                 "targets".to_owned(),
                 json!({"kind":"bodies","value":[body]}),

@@ -31431,7 +31431,15 @@ const HOLE_SKETCH: &str = "f3d:model:sketch#9";
 fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
     let base = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
-    let model = &mut wire["model"];
+    push_hole(&mut wire["model"], 2, points, direction);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// The hole sketch and its through-all hole, as the two model rows from `ordinal` on.
+fn push_hole(model: &mut Value, ordinal: u32, points: &[[f64; 2]], direction: [f64; 3]) {
     model["sketches"].as_array_mut().unwrap().push(json!({
         "id": HOLE_SKETCH,
         "name": "Holes",
@@ -31451,16 +31459,12 @@ fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
         model["sketch_entities"].as_array_mut().unwrap().push(row);
     }
     let features = model["features"].as_array_mut().unwrap();
-    features.push(json!({"id": "f3d:model:feature#7", "ordinal": 2, "name": "Hole sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": HOLE_SKETCH}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    features.push(json!({"id": "f3d:model:feature#8", "ordinal": 3, "name": "Hole", "suppressed": false, "dependencies": ["f3d:model:feature#7"], "outputs": [], "definition": {"kind": "operation", "value": {"kind": "hole", "value": {
+    features.push(json!({"id": "f3d:model:feature#7", "ordinal": ordinal, "name": "Hole sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": HOLE_SKETCH}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    features.push(json!({"id": "f3d:model:feature#8", "ordinal": ordinal + 1, "name": "Hole", "suppressed": false, "dependencies": ["f3d:model:feature#7"], "outputs": [], "definition": {"kind": "operation", "value": {"kind": "hole", "value": {
         "profile": {"kind": "sketch", "value": HOLE_SKETCH}, "profile_filter": "all",
         "direction": {"x": direction[0], "y": direction[1], "z": direction[2]},
         "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
         "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
 }
 
 fn hole_features(model: &Model) -> Vec<Value> {
@@ -33264,78 +33268,106 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     );
 }
 
-/// Coincident independent cubes make an unscoped drill change both solids.
-fn scoped_hole_model() -> Model {
+/// Two coincident independent cubes and a hole with unread targets. Only its two stored
+/// states say which body it drills: between them one point of the `drilled` body moves.
+fn scoped_hole_model(drilled: &str) -> Model {
     let base = scoped_extrude("join");
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     wire["model"]["features"].as_array_mut().unwrap().pop();
-    let drilled = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, -1.0]);
-    let source = dutchman_core::ir_wire::to_value(&drilled.ir).unwrap();
-    wire["model"]["sketches"].as_array_mut().unwrap().push(
-        source["model"]["sketches"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()
-            .clone(),
-    );
-    wire["model"]["sketch_entities"]
+    push_hole(&mut wire["model"], 3, &[[5.0, 5.0]], [0.0, 0.0, -1.0]);
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    let feature = wire["design"]["features"]
         .as_array_mut()
         .unwrap()
-        .extend(
-            source["model"]["sketch_entities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|row| row["sketch"] == HOLE_SKETCH)
-                .cloned(),
-        );
-    for (offset, row) in source["model"]["features"]
+        .iter_mut()
+        .find(|row| row["definition"]["operation"]["kind"] == "hole")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["targets"] =
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    let hole = feature["id"].clone();
+    let previous = wire["design"]["containers"]
         .as_array()
         .unwrap()
         .iter()
-        .rev()
-        .take(2)
-        .rev()
-        .enumerate()
-    {
-        let mut row = row.clone();
-        row["ordinal"] = json!(3 + offset);
-        if row["definition"]["value"]["kind"] == "hole" {
-            row["definition"]["value"]["value"]["targets"] =
-                json!({"kind":"bodies","value":["synthetic:cube:body#0"]});
-        }
-        wire["model"]["features"].as_array_mut().unwrap().push(row);
+        .filter_map(|container| container["value"]["members"].as_array())
+        .find_map(|members| {
+            let at = members.iter().position(|member| member["value"] == hole)?;
+            members.get(at.checked_sub(1)?).cloned()
+        })
+        .unwrap();
+    let before = serde_json::to_value(&ir.geometry).unwrap();
+    let mut after = before.clone();
+    let point = after["points"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|point| point["id"].as_str().unwrap().starts_with(drilled))
+        .unwrap();
+    point["position"]["x"] = json!(19.0);
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let endpoints = [
+        ("input", json!({"kind":"after","value":previous}), before),
+        (
+            "output",
+            json!({"kind":"after","value":{"kind":"feature","value":hole}}),
+            after,
+        ),
+    ];
+    let mut evaluations = wire["design"]["evaluations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    evaluations.retain(|row| {
+        endpoints
+            .iter()
+            .all(|(_, position, _)| row["of"]["value"] != *position)
+    });
+    for (side, position, records) in endpoints {
+        evaluations.push(json!({
+            "id": format!("synthetic:hole:evaluation#{side}"), "scope": scope,
+            "status": "current", "of": {"kind":"state","value":position},
+            "content": {"base": {"kind":"empty"}, "delta": {"records": records,
+                "removed": [], "names": [], "owners": {}, "members": {},
+                "instance_bodies": [], "poses": []}}
+        }));
     }
+    wire["design"]["evaluations"] = Value::Array(evaluations);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..base
     }
 }
 
 #[test]
-fn scoped_holes_require_the_scoped_body_version() {
+fn a_hole_with_unread_targets_drills_the_body_its_stored_states_change() {
     let _integration_test = crate::parallel_test();
-    for target in ["0.43.0", "0.60.0"] {
-        let (document, report) = convert(
-            &scoped_hole_model(),
-            &SolidCraftWriter::new()
-                .verification(Verification::Off)
-                .target_version(Some(target.parse().unwrap())),
-        );
-        let hole = document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["type"] == "hole");
-        if target == "0.60.0" {
-            assert_eq!(hole.unwrap()["targets"], json!(["unit cube"]), "{report:?}");
-        } else {
-            assert!(hole.is_none(), "{report:?}");
-            assert!(
-                history_line(&report).contains("scoped hole targets"),
-                "{report:?}"
+    for (drilled, name) in [
+        ("synthetic:cube:", "unit cube"),
+        ("synthetic:other:", "Other cube"),
+    ] {
+        for target in ["0.43.0", "0.60.0"] {
+            let (document, report) = convert(
+                &scoped_hole_model(drilled),
+                &SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some(target.parse().unwrap())),
             );
+            let hole = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["type"] == "hole");
+            if target == "0.60.0" {
+                assert_eq!(hole.unwrap()["targets"], json!([name]), "{report:?}");
+            } else {
+                assert!(hole.is_none(), "{report:?}");
+                assert!(
+                    history_line(&report).contains("scoped hole targets"),
+                    "{report:?}"
+                );
+            }
         }
     }
 }
@@ -33344,29 +33376,15 @@ fn scoped_holes_require_the_scoped_body_version() {
 fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
-    let (document, report) = convert(
-        &scoped_hole_model(),
-        &SolidCraftWriter::new()
-            .verification(Verification::Off)
-            .target_version(Some("0.60.0".parse().unwrap())),
-    );
-    assert!(
-        document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["type"] == "hole"),
-        "{report:?}"
-    );
-    let (bytes, _) = written_with(
-        &scoped_hole_model(),
+    let (bytes, report) = written_with(
+        &scoped_hole_model("synthetic:cube:"),
         &SolidCraftWriter::new()
             .verification(Verification::Off)
             .target_version(Some("0.60.0".parse().unwrap())),
     );
     let mut measured = volumes(&cli, &bytes);
     measured.sort_by(f64::total_cmp);
-    assert_eq!(measured.len(), 2);
+    assert_eq!(measured.len(), 2, "{report:?}");
     assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1);
     assert!((measured[1] - 1000.0).abs() < 0.1);
 }
