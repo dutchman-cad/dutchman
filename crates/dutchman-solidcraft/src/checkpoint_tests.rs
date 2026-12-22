@@ -611,3 +611,224 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
         }
     }
 }
+
+/// The fixture with the source's own cube stored after each source row, volume included.
+fn stated_fixture() -> (Model, String, history::History) {
+    use dutchman_core::design_history::states::measures::{MeasuredBody, StoredBox, StoredStep};
+    let (model, step, mut history) = fixture();
+    history.stored_bodies.clear();
+    let cube = ([0.0; 3], [10.0; 3]);
+    for row in 0..3 {
+        history.stored_states.insert(
+            row,
+            StoredStep {
+                bodies: vec![MeasuredBody {
+                    id: "synthetic:body#1".into(),
+                    bounds: Some(StoredBox {
+                        outer: cube,
+                        inner: Some(cube),
+                    }),
+                    faces: None,
+                    volume: Some((1000.0, 0.0)),
+                    as_it_ends: false,
+                }],
+                counted: true,
+                may_be_short: false,
+            },
+        );
+    }
+    (model, step, history)
+}
+
+fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {
+    let step = history.stored_states.get_mut(&row).unwrap();
+    step.bodies[0].volume = volume.map(|volume| (volume, 0.0));
+}
+
+fn walk(
+    model: &Model,
+    history: &history::History,
+    step: &str,
+    batch: bool,
+    fault: Fault,
+) -> (StateWalk, (usize, usize)) {
+    let host = std::sync::Arc::new(Host {
+        batch,
+        fault,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let walk = writer.state_walk(model, history, step);
+    let calls = *host.calls.lock().unwrap();
+    (walk, calls)
+}
+
+fn confirmed(walk: &StateWalk) -> Vec<usize> {
+    walk.confirmed.iter().copied().collect()
+}
+
+#[test]
+fn a_replay_is_compared_with_the_states_the_source_stores() {
+    let (model, step, history) = stated_fixture();
+    for batch in [false, true] {
+        let (same, calls) = walk(&model, &history, &step, batch, Fault::None);
+        assert_eq!(same.stop, None);
+        assert_eq!(confirmed(&same), [0, 1, 2]);
+        assert!(same.confirms(&history));
+        // One launch for all the steps where the host can roll its timeline.
+        assert_eq!(calls, if batch { (0, 1) } else { (3, 0) });
+
+        let (moved, calls) = walk(&model, &history, &step, batch, Fault::Difference);
+        // Single launches stop at the last step that agrees before the one that differs.
+        assert_eq!(confirmed(&moved), if batch { vec![0, 1] } else { vec![1] });
+        assert_eq!(calls, if batch { (0, 1) } else { (2, 0) });
+        assert!(!moved.confirms(&history));
+        let (source, reason) = moved.stop.unwrap();
+        assert_eq!(source, 2);
+        assert!(
+            reason.contains("Synthetic edit 4: body differs from the source after this feature")
+                && reason.contains("box is 7.0 mm off")
+                && !reason.contains("could not be checked"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn one_step_that_cannot_be_measured_costs_the_others_nothing() {
+    let (model, step, history) = stated_fixture();
+    for batch in [false, true] {
+        let (found, calls) = walk(&model, &history, &step, batch, Fault::MissingBox);
+        assert_eq!(found.stop, None);
+        assert_eq!(confirmed(&found), [0, 2]);
+        assert_eq!(calls, if batch { (0, 1) } else { (3, 0) });
+    }
+    // A launch without a usable answer is replaced by single ones.
+    for fault in [Fault::RefusedBatch, Fault::MissingResult] {
+        let (found, calls) = walk(&model, &history, &step, true, fault);
+        assert_eq!(confirmed(&found), [0, 1, 2], "{fault:?}");
+        assert_eq!(calls, (3, 1));
+    }
+    // After a failed roll the measurement is of another step.
+    let (found, _) = walk(&model, &history, &step, true, Fault::RollError);
+    assert!(found.stop.is_none() && found.confirmed.is_empty());
+}
+
+#[test]
+fn a_difference_after_unknown_steps_stops_after_the_last_step_compared() {
+    let (model, step, mut history) = stated_fixture();
+    history.stored_states.remove(&1);
+    let (found, _) = walk(&model, &history, &step, false, Fault::Difference);
+    let (source, reason) = found.stop.unwrap();
+    // The difference shows after the fourth edit, and may have come in with the third.
+    assert_eq!(source, 1);
+    assert!(
+        reason.contains("the steps from Synthetic edit 3 on could not be checked"),
+        "{reason}"
+    );
+    history.stored_states.clear();
+    let (nothing, calls) = walk(&model, &history, &step, false, Fault::Difference);
+    assert_eq!((nothing.stop, calls), (None, (0, 0)));
+}
+
+#[test]
+fn material_lost_in_the_middle_of_a_history_stops_it_there() {
+    let (model, step, mut history) = stated_fixture();
+    // The replay keeps the box and loses material in the third edit, as a fillet that deletes
+    // part of its body does. The last step agrees in place.
+    set_volume(&mut history, 1, Some(1200.0));
+    set_volume(&mut history, 2, None);
+    for batch in [false, true] {
+        let (found, _) = walk(&model, &history, &step, batch, Fault::None);
+        let (source, reason) = found.stop.unwrap();
+        assert_eq!(source, 1);
+        assert!(reason.contains("volume is 1000.000000 mm³"), "{reason}");
+    }
+    // Agreeing again at the last step doesn't excuse it.
+    set_volume(&mut history, 2, Some(1000.0));
+    for batch in [false, true] {
+        let (found, _) = walk(&model, &history, &step, batch, Fault::None);
+        assert_eq!(found.stop.unwrap().0, 1);
+    }
+    // Unless the state in between may be short of the step's last changes.
+    history.stored_states.get_mut(&1).unwrap().may_be_short = true;
+    for batch in [false, true] {
+        let (short, _) = walk(&model, &history, &step, batch, Fault::None);
+        assert_eq!(short.stop, None);
+        assert_eq!(confirmed(&short), [0, 2]);
+    }
+}
+
+#[test]
+fn an_outside_cut_whose_stored_state_disagrees_is_proved_without_it() {
+    use history::infer::{Fit, Measure};
+    let inside = || {
+        Ok(Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: None,
+        }))
+    };
+    let unused = || -> Result<Fit, String> { panic!("the state decided") };
+    let refused = || Err("material lies outside".to_owned());
+    let differs = || Some(Err("the box differs".to_owned()));
+    // A state that agrees settles it.
+    assert!(matches!(
+        result_proof(Some(Ok(())), true, unused),
+        Ok(Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            ..
+        }))
+    ));
+    // One that disagrees, or none, leaves the proof the cut had before.
+    for agrees in [differs(), None] {
+        assert!(matches!(
+            result_proof(agrees.clone(), true, inside),
+            Ok(Fit::Matches(_))
+        ));
+        assert_eq!(
+            result_proof(agrees, true, refused).unwrap_err(),
+            "material lies outside"
+        );
+    }
+    // Other proofs have only the state.
+    assert_eq!(
+        result_proof(differs(), false, unused).unwrap_err(),
+        "the box differs"
+    );
+    assert!(result_proof(None, false, unused).is_err());
+}
+
+#[test]
+fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
+    let (model, step, history) = fixture();
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let cube = verify::StoredBody {
+        lengths: Some([10.0; 3]),
+        center: [5.0; 3],
+        exact: true,
+        volume: Some(1000.0),
+        faces: None,
+    };
+    let agrees = |stored: &[verify::StoredBody]| {
+        writer
+            .agrees_with_result(&model, &history, &step, host.as_ref(), stored)
+            .is_ok()
+    };
+    assert!(agrees(&[cube]));
+    let mut taller = cube;
+    taller.lengths = Some([10.0, 10.0, 20.0]);
+    assert!(!agrees(&[taller]));
+    let mut lighter = cube;
+    lighter.volume = Some(900.0);
+    assert!(!agrees(&[lighter]));
+    assert!(!agrees(&[cube, cube]));
+}

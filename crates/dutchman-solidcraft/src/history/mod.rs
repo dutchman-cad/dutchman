@@ -42,6 +42,7 @@ mod sheet;
 mod shell;
 mod sketch;
 mod spatial;
+pub(crate) mod stored_states;
 mod sweep;
 mod thin;
 mod thread;
@@ -86,6 +87,13 @@ pub(crate) struct History {
     /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The bodies a Fusion design stores right after a feature whose own proof needs its result,
+    /// by the id of the feature it became.
+    pub(crate) stored_results: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
+    /// The bodies a Fusion design stores after a source row, for the step-by-step check. Filled
+    /// by [`stored_states::measure`] once a history is about to be kept in part.
+    pub(crate) stored_states:
+        BTreeMap<usize, dutchman_core::design_history::states::measures::StoredStep>,
     pub(crate) params: Vec<Value>,
     pub(crate) features: Vec<Value>,
     /// The looks of the bodies the history makes, by body name.
@@ -2700,6 +2708,23 @@ fn map_into(
                     }) {
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
+                    }
+                    // An outside cut and a face proof compare a result before the whole history
+                    // is known. Every other step is compared later.
+                    let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
+                        || ctx
+                            .blends
+                            .iter()
+                            .skip(blends)
+                            .any(|pending| pending.face.is_some());
+                    if early && out.last().is_some_and(|outcome| !outcome.final_body) {
+                        if let Some(bodies) = feature
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| check.stored(id))
+                        {
+                            history.stored_results.insert(id, bodies);
+                        }
                     }
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {

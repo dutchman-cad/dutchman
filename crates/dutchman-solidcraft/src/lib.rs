@@ -50,6 +50,7 @@ pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use dutchman_core::design_history::states::measures::DesignStates;
 use dutchman_core::{
     Check, Error, FeatureOutcome, FeatureStatus, Mode, Model, Outcome, Report, Severity, Stage,
     Writer,
@@ -912,10 +913,10 @@ impl SolidCraftWriter {
                     self.outside_contained(model, history, id, step, cli.clone(), &containment)
                 };
                 if !final_state && !history.stored_bodies.contains_key(&id) {
-                    if outside {
-                        return contained(history);
-                    }
-                    return Err("no recorded result body at this step".to_owned());
+                    let agrees = history.stored_results.get(&id).map(|stored| {
+                        self.agrees_with_result(model, prefix, step, cli.as_ref(), stored)
+                    });
+                    return result_proof(agrees, outside, || contained(history));
                 }
                 let design = self
                     .history_design(model, prefix, step, Live::History, false)
@@ -989,6 +990,32 @@ impl SolidCraftWriter {
         );
         match failure {
             Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the replay of `prefix` holds exactly the bodies `stored`, which a Fusion design
+    /// keeps after its last feature: as many, with the same boxes, volumes and face counts.
+    fn agrees_with_result(
+        &self,
+        model: &Model,
+        prefix: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        stored: &[verify::StoredBody],
+    ) -> Result<(), String> {
+        let design = self
+            .history_design(model, prefix, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(cli, self.timeout, &design);
+        if let verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) = outcome {
+            return Err(why);
+        }
+        verify::outside_bodies_match(stored, bodies.as_deref()).map_err(|_| {
+            "its result differs from the bodies the source stores at this step".to_owned()
+        })?;
+        match verify::profile_bodies_differ(Some(stored), bodies.as_deref()) {
+            Some(why) => Err(why),
             None => Ok(()),
         }
     }
@@ -1193,6 +1220,24 @@ impl SolidCraftWriter {
         Some(results.first()?.get("profiles")?.as_array()?.len())
     }
 
+    /// Takes the source's stored states for a history [`Self::partial`] is about to check.
+    fn measure_states(
+        &self,
+        mapping: &mut history::Mapping,
+        checked: Option<&verify::Outcome>,
+        stored: &DesignStates<'_>,
+        part: &Model,
+    ) {
+        let partial = matches!(checked, Some(verify::Outcome::Differs(_)))
+            || mapping
+                .result
+                .as_ref()
+                .is_ok_and(|history| history.stop.is_some());
+        if partial && self.selected_evaluator(&self.verification).is_ok() {
+            history::stored_states::measure(mapping, stored, part);
+        }
+    }
+
     /// Keeps the prefix before SolidCraft's first error or a measured geometry difference.
     /// Replaying successfully cannot establish that a differing body is correct.
     fn partial(
@@ -1206,6 +1251,9 @@ impl SolidCraftWriter {
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
+        // The source's own states are compared with the replay once: cutting the history
+        // afterwards changes none of the steps before the cut.
+        let mut walked: Option<StateWalk> = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1217,39 +1265,57 @@ impl SolidCraftWriter {
             let measured = why.starts_with("replay differs (")
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
-                // Localize a complete replay mismatch before removing any history.
-                // Removing the first body here loses the checkpoints that can prove
-                // an earlier prefix and identify a later failing extent.
-                let stop = self
-                    .selected_evaluator(&self.verification)
+                let walk = mapping
+                    .result
+                    .as_ref()
                     .ok()
-                    .and_then(|cli| {
-                        mapping.result.as_ref().ok().and_then(|history| {
-                            let counted = evaluator::Counted {
-                                evaluator: cli.as_ref(),
-                                work: &calls,
-                            };
-                            self.checkpoint_stop(
-                                model,
-                                history,
-                                step,
-                                &counted,
-                                self.timeout,
-                                report,
-                            )
-                        })
-                    });
-                if let Some(why) = calls.refusal() {
-                    mapping.result = Err(why.clone());
-                    return Ok(Check::Flattened(format!(
-                        "no replayable prefix remains: {why}"
-                    )));
-                }
-                if let Some(Some((source, reason))) = stop {
+                    .map(|history| self.state_walk(model, history, step))
+                    .unwrap_or_default();
+                let stop = walk.stop.clone();
+                walked = Some(walk);
+                if let Some((source, reason)) = stop {
+                    report.push_coded(
+                        Severity::Degraded,
+                        model.name.as_str(),
+                        "history/body-mismatch",
+                        &reason,
+                    );
                     history::shorten(mapping, source, reason);
-                    checkpoint_verified = true;
                 } else {
-                    Self::stop_geometry_difference(mapping, why);
+                    // Localize a complete replay mismatch before removing any history.
+                    // Removing the first body here loses the checkpoints that can prove
+                    // an earlier prefix and identify a later failing extent.
+                    let stop = self
+                        .selected_evaluator(&self.verification)
+                        .ok()
+                        .and_then(|cli| {
+                            mapping.result.as_ref().ok().and_then(|history| {
+                                let counted = evaluator::Counted {
+                                    evaluator: cli.as_ref(),
+                                    work: &calls,
+                                };
+                                self.checkpoint_stop(
+                                    model,
+                                    history,
+                                    step,
+                                    &counted,
+                                    self.timeout,
+                                    report,
+                                )
+                            })
+                        });
+                    if let Some(why) = calls.refusal() {
+                        mapping.result = Err(why.clone());
+                        return Ok(Check::Flattened(format!(
+                            "no replayable prefix remains: {why}"
+                        )));
+                    }
+                    if let Some(Some((source, reason))) = stop {
+                        history::shorten(mapping, source, reason);
+                        checkpoint_verified = true;
+                    } else {
+                        Self::stop_geometry_difference(mapping, why);
+                    }
                 }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
@@ -1306,11 +1372,28 @@ impl SolidCraftWriter {
             }
             match outcome {
                 verify::Outcome::Matches => {
+                    if walked.is_none() {
+                        let walk = self.state_walk(model, history, step);
+                        let stop = walk.stop.clone();
+                        walked = Some(walk);
+                        if let Some((source, reason)) = stop {
+                            report.push_coded(
+                                Severity::Degraded,
+                                model.name.as_str(),
+                                "history/body-mismatch",
+                                &reason,
+                            );
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
+                    }
                     let stored = history.stored_bodies_at_end();
                     let differs = verify::bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
-                    let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
+                    let confirmed = differs.is_none()
+                        && (stored.is_some() && bodies.is_some()
+                            || walked.as_ref().is_some_and(|walk| walk.confirms(history)));
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1418,6 +1501,155 @@ impl SolidCraftWriter {
             mapping.result = Err("retained history exceeded the replay repair limit".to_owned());
         }
         Ok(Check::Flattened("no replayable prefix remains".to_owned()))
+    }
+
+    /// Compares the replay after each step with the bodies the source stores there, where it
+    /// stores any the reader vouches for, and says where the history has to stop ([`cut`]).
+    ///
+    /// [`cut`]: verify::states::cut
+    fn state_walk(&self, model: &Model, history: &history::History, step: &str) -> StateWalk {
+        use verify::states::Agreement;
+        let mut walk = StateWalk::default();
+        if history.stored_states.is_empty() || self.memory_refusal().is_some() {
+            return walk;
+        }
+        let Ok(cli) = self.selected_evaluator(&self.verification) else {
+            return walk;
+        };
+        // Calls of its own: running out here leaves steps unknown, not the history unproven.
+        let work = work::Budget::calls(self.timeout, "stored state checks");
+        let cli = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work: &work,
+        };
+        let steps = history::stored_states::steps(history);
+        let agreements = self.compared_states(model, history, step, &cli, &steps);
+        walk.confirmed = steps
+            .iter()
+            .zip(&agreements)
+            .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
+            .map(|((_, row), _)| *row)
+            .collect();
+        let import = |at: usize| {
+            steps.get(at).is_some_and(|(id, _)| {
+                history.features.iter().any(|feature| {
+                    feature.get("id").and_then(Value::as_u64) == Some(*id)
+                        && feature.get("type").and_then(Value::as_str) == Some("import")
+                })
+            })
+        };
+        let short = |at: usize| {
+            let row = steps.get(at).map(|(_, row)| row);
+            row.and_then(|row| history.stored_states.get(row))
+                .is_some_and(|stored| stored.may_be_short)
+        };
+        let Some(cut) = verify::states::cut(&agreements, short, import) else {
+            return walk;
+        };
+        let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
+            steps.get(cut.before),
+            steps.get(cut.differs),
+            agreements.get(cut.differs),
+        ) else {
+            return walk;
+        };
+        let mut reason = format!(
+            "{}: body differs from the source after this feature: {why}",
+            step_name(history, *id)
+        );
+        if cut.before != cut.differs {
+            reason.push_str(&format!(
+                "; the steps from {} on could not be checked",
+                step_name(history, *first)
+            ));
+        }
+        walk.stop = Some((*row, reason));
+        walk
+    }
+
+    /// How the replay after each of `steps` compares with the state the source stores there: many
+    /// to a launch where SolidCraft rolls its timeline between measurements. Where each step
+    /// takes a launch, at most [`STATE_LAUNCHES`] of them are compared ([`search`]).
+    ///
+    /// [`search`]: verify::states::search
+    fn compared_states(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        steps: &[(u64, usize)],
+    ) -> Vec<verify::states::Agreement> {
+        use verify::states::Agreement;
+        let design = |last: u64| {
+            let prefix = through_last(history, &[last]);
+            self.history_design(
+                model,
+                prefix.as_ref().unwrap_or(history),
+                step,
+                Live::History,
+                false,
+            )
+            .ok()
+        };
+        let mut agreements = vec![Agreement::Unknown; steps.len()];
+        // Each step with a stored state: its position, its feature's id and the state.
+        let stated: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (id, row))| Some((at, *id, history.stored_states.get(row)?)))
+            .collect();
+        let mut alone = Vec::new();
+        for chunk in stated.chunks(verify::checkpoints::LIMIT) {
+            if self.memory_refusal().is_some() {
+                return agreements;
+            }
+            let ids: Vec<u64> = chunk.iter().map(|(_, id, _)| *id).collect();
+            let batch = ids
+                .last()
+                .filter(|_| cli.supports_measured_rollbacks())
+                .and_then(|last| design(*last))
+                .and_then(|design| verify::checkpoints::states(cli, self.timeout, &design, &ids));
+            let Some(batch) = batch else {
+                alone.extend_from_slice(chunk);
+                continue;
+            };
+            for (at, id, stored) in chunk {
+                if let (Some(entry), Some(bodies)) = (agreements.get_mut(*at), batch.get(id)) {
+                    *entry = verify::states::compare(stored, bodies);
+                }
+            }
+        }
+        let launched = verify::states::search(
+            alone.len(),
+            STATE_LAUNCHES,
+            |index| {
+                let step = alone.get(index);
+                step.is_some_and(|(_, _, stored)| stored.may_be_short)
+            },
+            |index| {
+                let Some((_, id, stored)) = alone.get(index) else {
+                    return Agreement::Unknown;
+                };
+                if self.memory_refusal().is_some() {
+                    return Agreement::Unknown;
+                }
+                design(*id)
+                    .and_then(|design| verify::states::replay(cli, self.timeout, &design))
+                    .map_or(Agreement::Unknown, |bodies| {
+                        verify::states::compare(stored, &bodies)
+                    })
+            },
+        );
+        for (index, agreement) in launched {
+            let entry = alone
+                .get(index)
+                .and_then(|(at, _, _)| agreements.get_mut(*at));
+            if let Some(entry) = entry {
+                *entry = agreement;
+            }
+        }
+        agreements
     }
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
@@ -1925,9 +2157,15 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) model: &'a Model,
     pub(crate) step: &'a str,
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
+    /// The states the design stores, `model`'s own or those of the design it is a slice of.
+    pub(crate) stored: &'a DesignStates<'a>,
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn stored(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
+        history::stored_states::exact(&self.stored.after(self.model, feature)?)
+    }
+
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
         let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
@@ -2071,6 +2309,59 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     let mut prefix = history.clone();
     prefix.features.truncate(last.saturating_add(1));
     Some(prefix)
+}
+
+/// The most launches of SolidCraft that check one step each, where it can't check many in one.
+const STATE_LAUNCHES: usize = 16;
+
+/// What comparing a history with the source's stored states found.
+#[derive(Clone, Debug, Default)]
+struct StateWalk {
+    /// The source row to stop before, and why, when a step differs.
+    stop: Option<(usize, String)>,
+    /// The source rows after which every stored body agreed in place and in shape. A step that
+    /// was merely compared without conflict confirms nothing.
+    confirmed: std::collections::BTreeSet<usize>,
+}
+
+impl StateWalk {
+    /// Whether the last step of `history` is one of the confirmed ones.
+    fn confirms(&self, history: &history::History) -> bool {
+        history::stored_states::steps(history)
+            .last()
+            .is_some_and(|(_, row)| self.confirmed.contains(row))
+    }
+}
+
+/// What a feature's result proves when only the design's own states record it. `agrees` compares
+/// it with the state the design stores there, if it stores one. An outside cut has another
+/// proof, `contained`, which needs no state: it decides wherever no state agrees, because a state
+/// that disagrees may itself be misplaced.
+fn result_proof(
+    agrees: Option<Result<(), String>>,
+    outside: bool,
+    contained: impl FnOnce() -> Result<history::infer::Fit, String>,
+) -> Result<history::infer::Fit, String> {
+    match agrees {
+        Some(Ok(())) => Ok(history::infer::Fit::Matches(history::infer::Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        })),
+        _ if outside => contained(),
+        Some(Err(why)) => Err(why),
+        None => Err("no recorded result body at this step".to_owned()),
+    }
+}
+
+/// The name of the feature with this id, for a reason.
+fn step_name(history: &history::History, id: u64) -> &str {
+    history
+        .features
+        .iter()
+        .find(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+        .and_then(|feature| feature.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("Unnamed step")
 }
 
 /// The reason a checkpoint walk stops at a feature whose checkpoint it could not check.
@@ -2746,6 +3037,7 @@ impl SolidCraftWriter {
             )
         } else {
             let mut history_report = Report::default();
+            let stored = DesignStates::new(model, report.losses(), true);
             let mut mapping = history::map_with_source_profile_check(
                 model,
                 &mut history_report,
@@ -2756,6 +3048,7 @@ impl SolidCraftWriter {
                     model,
                     step: &step,
                     progress,
+                    stored: &stored,
                 },
                 progress,
                 report.losses(),
@@ -2783,6 +3076,7 @@ impl SolidCraftWriter {
                     checked = Some(verify::Outcome::Matches);
                 }
             }
+            self.measure_states(&mut mapping, checked.as_ref(), &stored, model);
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(
                     model,
