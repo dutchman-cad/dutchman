@@ -1989,10 +1989,6 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
-Loss notes have a stable order across runs: severity, source feature order when known,
-and message. Text views keep their existing component grouping and priority for missing
-or open bodies. JSON reports keep the same fields.
-
 When the disk fills while `convert` or `convert-all` writes a design, report, or
 log, the error names the output path and asks you to free space on that disk.
 A design write failure returns exit code 1. A log write failure prints a warning
