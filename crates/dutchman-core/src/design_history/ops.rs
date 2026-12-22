@@ -988,7 +988,7 @@ fn refuse_surface_of_unnamed_curves(
 
 // A native token is opaque. Only an explicit within-sketch identity can use
 // complete sketch geometry, and the normal carrier proof still applies.
-fn native_sketch_profile(
+pub(super) fn native_sketch_profile(
     selection: &Value,
     feature: &str,
     plan: &Plan,

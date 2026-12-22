@@ -34406,3 +34406,67 @@ fn solidcraft_drills_only_one_of_two_scoped_hole_bodies() {
     assert!((measured[0] - (1000.0 - std::f64::consts::PI * 2.25 * 10.0)).abs() < 0.1);
     assert!((measured[1] - 1000.0).abs() < 0.1);
 }
+
+#[test]
+fn native_sketch_loft_sections_match_stated_regions_and_verify() {
+    let _integration_test = crate::parallel_test();
+    let explicit = loft_history(10.0, |_| {});
+    let mut native = loft_history(10.0, |_| {});
+    let mut design = serde_json::to_value(&native.ir.design).unwrap();
+    for feature in design["features"].as_array_mut().unwrap() {
+        if feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            != Some("loft")
+        {
+            continue;
+        }
+        for section in feature["definition"]["operation"]["value"]["sections"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let sketch = section["form"]["picks"]["value"][0]["target"]["value"]["sketch"].clone();
+            assert!(sketch.is_string(), "{section}");
+            section["form"]["picks"]["value"] = json!([{
+                "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch}}},
+                "native":{"codec":"test","value":{"kind":"integer","value":7}}}]);
+        }
+    }
+    native.ir.design = serde_json::from_value(design).unwrap();
+    let (expected, _) = convert(
+        &explicit,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (mut actual, report) = convert(
+        &native,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // A native pick's region keeps its curve intervals, so the writer names it by a point
+    // inside it; a stated loop region is named as a whole. Nothing else differs.
+    let loft_of = |document: &Value| {
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|f| f["type"] == "loft")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)))
+    };
+    let (stated, named) = (loft_of(&expected), loft_of(&actual));
+    for index in 0..2 {
+        let profiles = &mut actual["features"][named]["sections"][index]["profiles"];
+        assert_eq!(profiles["type"], "points", "{report:?}");
+        assert_eq!(profiles["points"].as_array().unwrap().len(), 1);
+        *profiles = expected["features"][stated]["sections"][index]["profiles"].clone();
+    }
+    assert_eq!(actual, expected, "{report:?}");
+    let Some(cli) = solidcraft() else { return };
+    let (_, report) = convert(
+        &native,
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{report:?}"
+    );
+}

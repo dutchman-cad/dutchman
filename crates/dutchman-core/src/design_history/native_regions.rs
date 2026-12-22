@@ -23,7 +23,16 @@ impl Sketches<'_> {
             if entity.get("construction").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            let row = entity_row(entity, sketch)?.ok_or(REFUSAL)?;
+            if entity
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("text")
+            {
+                return Err("native sketch profiles containing text are not supported yet".into());
+            }
+            let row = entity_row(entity, sketch)
+                .map_err(|reason| format!("native sketch profiles with unread curves or text are not supported yet: {reason}"))?
+                .ok_or("native sketch profiles with unread curves are not supported yet")?;
             let geometry = row.get("geometry").ok_or(REFUSAL)?;
             if kind(geometry) == Some("point") {
                 continue;
@@ -52,6 +61,9 @@ impl Sketches<'_> {
                 // Separation excludes intersections, tangencies, and nesting,
                 // so every circle bounds exactly one independent region.
                 for (other, r) in &circles {
+                    if distance(center, *other) + radius.min(*r) < radius.max(*r) - EPS {
+                        return Err("native sketch regions with holes are not supported yet".into());
+                    }
                     if distance(center, *other) <= radius + r + EPS {
                         return Err(REFUSAL.into());
                     }
@@ -66,7 +78,8 @@ impl Sketches<'_> {
                 .keys()
                 .map(|id| json!({"entity":id}))
                 .collect::<Vec<_>>());
-            let ring = fragments::whole_ring(&boundary, &curves, false)?;
+            let ring = fragments::whole_ring(&boundary, &curves, false)
+                .map_err(|reason| format!("native sketch profiles with open curves or multiple regions are not supported yet: {reason}"))?;
             let mut vertices = Vec::new();
             for edge in ring.as_array().ok_or(REFUSAL)? {
                 let geometry = curves
@@ -124,7 +137,7 @@ impl Sketches<'_> {
             return Err(REFUSAL.into());
         }
         let [outer] = candidates.as_slice() else {
-            return Err(REFUSAL.into());
+            return Err("the native sketch profile has multiple possible regions or no selected region; this is not supported yet".into());
         };
         Ok(json!({"outer":outer,"holes":[]}))
     }

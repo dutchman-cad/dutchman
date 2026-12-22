@@ -1103,3 +1103,13 @@ or bend equivalence: all existing input edge, construction, target-version,
 replay, and geometry checks still apply. A native attachment pick is taken only
 when its identity and witness agree with one edge of the feature's input state.
 Native `inventor:SheetMetalCorner` operations remain unsupported.
+
+## Loft sections that name only their sketch
+
+A loft section that names a sketch through an opaque native pick can use the same complete
+geometry proof as an extrude profile when exactly one closed region is possible. The pick
+stays a sketch section even when a body face shares its plane, unless the source itself
+states the selected face. Multiple possible regions,
+open or unread curves, text, and regions with holes remain unsupported for these picks;
+the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
+restrictions.
