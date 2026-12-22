@@ -1,0 +1,42 @@
+[
+  {
+    "schema": "dutchman.convert/1",
+    "ok": true,
+    "input": {
+      "path": "full.f3d"
+    },
+    "solidcraft": {},
+    "output": {
+      "path": "full.sc"
+    },
+    "mode": "geometry",
+    "losses": []
+  },
+  {
+    "schema": "dutchman.convert/1",
+    "ok": true,
+    "input": {
+      "path": "partial.f3d"
+    },
+    "solidcraft": {},
+    "output": {
+      "path": "partial.sc"
+    },
+    "mode": "partial_history",
+    "losses": []
+  },
+  {
+    "schema": "dutchman.convert/1",
+    "ok": false,
+    "input": {
+      "path": "unsupported.f3d"
+    },
+    "solidcraft": {},
+    "error": {
+      "stage": "decode",
+      "kind": "unsupported",
+      "code": "unsupported",
+      "message": "This synthetic input is not supported yet."
+    }
+  }
+]

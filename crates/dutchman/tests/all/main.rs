@@ -1,6 +1,7 @@
 mod appearance_losses;
 mod background_commands;
 mod batch_report;
+mod batch_summary;
 mod cli;
 mod counts;
 mod diagnostics;
@@ -15,6 +16,7 @@ mod onshape_bearer;
 mod preflight;
 mod progress;
 mod readme;
+mod report_text;
 mod share_links;
 mod sync;
 mod sync_state;

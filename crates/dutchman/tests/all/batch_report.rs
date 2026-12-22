@@ -274,7 +274,7 @@ fn three_synthetic_reports_match_csv_golden() {
     let body = csv.strip_prefix(&format!("{identity}\r\n")).unwrap();
     let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/batch_report/three-reports.golden.csv");
-    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some_and(|value| value == "1") {
         std::fs::write(&golden, body).unwrap();
     }
     // Read bytes: CRLF records and embedded LF in a quoted cell are intentional.
@@ -546,4 +546,46 @@ with open(sys.argv[1], encoding='utf-8', newline='') as stream:
     run();
     assert_eq!(std::fs::read(&csv_path).unwrap(), csv);
     assert_eq!(std::fs::read_to_string(&md_path).unwrap(), md);
+}
+
+#[test]
+fn batch_report_columns_match_documented_order() {
+    let _integration_test = crate::parallel_test();
+    let docs = include_str!("../../../../docs/json.md");
+    let section = docs
+        .split_once("### Whole-folder summaries\n")
+        .unwrap()
+        .1
+        .split("\n### ")
+        .next()
+        .unwrap();
+    let columns: Vec<_> = section
+        .split_once("| Column | Value |\n|---|---|\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').next().unwrap().trim())
+        .collect();
+    assert!(!columns.is_empty(), "Document the batch report columns");
+
+    let (md, csv) = batch_report::render(
+        &[report("synthetic", "history")],
+        std::path::Path::new("converted"),
+    );
+    // The identity line precedes the CSV header; Markdown has a title and totals too.
+    let csv_columns: Vec<_> = csv.lines().nth(1).unwrap().split(',').collect();
+    let md_columns: Vec<_> = md
+        .lines()
+        .find(|line| line.starts_with('|'))
+        .unwrap()
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect();
+    assert_eq!(csv_columns, columns, "CSV columns differ from docs/json.md");
+    assert_eq!(
+        md_columns, columns,
+        "Markdown columns differ from docs/json.md"
+    );
 }

@@ -1130,6 +1130,9 @@ what to share. No diagnostic tool sends anything. Use `doctor` for folder checks
 
 ## Folder doctor and matching STEP
 
+Doctor requires no network access. Its report marks `network_checks` as skipped
+with a plain reason; local checks still run.
+
 Assembly completeness separates `placed` (geometry or child holders) from
 `placed_empty` (leaf parts with no bodies) and `unplaced` (part names mapped to counts
 whose archive positions could not be read). All are included in `placements`;

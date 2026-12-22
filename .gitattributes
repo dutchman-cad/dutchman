@@ -7,3 +7,6 @@
 *.sldprt binary
 *.AD_PRT binary
 *.png binary
+
+# The batch CSV golden holds CRLF record endings on purpose.
+crates/dutchman/tests/batch_report/*.csv -text whitespace=cr-at-eol
