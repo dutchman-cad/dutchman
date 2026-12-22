@@ -985,6 +985,32 @@ profile plane to the stored point, and the report says so. It is not rebuilt
 when the point lies on the profile plane or on the other side of it, when the
 limit names more than one point, or when the limit has an offset or a taper. An
 extrusion can run to the next face on one side or on both.
+
+An extrusion that ends at a plane made from other geometry or placement steps uses the
+plane's stored position. The report then carries the Info code
+`design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
+A plane whose position depends on the configuration still stops the history, and so does a
+plane with no stored position.
+
+### Profiles from several whole sketches
+
+An extrude or a revolve can take two or more whole sketches as its profile. Dutchman writes
+one sweep for each sketch. They share the depth parameters, and the report counts them as the
+one source feature that they come from. The last sweep keeps the source name. A new body
+becomes one new body that the later sweeps join. A pattern or a mirror of the source feature
+repeats all of its sweeps.
+
+The sketches must lie in one plane with the same normal, and an extrude needs a blind,
+symmetric, or through-all end. The history stops there, with the reason, for:
+
+- an intersection, a thin or sheet result, a taper, or an end at the next face or at an object;
+- whole sketches picked together with regions or curves;
+- a cut of the outside of a profile, or an open profile;
+- a new body beside earlier bodies when the source does not name it, and any such revolve;
+- a later step, other than a pattern or a mirror, that names the whole feature.
+
+### Holes and open profiles
+
 A simple hole that ends at the first face it meets gets a fixed depth when one stored
 cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
 face, and has two complete circular rims. The report says that the link to the face is not

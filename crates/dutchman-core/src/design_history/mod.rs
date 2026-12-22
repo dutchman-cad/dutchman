@@ -59,6 +59,7 @@ mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
+mod whole_sketches;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -175,6 +176,8 @@ pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
 /// The stable report subject of this projection.
 const SUBJECT: &str = "design history";
 
+/// An extrude ends at a constructed plane, whose stored position replaces its construction.
+pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
@@ -1093,6 +1096,18 @@ impl Plan {
             if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
                     "the plane keeps its stored position; the link to what the plane was made from isn't kept");
+            }
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/span")
+                    .is_some_and(extent::fixes_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
             }
             for option in ignored {
                 report.push_coded(

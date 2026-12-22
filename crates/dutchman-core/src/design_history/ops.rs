@@ -7,7 +7,7 @@ use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
 
-type Projection = Result<(Value, Vec<String>), String>;
+pub(super) type Projection = Result<(Value, Vec<String>), String>;
 
 /// The model-history operation of a design operation, with the ids of the feature rows it
 /// reads. An operation outside the projected kinds, or one stating an operand not projected
@@ -35,6 +35,10 @@ pub(super) fn project(
             .and_then(Value::as_str)
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
+    }
+    if let Some(result) = super::whole_sketches::project(operation, feature, plan, sketches, binder)
+    {
+        return result;
     }
     match kind(operation) {
         Some("curve") => Err(curve_refusal(payload(operation))),
@@ -1088,7 +1092,7 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     Ok(side)
 }
 
-fn extrude(
+pub(super) fn extrude(
     operation: &Value,
     feature: &str,
     plan: &Plan,
@@ -1308,7 +1312,7 @@ fn extrude(
     Ok((json!({"kind": "extrude", "value": row}), dependencies))
 }
 
-fn revolve(
+pub(super) fn revolve(
     operation: &Value,
     feature: &str,
     plan: &Plan,
