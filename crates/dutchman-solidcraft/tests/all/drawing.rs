@@ -59,6 +59,7 @@ fn group_plan() -> Plan {
                 top,
             ],
             notes: vec![],
+            dimensions: vec![],
         }],
         projection: Some(Angle::Third),
         ..Plan::default()
