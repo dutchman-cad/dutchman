@@ -67,7 +67,7 @@ pub(super) fn project(
                     }) || !super::ops::single_body_proof(feature, plan)?
                     {
                         return Err(
-                            "its split target is unread and one input body is not proven".into(),
+                            "its native split target is not proven to be the one input body".into(),
                         );
                     }
                     json!({"kind":"only_body"})
@@ -103,7 +103,7 @@ pub(super) fn project(
                 {
                     let selection = row.get("targets").ok_or("its split targets are missing")?;
                     let resolved = producer_bodies(selection, feature, plan)
-                        .ok_or("its split producer target has no unique earlier stored body")?;
+                        .ok_or("its split producer target is not a plain pick of an earlier feature with one stored body")?;
                     let (targets, deps) = combine_selection(Some(&resolved), feature, plan)?;
                     dependencies.extend(deps);
                     targets
@@ -114,7 +114,7 @@ pub(super) fn project(
                         .and_then(|targets| input_bodies(targets, feature, plan))
                         .or_else(|_| selection(row.get("targets")))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
-                        state.get("input_of").and_then(Value::as_str) == Some(feature)
+                        super::implicit_input_of(state, feature)
                             && bodies.iter().all(|id| {
                                 state
                                     .get("bodies")
@@ -284,7 +284,7 @@ pub(super) fn project(
             // A sole captured input can carry a local identity distinct from its
             // producer's result. Keep that state binding for the body mapper.
             if let Some(state) = plan.input_topologies.iter().find(|state| {
-                text(state, "input_of") == Some(feature)
+                super::implicit_input_of(state, feature)
                     && state
                         .get("bodies")
                         .and_then(Value::as_array)
@@ -456,7 +456,7 @@ fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its moved bodies have no resolved input state")?;

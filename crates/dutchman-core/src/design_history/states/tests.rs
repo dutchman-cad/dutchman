@@ -924,12 +924,21 @@ fn exact_input_position_survives_a_shared_traversal_boundary() {
     let place = index.outputs.places.get(&feature_id(2)).unwrap();
     let position = place.before.clone();
     let rank = *index.outputs.positions.get(&position).unwrap();
+    let scope = place.scope.definition.as_str();
     // Model two container positions sharing this traversal boundary. The
     // rank alone is ambiguous; the exact stored position remains unique.
     index.input_evaluations.insert(rank, None);
+    index
+        .scope_evaluations
+        .get_mut(scope)
+        .unwrap()
+        .insert(rank, None);
     assert!(index.input_topology(&feature_id(2)).is_some());
-    // Two evaluations of the exact position must still be refused.
-    index.pinned_evaluations.insert(position, None);
+    // Another scope stating this position does not make ours ambiguous.
+    index.pinned_evaluations.insert(position.clone(), None);
+    assert!(index.input_topology(&feature_id(2)).is_some());
+    // Two evaluations of the exact position in our scope must still be refused.
+    index.scoped_positions.insert((scope, position), None);
     assert!(index.input_topology(&feature_id(2)).is_none());
 }
 

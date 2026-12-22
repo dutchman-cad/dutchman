@@ -1231,6 +1231,18 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         piece = format!("{base} ({n})");
         n += 1;
     }
+    let prior: Vec<String> = ctx
+        .named_bodies
+        .iter()
+        .filter(|(_, name)| *name == target)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let prior_generated: Vec<(String, String)> = ctx
+        .generated_bodies
+        .iter()
+        .filter(|(_, name)| *name == target)
+        .map(|(id, _)| id.clone())
+        .collect();
     ctx.named_bodies.retain(|(_, name)| *name != target);
     ctx.generated_bodies.retain(|(_, name)| *name != target);
     if let (2, Some((kept, _)), Some((cut, _))) = (outputs.len(), kept, cut) {
@@ -1251,9 +1263,18 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         };
         ctx.named_bodies.retain(|(_, name)| name != discard);
         ctx.generated_bodies.retain(|(_, name)| name != discard);
-        if let [output] = outputs.as_slice() {
-            ctx.named_bodies.push((output.clone(), keep.clone()));
+        // One piece is left, so it is the target: it keeps a name even when its outputs
+        // do not say which side it lies on.
+        if !ctx.named_bodies.iter().any(|(_, name)| name == keep) {
+            match outputs.as_slice() {
+                [output] => ctx.named_bodies.push((output.clone(), keep.clone())),
+                _ => ctx
+                    .named_bodies
+                    .extend(prior.into_iter().map(|id| (id, keep.clone()))),
+            }
         }
+        ctx.generated_bodies
+            .extend(prior_generated.into_iter().map(|id| (id, keep.clone())));
         ctx.extra.push(split);
         Ok(feature(source, ctx, "remove", json!({"bodies":[discard]})))
     } else {
@@ -1381,6 +1402,62 @@ mod tests {
 #[cfg(test)]
 mod kept_split_tests {
     use super::*;
+
+    fn run(ctx: &mut Context, targets: Value, kept: Value) -> Result<Value, String> {
+        ctx.planes.insert(
+            "datum".into(),
+            super::super::datum::Frame {
+                origin: [0.0; 3],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        split(
+            &json!({"id":"split","outputs":[]}),
+            &json!({"targets":targets,"tool":{"kind":"plane","value":{"plane":"datum"}},"kept":kept}),
+            ctx,
+        )
+    }
+
+    #[test]
+    fn the_kept_piece_stays_named_without_outputs() {
+        for (flag, name) in [(false, "Block"), (true, "Block (split)")] {
+            let model = json!({});
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            run(
+                &mut ctx,
+                json!({"kind":"bodies","value":["input"]}),
+                json!({"kind":"side","value":{"side":{"kind":"literal","value":flag}}}),
+            )
+            .unwrap();
+            assert_eq!(
+                ctx.named_bodies,
+                vec![("input".to_owned(), name.to_owned())]
+            );
+        }
+    }
+
+    #[test]
+    fn the_only_body_must_be_the_one_named_body() {
+        let only = json!({"kind":"only_body"});
+        let all = json!({"kind":"all","value":{}});
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("input".into(), "Block".into()));
+        let out = run(&mut ctx, only.clone(), all.clone()).unwrap();
+        assert_eq!(out["body"], "Block");
+        for unnamed in [false, true] {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("input".into(), "Block".into()));
+            ctx.unnamed_bodies = unnamed;
+            if !unnamed {
+                ctx.named_bodies.push(("other".into(), "Plate".into()));
+            }
+            let why = run(&mut ctx, only.clone(), all.clone()).unwrap_err();
+            assert!(why.contains("only earlier named body"), "{why}");
+        }
+    }
 
     #[test]
     fn kept_sides_follow_cadir_orientation_and_all_keeps_both() {

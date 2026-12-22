@@ -3740,7 +3740,9 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
         match super::suppressed(row)? {
             Some(false) => {},
             Some(true) => continue,
-            None => return Err("unread Boolean targets are not supported yet when an earlier feature's suppression is not stated".into()),
+            None => {
+                return Err("its one input body is not proven: an earlier feature does not state whether it is suppressed".into())
+            }
         }
         match kind(operation) {
             Some("sketch" | "datum") => continue,

@@ -521,3 +521,44 @@ fn known_control_is_checked_before_unread_options_and_other_sources_stay_refused
     op["value"]["native_options"] = json!({});
     assert!(normalize(&op).unwrap_err().contains("kept pieces"));
 }
+
+#[test]
+fn split_projection_needs_one_body_for_an_unread_or_native_target() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let datum = "test:design:feature#1";
+    for (id, position) in [("seed", 0), (datum, 1), ("second", 2), ("split", 3)] {
+        plan.positions.insert(id.into(), position);
+    }
+    let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
+    plan.features.insert("seed".into(), seed.clone());
+    plan.features.insert(
+        datum.into(),
+        json!({"definition":{"operation":{"kind":"datum","value":{}}}}),
+    );
+    plan.features.insert(
+        "second".into(),
+        json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
+    );
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let native = inventor_split(json!({"kind":"all","value":{}}), false);
+    let mut unread = native.clone();
+    unread["value"]["mode"]["targets"]["picks"] = json!({"kind":"unread"});
+    for (op, refusal) in [(&native, "native split target"), (&unread, "unread")] {
+        plan.features.insert(
+            "second".into(),
+            json!({"definition":{"operation":{"kind":"sketch","value":{}}}}),
+        );
+        let (row, _) = project(op, "split", &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["targets"], json!({"kind":"only_body"}));
+        plan.features.insert("second".into(), seed.clone());
+        let why = project(op, "split", &plan, &sketches, &binder).unwrap_err();
+        assert!(why.contains(refusal), "{why}");
+    }
+    let mut unstated = seed.clone();
+    unstated.as_object_mut().unwrap().remove("suppressed");
+    plan.features.insert("second".into(), unstated);
+    let why = project(&unread, "split", &plan, &sketches, &binder).unwrap_err();
+    assert!(why.contains("whether it is suppressed"), "{why}");
+}

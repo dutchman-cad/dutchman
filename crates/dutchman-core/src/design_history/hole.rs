@@ -1092,7 +1092,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         || plan
             .input_topologies
             .iter()
-            .any(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+            .any(|s| super::implicit_input_of(s, feature))
     {
         return Ok(false);
     }
