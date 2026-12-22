@@ -231,12 +231,24 @@ fn kept_features_note(report: &Value) -> String {
                     )
             })
         });
+    // Only the check itself knows that it compared them. In an assembly it says so for one part,
+    // which proves nothing about the others.
+    let compared = report
+        .pointer("/verification/reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
+        && report
+            .pointer("/history/parts")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
     let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
         // A report from an older version, which did not record it.
         None => "This report does not say whether they match the original.".to_owned(),
-        Some(0) if builds => {
+        Some(0) if compared => {
             "The bodies they build match the ones the original stores at that point.".to_owned()
         }
+        // Features re-applied to the final body, or a base feature: nothing was compared.
+        Some(0) if builds => "They were not compared with the original.".to_owned(),
         Some(0) => "They are sketches, which build no shape to compare.".to_owned(),
         Some(1) => "The position and shape of 1 of them could not be confirmed against the \
                     original, so check it before you edit it."
@@ -3727,7 +3739,38 @@ mod plain_note_tests {
                 "{note}"
             );
         }
-        assert!(counted(0, "extrude").contains("match the ones the original stores"));
+        // Nothing counted is not a match: the check has to say that it compared them.
+        for kind in ["extrude", "base_feature"] {
+            let note = counted(0, kind);
+            assert!(
+                note.contains("were not compared with the original"),
+                "{note}"
+            );
+            assert!(!note.contains("match"), "{note}");
+        }
+        let mut reapplied = replayed.clone();
+        reapplied["history"] = json!({"unchecked": 0, "reapplied": 1,
+            "features": [{"kind": "hole", "status": "mapped", "reapplied": true}]});
+        let note = unverified_history(&reapplied, true).unwrap();
+        assert!(
+            note.contains("were not compared") && !note.contains("match"),
+            "{note}"
+        );
+        let mut compared = replayed.clone();
+        let reason = format!(
+            "{}; the bodies they make match the ones the original stores at that point",
+            compared["verification"]["reason"].as_str().unwrap()
+        );
+        compared["verification"]["reason"] = json!(reason);
+        compared["history"] = json!({"unchecked": 0,
+            "features": [{"kind": "extrude", "status": "mapped"}]});
+        assert!(unverified_history(&compared, true)
+            .unwrap()
+            .contains("match the ones the original stores"));
+        compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
+        assert!(!unverified_history(&compared, true)
+            .unwrap()
+            .contains("match"));
         assert!(!counted(0, "sketch").contains("match"));
         assert!(
             !cli.contains("--no-verify") && !cli.contains("STEP export"),
