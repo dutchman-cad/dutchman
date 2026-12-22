@@ -4,6 +4,7 @@
 //! `history/params/expression.rs` checks dimensions of mapped expressions but gives no values,
 //! so it cannot serve here.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub(super) use super::inputs::InputKind;
@@ -88,20 +89,28 @@ struct Defaults {
     length: f64,
     angle: f64,
     mass: f64,
+    area: f64,
+    volume: f64,
 }
 
 impl Defaults {
+    /// Bare numbers are in the parameter's unit. An area or a volume without one follows the
+    /// design's length unit, `scale`, whatever the unit of a length parameter.
     fn for_unit(name: &str, scale: f64) -> Defaults {
         let mut defaults = Defaults {
             length: scale,
             angle: RADIANS,
             mass: 1000.0,
+            area: scale * scale,
+            volume: scale * scale * scale,
         };
         if let Some(u) = unit(name.trim()) {
             match u.dims {
                 LENGTH => defaults.length = u.v,
                 ANGLE => defaults.angle = u.v,
                 MASS => defaults.mass = u.v,
+                AREA => defaults.area = u.v,
+                VOLUME => defaults.volume = u.v,
                 _ => {}
             }
         }
@@ -111,8 +120,8 @@ impl Defaults {
     fn scale(self, dims: [i8; 3]) -> f64 {
         match dims {
             LENGTH => self.length,
-            AREA => self.length * self.length,
-            VOLUME => self.length * self.length * self.length,
+            AREA => self.area,
+            VOLUME => self.volume,
             ANGLE => self.angle,
             MASS => self.mass,
             _ => 1.0,
@@ -129,14 +138,19 @@ pub(super) fn reported(value: Value, kind: InputKind) -> f64 {
     })
 }
 
-pub(super) fn from_reported(v: f64, kind: InputKind) -> Value {
-    match kind {
-        InputKind::Length => Value { v, dims: LENGTH },
-        InputKind::Angle => Value {
-            v: v * RADIANS,
-            dims: ANGLE,
-        },
-        InputKind::Unitless | InputKind::Other => number(v),
+pub(super) fn from_reported(v: f64, unit_name: &str) -> Value {
+    let dims = dims_of_unit(unit_name);
+    Value {
+        v: if dims == ANGLE { v * RADIANS } else { v },
+        dims,
+    }
+}
+
+/// The powers a parameter in this unit has.
+fn dims_of_unit(name: &str) -> [i8; 3] {
+    match kind_of_unit(name) {
+        InputKind::Other => unit(name.trim()).map_or(NONE, |u| u.dims),
+        kind => kind_dims(kind),
     }
 }
 
@@ -153,9 +167,9 @@ fn kind_dims(kind: InputKind) -> [i8; 3] {
     }
 }
 
-fn to_kind(value: Value, kind: InputKind, defaults: Defaults) -> Result<Value, String> {
-    let dims = kind_dims(kind);
-    let out = if kind == InputKind::Other || value.dims == dims {
+/// `value` with the powers `dims`, a bare number taking the default unit.
+fn to_dims(value: Value, dims: [i8; 3], defaults: Defaults) -> Result<Value, String> {
+    let out = if value.dims == dims {
         value
     } else if value.dims == NONE {
         Value {
@@ -183,7 +197,7 @@ pub(super) fn evaluate(
     scale: f64,
 ) -> Result<f64, String> {
     let defaults = Defaults::for_unit("", scale);
-    let value = to_kind(parse(text, lookup, defaults)?, kind, defaults)?;
+    let value = to_dims(parse(text, lookup, defaults)?, kind_dims(kind), defaults)?;
     Ok(if kind == InputKind::Angle {
         value.v / RADIANS
     } else {
@@ -238,7 +252,7 @@ pub(super) fn resolve(sources: &[Source], scale: f64) -> HashMap<String, Result<
             let value = match &source.refused {
                 Some(why) => Err(why.clone()),
                 None => parse(&source.expression, &lookup, defaults)
-                    .and_then(|value| to_kind(value, kind_of_unit(&source.unit), defaults)),
+                    .and_then(|value| to_dims(value, dims_of_unit(&source.unit), defaults)),
             };
             done.insert(source.name.clone(), value);
             stack.pop();
@@ -277,7 +291,8 @@ fn lex(text: &str) -> Result<Vec<Spaced>, String> {
     if text.len() > MAX_LENGTH {
         return Err("the expression is too long".to_owned());
     }
-    let text = defined(text).trim_start();
+    let text = folded(text);
+    let text = defined(&text).trim_start();
     let chars: Vec<char> = text.strip_prefix('=').unwrap_or(text).chars().collect();
     let at = |i: usize| chars.get(i).copied();
     let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
@@ -386,6 +401,26 @@ fn lex(text: &str) -> Result<Vec<Spaced>, String> {
     Ok(tokens)
 }
 
+/// The ASCII character a full-width form stands for, as Japanese, Chinese, and Korean input
+/// methods type them: the set SolidCraft folds, which leaves letters as they are.
+fn ascii_form(c: char) -> char {
+    match c {
+        '\u{ff05}' | '\u{ff08}'..='\u{ff19}' | '\u{ff3e}' => {
+            char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c)
+        }
+        '\u{3000}' => ' ',
+        _ => c,
+    }
+}
+
+fn folded(text: &str) -> Cow<'_, str> {
+    if text.chars().all(|c| ascii_form(c) == c) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().map(ascii_form).collect())
+    }
+}
+
 /// The expression of a definition (`name = expression`), or `text` itself.
 fn defined(text: &str) -> &str {
     let Some((name, expression)) = text.split_once('=') else {
@@ -441,10 +476,11 @@ fn fraction(chars: &[char], mut i: usize, in_call: bool) -> Option<(f64, usize)>
 /// Whether `text` is just a number, with or without a unit. SolidCraft reads such a feature
 /// input in millimeters or degrees, whatever unit the design is in.
 pub(super) fn is_literal(text: &str) -> bool {
-    if defined(text) != text {
+    let text = folded(text);
+    if defined(&text) != text {
         return false;
     }
-    let Ok(tokens) = lex(text) else {
+    let Ok(tokens) = lex(&text) else {
         return false;
     };
     let mut tokens = tokens.into_iter().map(|t| t.token).peekable();

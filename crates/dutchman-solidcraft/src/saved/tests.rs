@@ -428,3 +428,75 @@ fn every_active_step_is_measured_unless_it_cannot_be() {
     let unmeasured = [json!({}), answer(json!([{"closed": true}]), Value::Null)];
     assert!(step_measures(&steps[..1], &unmeasured).is_empty());
 }
+
+#[test]
+fn a_sketch_two_components_use_is_listed_once_in_timeline_order() {
+    let extrude = |id: u64, component: u64| {
+        json!({"id": id, "name": format!("E{id}"), "type": "extrude", "sketch": 2,
+            "component": component, "extent": {"distance": "5"}})
+    };
+    let mut document = design(json!([
+        {"id": 1, "name": "Root", "type": "box"},
+        {"id": 2, "name": "Shared", "type": "sketch"},
+        extrude(3, 7),
+        extrude(4, 8),
+        {"id": 5, "name": "Last", "type": "sketch", "component": 7}
+    ]));
+    document["components"] =
+        json!([{"id": 7, "name": "A", "parent": 0}, {"id": 8, "name": "B", "parent": 0}]);
+    let (mapping, _) = read_value(&document).history().unwrap();
+    let ids: Vec<_> = mapping
+        .outcomes
+        .iter()
+        .map(|o| o.source_id.as_deref())
+        .collect();
+    assert_eq!(ids, ["1", "2", "3", "4", "5"].map(Some));
+    let sketches: Vec<_> = mapping.sketches.iter().map(|row| &row["id"]).collect();
+    assert_eq!(sketches, [2, 5]);
+}
+
+/// The values `solidcraft-cli` gives, which the Fusion script is held to as well.
+#[test]
+fn the_shared_table_of_expressions_holds() {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../dutchman-fusion/tests/expressions.json"
+    ))
+    .unwrap();
+    let source = |name: &str, row: &Value| expr::Source {
+        name: name.to_owned(),
+        expression: row["expression"].as_str().unwrap().to_owned(),
+        unit: row["unit"].as_str().unwrap().to_owned(),
+        model: false,
+        refused: None,
+    };
+    let mut wrong = Vec::new();
+    for case in table["cases"].as_array().unwrap() {
+        let mut sources: Vec<_> = table["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| source(p["name"].as_str().unwrap(), p))
+            .collect();
+        sources.push(source("case under test", case));
+        let unit = case["unit"].as_str().unwrap();
+        let found = expr::resolve(&sources, 1.0)["case under test"]
+            .as_ref()
+            .ok()
+            .map(|value| expr::reported(*value, expr::kind_of_unit(unit)));
+        let same = match (found, case.get("value").and_then(Value::as_f64)) {
+            (Some(found), Some(value)) => (found - value).abs() <= 1e-9 * value.abs().max(1.0),
+            (found, value) => found.is_none() && value.is_none(),
+        };
+        if !same {
+            wrong.push(format!("{} in {unit:?}: {found:?}", case["expression"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn full_width_forms_read_as_ascii() {
+    assert!(expr::is_literal("\u{ff12}\u{3000}mm"));
+    assert!(!expr::is_literal("\u{ff11} \u{ff0b} \u{ff12}"));
+    assert_eq!(length("\u{ff11} \u{ff0b} \u{ff12} mm"), Ok(3.0));
+}

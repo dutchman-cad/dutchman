@@ -4,7 +4,10 @@
   {"name": "W", "expression": "10 mm", "unit": "mm"},
   {"name": "A", "expression": "30", "unit": "deg"},
   {"name": "N", "expression": "1 in", "unit": "in"},
-  {"name": "K", "expression": "3", "unit": ""}
+  {"name": "K", "expression": "3", "unit": ""},
+  {"name": "S", "expression": "2", "unit": "cm²"},
+  {"name": "V", "expression": "2", "unit": "cm³"},
+  {"name": "M", "expression": "2", "unit": "kg"}
  ],
  "cases": [
   {"expression": "2 + 3 * 4", "unit": "mm", "value": 14.0},
@@ -148,6 +151,24 @@
   {"expression": "2 + 1 mm", "unit": "in", "value": 51.8},
   {"expression": "N * 2", "unit": "in", "value": 50.8},
   {"expression": "1/2 + 1/4", "unit": "in", "value": 19.05},
-  {"expression": "W", "unit": "in", "value": 10.0}
+  {"expression": "W", "unit": "in", "value": 10.0},
+  {"expression": "sqrt(2 mm^2 + 2)", "unit": "in", "value": 2.0},
+  {"expression": "(1 mm * 1 mm + 3) / (1 mm)", "unit": "in", "value": 4.0},
+  {"expression": "sqrt(1 mm^2 + 3)", "unit": "mm", "value": 2.0},
+  {"expression": "floor(2.5 mm * 10 mm) / (1 mm)", "unit": "in", "value": 25.0},
+  {"expression": "(1 ml + 1) / (1 mm^2)", "unit": "in", "value": 1001.0},
+  {"expression": "(1 g + 1) / (1 g)", "unit": "in", "value": 25425.4},
+  {"expression": "(W * W + 1) / W", "unit": "in", "value": 10.1},
+  {"expression": "1 ml + 1", "unit": "cm²"},
+  {"expression": "(1 cm * 1 cm + 1) / (1 cm)", "unit": "cm²"},
+  {"expression": "floor(2.6)", "unit": "kg", "value": 2000.0},
+  {"expression": "floor(1234 mm^2)", "unit": "cm²", "value": 1200.0},
+  {"expression": "floor(S / 3)", "unit": "cm²", "value": 0.0},
+  {"expression": "lt(S, 3)", "unit": "cm²", "value": 100.0},
+  {"expression": "if(1, 2, S)", "unit": "cm²", "value": 200.0},
+  {"expression": "lt(S, 3)", "unit": "", "value": 0.0},
+  {"expression": "S / S + 1", "unit": "", "value": 2.0},
+  {"expression": "mod(M, 3)", "unit": "kg", "value": 2000.0},
+  {"expression": "hypot(S, 1)", "unit": "cm²", "value": 223.60679775}
  ]
 }

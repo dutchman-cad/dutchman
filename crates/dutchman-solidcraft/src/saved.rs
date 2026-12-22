@@ -274,8 +274,10 @@ impl SavedDesign {
         }
         let mut sketches = Vec::new();
         let mut outcomes = Vec::new();
+        let mut parameter_values = BTreeMap::new();
         for part in &self.parts {
             sketches.extend(part.mapping.sketches.iter().cloned());
+            parameter_values.extend(part.mapping.parameter_values.clone());
             outcomes.extend(part.mapping.outcomes.iter().cloned().map(|mut outcome| {
                 outcome.name = Some(format!(
                     "{}: {}",
@@ -285,12 +287,24 @@ impl SavedDesign {
                 outcome
             }));
         }
+        // Parts share sketches, and each step is listed once, in the design's order.
+        outcomes.sort_by_key(|outcome| outcome.ordinal);
+        outcomes.dedup_by_key(|outcome| outcome.ordinal);
+        let order: HashMap<&str, Option<u64>> = outcomes
+            .iter()
+            .filter_map(|outcome| Some((outcome.source_id.as_deref()?, outcome.ordinal)))
+            .collect();
+        sketches.sort_by_cached_key(|row| {
+            let id = row.get("id").and_then(Value::as_u64)?.to_string();
+            order.get(id.as_str()).copied().flatten()
+        });
+        sketches.dedup();
         Some((
             MappedHistory {
                 features: Err("features in several components are not supported yet".to_owned()),
                 sketches,
                 outcomes,
-                parameter_values: first.mapping.parameter_values.clone(),
+                parameter_values,
             },
             Arc::clone(&first.parameters),
         ))
@@ -717,8 +731,7 @@ pub fn evaluated_rows(rows: &[Value], parameters: &[SavedParameter]) -> Result<V
         .map(|p| {
             (
                 p.name.as_str(),
-                p.value
-                    .map(|v| expr::from_reported(v, expr::kind_of_unit(&p.unit))),
+                p.value.map(|v| expr::from_reported(v, &p.unit)),
             )
         })
         .collect();
