@@ -2203,3 +2203,8 @@ are retained as trimmed regions; the ordered outer loop and holes must close.
 This supports regions bounded by intersecting sketch lines without selecting the
 whole sketch. Missing, ambiguous, off-carrier, or open boundaries remain blocked.
 Opaque native profile identifiers still need decoded boundary data.
+A translated extrusion start profile is reported as a fixed helper sketch. Its
+source constraints are not copied. Stored result checks must confirm the prescribed
+start and direction; otherwise Dutchman keeps the original geometry. A blend
+refusal that reports a distant rebuilt edge identifies the preceding source
+checkpoint to help investigate that checkpoint and its predecessors.
