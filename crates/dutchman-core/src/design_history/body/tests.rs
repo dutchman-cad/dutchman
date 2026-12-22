@@ -262,3 +262,41 @@ fn native_body_edge_witness_requires_unique_input_ownership() {
     plan.input_topologies[0]["face_owners"] = json!([]);
     assert!(input_bodies(&selection, "consumer", &plan).is_err());
 }
+
+#[test]
+fn split_face_normalization_preserves_sketch_tools() {
+    for (kind, ids) in [
+        ("sketch", vec!["test:model:sketch#1"]),
+        (
+            "sketch_entity",
+            vec!["test:model:sketch-entity#1", "test:model:sketch-entity#2"],
+        ),
+    ] {
+        let picks: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"target":{"kind":kind,"value":id}}))
+            .collect();
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+            "mode":{"kind":"by_tools","targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"entity","value":{}},"resolved":[{"kind":"face","value":"test:model:face#1"}]}]}},
+                "tools":{"kind":"geometry","tools":selection,"extend":{"kind":"extended"}},"method":{"kind":"intersect"}}}});
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_face");
+        assert_eq!(
+            row["value"]["method"],
+            json!({"kind":"surface_intersection","extend":true})
+        );
+        if kind == "sketch" {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"sketch","value":ids[0]})
+            );
+        } else {
+            assert_eq!(
+                row["value"]["tool"],
+                json!({"kind":"path","value":selection})
+            );
+        }
+    }
+}

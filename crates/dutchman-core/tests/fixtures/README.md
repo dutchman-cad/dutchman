@@ -636,6 +636,10 @@ Outside-cut bounds regressions also construct selected-loop profiles and two-sid
 in code using the same generic block fixture; no CAD files are added.
 
 
+The CLI test `convert_all_reports_case_insensitive_output_collisions_on_every_platform`
+generates two OpenSCAD cuboids in code with generic dimensions, in separate input folders.
+It adds no fixture files.
+
 The incomplete STEP tests in `tests/all/decode.rs` generate
 `cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
 in memory. They cut the resulting text halfway through DATA or immediately
@@ -695,6 +699,17 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+Project ZIP path safety tests in `crates/dutchman-web/src/upload.rs` build their ZIPs
+in code with `zip::ZipWriter`, using arbitrary entry names and short text payloads.
+They contain no CAD designs.
+
+The `convert_all_keeps_flattened_duplicate_names_and_reports_each_output` CLI test
+copies `generated_unit_cube.f3d` above unchanged into two temporary subfolders
+to exercise colliding output names. No additional CAD fixture is stored.
+The convert-all selection examples in `docs/guide.md` are tested in
+`crates/dutchman/src/batch.rs` with temporary folders and empty files created
+in code. These synthetic path-only inputs are never decoded as CAD files.
+
 `tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
 and replaces its header signature with zeros to check incomplete-file messages.
 No modified native files are stored.

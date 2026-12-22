@@ -32,6 +32,10 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools, and JSON reports are unchanged.
 
+When Onshape history falls back to the established reader, the report keeps
+`onshape/history.rollback-unread` where the file states no rollback position. Every other
+finding comes from the reader that was used. Report schemas are unchanged.
+
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -74,6 +78,9 @@ rows and `verification` describe CADIR mapping and comparison with the bundle's
 STEP export; see [Onshape](onshape.md). Compressed default-plane and sketch-region
 queries use these existing rows and codes too. Unresolved source boundaries report
 a specific reason under `onshape/history.not-supported`; no report field changes.
+A source boundary that the bundle states only in part reports
+`onshape/history.evaluation-boundary-partial`; the features that depend on it keep their
+refusals, and later records still convert.
 Derived inserts add the history kind `design_reference`. A target below SolidCraft
 0.44 reports the Degraded map-stage loss `design/reference.frozen`: its derived bodies
 remain as a frozen import and following supported booleans stay editable. Unresolved or
@@ -268,6 +275,10 @@ Older workers can omit both fields; readers treat them as unknown.
 
 Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
+For `convert-all`, the batch total also includes skipped files and planning failures,
+which count as completed when discovery finishes. The final `job.done` and `job.total`
+therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.
@@ -354,6 +365,13 @@ report schemas and field names are unchanged.
 | 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
+Disk-full failures while saving a design return code 1. A log write failure
+prints a warning on stderr and keeps the conversion's exit code, including
+code 0 for a successful conversion. The message names the output path and asks
+you to free disk space. A failed write
+never publishes a partial file or replaces an existing file. A design already
+saved before a log failure remains available. No report fields change.
+
 ## MCP conversion pre-read
 
 `convert` with `dry_run: true` returns `ok: true`, `estimate`, `choices` (as below),
@@ -437,7 +455,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
-| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.68`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.54.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.60) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
+| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.69`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.58.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.60) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
 | `verify` | SolidCraft output: false when SolidCraft checking was turned off (`--no-verify`, MCP `verify: false`), true otherwise. Kept out of `choices` so it never changes when a journal entry is reused. The text reports use it to say whether an unchecked history needs checking turned back on or only a STEP export beside the file. |
 | `part_positions` | Per-conversion placement summary: `mode`, `total`, and disjoint rule counts `displayed`, `current`, `first_placed` whose sum equals `total`. `displayed` counts saved-scene poses, directly bound or derived from agreeing displayed children, which take precedence without the current-pose guards. `bound_displayed` and `derived_holders` partition `displayed`. Only bound rows are used; an absent arena supplies none. `derived_holders` counts world poses inferred bottom-up from displayed children whose estimates agree within 0.001 mm and 1e-6 rotation entries; `holder_conflicts` counts disagreements; the holder keeps its first placement. In Smart a displayed holder whose subtree would leave the grown bounds is counted under `bounds` and reverts with everything inside it, so `derived_holders` counts only holders still displayed. `fallbacks` counts `no_current_pose`, `ambiguous`, `unsupported`, `joints`, `bounds`, and `instances`. Fallback reasons can overlap for ambiguous carriers and are not a partition. Counts describe source occurrences including holders, excluding extra history representations. Smart keeps first placements for unsupported checks; bounds use conservative geometry envelopes. The matching Info note has subject `part positions`. `assumed` lists each part (not holders) whose position nothing confirms, as `{"part", "reason"}`, with `part` naming what holds it, outermost first: `identity` (the placement could not be read and the part sits at its design's origin; a Degraded loss names these), `later_pose_unused` (the file holds a later pose that was not used), or `only_stored_pose` (the stored pose is all the file holds and no joint holds the part). The last two are usually right, so an Info note names the first 20. With `first-placed`, only `identity` is listed, since that mode ignores later poses by choice. The anonymous report leaves part names out. A non-assembly read has zero counts; decode refusals may have no summary. |
@@ -498,6 +516,14 @@ independent sketches may remain. Numerical `eval` also includes legitimate hidde
 prefix bodies; use `document.inspect` body `visible` flags for final-shape comparisons.
 
 When confirming an inferred profile against stored bodies, Dutchman also compares available per-body volumes using the final verification's relative volume tolerance, and face counts when both sides provide them. A mismatch refuses the inferred region and names the differing measure in its reason. Missing measures keep the existing center check.
+
+A part converted with `--stop-at-feature N`, where N is short of the end, has an `Info` loss
+with code `history/cut-on-request`, subject `part`, and the message "its history stops at
+feature N of M". Its stored shape stays the finished design's, so SolidCraft output writes the
+kept history as a partial history that stops there ("history stopped at the feature where its
+history was cut on request"), and no kept feature is compared with the finished shape. The
+partial history's feature counts are those of the kept history. A cut that leaves out only
+sketches or other features that build nothing is still written as partial.
 
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
@@ -647,7 +673,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.68 patches are current; 0.69 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.69 patches are current; 0.70 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -785,7 +811,7 @@ For older targets, `history.features[].reason` says
 `needs SolidCraft 0.25 patch 1 or newer (target 0.18)` (with the actual target), and the history
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
-CLI's version is used, even with `--no-verify`, else the default (currently 0.60). The supported rolling 14-day window is currently 0.56–0.68;
+CLI's version is used, even with `--no-verify`, else the default (currently 0.60). The supported rolling 14-day window is currently 0.58–0.69;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -1329,6 +1355,9 @@ followed), several at a time (`--jobs N`, default: the machine's cores, at most 
 design goes to `DIR`, keeping the folder layout below each folder named. A file that fails
 does not stop the others.
 
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+
 ```json
 {"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
@@ -1343,13 +1372,32 @@ fields also appear in the per-file text summary. Planned names are reserved usin
 case-insensitive comparisons; later collisions get `-2`, `-3`, and so on, even
 with `--replace`.
 
+Report paths are preserved as supplied, rather than rebased to the batch input folder or
+output folder. For ordinary local files and folders, `results[].input.path` includes the
+input folder argument and its subfolders; `results[].output.path` includes `--out-dir`
+and the mirrored subfolders. Absolute arguments produce absolute paths; relative
+arguments produce paths relative to the process's working directory. Input and output
+arguments can independently be absolute or relative. The text report on stdout and
+`DIR/dutchman.log` use the same paths. Spaces and non-ASCII characters are preserved.
+For example, from the working directory, input folder `batch café` and output folder
+`sortie été` report `batch café/pièces détachées/unit cube.f3d` and
+`sortie été/pièces détachées/unit cube.sc` (using the platform's path separators).
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when every file converted; the exit code is then 0, else 1.
+when no conversions failed, including when there was nothing to convert. The exit
+code is then 0, else 1; skipped files do not count as failures.
+
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
 
 For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
 part in that folder is converted. `skipped_revisions` lists each older save as
@@ -1358,6 +1406,16 @@ These skips count in `skipped`, separately from `skipped_by_extension`. Explicit
 arguments are converted as named. A numbered save strips exactly one revision suffix
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
 These report additions retain `dutchman.convert-all/1`; existing fields keep their types.
+
+
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
+and control characters with `_`. Remove trailing dots and spaces from the stem
+and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
+names such as `NUL`, `COM1`, and `LPT1`). An empty stem becomes `_`. Safe names keep their
+spelling. Trailing dots, spaces, and reserved device names are escaped on every platform.
+Collisions use the existing numbered-name policy. Each affected batch
+conversion report records the original path in `output.requested_path` and explains
+the change in `output.note`, alongside the actual `output.path`.
 
 Each file converts in a process of its own. One that runs past `--timeout` or holds more than
 `--max-memory` is stopped and fails alone, its `error.stage` the stage it had reached; so does
@@ -2609,7 +2667,11 @@ The Markdown and CSV files are named `dutchman-batch-report.md` and
 `dutchman-batch-report.csv`. Columns are Input path, Output path, Outcome, and
 First reason. Directly below the Markdown heading, a totals line counts all
 files and each of the four outcomes, including zero categories, using “1 file”
-for a single file. CSV contains only its header and one row per file.
+for a single file. Both files begin with a build identity line. After that line,
+CSV contains its column header and one row per file. CSV is UTF-8 without a byte
+order mark (BOM), with comma delimiters and CRLF row endings; quoted cells may
+contain embedded line breaks. For Excel on Windows, import as UTF-8 and skip the
+identity line as described in the [user guide](guide.md#batch-report).
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by

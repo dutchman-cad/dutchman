@@ -496,7 +496,7 @@ fn selected_edges<'a, 'b>(
     ctx: &Context<'a>,
 ) -> Result<(&'a Value, &'b [Value]), String> {
     if selection.get("kind").and_then(Value::as_str) != Some("historical") {
-        return Err("its edge selection needs this feature's input edge geometry".to_owned());
+        return Err("its edge pick can't be matched to the model before it".to_owned());
     }
     let state = selection
         .pointer("/value/state")

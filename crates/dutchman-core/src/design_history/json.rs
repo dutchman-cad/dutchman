@@ -30,6 +30,20 @@ pub(super) fn payload(value: &Value) -> &Value {
     value.get("value").unwrap_or(&Value::Null)
 }
 
+/// Whether a selection anchor is the consumer's input state: `input`, or the state right after
+/// `input_after`, the feature the stored input state follows. Any other anchor is not.
+pub(super) fn at_input(at: &Value, input_after: Option<&str>) -> bool {
+    at == &json!({"kind":"input"})
+        || input_after.is_some_and(|feature| {
+            at == &json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature}}})
+        })
+}
+
+/// The feature a stored input state follows, when it states one.
+pub(super) fn state_input_after(state: &Value) -> Option<&str> {
+    state.get("input_after").and_then(Value::as_str)
+}
+
 /// The kind and id of a container member.
 pub(super) fn member(value: &Value) -> Option<(&str, &str)> {
     Some((kind(value)?, payload(value).as_str()?))
