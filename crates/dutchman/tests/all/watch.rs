@@ -22,6 +22,10 @@ fn cube(path: &Path) {
 }
 
 fn watch(input: &Path, output: &Path, settle: &str) -> Output {
+    watch_with(input, output, settle, &[])
+}
+
+fn watch_with(input: &Path, output: &Path, settle: &str, extra: &[&str]) -> Output {
     Drained::spawn(
         Command::new(env!("CARGO_BIN_EXE_dutchman"))
             .arg("watch")
@@ -36,7 +40,8 @@ fn watch(input: &Path, output: &Path, settle: &str) -> Output {
                 "--json",
                 "--jobs",
                 "2",
-            ]),
+            ])
+            .args(extra),
     )
     .output()
 }
@@ -568,6 +573,60 @@ fn a_saved_again_input_keeps_the_orientation_its_design_has() {
     std::fs::rename(saved, inbox.join("cube.f3d")).unwrap();
     assert!(watch(&inbox, &out, "0").status.success());
     assert_ne!(crate::sync::root_transform(&out.join("cube.sc")), lying);
+}
+
+#[test]
+fn watch_keeps_an_orientation_without_a_record_and_says_how_to_change_it() {
+    let _integration_test = crate::exclusive_test();
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let input = inbox.join("cube.f3d");
+    cube(&input);
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--no-link-record"];
+        args.extend(extra);
+        let result = watch_with(&inbox, &out, "0", &args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(!out.join("cube.link.json").exists());
+        crate::sync::root_transform(&out.join("cube.sc"))
+    };
+    let save_again = |entry: &str| {
+        let saved = root.path().join("saved.f3d");
+        crate::sync::resave_adding(&input, &saved, entry);
+        std::fs::rename(saved, &input).unwrap();
+    };
+    let lying = run(&[]);
+    // Now the source states Y-up, as one read by an earlier Dutchman does today.
+    std::fs::write(
+        inbox.join("manifest.json"),
+        serde_json::to_vec(&serde_json::json!({"entries": [{
+            "id": "urn:x:cube", "name": "cube", "version": 1, "up_axis": "y",
+            "files": [{"path": "cube.f3d"}], "references": [],
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    save_again("zz-second.txt");
+    assert_eq!(run(&[]), lying);
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("cube.report.json")).unwrap()).unwrap();
+    let summary = report["up_axis"]["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("--once --settle 0 --stand-up"),
+        "{summary}"
+    );
+    // The advised run stands it up, and later saves keep it standing.
+    save_again("zz-third.txt");
+    let upright = run(&["--stand-up"]);
+    assert_ne!(upright, lying);
+    save_again("zz-fourth.txt");
+    assert_eq!(run(&[]), upright);
 }
 
 // These inputs are built here; no external CAD files are needed for inbox lifecycle tests.

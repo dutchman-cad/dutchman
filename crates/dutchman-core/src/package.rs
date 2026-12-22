@@ -1190,10 +1190,27 @@ fn read_model(
     // The package says where each part goes: a model read on its own is not placed by a guess.
     scratch.forget_part_positions();
     // A part's model is turned by its placement: its file's up axis is not the board's.
+    let part_is_y_up = scratch
+        .up_axis()
+        .is_some_and(|up| up.found.axis == crate::SourceUpAxis::Y);
     scratch.forget_up_axis();
     report.append_prefixed(scratch, &subject);
     match model {
         Ok(mut model) => {
+            let noted = report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == crate::BOARD_ORIENTATION);
+            if part_is_y_up && !noted {
+                report.push_at(
+                    Stage::Input,
+                    Severity::Info,
+                    crate::BOARD_ORIENTATION,
+                    "the board keeps its own axes: earlier Dutchman versions stood a board up \
+                     when one of its part models was a SolidWorks file, which says nothing about \
+                     the board. To stand this board up, convert it with --stand-up",
+                );
+            }
             model.name = clip(display, 200);
             model.source_file = None;
             let index = assembly.parts.len();
@@ -2854,6 +2871,12 @@ mod tests {
         let (model, report) = read(&dir, &manifest);
         // The SolidWorks part's Y-up convention must not stand the whole board up.
         assert!(report.up_axis().is_none(), "{:?}", report.up_axis());
+        let notes = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.subject == crate::BOARD_ORIENTATION)
+            .count();
+        assert_eq!(notes, 1, "{:?}", report.losses());
         let model = model.unwrap();
         let assembly = model.assembly.unwrap();
         assert_eq!(assembly.parts.len(), 2);

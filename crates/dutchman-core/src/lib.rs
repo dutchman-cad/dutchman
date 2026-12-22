@@ -76,6 +76,7 @@ pub use refusal::{
 };
 pub use up_axis::{
     earlier_auto_stands_up, Orientation, SourceUpAxis, UpAxisFinding, UpAxisOrigin, UpAxisReport,
+    BOARD_ORIENTATION,
 };
 mod report;
 pub mod repro;

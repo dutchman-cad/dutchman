@@ -1351,7 +1351,16 @@ impl Builder<'_> {
                 ),
                 Motion::Slider { distance } => ("slider", json!([distance]), json!([null])),
             };
-            let (a_frame, b_frame) = (joint.frame_a, joint.frame_b);
+            let (mut a_frame, mut b_frame) = (joint.frame_a, joint.frame_b);
+            // A side on the design itself has its frame in world coordinates. A stand-up
+            // turns the parts' occurrences, not the design, so turn that frame with them.
+            if self.writer.should_stand_up() {
+                for (frame, path) in [(&mut a_frame, &joint.a), (&mut b_frame, &joint.b)] {
+                    if path.is_empty() {
+                        *frame = compose(&dutchman_core::placement::STAND_UP_Y_TO_Z, frame);
+                    }
+                }
+            }
             let id = self.id();
             *counts.entry(kind).or_insert(0) += 1;
             let mut row = json!({
@@ -2021,11 +2030,18 @@ impl Builder<'_> {
             let (mut kept, left_out) =
                 history::sketches_where(model, &wire, self.report, &|id| ids.contains(id));
             let count = kept.features.len();
+            // A stand-up cannot turn the design itself, so its sketches then go in a
+            // component of their own, turned as the parts are.
+            let turned = component == 0 && count > 0 && self.writer.should_stand_up();
             if component == 0 {
                 if count > 0 || left_out > 0 {
                     let noun = if count == 1 { "sketch" } else { "sketches" };
-                    let mut detail =
-                        format!("kept {count} {noun} in the design itself, for reference");
+                    let home = if turned {
+                        "a component of their own, turned as the parts are"
+                    } else {
+                        "the design itself"
+                    };
+                    let mut detail = format!("kept {count} {noun} in {home}, for reference");
                     if unplaced_owner > 0 {
                         detail.push_str(&format!(
                             "; {unplaced_owner} owned by a component the design does not write"
@@ -2043,6 +2059,11 @@ impl Builder<'_> {
             if count == 0 {
                 continue;
             }
+            let component = if turned {
+                self.turned_component(&component_name(&model.name))
+            } else {
+                component
+            };
             let offset = self.next_id.saturating_sub(1);
             self.remember_sketch_outputs(&kept);
             kept.relocate(offset, component, &prefix(&model.name), &mut self.taken);
@@ -2080,6 +2101,25 @@ impl Builder<'_> {
             }
         }
         hidden
+    }
+
+    /// Adds an empty component for what the design itself holds, placed once and turned
+    /// upright, and returns its id.
+    fn turned_component(&mut self, design: &str) -> u64 {
+        let name = self.unique(format!("{design} sketches"));
+        let component = self.id();
+        let occurrence = self.id();
+        self.components
+            .push(json!({"id": component, "name": name, "parent": 0}));
+        self.occurrences.push(json!({
+            "id": occurrence,
+            "name": format!("{name}:1"),
+            "component": component,
+            "parent": 0,
+            "grounded": true,
+            "transform": crate::document::STAND_UP_Y_TO_Z,
+        }));
+        component
     }
 
     fn unique(&mut self, base: String) -> String {

@@ -14,7 +14,9 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
+use dutchman_core::{
+    Check, Mode, Model, Report, Severity, SourceUpAxis, UpAxisFinding, UpAxisOrigin, Writer,
+};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -33261,4 +33263,104 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         "{}",
         history_line(&report)
     );
+}
+
+/// The quarter turn about X that stands a Y-up design upright, column by column: X stays X,
+/// Y becomes Z, and Z becomes -Y.
+const UPRIGHT: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, -1.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// A report of a source that states `axis`, or states none.
+fn stating(axis: Option<SourceUpAxis>) -> Report {
+    let mut report = Report::default();
+    if let Some(axis) = axis {
+        report.record_up_axis(UpAxisFinding::stated(axis, UpAxisOrigin::File), None);
+    }
+    report
+}
+
+#[test]
+fn a_design_stated_y_up_stands_upright() {
+    let _integration_test = crate::parallel_test();
+    let model = cube_with_history(10.0, first_profile(), None);
+    let (document, _) = convert_reporting(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+        stating(Some(SourceUpAxis::Y)),
+    );
+    let occurrences = document["occurrences"].as_array().unwrap();
+    assert!(!occurrences.is_empty());
+    for occurrence in occurrences {
+        assert_eq!(occurrence["parent"], 0);
+        assert_eq!(occurrence["transform"], json!(UPRIGHT));
+    }
+    // Everything is inside a turned component.
+    for feature in document["features"].as_array().unwrap() {
+        assert!(
+            occurrences
+                .iter()
+                .any(|occurrence| occurrence["component"] == feature["component"]),
+            "{feature}"
+        );
+    }
+}
+
+#[test]
+fn a_design_stated_z_up_is_written_as_one_with_no_stated_axis() {
+    let _integration_test = crate::parallel_test();
+    let model = cube_with_history(10.0, first_profile(), None);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let write = |axis| {
+        let mut bytes = Vec::new();
+        writer
+            .write(&model, &mut bytes, &mut stating(axis))
+            .unwrap();
+        bytes
+    };
+    assert_eq!(write(Some(SourceUpAxis::Z)), write(None));
+}
+
+#[test]
+fn editable_history_turns_with_its_body() {
+    let _integration_test = crate::parallel_test();
+    let mut model = cut_from_a_construction_plane();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // A construction axis 5 below the square's bottom edge.
+    let mut axis = line(9, [0.0, -5.0], [10.0, -5.0]);
+    axis["construction"] = json!(true);
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(axis);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (lying, _) = convert_reporting(&model, &writer, stating(Some(SourceUpAxis::Z)));
+    let (upright, _) = convert_reporting(&model, &writer, stating(Some(SourceUpAxis::Y)));
+    // Sketch planes, curves, and extrusions are the same inside their component.
+    let local = |document: &Value| {
+        let mut features = document["features"].as_array().unwrap().clone();
+        for feature in &mut features {
+            feature.as_object_mut().unwrap().remove("component");
+        }
+        features
+    };
+    assert_eq!(local(&upright), local(&lying));
+    let features = upright["features"].as_array().unwrap();
+    let sketch = features
+        .iter()
+        .rfind(|feature| feature["type"] == "sketch")
+        .unwrap();
+    // The work plane is 10 mm along the source's Z, which is -Y once upright.
+    assert_eq!(sketch["plane"]["plane"]["origin"], json!([0.0, 0.0, 10.0]));
+    let occurrence = upright["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["component"] == sketch["component"])
+        .unwrap();
+    assert_eq!(occurrence["transform"], json!(UPRIGHT));
 }

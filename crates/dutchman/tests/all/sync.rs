@@ -80,6 +80,11 @@ fn sync(dir: &tempfile::TempDir, extra: &[&str]) -> Output {
 /// The same design in a different file: every entry copied, and one more that nothing reads, so
 /// the source's bytes change and what is converted from it does not.
 pub(crate) fn resave(from: &Path, to: &Path) {
+    resave_adding(from, to, "zz-saved-again.txt");
+}
+
+/// [`resave`] with a named extra entry, for a design that is saved more than once.
+pub(crate) fn resave_adding(from: &Path, to: &Path, entry: &str) {
     let mut archive = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
     let mut writer = zip::ZipWriter::new(std::fs::File::create(to).unwrap());
     for index in 0..archive.len() {
@@ -88,10 +93,7 @@ pub(crate) fn resave(from: &Path, to: &Path) {
             .unwrap();
     }
     writer
-        .start_file(
-            "zz-saved-again.txt",
-            zip::write::SimpleFileOptions::default(),
-        )
+        .start_file(entry, zip::write::SimpleFileOptions::default())
         .unwrap();
     writer.write_all(b"saved again").unwrap();
     writer.finish().unwrap();

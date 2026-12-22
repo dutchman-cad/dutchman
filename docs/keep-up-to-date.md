@@ -99,6 +99,22 @@ manifest and the SolidWorks Y-up convention, as that version did. When this leav
 design lying down, the report says so. To stand it up, convert the source again to the same
 output with `--stand-up --replace`.
 
+Do not do that to a design that `watch` published: `watch` then finds a file that it did not
+write, and no longer replaces it. Instead:
+
+1. Stop `watch`.
+2. Save the source again, so that `watch` converts it.
+3. Run `watch` once on the same folders with `--once --settle 0 --stand-up`. It stands up every
+   design that this run converts.
+4. Start `watch` as before.
+
+`watch` notes the orientation in its own state as well as in the link record, so it also keeps
+it with `--no-link-record`.
+
+A circuit board is an exception to the older-record rule. An earlier version stood a board up
+when one of its part models was a SolidWorks file, and an update of such a board stands it up
+again. A new conversion keeps the board's own axes and says so.
+
 ## Boards built from more than one file
 
 A tscircuit `.tsx` board is built from more than the file you chose: the module reports the

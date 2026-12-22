@@ -106,6 +106,10 @@ pub(crate) fn from_file(model: &crate::Model) -> Option<UpAxisFinding> {
     Some(UpAxisFinding::stated(axis, UpAxisOrigin::File))
 }
 
+/// The report subject of the note on a circuit board that an earlier version would have stood
+/// up, so that an update of such a board can keep it standing.
+pub const BOARD_ORIENTATION: &str = "board orientation";
+
 /// Records the up axis of a design read without its export folder: the file's own statement,
 /// or its format's convention. Formats that state no up axis record nothing.
 pub(crate) fn record(format: crate::Format, model: &crate::Model, report: &mut crate::Report) {

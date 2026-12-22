@@ -331,7 +331,10 @@ fn run_loop(
                 .iter()
                 .any(|path| !owned_or_absent(state, out, path, &pending.relative));
             if success && pending.kept_orientation {
-                crate::link::explain_kept_orientation(&mut report);
+                crate::link::explain_kept_orientation(
+                    &mut report,
+                    crate::link::STAND_UP_BY_WATCHING,
+                );
             }
             let outcome = if blocked {
                 "skipped"
@@ -350,6 +353,16 @@ fn run_loop(
                         out,
                         &pending.relative,
                     )?;
+                    // Held here too, for a design with no link record.
+                    let published = key(out, output)?;
+                    let stood_up = crate::link::applied_orientation(&command.options, &report);
+                    let entry = state
+                        .get_mut("owned")
+                        .and_then(|owned| owned.get_mut(&published))
+                        .and_then(Value::as_object_mut);
+                    if let (Some(stood_up), Some(entry)) = (stood_up, entry) {
+                        entry.insert("stood_up".into(), json!(stood_up));
+                    }
                 }
                 let staged_report = stage.path().join("report.json");
                 atomic_json(&staged_report, &report)?;
@@ -543,8 +556,11 @@ fn run_loop(
                 ..command.options.clone()
             };
             // A saved-again input updates its design, which keeps the orientation it has.
-            let kept_orientation = keep_published_orientation(&mut options, &job);
-            let pending = Pending {
+            let published = published_design(state, out, &job.output);
+            let kept_orientation = published.as_ref().is_some_and(|record| {
+                crate::link::keep_orientation(&mut options, record, &job.input)
+            });
+            let mut pending = Pending {
                 kept_orientation,
                 job: job.clone(),
                 relative,
@@ -562,14 +578,26 @@ fn run_loop(
             children.threads.retain(|thread| !thread.is_finished());
             let progress = Arc::clone(progress);
             children.threads.push(std::thread::spawn(move || {
-                let report = batch::convert_isolated_job_with_progress(
-                    &program,
-                    &job,
-                    &options,
-                    &limits,
-                    Some(&stop),
-                    &|event| progress.report(&job.input, event),
-                );
+                let convert = |options: &ConvertOptions| {
+                    batch::convert_isolated_job_with_progress(
+                        &program,
+                        &job,
+                        options,
+                        &limits,
+                        Some(&stop),
+                        &|event| progress.report(&job.input, event),
+                    )
+                };
+                let mut report = convert(&options);
+                if published.is_some_and(|record| {
+                    crate::link::board_was_stood_up(&options, &record, &report)
+                }) {
+                    // An older version stood this board up: convert it that way again.
+                    options.stand_up = true;
+                    pending.kept_orientation = true;
+                    let _ = std::fs::remove_file(&job.output);
+                    report = convert(&options);
+                }
                 progress.finish();
                 let _ = sender.send(Finished {
                     pending,
@@ -582,17 +610,33 @@ fn run_loop(
     }
 }
 
-/// Gives `options` the orientation of the design `job` would replace, from its link record.
-fn keep_published_orientation(options: &mut ConvertOptions, job: &batch::Job) -> bool {
-    if !job.output.is_file() {
-        return false;
+/// The link record of the design at `output`, when there is one to replace. Where the record
+/// doesn't say which way the design stands, the watch state's note of it is given instead;
+/// with neither, what the record does hold, which may be nothing.
+fn published_design(state: &Value, out: &Path, output: &Path) -> Option<Value> {
+    if !output.is_file() {
+        return None;
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(crate::link::path_for(&job.output))
-        .and_then(|file| file.take(1 << 20).read_to_end(&mut bytes));
-    read.is_ok()
-        && serde_json::from_slice::<Value>(&bytes)
-            .is_ok_and(|record| crate::link::keep_orientation(options, &record, &job.input))
+    let record = std::fs::File::open(crate::link::path_for(output))
+        .and_then(|file| file.take(1 << 20).read_to_end(&mut bytes))
+        .ok()
+        .and_then(|_| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(Value::Null);
+    if record
+        .pointer("/options/stand_up")
+        .and_then(Value::as_bool)
+        .is_some()
+    {
+        return Some(record);
+    }
+    let held = key(out, output)
+        .ok()
+        .and_then(|key| state.get("owned")?.get(key)?.get("stood_up")?.as_bool());
+    Some(match held {
+        Some(stood_up) => json!({"options": {"stand_up": stood_up}}),
+        None => record,
+    })
 }
 
 fn key(out: &Path, path: &Path) -> Result<String, String> {

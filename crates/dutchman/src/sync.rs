@@ -550,7 +550,7 @@ fn reconvert(
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
     // The record keeps what was asked; the conversion also keeps what the design has.
     let asked = (options.stand_up, options.no_stand_up);
-    let kept = link::keep_orientation(&mut options, &design.record, &design.source);
+    let mut kept = link::keep_orientation(&mut options, &design.record, &design.source);
     options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
     options.no_verify = context.no_verify;
     options.solidcraft.clone_from(&context.solidcraft);
@@ -580,27 +580,36 @@ fn reconvert(
     job.replace = false;
     let report =
         crate::telemetry::conversion(&job.input, crate::telemetry::EntryPoint::Sync, || {
-            match (&context.program, options.part) {
+            let convert = |options: &ConvertOptions| match (&context.program, options.part) {
                 (None, _) => crate::convert_options_with_progress(
                     &job.input,
                     &job.output,
-                    &options,
+                    options,
                     false,
                     &job.search,
                     on_progress,
                 ),
                 (Some(program), Some(part)) => {
-                    convert_part(program, &job, &options, part, on_progress)
+                    convert_part(program, &job, options, part, on_progress)
                 }
                 (Some(program), None) => batch::convert_isolated_job_with_progress(
                     program,
                     &job,
-                    &options,
+                    options,
                     &context.limits,
                     stop,
                     on_progress,
                 ),
+            };
+            let report = convert(&options);
+            if !link::board_was_stood_up(&options, &design.record, &report) {
+                return report;
             }
+            // An older version stood this board up: convert it that way again.
+            options.stand_up = true;
+            kept = true;
+            let _ = std::fs::remove_file(&staged);
+            convert(&options)
         });
     if report.get("ok").and_then(Value::as_bool) != Some(true) {
         let message = report
@@ -626,7 +635,7 @@ fn reconvert(
         .and_then(|record| link::write_file(&link::path_for(&design.output), &record));
     let mut report = report;
     if kept {
-        link::explain_kept_orientation(&mut report);
+        link::explain_kept_orientation(&mut report, link::STAND_UP_BY_CONVERTING);
     }
     // The conversion wrote to its staging file; the design is where the record says.
     if let Some(path) = report.pointer_mut("/output/path") {

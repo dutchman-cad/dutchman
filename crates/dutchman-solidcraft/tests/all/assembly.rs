@@ -12,7 +12,10 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{read, Assembly, Format, Model, Placement, Report, Writer};
+use dutchman_core::{
+    read, Assembly, Format, Model, Placement, Report, SourceUpAxis, UpAxisFinding, UpAxisOrigin,
+    Writer,
+};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -3823,4 +3826,168 @@ fn assembly_display_meshes_do_not_duplicate_placed_solids() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "mesh_import"));
+}
+
+/// The quarter turn about X that stands a Y-up design upright, column by column: X stays X,
+/// Y becomes Z, and Z becomes -Y.
+const UPRIGHT: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, -1.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// The design written for `model` when its source states `axis`.
+fn document_stating(model: &Model, axis: SourceUpAxis) -> Value {
+    let mut report = Report::default();
+    report.record_up_axis(UpAxisFinding::stated(axis, UpAxisOrigin::File), None);
+    let mut bytes = Vec::new();
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::detected(
+            &Verification::Auto,
+        )))
+        .write(model, &mut bytes, &mut report)
+        .unwrap();
+    document(&bytes)
+}
+
+/// `matrix` applied to `vector`: a point when `w` is 1, a direction when it is 0.
+fn applied(matrix: &[[f64; 4]; 4], vector: &Value, w: f64) -> [f64; 3] {
+    let v: [f64; 3] = serde_json::from_value(vector.clone()).unwrap();
+    std::array::from_fn(|row| {
+        matrix[0][row] * v[0] + matrix[1][row] * v[1] + matrix[2][row] * v[2] + matrix[3][row] * w
+    })
+}
+
+fn assert_near(found: &[f64], expected: &[f64]) {
+    assert!(
+        found.len() == expected.len()
+            && found
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-9),
+        "{found:?} instead of {expected:?}"
+    );
+}
+
+/// The placement of the occurrence `id`, the design itself (0) being unmoved.
+fn placement_of(document: &Value, id: &Value) -> [[f64; 4]; 4] {
+    if id.as_u64() == Some(0) {
+        return std::array::from_fn(|column| {
+            std::array::from_fn(|row| if row == column { 1.0 } else { 0.0 })
+        });
+    }
+    let occurrence = document["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["id"] == *id)
+        .unwrap();
+    serde_json::from_value(occurrence["transform"].clone()).unwrap()
+}
+
+#[test]
+fn standing_up_turns_an_assembly_as_a_whole() {
+    let _integration_test = crate::parallel_test();
+    let mut model = nested();
+    // The designs it inserts state both axes: the root's alone decides.
+    let assembly = model.assembly.as_mut().unwrap();
+    assembly.parts[0].ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Y);
+    assembly.parts[1].ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Z);
+    let lying = document_stating(&model, SourceUpAxis::Z);
+    let upright = document_stating(&model, SourceUpAxis::Y);
+    assert_eq!(upright["components"], lying["components"]);
+    assert_eq!(upright["features"], lying["features"]);
+    let before = lying["occurrences"].as_array().unwrap();
+    let after = upright["occurrences"].as_array().unwrap();
+    assert_eq!(before.len(), after.len());
+    let (mut outer, mut inner) = (0, 0);
+    for (a, b) in before.iter().zip(after) {
+        assert_eq!(a["id"], b["id"]);
+        assert_eq!(a["parent"], b["parent"]);
+        assert_eq!(a["component"], b["component"]);
+        if a["parent"] != 0 {
+            // Inside a component nothing moves.
+            assert_eq!(a["transform"], b["transform"]);
+            inner += 1;
+            continue;
+        }
+        let old: [[f64; 4]; 4] = serde_json::from_value(a["transform"].clone()).unwrap();
+        let new: [[f64; 4]; 4] = serde_json::from_value(b["transform"].clone()).unwrap();
+        for (column, w) in [(0, 0.0), (1, 0.0), (2, 0.0), (3, 1.0)] {
+            let v = json!([old[column][0], old[column][1], old[column][2]]);
+            let turned = applied(&UPRIGHT, &v, w);
+            assert_near(&new[column][..3], &turned);
+        }
+        outer += 1;
+    }
+    assert!(outer > 1 && inner > 1, "{upright}");
+}
+
+#[test]
+fn joints_turn_with_the_parts_they_join() {
+    let _integration_test = crate::parallel_test();
+    for kind in ["revolute", "slider"] {
+        let model = hinged(json!({"kind": kind}));
+        let lying = document_stating(&model, SourceUpAxis::Z);
+        let upright = document_stating(&model, SourceUpAxis::Y);
+        let before = lying["assembly"]["joints"].as_array().unwrap();
+        let after = upright["assembly"]["joints"].as_array().unwrap();
+        assert_eq!(before.len(), 2);
+        assert_eq!(after.len(), 2);
+        // The first joint holds a part to the design itself, whose frame is in the world.
+        assert_eq!(after[0]["a"]["occurrence"], 0);
+        assert_eq!(after[1]["kind"], kind);
+        for (old, new) in before.iter().zip(after) {
+            for side in ["a", "b"] {
+                let from = placement_of(&lying, &old[side]["occurrence"]);
+                let to = placement_of(&upright, &new[side]["occurrence"]);
+                for (key, w) in [("origin", 1.0), ("z", 0.0), ("x", 0.0)] {
+                    let world = applied(&from, &old[side]["snap"][key], w);
+                    let turned = applied(&UPRIGHT, &json!(world), w);
+                    assert_near(&applied(&to, &new[side]["snap"][key], w), &turned);
+                }
+            }
+        }
+        // The hinge is 20 mm along X, about the vertical: Z before the turn, -Y after it.
+        let at = placement_of(&upright, &after[1]["a"]["occurrence"]);
+        let snap = &after[1]["a"]["snap"];
+        assert_near(&applied(&at, &snap["origin"], 1.0), &[20.0, 0.0, 0.0]);
+        assert_near(&applied(&at, &snap["z"], 0.0), &[0.0, -1.0, 0.0]);
+    }
+}
+
+#[test]
+fn an_assemblys_own_sketches_turn_with_its_parts() {
+    let _integration_test = crate::parallel_test();
+    let model = with_sketches();
+    let lying = document_stating(&model, SourceUpAxis::Z);
+    let upright = document_stating(&model, SourceUpAxis::Y);
+    let sketch_of = |document: &Value| {
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "sketch")
+            .unwrap()
+            .clone()
+    };
+    let (before, after) = (sketch_of(&lying), sketch_of(&upright));
+    assert_eq!(before["component"], 0);
+    assert_eq!(after["sketch"], before["sketch"]);
+    assert_eq!(after["plane"], before["plane"]);
+    let occurrence = upright["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|occurrence| occurrence["component"] == after["component"])
+        .unwrap();
+    assert_eq!(occurrence["parent"], 0);
+    assert_eq!(occurrence["transform"], json!(UPRIGHT));
+    assert_eq!(
+        upright["visibility"]["hidden_sketches"],
+        json!([after["id"]])
+    );
+    assert!(after["id"].as_u64() < upright["next_id"].as_u64());
 }

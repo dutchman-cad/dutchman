@@ -1563,6 +1563,14 @@ which use the Y-up format convention. Use `--stand-up` with `convert` or
 cannot be combined. This changes the saved design's orientation, while history
 checks use the source coordinates.
 
+Y-up Fusion designs now stand upright, also without an export manifest. A file that
+you converted earlier stays as it is. To stand it up, convert it again: use
+`dutchman convert SOURCE OUTPUT --stand-up --replace`, or **Convert again** in the
+desktop app. An update of a linked design keeps its orientation (see
+[Which way is up](keep-up-to-date.md#which-way-is-up)). A new conversion over an
+earlier output follows today's rule, and the report says when that stands up a design
+that was lying down.
+
 Parallel directed hole placements on one entry plane can supply complete locations
 without a source sketch. For SolidCraft 0.44.1 or newer, Dutchman writes an editable
 location sketch and a multi-point hole. The hole's form and termination must also
