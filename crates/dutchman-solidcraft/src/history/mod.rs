@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
 mod blocks;
@@ -33,6 +34,7 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod open_region;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -169,27 +171,37 @@ pub(crate) enum Growth {
 /// a measure of the design sees each part once, as the visible original.
 pub(crate) fn suppress_bodies(features: &mut [Value]) {
     for feature in features {
-        let kind = feature.get("type").and_then(Value::as_str).unwrap_or("");
-        let leaves_bodies = kind.starts_with("datum")
-            || matches!(
-                kind,
-                "sketch"
-                    | "spatial_sketch"
-                    | "tree_node"
-                    | "reference_image"
-                    | "cosmetic_thread"
-                    | "plane"
-                    | "axis"
-                    | "point"
-            )
-            || kind.ends_with("_plane")
-            || kind.ends_with("_axis");
-        if !leaves_bodies {
+        if !keeps_bodies(feature) {
             if let Some(fields) = feature.as_object_mut() {
                 fields.insert("suppressed".to_owned(), Value::Bool(true));
             }
         }
     }
+}
+
+/// The keys of a feature that list bodies it works on.
+const BODY_LISTS: [&str; 3] = ["bodies", "tools", "targets"];
+
+/// The keys of a feature that name one body it works on.
+const BODY_FIELDS: [&str; 3] = ["target", "body", "path_body"];
+
+/// Whether `feature` is a sketch, a datum or the like, which makes and changes no body.
+fn keeps_bodies(feature: &Value) -> bool {
+    let kind = feature.get("type").and_then(Value::as_str).unwrap_or("");
+    kind.starts_with("datum")
+        || matches!(
+            kind,
+            "sketch"
+                | "spatial_sketch"
+                | "tree_node"
+                | "reference_image"
+                | "cosmetic_thread"
+                | "plane"
+                | "axis"
+                | "point"
+        )
+        || kind.ends_with("_plane")
+        || kind.ends_with("_axis")
 }
 
 /// What `feature` can do to the extent of the bodies before it.
@@ -1041,6 +1053,10 @@ impl History {
     fn used_sketches(&self) -> std::collections::BTreeSet<u64> {
         let mut used = std::collections::BTreeSet::new();
         for feature in &self.features {
+            // A hole names the sketch of its places inside its point selection.
+            if let Some(id) = feature.pointer("/points/sketch").and_then(Value::as_u64) {
+                used.insert(id);
+            }
             for key in ["sketch", "path_sketch"] {
                 if let Some(id) = feature.get(key).and_then(Value::as_u64) {
                     used.insert(id);
@@ -1174,14 +1190,16 @@ impl History {
             .replayed_bodies
             .as_ref()
             .is_some_and(|bodies| bodies.iter().any(|name| !names.contains(name)));
-        let rename = |name: &str| {
-            renamed
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| name.to_owned())
-        };
+        self.map_body_names(&|name| renamed.get(name).cloned());
+        self.preserve_import_names();
+        replay_cleanup
+    }
+
+    /// Gives each body `renamed` answers for its new name, everywhere the history names it.
+    fn map_body_names(&mut self, renamed: &impl Fn(&str) -> Option<String>) {
+        let rename = |name: &str| renamed(name).unwrap_or_else(|| name.to_owned());
         for feature in &mut self.features {
-            for key in ["body_names", "bodies", "tools", "targets"] {
+            for key in std::iter::once("body_names").chain(BODY_LISTS) {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
                         if let Some(old) = name.as_str() {
@@ -1190,7 +1208,7 @@ impl History {
                     }
                 }
             }
-            for key in ["target", "body", "path_body"] {
+            for key in BODY_FIELDS {
                 if let Some(value) = feature.get_mut(key) {
                     if let Some(old) = value.as_str() {
                         *value = Value::String(rename(old));
@@ -1220,8 +1238,6 @@ impl History {
             .into_iter()
             .map(|(name, base)| (rename(&name), base))
             .collect();
-        self.preserve_import_names();
-        replay_cleanup
     }
 }
 
@@ -2682,6 +2698,21 @@ fn map_into(
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
+                    // A split extrude is two features; a later pattern repeats both.
+                    if mapped.get("type").and_then(Value::as_str) == Some("extrude") {
+                        let mut halves: Vec<String> = extras
+                            .iter()
+                            .filter_map(|index| history.features.get(*index))
+                            .filter(|extra| {
+                                extra.get("type").and_then(Value::as_str) == Some("extrude")
+                            })
+                            .filter_map(|extra| extra.get("name")?.as_str().map(str::to_owned))
+                            .collect();
+                        if !halves.is_empty() {
+                            halves.push(name.clone());
+                            ctx.pattern_features.insert(id.to_owned(), halves);
+                        }
+                    }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let axial_note = mapped
@@ -2710,6 +2741,17 @@ fn map_into(
                                 .and_then(Value::as_str)
                                 .unwrap_or("(unnamed)")
                         ),
+                    );
+                }
+                if operation(feature).get("open_side").is_some() {
+                    report.push(
+                        Severity::Info,
+                        describe(feature),
+                        if operation(feature).get("op").and_then(Value::as_str) == Some("join") {
+                            "Open profile join extension and boundary lines are helper lines."
+                        } else {
+                            "Open profile cut extension and boundary lines are helper lines."
+                        },
                     );
                 }
                 history.features.push(mapped);
@@ -3447,11 +3489,18 @@ fn prove_blend_inputs(
     let mut inserted = 0usize;
     let mut unproven = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
-        let outside = history
-            .features
-            .get(pending.feature.saturating_add(inserted))
-            .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
-        let proven = if outside {
+        let marked = |key: &str| {
+            history
+                .features
+                .get(pending.feature.saturating_add(inserted))
+                .is_some_and(|feature| feature.get(key).is_some())
+        };
+        // A face proof of a marked feature leaves the result check to the pending made for it.
+        let result_marked = marked(extrude::OUTSIDE_RESULT) || marked(extrude::SPLIT_RESULT);
+        let result_only = result_marked && pending.result_only();
+        let outside = result_only && marked(extrude::OUTSIDE_RESULT);
+        let result_waits = result_marked && !result_only;
+        let proven = if result_only {
             if marker.is_some() {
                 step = step.saturating_add(1);
             }
@@ -3770,12 +3819,16 @@ fn prove_blend_inputs(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
-            fields.remove(extrude::OUTSIDE_RESULT);
+            if !result_waits {
+                fields.remove(extrude::OUTSIDE_RESULT);
+                fields.remove(extrude::SPLIT_RESULT);
+            }
         }
         let shape_result = history
             .features
             .get_mut(at)
             .and_then(Value::as_object_mut)
+            .filter(|_| !result_waits)
             .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
             .and_then(|v| v.as_bool());
         if admitted {
@@ -3789,14 +3842,25 @@ fn prove_blend_inputs(
                 let fit = id
                     .map(|id| result(history, id, final_result, outside))
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
+                let subject = if history
+                    .features
+                    .get(at)
+                    .and_then(|feature| feature.get("operation"))
+                    .and_then(Value::as_str)
+                    == Some("join")
+                {
+                    "an open profile join"
+                } else {
+                    "an outside cut"
+                };
                 let why = if outside {
                     match fit {
                         Ok(infer::Fit::Matches(_)) => None,
                         Ok(infer::Fit::Exhausted(why)) => Some(why),
                         Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
-                            "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
+                            "{subject} is not proved against the recorded result or final solid; not supported yet: {why}"
                         )),
-                        Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
+                        Ok(infer::Fit::Unknown) => Some(format!("{subject} is not proved against the recorded result or final solid; not supported yet: result verification is unavailable")),
                     }
                 } else {
                     match fit {
@@ -3815,7 +3879,12 @@ fn prove_blend_inputs(
                 }
             }
         }
-        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+        if let Some(fields) = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .filter(|_| !result_waits)
+        {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
         }
@@ -5095,8 +5164,15 @@ fn map_feature(
             let proven = feature_profile_cap(feature, ctx).inspect_err(|_| {
                 ctx.profile_mismatch = true;
             })?;
-            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven { ctx.profile_unverified = false; }
+            if mapped.as_object_mut().and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL)).is_some() {
+                report.push(
+                    Severity::Info,
+                    describe(feature),
+                    "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
+                );
+            }
             Ok(Mapped::Feature(mapped))
         },
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),

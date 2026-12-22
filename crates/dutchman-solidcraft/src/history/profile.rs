@@ -697,8 +697,13 @@ pub(super) fn sweep_enclosure(
                 include([u - radius, v - radius])?;
                 include([u + radius, v + radius])?;
             }
+            // A point bounds no region.
+            "point" => {}
             _ => return None,
         }
+    }
+    if !low_u.is_finite() {
+        return None;
     }
     let points = [
         [low_u, low_v],

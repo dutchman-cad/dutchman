@@ -77,6 +77,12 @@ history, with no flattened-history warning.
   solids against the original, and `--to freecad --verify` runs the same check on a macro.
 - Every conversion lists what it could not carry across, as Info, Degraded, or Dropped.
 
+When the rebuilt final shape differs, Dutchman retains the longest prefix accepted by the partial-history proof within its replay bound and uses the stored shape as the finished body; without a proven prefix, it keeps imported geometry.
+When no step can be named as the cause, a kept prefix must match every measure the source records at
+its end: the body centers, and the box size, volume, and face count where the file gives them. If
+SolidCraft can't replay the shorter history, its edits are not kept. A source that records only
+centers can't show an error that leaves the center in place.
+
 ## How a history is checked
 
 A converted history is checked by replaying it in `solidcraft-cli` and comparing the bodies
@@ -502,6 +508,14 @@ A cut or intersection that comes before any feature builds a body has nothing to
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
 
+A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
+or mirrors of joins, cuts, or holes, as long as the history has one original solid
+body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
+that Dutchman cannot follow.
+
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet.
+
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
 That is not mapped yet, and the report says its profile is several selected regions merged into
@@ -705,6 +719,15 @@ When no final source shape is available, conversion keeps the editable history b
 failed feature, leaves out its dependent suffix, and checks the remaining design again.
 The report names the omitted features and the rebuild reason. Conversion stops only if
 no usable history remains or the remaining design cannot be made to open.
+
+SolidCraft numbers the bodies a design leaves unnamed through the whole design. A part whose
+source does not name a body can still hold a round, a chamfer, or another step on it, proven
+on a replay of the part alone. Before such a part joins an assembly, Dutchman replays the part
+up to the feature that makes the body, writes the name on that feature (`Body 1`, `Body 2`,
+...), and makes every later step use it. So one part's steps never depend on the parts before
+it, and the cleanup of a part whose history stops removes only that part's bodies. When a
+replay does not show which feature makes the body, the history stays as it was, and the final
+opening check decides.
 
 When SolidCraft reports a feature that fails to rebuild, conversion removes that feature and
 its dependent body history and keeps the final source shape with the editable prefix before the
@@ -990,3 +1013,48 @@ plane or a stated distance. The length is measured from the extrusion's start,
 including a sketch-plane offset. Cylinder rim heights alone never establish an
 end. Missing, stale, or failed captures, multiple cap heights, and unclassified
 new curved or slanted faces remain unsupported.
+
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both.
+A simple hole that ends at the first face it meets gets a fixed depth when one stored
+cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
+face, and has two complete circular rims. The report says that the link to the face is not
+kept, and the replay must match the stored result. When later steps can change the body, the
+report also says that the depth assumes none of them shortened that wall. The sketch that holds a hole's places
+stays before the hole when the history stops at a later step.
+Planar solid cuts with a stated left or right open profile material side use tangent
+extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
+the overlap of two noncrossing chains. The stated side belongs to the first listed curve
+of a chain, and the curves may be stored in any direction and order. Two parallel lines
+keep the strip between them, and either stated side gives that strip. A spline must be clamped and nonperiodic
+with equal weights, and its control points must prove that it stays clear of itself, of
+every other curve, and of the helper rectangle; an unproven spline is refused. Extension
+and boundary lines are helper lines, and the source curves are written unchanged.
+Points in the profile sketch, such as hole centers, are ignored.
+The helper region is rebuilt when the input body grows, with the same containment
+check as an outside cut. A cut that runs to both sides checks each half on its own region
+and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
+face is not rebuilt: the first face is proven only over the drawn profile. Where the file stores no result for the step, a cut that names no
+target body is refused when several bodies exist before it. Ambiguous chains retain the
+original geometry with a reason.
+
+When the two tangent extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.
+
+An open profile join uses no helper rectangle. It closes inside the material of one
+earlier extrude that is itself rebuilt. That extrude has a closed profile of lines, arcs,
+and circles, a straight fixed depth, no draft, and no thin wall. It runs parallel to the
+join and holds the join's whole depth. The open ends run on along their own direction
+until they are inside that material, and the closing edge is straight or on a line parallel
+to the chord of the profile. The whole closing edge must be inside the material, holes
+excluded; an edge on the boundary counts as inside. The closed region must lie on the
+stated side, except between two parallel lines. When a step in between can have removed
+material, the report says so. A join always needs the comparison with the stored result of
+the step or the final body, because the region it adds can also fill a hole or a gap that
+the profile spans. An open profile that makes a new body retains the original geometry.

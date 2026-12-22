@@ -1394,6 +1394,10 @@ impl<'a> Plan<'a> {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
+                report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
+                    "the plane keeps its stored position; the link to what the plane was made from isn't kept");
+            }
             for option in ignored {
                 report.push_coded(
                     Severity::Info,
@@ -1778,7 +1782,7 @@ impl Rows {
         }
         let label = kind(operation).unwrap_or("unknown");
         let reason = match built {
-            Ok((definition, dependencies)) => {
+            Ok((mut definition, dependencies)) => {
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
@@ -1799,6 +1803,16 @@ impl Rows {
                             fields.insert("source_tag".into(), json!(tag));
                         }
                     }
+                }
+                if definition
+                    .pointer("/value/source_vertex_limit")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    report.push(Severity::Info, &header.name, "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.");
+                }
+                if let Some(fields) = definition.get_mut("value").and_then(Value::as_object_mut) {
+                    fields.remove("source_vertex_limit");
                 }
                 let unread_sheet_options = definition
                     .pointer("/value/unread_sheet_options")

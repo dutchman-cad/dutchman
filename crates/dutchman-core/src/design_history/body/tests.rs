@@ -471,8 +471,10 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
 fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let mut selection = json!({"at":{"kind":"input"},"native":["record"],
         "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
-    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    let mut plan = Plan::new(Box::leak(Box::new(
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}),
+    )))
     .unwrap();
     plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":["body"]})];
     assert_eq!(

@@ -1251,6 +1251,7 @@ impl SolidCraftWriter {
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
+        let mut final_difference = None;
         if let Some(why) = why {
             let error = why
                 .strip_prefix("replay differs (")
@@ -1262,6 +1263,7 @@ impl SolidCraftWriter {
             let measured = why.starts_with("replay differs (")
                 && !error.starts_with("the pattern instance set could not be verified:");
             if !identified && measured {
+                final_difference = Some(why.clone());
                 // Localize a complete replay mismatch before removing any history.
                 // Removing the first body here loses the checkpoints that can prove
                 // an earlier prefix and identify a later failing extent.
@@ -1291,10 +1293,13 @@ impl SolidCraftWriter {
                     )));
                 }
                 if let Some(Some((source, reason))) = stop {
-                    history::shorten(mapping, source, reason);
+                    history::shorten(mapping, source, format!("{reason}; {why}"));
                     checkpoint_verified = true;
                 } else if !only_body_stop(mapping) {
-                    Self::stop_geometry_difference(mapping, why);
+                    Self::omit_last_edit(
+                        mapping,
+                        format!("{why}; difference in the whole history; no step identified"),
+                    );
                 }
             } else if !identified && !unconfirmed_stop(mapping) {
                 if let Ok(history) = &mut mapping.result {
@@ -1312,9 +1317,19 @@ impl SolidCraftWriter {
             )
         });
         let work = work::Budget::new(64, "partial-prefix verification");
+        let shorter_prefixes = work::Budget::new(16, "shorter prefixes after a final difference");
         while let Ok(history) = &mapping.result {
             let summary = partial_summary(history);
+            // The whole replay is known to differ and no checkpoint passed these edits, so
+            // they stay only after a check. Without one, keep the imports and the sketches.
+            let unproven = final_difference
+                .clone()
+                .filter(|_| !checkpoint_verified && has_body_edit(history));
             if let Some(why) = self.memory_refusal() {
+                if let Some(difference) = unproven {
+                    Self::stop_geometry_difference(mapping, difference);
+                    continue;
+                }
                 return Ok(Check::Partial(format!(
                     "{summary}; prefix unverified: {why}"
                 )));
@@ -1336,6 +1351,10 @@ impl SolidCraftWriter {
             let remaining = self.timeout;
             let design = self.history_design(model, history, step, Live::History, false)?;
             if let Some(why) = self.memory_refusal() {
+                if let Some(difference) = unproven {
+                    Self::stop_geometry_difference(mapping, difference);
+                    continue;
+                }
                 return Ok(Check::Partial(format!("{summary}; {why}")));
             }
             let counted = evaluator::Counted {
@@ -1378,6 +1397,30 @@ impl SolidCraftWriter {
                         return Ok(Check::Flattened(format!(
                             "no replayable prefix remains: {why}"
                         )));
+                    }
+                    // Final differences are not monotone: a later operation can repair an
+                    // earlier one. Walk backwards and accept only positive evidence from the
+                    // source at this endpoint. Without it, keep the imports and the sketches.
+                    if let Some(why) = final_difference.as_ref().filter(|_| has_body_edit(history))
+                    {
+                        // A step no checkpoint passed also needs the recorded size and faces:
+                        // a wrong symmetric step keeps every center.
+                        let matches = verify::bodies_match(stored, bodies.as_deref())
+                            && (checkpoint_verified
+                                || verify::recorded_shape_matches(stored, bodies.as_deref()));
+                        if !matches || conflict.is_some() {
+                            if shorter_prefixes.charge().is_ok() {
+                                Self::omit_last_edit(
+                                    mapping,
+                                    format!(
+                                        "{why}; difference in the whole history; no step identified"
+                                    ),
+                                );
+                            } else {
+                                Self::stop_geometry_difference(mapping, why.clone());
+                            }
+                            continue;
+                        }
                     }
                     if !confirmed && unconfirmed_stop(mapping) {
                         continue;
@@ -1460,9 +1503,13 @@ impl SolidCraftWriter {
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
+                    if let Some(difference) = unproven {
+                        Self::stop_geometry_difference(mapping, difference);
+                        continue;
+                    }
                     return Ok(Check::Partial(format!(
                         "{summary}; prefix unverified: {why}"
-                    )))
+                    )));
                 }
                 verify::Outcome::Differs(why) => {
                     if !self.stop_replay(mapping, &why, report) {
@@ -1695,6 +1742,23 @@ impl SolidCraftWriter {
         let source = verify::extents(cli, budget, "original", &source)?;
         let prefix = verify::extents(cli, budget, "prefix", &prefix)?;
         verify::prefix_misses_source(&prefix, &source, removes)
+    }
+
+    /// Try the next shorter source prefix through the shared partial-history mechanism.
+    fn omit_last_edit(mapping: &mut history::Mapping, reason: String) {
+        let source = mapping.result.as_ref().ok().and_then(|history| {
+            history.features.iter().rev().find_map(|feature| {
+                if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+                    return None;
+                }
+                history.sources.get(&feature.get("id")?.as_u64()?).copied()
+            })
+        });
+        if let Some(source) = source {
+            history::shorten(mapping, source, reason);
+        } else {
+            mapping.result = Err(reason);
+        }
     }
 
     /// A final-body difference does not identify the operation that introduced it.
@@ -2159,6 +2223,16 @@ fn only_body_stop(mapping: &mut history::Mapping) -> bool {
         .as_ref()
         .is_ok_and(|history| !history.only_bodies.is_empty())
         && unconfirmed_stop(mapping)
+}
+
+/// Whether a retained feature changes a body, beyond sketches and imported bodies.
+fn has_body_edit(history: &history::History) -> bool {
+    history.features.iter().any(|feature| {
+        !matches!(
+            feature.get("type").and_then(Value::as_str),
+            Some("sketch" | "import")
+        )
+    })
 }
 
 fn partial_summary(history: &history::History) -> String {

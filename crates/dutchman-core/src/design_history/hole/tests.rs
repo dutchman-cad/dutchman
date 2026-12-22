@@ -681,11 +681,11 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
 
 #[test]
 fn native_annotation_keeps_a_typed_start_face_in_its_input_state() {
-    let mut plan = super::Plan::new(&json!({
+    let mut plan = super::Plan::new(Box::leak(Box::new(json!({
         "scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{
             "id":"root","kind":"timeline","members":[]}}]
-    }))
+    }))))
     .unwrap();
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
         "target":{"kind":"face","value":"synthetic:face"},
@@ -708,11 +708,11 @@ fn native_annotation_keeps_a_typed_start_face_in_its_input_state() {
 
 #[test]
 fn native_start_annotation_does_not_resolve_a_target_or_trim() {
-    let mut plan = super::Plan::new(&json!({
+    let mut plan = super::Plan::new(Box::leak(Box::new(json!({
         "scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{
             "id":"root","kind":"timeline","members":[]}}]
-    }))
+    }))))
     .unwrap();
     plan.input_topologies = vec![json!({"id":"synthetic:input","input_of":"hole",
         "faces":["synthetic:face"]})];
@@ -756,8 +756,8 @@ fn labeled_and_witnessed_points_keep_the_positions_and_qualifiers_still_refuse()
     let (sketch, entities) = hole_sketch();
     let design = json!({"sketches": [sketch], "sketch_entities": entities});
     let sketches = super::Sketches::new(&design);
-    let plan = super::Plan::new(&json!({"scopes": [{"definition": "part", "roots": ["root"]}],
-        "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": []}}]}))
+    let plan = super::Plan::new(Box::leak(Box::new(json!({"scopes": [{"definition": "part", "roots": ["root"]}],
+        "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline", "members": []}}]}))))
     .unwrap();
     for field in ["context", "domain", "resolved", "resolution", "other"] {
         let mut pick =

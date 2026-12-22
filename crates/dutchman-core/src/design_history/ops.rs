@@ -1296,6 +1296,34 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     Ok(scaled.map(|part| part / length))
 }
 
+/// Material side, seen along the first listed curve of a chain as it is stored, with the
+/// profile's normal toward the viewer.
+const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
+
+/// Never discard a stated material side while mapping an extrusion as closed loops.
+fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
+    let Some(side) = operation
+        .get("native_options")
+        .and_then(|options| options.get(OPEN_PROFILE_SIDE))
+    else {
+        return Ok(None);
+    };
+    let side = (kind(side) == Some("text")
+        && side.pointer("/value/kind").and_then(Value::as_str) == Some("literal"))
+    .then(|| side.pointer("/value/value").and_then(Value::as_str))
+    .flatten();
+    if !matches!(side, Some("left" | "right")) {
+        return Err(
+            "its open profile material side is not resolved; keep the original geometry".into(),
+        );
+    }
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    if !matches!(operation_of(output)?, Some("cut" | "join")) {
+        return Err("an open profile new body is not supported yet: it needs a closed boundary; keep the original geometry".into());
+    }
+    Ok(side)
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -1303,6 +1331,7 @@ fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    let open_side = open_profile_side(operation)?.map(str::to_owned);
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
     if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
@@ -1359,6 +1388,9 @@ fn extrude(
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
+    if let Some(side) = open_side {
+        row.insert("open_side".to_owned(), json!(side));
+    }
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
     }
@@ -1469,6 +1501,33 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
+        let has_vertex = ["start", "end"]
+            .iter()
+            .any(|key| span.get(key).is_some_and(|v| kind(v) == Some("to_point")));
+        let projected;
+        let span = if has_vertex {
+            if operation.get("draft").is_some()
+                || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
+            {
+                return Err("its limit construction is not supported yet".into());
+            }
+            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let (mapped, _) = extent::vertex_span(
+                span,
+                sketches
+                    .origin(sketch)
+                    .ok_or("its profile plane is not resolved")?,
+                sketches
+                    .normal(sketch)
+                    .ok_or("its profile normal is not resolved")?,
+                reversed.ok_or("its direction is not stated")?,
+            )?;
+            projected = mapped;
+            row.insert("source_vertex_limit".into(), json!(true));
+            &projected
+        } else {
+            span
+        };
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;
@@ -4260,9 +4319,9 @@ mod only_body_tests {
     }
 
     /// A part whose first step makes a body, and that ends with one solid.
-    fn part() -> Plan {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    fn part() -> Plan<'static> {
+        let mut plan = Plan::new(Box::leak(Box::new(json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))))
         .unwrap();
         for (at, (id, owner)) in [("seed", "a"), ("between", "a"), ("consumer", "a")]
             .into_iter()
@@ -4429,5 +4488,66 @@ mod only_body_tests {
         // The other components are not in a part cut out of the design.
         plan.split_out = true;
         assert_eq!(only_body(&join, "consumer", &plan), Some(OnlyBody::First));
+    }
+}
+#[cfg(test)]
+mod open_profile_side_tests {
+    use super::*;
+
+    /// The option as cadmpeg itself serializes it.
+    fn stated(side: &str) -> Value {
+        use cadmpeg_ir::design::{dimension::Dimension, options::NativeOption};
+        let text = cadmpeg_core::text::NonBlankString::new(side.to_owned()).unwrap();
+        serde_json::to_value(NativeOption::Text(Dimension::Literal(text))).unwrap()
+    }
+
+    #[test]
+    fn stated_cut_sides_are_never_silently_discarded() {
+        for side in ["left", "right"] {
+            let mut operation = json!({"output":{"boolean":{
+                "kind":"apply","op":{"kind":"cut"}}}});
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), stated(side));
+            operation
+                .as_object_mut()
+                .unwrap()
+                .insert("native_options".into(), json!(options));
+            assert_eq!(open_profile_side(&operation).unwrap(), Some(side));
+        }
+    }
+
+    #[test]
+    fn joins_keep_their_side_and_new_bodies_need_a_closed_boundary() {
+        let operation = |boolean: Value| {
+            let mut options = Map::new();
+            options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
+            json!({"output":{"boolean":boolean},"native_options":options})
+        };
+        let join = operation(json!({"kind":"apply","op":{"kind":"join"}}));
+        assert_eq!(open_profile_side(&join).unwrap(), Some("left"));
+        assert!(open_profile_side(&operation(json!({"kind":"new_body"})))
+            .unwrap_err()
+            .contains("closed boundary"));
+    }
+
+    #[test]
+    fn unresolved_material_sides_are_refused() {
+        for side in [
+            json!(null),
+            json!("left"),
+            json!(false),
+            stated("both"),
+            json!({"kind":"text","value":{"kind":"parameter","value":"left"}}),
+        ] {
+            let operation = json!({"native_options":{OPEN_PROFILE_SIDE:side}});
+            assert!(open_profile_side(&operation)
+                .unwrap_err()
+                .contains("not resolved"));
+        }
+    }
+
+    #[test]
+    fn ordinary_profiles_keep_the_existing_mapping() {
+        assert!(open_profile_side(&json!({})).is_ok());
     }
 }

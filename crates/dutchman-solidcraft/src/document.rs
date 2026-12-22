@@ -966,6 +966,31 @@ mod history_tests {
     }
 
     #[test]
+    fn hole_location_sketch_stays_before_its_consumer_when_later_history_stops() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id":1,"type":"sketch","name":"Locations"}),
+            json!({"id":2,"type":"hole","points":{"sketch":1,"ids":["p"]}}),
+            json!({"id":3,"type":"sketch","name":"Unused"}),
+        ];
+        stopped.next_id = 4;
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features[0]["id"], 1);
+        assert_eq!(features[1]["id"], 2);
+        assert_eq!(features.last().unwrap()["id"], 3);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([3]));
+    }
+
+    #[test]
     fn sketches_of_features_the_import_holds_go_in_one_folder_after_it() {
         let model = crate::testing::cube();
         let mut stopped = history();
@@ -1025,6 +1050,33 @@ mod history_tests {
         keeps_its_sketch_before_it(
             json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
         );
+    }
+
+    #[test]
+    fn a_hole_sketch_that_is_also_an_open_cut_profile_stays_before_the_hole() {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        // The open cut builds from its own region sketch, not from the shared one.
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Shared"}),
+            json!({"id": 2, "type": "sketch", "name": "Outside cut region"}),
+            json!({"id": 3, "type": "extrude", "sketch": 2}),
+            json!({"id": 4, "type": "hole", "points": {"sketch": 1, "ids": ["p1"]}}),
+        ];
+        stopped.next_id = 5;
+        assert!(stopped.folded_sketches().is_empty());
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_60_0,
+            false,
+        );
+        let features = doc["features"].as_array().unwrap();
+        for (at, id) in [1, 2, 3, 4].into_iter().enumerate() {
+            assert_eq!(features[at]["id"], id);
+        }
     }
 
     #[test]

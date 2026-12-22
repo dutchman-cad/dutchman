@@ -2547,6 +2547,57 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
+/// Whether each stored body agrees with its replayed one in every measure the source records:
+/// its box lengths, volume and face count. A measure the source does not record is no
+/// difference. Use it with [`bodies_match`], which requires the centers.
+pub(crate) fn recorded_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    let (Some(bodies), Some(placed)) = (stored, replayed) else {
+        return false;
+    };
+    let mut free: Vec<&Placed> = placed.iter().collect();
+    for body in bodies {
+        let distance = |placed: &Placed| {
+            placed.center.map_or(f64::INFINITY, |at| {
+                at.iter()
+                    .zip(body.center)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum()
+            })
+        };
+        let Some((slot, got)) = free
+            .iter()
+            .enumerate()
+            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+            .map(|(slot, got)| (slot, **got))
+        else {
+            return false;
+        };
+        if let Some(want) = body.lengths {
+            let (minimum, share) = if body.exact {
+                crate::tolerances::STORED_EXACT
+            } else {
+                APPROXIMATE_BODY_CENTER_TOLERANCE
+            };
+            let (Some(lengths), Some(size)) = (got.lengths, got.size) else {
+                return false;
+            };
+            let allowed = 2.0 * (size * share).max(minimum);
+            if want
+                .iter()
+                .zip(lengths)
+                .any(|(a, b)| !a.is_finite() || !b.is_finite() || (a - b).abs() > allowed)
+            {
+                return false;
+            }
+        }
+        free.remove(slot);
+    }
+    profile_bodies_differ(stored, replayed).is_none()
+}
+
 fn box_lengths(bounds: Option<([f64; 3], [f64; 3])>) -> Option<[f64; 3]> {
     let (low, high) = bounds?;
     let lengths = [
@@ -7165,6 +7216,14 @@ fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
 pub(crate) const OUTSIDE_TOO_SMALL: &str =
     "the outside cut region is too small for a measured input body";
 
+/// Past a meeting point inside the body, the file does not say which extension goes on.
+pub(crate) const MEETS_INSIDE: &str =
+    "the extensions of an open profile meet inside the body, and no stored result shows which one goes on";
+
+/// A cut without a stated target takes material from every body its region meets.
+pub(crate) const OPEN_CUT_TARGET: &str =
+    "an open profile cut does not state its target body, several bodies exist before it, and no stored result shows which ones it cuts";
+
 /// An estimated outside-cut rectangle is sufficient only when it encloses every
 /// measured input box, with the same positional clearance as profile proofs.
 pub(crate) fn outside_contained(
@@ -7191,6 +7250,9 @@ pub(crate) fn outside_contained(
         }) {
             return Err(mismatch.to_owned());
         }
+    }
+    if targets.is_none() && bodies.len() > 1 && bounds.get("open_side").is_some() {
+        return Err(OPEN_CUT_TARGET.to_owned());
     }
     let vector = |key: &str| -> Result<[f64; 3], String> {
         serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
@@ -7259,7 +7321,72 @@ pub(crate) fn outside_contained(
             }
         }
     }
+    if let Some(meeting) = bounds.get("meeting") {
+        let meeting: [f64; 2] =
+            serde_json::from_value(meeting.clone()).map_err(|_| refused.to_owned())?;
+        for body in bodies {
+            let center = body.center.ok_or(unmeasured)?;
+            let lengths = body.lengths.ok_or(unmeasured)?;
+            // The box of the body along each sketch axis.
+            let inside = [x, y].iter().zip(meeting).all(|(axis, at)| {
+                let middle: f64 = center
+                    .iter()
+                    .zip(origin)
+                    .zip(axis)
+                    .map(|((c, o), a)| (c - o) * a)
+                    .sum();
+                let half: f64 = lengths
+                    .iter()
+                    .zip(axis)
+                    .map(|(l, a)| (l * a).abs() / 2.0)
+                    .sum();
+                (at - middle).abs() <= half + crate::tolerances::FACE_POSITION_MM
+            });
+            if inside {
+                return Err(MEETS_INSIDE.to_owned());
+            }
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod recorded_shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_symmetric_step_keeps_the_center_but_not_the_recorded_shape() {
+        let stored = |lengths, faces| StoredBody {
+            lengths,
+            center: [0.0; 3],
+            exact: true,
+            volume: None,
+            faces,
+        };
+        let placed = Placed {
+            lengths: Some([10.0; 3]),
+            center: Some([0.0; 3]),
+            size: Some(300.0_f64.sqrt()),
+            volume: Some(1000.0),
+            faces: Some(6),
+        };
+        for (body, matches) in [
+            (stored(None, None), true),
+            (stored(Some([10.0; 3]), Some(6)), true),
+            (stored(Some([10.0, 10.0, 14.0]), None), false),
+            (stored(None, Some(8)), false),
+        ] {
+            // The centers alone cannot tell these bodies apart.
+            assert!(bodies_match(Some(&[body]), Some(&[placed])));
+            assert_eq!(
+                recorded_shape_matches(Some(&[body]), Some(&[placed])),
+                matches,
+                "{body:?}"
+            );
+        }
+        assert!(!recorded_shape_matches(None, Some(&[placed])));
+        assert!(!recorded_shape_matches(Some(&[stored(None, None)]), None));
+    }
 }
 
 #[cfg(test)]
@@ -7298,6 +7425,30 @@ mod outside_containment_tests {
             outside_contained(&bounds, None, None, None),
             Err("the outside cut has no measured input body".to_owned())
         );
+        for (meeting, proof) in [
+            ([3.0, 0.0], Ok(())),
+            ([0.5, 0.5], Err(MEETS_INSIDE.to_owned())),
+        ] {
+            let mut closed = bounds.clone();
+            closed["meeting"] = serde_json::json!(meeting);
+            assert_eq!(outside_contained(&closed, None, Some(&[body]), None), proof);
+        }
+        // An open profile cut reaches every body unless its targets are stated.
+        let mut open = bounds.clone();
+        open["open_side"] = serde_json::json!("left");
+        assert!(outside_contained(&open, None, Some(&[body]), None).is_ok());
+        assert_eq!(
+            outside_contained(&open, None, Some(&[body, body]), None),
+            Err(OPEN_CUT_TARGET.to_owned())
+        );
+        let names = ["First".to_owned(), "Second".to_owned()];
+        assert!(outside_contained(
+            &open,
+            Some(&serde_json::json!(names)),
+            Some(&[body, body]),
+            Some(&names)
+        )
+        .is_ok());
         let unmeasured = Placed {
             lengths: None,
             ..body

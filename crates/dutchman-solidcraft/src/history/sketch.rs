@@ -1617,9 +1617,9 @@ const EVEN: f64 = 1e-9;
 
 /// Exact target geometry and the source's continuity at the inserted joints.
 #[derive(Debug)]
-struct Spline {
+pub(super) struct Spline {
     degree: u64,
-    pieces: Vec<Vec<P2>>,
+    pub(super) pieces: Vec<Vec<P2>>,
     smooth: Vec<bool>,
 }
 
@@ -1629,7 +1629,7 @@ fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     spline_parts(curve, false)
 }
 
-fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
+pub(super) fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
     let curve = curve.ok_or("its spline is malformed")?;
     let periodic = curve.get("periodic").and_then(Value::as_bool) == Some(true);
     let poles = curve.get("poles").ok_or("its spline is malformed")?;

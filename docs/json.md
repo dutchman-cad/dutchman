@@ -3082,6 +3082,9 @@ The Info code `design-history/option-ignored`, with the feature name as subject,
 records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
+It also records a Solid Edge reference plane that names how it was made (its construction
+method, the object that selects the method, or its parent objects): the plane keeps its
+stored position, and the link to what it was made from is not kept.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.

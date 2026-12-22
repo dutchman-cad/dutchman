@@ -6,6 +6,45 @@ use super::json::{kind, payload};
 
 const MAX_VALUES: usize = 100_000;
 
+const PLANE_METHOD: &str = "solidedge:plane-construction-kind";
+
+/// How a reference plane was made: its method, the object that selects the method, and
+/// the objects it was made from. They identify source records only; the stored position
+/// of the plane is complete without them.
+const PLANE_CONSTRUCTION_KEYS: [&str; 5] = [
+    PLANE_METHOD,
+    "solidedge:plane-construction-selector-object",
+    "solidedge:plane-first-parent-object",
+    "solidedge:plane-second-parent-object",
+    "solidedge:plane-third-parent-object",
+];
+
+/// Whether the datum is a plane whose own record states an origin and a normal.
+fn has_stated_plane(datum: &Value) -> bool {
+    datum.pointer("/element/kind").and_then(Value::as_str) == Some("plane")
+        && ["origin", "normal"].iter().all(|field| {
+            datum
+                .pointer("/element/value/resolved")
+                .and_then(|resolved| resolved.get(field))
+                .is_some_and(|value| !value.is_null())
+        })
+}
+
+/// Whether a datum operation keeps records of its construction that the written fixed
+/// plane does not follow.
+pub(super) fn fixes_a_constructed_plane(operation: &Value) -> bool {
+    let datum = payload(operation);
+    has_stated_plane(datum)
+        && datum
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_some_and(|options| {
+                PLANE_CONSTRUCTION_KEYS
+                    .iter()
+                    .any(|key| options.contains_key(*key))
+            })
+}
+
 struct Datum {
     element: String,
     resolved: Vec<Value>,
@@ -69,7 +108,15 @@ fn row(feature: &Value) -> Result<Datum, String> {
         ) && (value
             == &json!({"kind":"bool","value":{"kind":"literal","value":true}})
             || value == &json!({"kind":"bool","value":{"kind":"literal","value":false}}));
-        if !provenance && !plane_link && !inventor_display {
+        let plane_record = PLANE_CONSTRUCTION_KEYS.contains(&key.as_str())
+            && has_stated_plane(datum)
+            && (key == PLANE_METHOD
+                || (value.get("kind").and_then(Value::as_str) == Some("integer")
+                    && value.pointer("/value/kind").and_then(Value::as_str) == Some("literal")
+                    && value
+                        .pointer("/value/value")
+                        .is_some_and(|id| id.is_u64() || id.is_i64())));
+        if !provenance && !plane_link && !inventor_display && !plane_record {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }
@@ -543,6 +590,74 @@ pub(super) mod tests {
         };
         json!({"id":"p","name":"Offset","definition":{"operation":{"kind":"datum","value":{
             "element":{"kind":element,"value":value},"native_options":{},"source_settings":{}}}}})
+    }
+
+    #[test]
+    fn resolved_plane_keeps_placement_with_construction_records() {
+        let integer = |id: i64| json!({"kind":"integer","value":{"kind":"literal","value":id}});
+        let mut wire = feature("plane", plane());
+        wire["definition"]["operation"]["value"]["native_options"] = json!({
+            "solidedge:plane-construction-kind":
+                {"kind":"real","value":{"kind":"literal","value":3.0}},
+            "solidedge:plane-construction-selector-object": integer(11),
+            "solidedge:plane-first-parent-object": integer(12),
+            "solidedge:plane-second-parent-object": integer(13),
+            "solidedge:plane-third-parent-object": integer(0)
+        });
+        assert_eq!(
+            project(&wire).unwrap()["value"]["frame"]["origin"]["z"],
+            4.0
+        );
+        assert!(fixes_a_constructed_plane(&wire["definition"]["operation"]));
+
+        // Each identifier is accepted without the others.
+        for key in PLANE_CONSTRUCTION_KEYS {
+            let mut single = wire.clone();
+            single["definition"]["operation"]["value"]["native_options"] = json!({key: integer(7)});
+            assert!(project(&single).is_ok(), "{key}");
+        }
+
+        let mut unknown = wire.clone();
+        unknown["definition"]["operation"]["value"]["native_options"]
+            ["solidedge:plane-fourth-parent-object"] = integer(14);
+        assert_eq!(
+            project(&unknown).unwrap_err(),
+            "datum native option solidedge:plane-fourth-parent-object is not supported yet"
+        );
+
+        // An identifier is a stated whole number, nothing else.
+        let mut other = wire.clone();
+        other["definition"]["operation"]["value"]["native_options"]
+            ["solidedge:plane-first-parent-object"] =
+            json!({"kind":"text","value":{"kind":"literal","value":"synthetic"}});
+        assert_eq!(
+            project(&other).unwrap_err(),
+            "datum native option solidedge:plane-first-parent-object is not supported yet"
+        );
+
+        for missing in ["origin", "normal"] {
+            let mut partial = wire.clone();
+            partial["definition"]["operation"]["value"]["element"]["value"]["resolved"][missing] =
+                Value::Null;
+            assert!(project(&partial).is_err(), "{missing}");
+            assert!(!fixes_a_constructed_plane(
+                &partial["definition"]["operation"]
+            ));
+        }
+        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
+        assert!(project(&wire).is_err());
+
+        // The same identifiers on an axis are not known.
+        let mut axis = feature(
+            "axis",
+            json!({"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":0.0,"z":1.0}}),
+        );
+        axis["definition"]["operation"]["value"]["native_options"] =
+            json!({"solidedge:plane-first-parent-object": integer(12)});
+        assert_eq!(
+            project(&axis).unwrap_err(),
+            "datum native option solidedge:plane-first-parent-object is not supported yet"
+        );
     }
 
     fn plane() -> Value {

@@ -1154,6 +1154,39 @@ fn creo_datum_provenance_converts_with_an_info_note() {
 }
 
 #[test]
+fn a_plane_with_construction_identifiers_stays_at_its_stored_position_with_a_note() {
+    let integer = |id: i64| json!({"kind":"integer","value":{"kind":"literal","value":id}});
+    let mut row = creo_datum();
+    row["definition"]["operation"]["value"]["native_options"] = json!({
+        "solidedge:plane-construction-selector-object": integer(11),
+        "solidedge:plane-first-parent-object": integer(12),
+        "solidedge:plane-second-parent-object": integer(0),
+        "solidedge:plane-third-parent-object": integer(0)
+    });
+    let mut ir = design_only(vec![row.clone()], vec![], None);
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    assert_eq!(
+        operation(&rows(&ir)[0])["value"]["frame"]["origin"]["z"],
+        4.0
+    );
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/option-ignored")
+            && loss.severity == crate::Severity::Info
+            && loss.detail.contains("keeps its stored position")
+    }));
+
+    row["definition"]["operation"]["value"]["native_options"]["solidedge:unknown"] = integer(1);
+    let mut ir = design_only(vec![row], vec![], None);
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 1);
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("design-history/option-ignored")));
+}
+
+#[test]
 fn inventor_datum_display_flags_preserve_the_resolved_plane() {
     for flag in [true, false] {
         let mut row = creo_datum();
@@ -4428,5 +4461,54 @@ fn an_unproven_axis_reference_is_refused_with_its_own_reason() {
         let (_, unprojected, refusal) = one_feature(revolve_about(picks), sketches());
         assert_eq!(unprojected, 1);
         assert!(refusal.contains(reason), "{reason}: {refusal}");
+    }
+}
+
+#[test]
+fn open_cut_sides_reach_the_projected_row() {
+    for side in ["left", "right"] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.truncate(2);
+        let mut cut_op = extrude(1, Some(blind(3.0)), cut());
+        cut_op["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+        let mut ir = design_only(
+            vec![feature(1, "Cut", cut_op)],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let cut_row = rows(&ir)
+            .into_iter()
+            .find(|r| operation(r)["value"]["open_side"] == side)
+            .unwrap();
+        assert_eq!(operation(&cut_row)["value"]["op"], "cut");
+    }
+}
+#[test]
+fn open_join_sides_reach_the_projected_row() {
+    for side in ["left", "right"] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        entities.truncate(2);
+        let mut join_op = extrude(
+            1,
+            Some(blind(3.0)),
+            json!({"kind":"apply","op":{"kind":"join"}}),
+        );
+        join_op["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+        let mut ir = design_only(
+            vec![feature(1, "Join", join_op)],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let join_row = rows(&ir)
+            .into_iter()
+            .find(|r| operation(r)["value"]["open_side"] == side)
+            .unwrap();
+        assert_eq!(operation(&join_row)["value"]["op"], "join");
     }
 }
