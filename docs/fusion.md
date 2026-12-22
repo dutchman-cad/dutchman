@@ -1298,3 +1298,10 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Fragment split-count refusals identify the sketch by name and the curve by its
+one-based position in the decoded entity list, without archive paths or internal
+identifiers. Line–circle touches within the arrangement's positional tolerance
+count once; distinct crossings still count twice. Bounded carrier checks, stated
+fragment counts, and unique boundary closure remain required. Explicit fragment
+ends continue to select their stated spans and traversal direction.
