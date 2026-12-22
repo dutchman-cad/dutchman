@@ -181,7 +181,8 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut owners: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for step in steps {
         let Some(id) = text(step, "id") else { continue };
-        for key in [Some(id), text(step, "name")].into_iter().flatten() {
+        let sketch = step.pointer("/operation/sketch").and_then(Value::as_str);
+        for key in [Some(id), text(step, "name"), sketch].into_iter().flatten() {
             owners
                 .entry(key)
                 .and_modify(|owner| {
@@ -198,11 +199,13 @@ fn notes(steps: &[Value], reports: &[&Report]) -> Value {
     let mut out: Vec<Value> = Vec::new();
     let mut said = std::collections::BTreeSet::new();
     for loss in reports.iter().flat_map(|report| report.losses()) {
-        // Said by the document itself: where the history came from, and why a step is unread.
+        // Said by the document itself: where the history came from, why a step is unread, and
+        // which curves have no stated role. Part positions are about assemblies.
         if matches!(
             loss.code.as_deref(),
-            Some(super::CODE_PROJECTED | super::CODE_FEATURE)
-        ) {
+            Some(super::CODE_PROJECTED | super::CODE_FEATURE | super::CODE_CONSTRUCTION)
+        ) || loss.subject == "part positions"
+        {
             continue;
         }
         let mut note = json!({
@@ -323,6 +326,16 @@ fn sketch_rows(
     values: &Values<'_>,
     rows_: &Value,
 ) -> Value {
+    // The projection reads a curve whose role the source leaves open as an ordinary one. Here it
+    // stays open.
+    let stated: BTreeMap<&str, bool> = rows(design, "sketch_entities")
+        .filter_map(|row| {
+            Some((
+                text(row, "id")?,
+                row.get("construction").and_then(Value::as_bool)?,
+            ))
+        })
+        .collect();
     let mut curves: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for row in rows(rows_, "sketch_entities") {
         let (Some(sketch), Some(id)) = (text(row, "sketch"), text(row, "id")) else {
@@ -331,10 +344,7 @@ fn sketch_rows(
         let mut curve = geometry::flat_curve(row.get("geometry").unwrap_or(&Value::Null));
         if let Some(fields) = curve.as_object_mut() {
             fields.insert("id".into(), json!(id));
-            fields.insert(
-                "construction".into(),
-                json!(row.get("construction").and_then(Value::as_bool) == Some(true)),
-            );
+            fields.insert("construction".into(), json!(stated.get(id)));
         }
         curves.entry(sketch).or_default().push(curve);
     }
@@ -404,6 +414,8 @@ mod tests {
             json!({"id": "f3d:design:feature#1", "name": "Pad"}),
             json!({"id": "f3d:design:feature#12", "name": "Pad"}),
             json!({"id": "f3d:design:feature#2", "name": "Cut"}),
+            json!({"id": "f3d:design:feature#3", "name": "Outline",
+                "operation": {"kind": "sketch", "sketch": "f3d:design:sketch#7"}}),
         ];
         let mut report = Report::default();
         report.push_coded(Severity::Degraded, subject, "test/assumed", message);
@@ -436,5 +448,9 @@ mod tests {
     fn a_note_about_a_name_belongs_to_a_step_only_when_one_step_has_it() {
         assert_eq!(said("left out", "Cut"), json!(["f3d:design:feature#2"]));
         assert_eq!(said("left out", "Pad"), Value::Null);
+        assert_eq!(
+            said("left out", "f3d:design:sketch#7"),
+            json!(["f3d:design:feature#3"])
+        );
     }
 }

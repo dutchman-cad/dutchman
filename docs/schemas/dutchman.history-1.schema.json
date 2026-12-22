@@ -106,7 +106,7 @@
     "sketch_curve": {
       "type": "object",
       "required": ["id", "construction", "kind"],
-      "properties": {"id": {"$ref": "#/$defs/id"}, "construction": {"type": "boolean"}, "kind": {"type": "string"}},
+      "properties": {"id": {"$ref": "#/$defs/id"}, "construction": {"type": ["boolean", "null"]}, "kind": {"type": "string"}},
       "oneOf": [
         {"properties": {"kind": {"const": "point"}, "at": {"$ref": "#/$defs/vec2"}}, "required": ["at"]},
         {"properties": {"kind": {"const": "line"}, "start": {"$ref": "#/$defs/vec2"}, "end": {"$ref": "#/$defs/vec2"}}, "required": ["start", "end"]},

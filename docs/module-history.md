@@ -150,7 +150,8 @@ faces only.
 
 - `plane` has the origin, the axes, and the normal in the model. It's `null` when the file doesn't
   give the sketch a position.
-- `curves` has every curve, with `construction: true` for the ones that bound nothing.
+- `curves` has every curve. `construction` is `true` for the ones that bound nothing, and `null` when
+  the file doesn't say.
 - `constraints` has each constraint and dimension, also the ones we can't describe: those are
   `unread`, with a `source_kind`. `on` lists what it acts on: a `curve` (which can be a point), one
   of its points (`"at": "start"`, `"end"`, or `"center"`), or the sketch's `origin`, `x_axis`, or
