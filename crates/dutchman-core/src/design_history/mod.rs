@@ -43,6 +43,7 @@ pub mod hidden;
 mod hole;
 mod json;
 mod loft;
+mod native_picks;
 mod ops;
 mod parameters;
 mod pattern;
@@ -1831,6 +1832,7 @@ pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Valu
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }
 
+<<<<<<< f17b7c6e1a25a8cb75eb46098e2fa1b07f3b53c6
 /// Resolved carriers already state the geometry their provenance refers to. An omitted
 /// helper must otherwise be refused by its consumer, rather than cutting at the helper.
 fn unresolved_body_free_reference(
@@ -1860,5 +1862,27 @@ fn unresolved_body_free_reference(
                 .find_map(|(_, v)| unresolved_body_free_reference(v, features))
         }
         _ => None,
+=======
+/// Preserve a typed operation when only its stored input topology is absent.
+/// The source selection is provenance, never a substitute topology identity.
+fn unresolved_topology(
+    result: Result<serde_json::Value, String>,
+    source: Option<&serde_json::Value>,
+    operand: &str,
+) -> Result<serde_json::Value, String> {
+    match result {
+        Err(reason)
+            if matches!(
+                reason.as_str(),
+                "its input topology is missing"
+                    | "its resolved historical input topology is missing"
+            ) =>
+        {
+            Ok(serde_json::json!({"kind":"unresolved", "value":{
+                "operand":operand, "reason":reason, "source":source
+            }}))
+        }
+        other => other,
+>>>>>>> origin/dm-inv-edge-picks
     }
 }
