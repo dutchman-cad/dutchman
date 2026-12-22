@@ -17738,7 +17738,7 @@ fn solidcraft_chamfers_run_on_only_where_the_source_says_so() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     // Older releases always run a chamfer on, so the setting is not written for them.
-    if !dutchman_solidcraft::VersionGate::HoleThreadDepth.supported(
+    if !dutchman_solidcraft::VersionGate::BlendListedEdges.supported(
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
     ) {
         return;
