@@ -124,6 +124,11 @@ exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. A dropped sketch dimension instead uses
 `onshape/sketch.constraint-not-supported`, preserving the solved geometry.
+Codec admission findings survive later reconstruction of history views as a typed
+`dutchman:projection_refusal` text entry in the operation's `source_settings`.
+The operation and its decoded values remain available for inspection. Holes with
+`unstated` controls also remain native in the projected history; assumed values
+are not presented as explicit settings. Report schemas and fields are unchanged.
 Blind holes need an explicit unique tip angle; angled bottoms also need Boolean
 `depthToTip`. Hole standards need explicit hand and modeled/cosmetic facts.
 Inspect these losses before relying on editable history; the final STEP shape remains.
@@ -2990,6 +2995,7 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
+It is also reported for an assembly bundle, whose Part Studios that reader places.
 
 STEP restatement diagnostics use existing `losses` entries, with stage `write` and
 subject `geometry`; no report fields are added. A Degraded entry counts closed shells
@@ -3266,3 +3272,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+`design-history/expression-evaluated` is an informational diagnostic naming a bound parameter
+whose missing number the consumer evaluated from a neutral expression. It does not indicate a
+stored source value; `bound_parameter` continues to name the editable binding.

@@ -36,6 +36,34 @@ pub(crate) fn failure(detail: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// Whether a manifest lists an assembly among its elements.
+fn lists_assembly(manifest: &Value) -> bool {
+    manifest
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|elements| {
+            elements
+                .iter()
+                .any(|element| element.get("type").and_then(Value::as_str) == Some("ASSEMBLY"))
+        })
+}
+
+/// Whether the bundle in `bytes` is an assembly. A bundle whose manifest cannot be read is not:
+/// its reader reports the reason.
+pub(crate) fn is_assembly(bytes: &[u8]) -> bool {
+    if directory(bytes).is_none() {
+        return false;
+    }
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let Ok(member) = zip.by_name("manifest.json") else {
+        return false;
+    };
+    serde_json::from_reader(member.take(JSON_BYTES))
+        .is_ok_and(|manifest: Value| lists_assembly(&manifest))
+}
+
 impl Bundle {
     pub fn open(
         ctx: &cadmpeg_core::decode::DecodeContext<'_>,
@@ -160,15 +188,7 @@ impl Bundle {
             let Some(folder) = path.strip_suffix("manifest.json") else {
                 continue;
             };
-            let assembly = manifest
-                .get("elements")
-                .and_then(Value::as_array)
-                .is_some_and(|elements| {
-                    elements.iter().any(|element| {
-                        element.get("type").and_then(Value::as_str) == Some("ASSEMBLY")
-                    })
-                });
-            if assembly {
+            if lists_assembly(manifest) {
                 for element in super::rows(manifest, "elements").map_err(Error::Decode)? {
                     if element.get("type").and_then(Value::as_str) == Some("PARTSTUDIO") {
                         if let Some(id) = element

@@ -198,6 +198,12 @@ mod tests {
         assert_eq!(first, payload(&ir, &id, &op).unwrap());
         let reference: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(reference["bodies"][0]["name"], "Tool");
+        assert!(
+            reference["ir"]["design"]["sketch_entities"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "captured sketches must retain their geometry"
+        );
         assert_eq!(
             reference["ir"]["model"]["features"]
                 .as_array()
@@ -209,6 +215,18 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("ISO-10303-21;"));
+    }
+
+    #[test]
+    fn derived_host_history_keeps_linked_source_features_in_the_companion() {
+        let (ir, _, _) = captured();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert_eq!(features.len(), 4);
+        assert!(features.iter().all(|feature| feature["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("onshape:model:feature#")));
     }
 
     #[test]

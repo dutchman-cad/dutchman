@@ -1782,11 +1782,11 @@ fn derived_reference_mismatches_and_unresolved_boolean_bodies_stop_history() {
                         .unwrap()
                         .push(json!({"parameterId":"offset","value":true})),
                     "missing" => {
-                        value["features"][2]["parameters"][0]["value"]["elementId"] =
+                        value["features"][2]["parameters"][0]["elementId"] =
                             json!("555555555555555555555555")
                     }
                     "version" => {
-                        value["features"][2]["parameters"][0]["value"]["versionId"] =
+                        value["features"][2]["parameters"][0]["versionId"] =
                             json!("666666666666666666666666")
                     }
                     "configuration" => {
@@ -2153,8 +2153,8 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route tries cadmpeg's codec first and takes the established reader for these
-/// studios' incomplete rollback evidence. The assembly must come out the same either way.
+/// The public route sends an assembly to the reader that places its Part Studios. The assembly
+/// must come out the same either way.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
     let bytes = assembly_bundle(false);

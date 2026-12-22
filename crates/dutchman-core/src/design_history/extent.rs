@@ -241,6 +241,24 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
                     .ok_or("its extent pick must resolve to one face")
             })
             .transpose()?;
+        let named = pick.get("native").and_then(|native| {
+            let matches: Vec<_> = state
+                .get("entity_names")?
+                .as_array()?
+                .iter()
+                .filter(|row| {
+                    row.pointer("/entity/kind").and_then(Value::as_str) == Some("face")
+                        && row.get("native") == Some(native)
+                })
+                .filter_map(|row| row.pointer("/entity/value").and_then(Value::as_str))
+                .filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
+                .collect();
+            match matches.as_slice() {
+                [id] => Some(*id),
+                _ => None,
+            }
+        });
+        let resolved = resolved.or(named);
         let id = if let Some(id) =
             resolved.filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
         {
@@ -396,14 +414,20 @@ pub(super) fn extrude_selected(
             };
         }
         let body = payload(limit);
-        super::ops::refuse_stated(body, &["target", "offset"], &[])?;
+        super::ops::refuse_stated(body, &["target", "offset", "extend"], &[])?;
+        let extend = match body.get("extend") {
+            None => false,
+            Some(value) => super::json::literal(value)
+                .and_then(Value::as_bool)
+                .ok_or("its limit extension is not resolved")?,
+        };
         let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
         let offset = match body.get("offset") {
             None => 0.0,
             Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
             Some(_) => return Err("its object offset is not supported yet".into()),
         };
-        if body.get("offset").is_none() {
+        if body.get("offset").is_none() && !extend {
             Ok(json!({"termination":{"kind":"to_shape","target":face}}))
         } else {
             Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
