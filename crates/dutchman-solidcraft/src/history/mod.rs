@@ -4754,7 +4754,7 @@ fn map_feature(
     match operation_kind(feature) {
         Some("mesh_import") => map_mesh(feature, definition, ctx).map(Mapped::Feature),
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.
-        Some("tree_node") => Ok(Mapped::Nothing),
+        Some("tree_node" | "sheet_metal_rule") => Ok(Mapped::Nothing),
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
         Some("reference_image") => Ok(Mapped::Nothing),
         // A corner the source proves leaves its body as it was (topology included) needs no
