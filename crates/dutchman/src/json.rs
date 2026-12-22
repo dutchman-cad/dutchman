@@ -557,7 +557,7 @@ impl Component<'_> {
     }
 }
 
-/// Up to this many losses are listed one by one; more are summarised by component.
+/// Up to this many losses are listed one by one; more are summarized by component.
 pub const LISTED: usize = 12;
 
 /// The components [`grouped_lines`] lists before saying how many more there are.
@@ -892,7 +892,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
-            json!({"count": count, "message": message, "names": report.missing_link_names()}),
+            json!({"count": count, "message": message, "names": report.missing_link_names(), "designs": report.missing_link_designs().iter().map(|(name, copies)| json!({"name": name, "copies": copies})).collect::<Vec<_>>(), "design_count": report.missing_link_design_count()}),
         );
     }
     if let Some(message) = report.missing_geometry_message() {
@@ -1133,20 +1133,7 @@ pub fn completeness_lines(report: &Value) -> Vec<String> {
         .flatten()
         .collect();
     let empty = count("placed_empty");
-    if causes.is_empty() && empty == 0 && unplaced_message(report).is_none() {
-        return vec![format!("assembly: all {placements} placements placed")];
-    }
-    let mut summary = format!("assembly: {placed} of {placements} placements placed");
-    if empty > 0 {
-        summary.push_str(&format!("; {empty} placed empty"));
-    }
-    let left_out = causes
-        .iter()
-        .filter_map(|c| c.get("count").and_then(Value::as_u64))
-        .fold(0u64, u64::saturating_add);
-    if !causes.is_empty() {
-        summary.push_str(&format!("; {left_out} left out:"));
-    }
+    let summary = Completeness::summary_headline(placed, placements, empty);
     let mut lines = vec![summary];
     if let Some(message) = unplaced_message(report) {
         lines.push(message);
@@ -1222,7 +1209,7 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
             dutchman_core::InferredAgainst::OriginalShape => "original_shape",
             dutchman_core::InferredAgainst::StoredBodies => "stored_bodies",
         },
-        // Whole nanometres, as millimetres.
+        // Whole nanometres, as millimeters.
         "deviation_mm": inferred.deviation_nm.map(|nm| nm as f64 / 1e6),
     })
 }
@@ -1256,6 +1243,12 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     dutchman_core::OutputMatch::NotWritten => "not_written",
                 },
             });
+            if let (false, Some(fields)) = (feature.blend_diagnostics.is_empty(), row.as_object_mut()) {
+                fields.insert("blend_diagnostics".to_owned(), json!(feature.blend_diagnostics));
+            }
+            if let (Some(evidence), Some(fields)) = (&feature.fillet_order_evidence, row.as_object_mut()) {
+                fields.insert("fillet_order_evidence".to_owned(), json!(evidence));
+            }
             if let (Some(id), Some(fields)) = (&feature.source_id, row.as_object_mut()) {
                 fields.insert("source_id".to_owned(), json!(id));
             }
@@ -1860,18 +1853,20 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
         return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
     }
-    let found =
-        dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
+    let installed = report.pointer("/solidcraft/found")?.as_str()?;
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+    let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
     match report.pointer("/solidcraft/status")?.as_str()? {
         "newer" => Some(format!(
-            "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
+            "Found SolidCraft {installed}, newer than the supported range {range}. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range."
         )),
         "older_than_target" => dutchman_solidcraft::target_version_notice(
             report_target_version(target)?,
             report.pointer("/solidcraft/found")?.as_str()?,
         ),
-        "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+        "too_old" => Some(format!("Found SolidCraft {installed}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
@@ -2105,6 +2100,18 @@ mod tests {
             needing: 2,
             reapplied: 1,
         });
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Test".into(),
+            faces_missing: 1,
+            faces: 6,
+            edges_unread: 1,
+            open_solids: 1,
+            no_volume: 1,
+            solids: 2,
+            bodies_missing: 1,
+            bodies: 3,
+            unchecked: true,
+        });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
@@ -2258,8 +2265,18 @@ mod tests {
 
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
+        let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
+        let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
+        let newer = format!("{major}.{}.0", minor + 1);
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let old_notice = |found| {
+            format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
+        };
+        let old_17 = old_notice("0.17.9");
+        let old_18 = old_notice("0.18.1");
         for (found, status, notice) in [
-            (Some("0.67.0"), "newer", Some("SolidCraft 0.67 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.67.")),
+            (Some(newer.as_str()), "newer", Some(newer_notice.as_str())),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
@@ -2268,8 +2285,11 @@ mod tests {
             (Some("0.64.0"), "current", None),
             (Some("0.65.0"), "current", None),
             (Some("0.66.0"), "current", None),
-            (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
+            (Some("0.67.0"), "current", None),
+            (Some("0.68.0"), "current", None),
+            (Some("0.69.0"), "current", None),
+            (Some("0.17.9"), "too_old", Some(old_17.as_str())),
+            (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -2288,7 +2308,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.66");
+            assert_eq!(report["solidcraft"]["known_newest"], format!("{major}.{minor}"));
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -2325,7 +2345,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.66", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2351,7 +2371,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.66", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]), "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2496,6 +2516,8 @@ mod tests {
             features: vec![FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: Some("Fillet3".to_owned()),
                 kind: "fillet".to_owned(),
@@ -2639,7 +2661,11 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
+            json!({
+                "count": 2, "message": sentence, "names": ["Pin", "Bracket"],
+                "designs": [{"name": "Pin", "copies": 1}, {"name": "Bracket", "copies": 1}],
+                "design_count": 2
+            })
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);
@@ -2770,6 +2796,20 @@ mod tests {
     }
 
     #[test]
+    fn both_omission_reasons_share_one_total() {
+        let report = json!({
+            "missing_linked_components": {"count": 2, "message": "Two linked designs are missing"},
+            "completeness": {"placed": 4, "placements": 9, "placed_empty": 0,
+                "unplaced": {"Spacer": 3},
+                "left_out": [{"file": "Plate", "count": 2, "reason": "not found"}]}
+        });
+        let lines = completeness_lines(&report);
+        assert_eq!(lines[0], "assembly: 4 of 9 placements placed; 5 left out:");
+        assert!(lines[1].starts_with("3 parts couldn't be placed"));
+        assert_eq!(lines[2], "  Plate ×2: not found");
+    }
+
+    #[test]
     fn unproven_positions_do_not_report_ok_after_writing() {
         let mut report = Report::default();
         report.set_completeness(Completeness {
@@ -2817,6 +2857,8 @@ mod tests {
         FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some(format!("{kind}1")),
             kind: kind.to_owned(),
@@ -3095,11 +3137,24 @@ mod compact_loss_tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["bodies"][0]["name"] = json!("Block");
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        wire["model"]["parameters"] = json!([{
-            "id": "synthetic:model:parameter#1", "ordinal": 0,
-            "name": "width", "expression": "7 mm",
-            "value": {"kind": "length", "value": 7.0},
-            "dependencies": [], "properties": {}
+        // The parameter belongs to the design layer: a scope of the cube's product definition
+        // with an empty timeline, and one length parameter of the scope.
+        let definition = wire["model"]["product_definitions"][0]["id"].clone();
+        wire["design"]["scopes"] = json!([{"definition": definition, "roots": ["synthetic:design:container#1"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        wire["design"]["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "synthetic:design:container#1", "kind": "timeline",
+            "members": [], "folders": [], "rollback": {"kind": "end"}}}]);
+        wire["design"]["parameters"] = json!([{
+            "id": "synthetic:design:parameter#1", "scope": definition, "position": 0,
+            "native_options": {}, "source_settings": {},
+            "name": "width",
+            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+            "unit": [{"symbol": "mm", "power": 1}],
+            "definition": {"kind": "expression", "value": {"kind": "source", "value": {
+                "dialect": {"kind": "fusion"},
+                "tokens": [{"kind": "text", "value": "7 mm"}], "unplaced": []}}},
+            "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
@@ -3133,6 +3188,8 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
                 },
                 verdict: Verdict::Mapped,
             }],
@@ -3401,6 +3458,8 @@ mod output_link_tests {
                 features: vec![dutchman_core::FeatureOutcome {
                     source_id: None,
                     selected_face_ids: Vec::new(),
+                    fillet_order_evidence: None,
+                    blend_diagnostics: Vec::new(),
                     output: dutchman_core::FeatureOutput { ids, method },
                     name: Some("Feature".into()),
                     kind: "extrude".into(),

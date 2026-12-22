@@ -108,7 +108,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             continue;
         }
         let owner = match row.get("owner") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(value) if matches!(kind(value), Some("feature" | "container")) => Some((
                 kind(value) == Some("container"),
                 payload(value)
@@ -139,11 +139,41 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         ordered.push((rank, position.unwrap_or(u64::MAX), id, row, owner));
     }
     ordered.sort_by_key(|(rank, position, id, _, _)| (*rank, *position, *id));
+    // Unlabeled positional sketch dimensions still have an identity. Give
+    // them the conventional one-based constraint label without reading native bytes.
+    if scope.design.rows("sketches").len() > MAX_RECORDS {
+        return Err("the design has too many sketch records".into());
+    }
+    let sketch_owners: BTreeSet<_> = scope
+        .design
+        .rows("sketches")
+        .iter()
+        .filter_map(|sketch| text(sketch, "owner"))
+        .collect();
+    let mut implicit_names = BTreeMap::new();
+    for row in rows {
+        if text(row, "name").is_some() {
+            continue;
+        }
+        let owner = row.pointer("/owner/value").and_then(Value::as_str);
+        let sketch_owned = owner.is_some_and(|owner| sketch_owners.contains(owner));
+        if sketch_owned {
+            if let (Some(id), Some(position)) = (
+                text(row, "id"),
+                row.get("position")
+                    .and_then(Value::as_u64)
+                    .and_then(|position| position.checked_add(1)),
+            ) {
+                implicit_names.insert(id, format!("Constraint{position}"));
+            }
+        }
+    }
     let mut spellings: BTreeMap<&str, Spelling<'_>> = BTreeMap::new();
     for row in rows {
         let Some(id) = text(row, "id") else { continue };
         let owner = row
             .get("owner")
+            .filter(|owner| !owner.is_null())
             .map(|owner| payload(owner).as_str().unwrap_or(""));
         let owner_name = match row.get("owner") {
             Some(value) if kind(value) == Some("container") => owner
@@ -157,7 +187,9 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         spellings.insert(
             id,
             Spelling {
-                name: text(row, "name"),
+                name: text(row, "name").or_else(|| {
+                    text(row, "id").and_then(|id| implicit_names.get(id).map(String::as_str))
+                }),
                 cell: cells.get(id).copied(),
                 owner,
                 owner_name,
@@ -182,7 +214,12 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
         };
         let cell = text(row, "id").and_then(|id| cells.get(id).copied());
         // Only a spreadsheet cell has no alias to name it.
-        let name = match (text(row, "name"), cell) {
+        let name = match (
+            text(row, "name").or_else(|| {
+                text(row, "id").and_then(|id| implicit_names.get(id).map(String::as_str))
+            }),
+            cell,
+        ) {
             (Some(name), _) => name,
             (None, Some(_)) => "",
             (None, None) => return Err("an unnamed parameter is not supported yet".into()),
@@ -199,6 +236,7 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
                 let (pieces, unplaced) = pieces(payload(definition))?;
                 let from = row
                     .get("owner")
+                    .filter(|owner| !owner.is_null())
                     .map(|owner| payload(owner).as_str().unwrap_or(""));
                 let mut dependencies: Vec<String> = Vec::new();
                 for piece in &pieces {
@@ -550,7 +588,7 @@ fn expression_units(text: &str) -> String {
 pub(super) struct Bound {
     /// The parameter's name in the source.
     pub name: String,
-    /// The resolved value in design units (millimetres, radians), negated for a negated binding.
+    /// The resolved value in design units (millimeters, radians), negated for a negated binding.
     pub value: f64,
 }
 
@@ -609,7 +647,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let (cache, _) =
         amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
     match cache {
-        Some(ParameterAmount::Number(_)) => {}
+        Some(ParameterAmount::Number(_) | ParameterAmount::Integer(_)) => {}
         Some(_) => return Err(format!("the parameter {name} does not state a number")),
         None => return Err(format!("the parameter {name} has no resolved value")),
     }

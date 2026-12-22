@@ -68,7 +68,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 66]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 69]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -277,6 +277,24 @@ build jobs set the same ones as `release-build.yml`; `scripts/tests/test_release
 checks they match. A build that finds no match (a new toolchain or lock file before the next
 nightly) starts from an older cache of the same toolchain, or from scratch, within the 300-minute cap.
 
+Job time limits keep one hung job from holding a release. `native-build` stops at 150 minutes (a
+cached build takes about 55; 0.6.1's candidate had one Windows job hang for over three hours while
+the rest finished in under an hour). `build` keeps 300 because an uncached Windows run measured 176
+minutes. The packaging, check, and promotion jobs have limits sized to their work, and the two jobs
+that wait for CI on the release commit (`ci-gate`, and `find` in `release.yml`) allow the 360-minute
+wait of `scripts/require-green-ci.py` plus slack.
+
+The final tag never repeats the candidate's build. `release-build.yml` runs only on candidate tags
+and by hand; the release tag runs `release.yml`, which downloads the newest successful candidate
+run's artifacts for exactly the tagged commit (checked by `scripts/find-release-run.sh` against the
+run's head SHA). Candidates are built with the final `X.Y.Z` as their version, so those files already
+carry the release version in every binary, manifest, and installer, and the tag itself is the only
+mark of a candidate; `release.yml` still checks every checksum, the exact file set, the plugin
+manifests and `dutchman --version` on what it publishes, then regenerates the published checksums.
+Nothing embeds the tag name, so no artifact is rebuilt at release time. When there is no such
+candidate run for the commit (none, a different commit, or expired files), the release stops and asks
+for a new candidate instead of compiling.
+
 The `plan` job enables all release targets for every queue group or candidate tag,
 and manual full run. It no longer filters packaging paths or reads PR labels. The queue
 calls `release-build.yml` as a reusable workflow, so `ci-result` waits for it; tags run it
@@ -344,7 +362,7 @@ A Linux job runs on one of our `flyer` runners while there is a place in their s
 GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
 to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
-The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
+The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.89
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot

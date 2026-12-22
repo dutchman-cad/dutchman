@@ -58,7 +58,13 @@ fn row(feature: &Value) -> Result<Datum, String> {
         let plane_link = datum.get("link").is_some()
             && key == "fcstd:TraceSupport"
             && value == &json!({"kind":"bool","value":{"kind":"literal","value":false}});
-        if !provenance && !plane_link {
+        let inventor_display = matches!(
+            key.as_str(),
+            "inventor:origin_folder" | "inventor:work_item_shown"
+        ) && (value
+            == &json!({"kind":"bool","value":{"kind":"literal","value":true}})
+            || value == &json!({"kind":"bool","value":{"kind":"literal","value":false}}));
+        if !provenance && !plane_link && !inventor_display {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }

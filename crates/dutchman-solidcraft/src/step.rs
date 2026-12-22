@@ -1045,21 +1045,39 @@ mod tests {
             .unwrap()
             .id
             .to_string();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"] = serde_json::json!([
-            {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
-            {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
-        ]);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        // Each feature is an imported solid that states the final body it holds.
+        let imported = |body: &str| {
+            serde_json::json!({"kind":"stored","value":{
+                "bodies":[body], "tessellations":[], "origin":{"kind":"imported"},
+                "native_options":{}, "source_settings":{}}})
+        };
+        model = crate::testing::designed(
+            model,
+            vec![
+                crate::testing::design_feature(1, "Bad solid", imported(&bad)),
+                crate::testing::design_feature(2, "Good solid", imported(&good)),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
         let mut report = Report::default();
         let reduced = recover_voids(&model, &mut report).unwrap();
         assert_eq!(reduced.ir.design.features.len(), 2);
         let outcome = crate::SolidCraftWriter::new().plan(&reduced, &mut report);
-        assert!(outcome
-            .features
-            .iter()
-            .any(|feature| feature.name.as_deref() == Some("Bad solid")
-                && feature.reason.as_deref() == Some("it makes a solid that is left out")));
+        assert!(
+            outcome
+                .features
+                .iter()
+                .any(|feature| feature.name.as_deref() == Some("Bad solid")
+                    && feature.reason.as_deref() == Some("it makes a solid that is left out")),
+            "{:?} {:?}",
+            outcome
+                .features
+                .iter()
+                .map(|f| (&f.name, &f.status, &f.reason))
+                .collect::<Vec<_>>(),
+            report.losses()
+        );
         assert!(outcome
             .features
             .iter()

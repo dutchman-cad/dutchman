@@ -29,19 +29,19 @@ pub struct Command {
     #[arg(verbatim_doc_comment)]
     pub watch: bool,
     /// With --watch: seconds between scans.
-    #[arg(long, default_value = "5")]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::interval, long, default_value = "5")]
     #[arg(verbatim_doc_comment)]
     pub interval: std::num::NonZeroU64,
     /// With --watch: seconds a source's size and modification time must stay unchanged.
-    #[arg(long, default_value_t = 10)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::settle, long, default_value_t = 10)]
     #[arg(verbatim_doc_comment)]
     pub settle: u64,
     /// Seconds allowed per conversion.
-    #[arg(long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::timeout, long, default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
     #[arg(verbatim_doc_comment)]
     pub timeout: u64,
     /// Megabytes allowed per conversion (0: unlimited).
-    #[arg(long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_memory, long, default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
     #[arg(verbatim_doc_comment)]
     pub max_memory: u64,
     /// Write history without checking it in SolidCraft.
@@ -542,7 +542,10 @@ fn reconvert(
         crate::mark::slot(&design.output, &design.source),
         crate::mark::Slot::Ours | crate::mark::Slot::Free
     ) {
-        return Err(fail("The output has been edited or belongs to another source. Choose another output or convert again explicitly.".into()));
+        return Err(fail(format!(
+            "Cannot update {}: the destination design has been edited or belongs to another source. Neither copy was overwritten. To keep the destination, convert the source to a different output path. To use the source instead, back up the destination, then convert the source again to this output path with --replace.",
+            design.output.display()
+        )));
     }
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
     options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
@@ -560,6 +563,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        planned_output: None,
         checked_output: None,
         project_files: None,
         fallback: None,
