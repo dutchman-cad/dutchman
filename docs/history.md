@@ -971,3 +971,27 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Shell face overrides equal to the default thickness use the uniform wall only
+after proving every selected face in the feature's input topology. Unequal walls
+remain unsupported. Face and full-round fillet sets receive a named refusal before
+edge operands are read; their support faces cannot be inferred from final geometry.
+
+A tapered extrusion of one selected region that states no hole, or of one whole
+sketch loop, can map when the source leaves its inner-loop taper policy unstated:
+there is no inner loop to taper. Several regions or loops, a region with holes,
+and whole-sketch or native picks still need a stated policy. The neutral plane and
+travel span must remain supported.
+
+An Inventor extrude can start or end on a stored work plane, or on the plane the
+file stores for a face's surface. The stored frame is the geometry and the native
+name of its one input is provenance only; an end on a face's surface may instead
+pick one proven input face. Method options, post steps, configured values, further
+constraints, nonparallel planes, and work point planes still stop the history with
+a reason. Replay and geometry verification still apply.
+
+Hole location sketches stay before the holes that use them, including in a partial
+history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
