@@ -1021,9 +1021,18 @@ symmetric, or through-all end. The history stops there, with the reason, for:
 
 - an intersection, a thin or sheet result, a taper, or an end at the next face or at an object;
 - whole sketches picked together with regions or curves;
-- a cut of the outside of a profile, or an open profile;
+- a cut of everything outside a profile, because one cut for each sketch would also remove the
+  inside of the others;
 - a new body beside earlier bodies when the source does not name it, and any such revolve;
 - a later step, other than a pattern or a mirror, that names the whole feature.
+
+A cut or a join can mix sketches with open and closed profiles. The source states one material
+side for the whole feature. Dutchman uses it for each open sketch, sweeps a closed sketch inside
+its loops, and takes all areas together, also where they overlap or touch; the report says so.
+Each open cut gets its own helper region, which must hold the body as it is just before that cut
+and is rebuilt when it is too small. If one region fails, the whole feature is refused. The
+stored result of the feature, when the file has one, is compared after the last sweep only.
+Without one, the cuts must leave a body, and open joins are refused.
 
 ### Holes and open profiles
 

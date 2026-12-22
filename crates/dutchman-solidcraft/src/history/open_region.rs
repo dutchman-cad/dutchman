@@ -436,6 +436,38 @@ fn walk(curves: &[Curve]) -> Result<(Vec<Vec<Curve>>, bool), String> {
     Ok((chains, closed))
 }
 
+/// Whether `entities` bound closed loops only. A stated open profile side says nothing about such
+/// a sketch. Anything unresolved counts as open, so that the open profile checks name it.
+pub(super) fn only_closed(entities: &[Value]) -> bool {
+    let mut loops = false;
+    let mut curves = Vec::new();
+    for row in entities
+        .iter()
+        .filter(|row| row.get("construction").and_then(Value::as_bool) != Some(true))
+    {
+        let geometry = row.get("geometry").unwrap_or(&Value::Null);
+        match geometry.get("kind").and_then(Value::as_str) {
+            Some("point") => {}
+            Some("circle") => loops = true,
+            Some("ellipse") if geometry.get("bounds").is_none_or(Value::is_null) => loops = true,
+            Some("nurbs")
+                if geometry.pointer("/curve/periodic").and_then(Value::as_bool) == Some(true) =>
+            {
+                loops = true;
+            }
+            _ => match Curve::read(row) {
+                Ok(curve) => curves.push(curve),
+                Err(_) => return false,
+            },
+        }
+        // The same bound as for an open profile.
+        if curves.len() > 512 {
+            return false;
+        }
+    }
+    walk(&curves).is_ok_and(|(chains, closed)| chains.is_empty() && (loops || closed))
+}
+
 /// Closes a cut's open profile with tangent extensions and a helper rectangle.
 pub(super) fn enclose(
     entities: &[Value],

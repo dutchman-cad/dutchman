@@ -147,7 +147,7 @@ direction isn't stated, or is oblique, isn't supported yet; the original geometr
 
 An extrude or a revolve over several whole sketches in one plane becomes one sweep for each
 sketch. See [Profiles from several whole sketches](history.md#profiles-from-several-whole-sketches)
-for the operations and ends that this covers.
+for the operations and ends that this covers. Sketches with open profiles are included.
 
 An extrude that ends at a constructed reference plane uses the stored position of the plane,
 and the report says that the link is not kept.

@@ -241,6 +241,17 @@ mod tests {
     }
 
     #[test]
+    fn every_sweep_states_the_open_profile_side() {
+        let mut operation = extrude(1, Some(blind(3.0)), apply("cut"));
+        operation["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":"right"}});
+        let (row, _) = run(operation, &[pick(1), pick(2)], 0.0).unwrap();
+        assert_eq!(row["value"]["open_side"], "right");
+        let more = &row["value"]["additional_sweeps"][0];
+        assert_eq!(more["value"]["open_side"], "right");
+    }
+
+    #[test]
     fn revolves_share_the_axis() {
         let turn = blind(std::f64::consts::TAU);
         let (row, _) = run(revolve(1, turn), &[pick(1), pick(2)], 0.0).unwrap();

@@ -23,6 +23,9 @@ const OUTSIDE_PROFILES: &str = "_outside_profiles";
 pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// The second half of a split extrude, which carries the result check of the first.
 pub(super) const SPLIT_RESULT: &str = "_split_result";
+/// The last cut of a source step over several sketches. The regions of its sweeps have proofs of
+/// their own, so without a recorded result it needs none, but it must leave a body.
+pub(crate) const SEVERAL_RESULT: &str = "_several_result";
 
 /// A join closed inside an earlier extrude, after a step that can have removed material there.
 pub(super) const EARLIER_REMOVAL: &str = "_earlier_removal";
@@ -686,12 +689,16 @@ fn split_extent(definition: &Value, forward: bool) -> bool {
 
 /// Whether the extrude cuts a region closed by a helper boundary around the body.
 fn cuts_a_region(definition: &Value) -> bool {
-    definition.get("open_side").is_some()
-        || definition.get("outside").is_some_and(|value| {
-            !value.is_null()
-                && value != &json!(false)
-                && value != &json!({"kind":"literal","value":false})
-        })
+    definition.get("open_side").is_some() || cuts_outside(definition)
+}
+
+/// Whether the extrude states that it cuts everything outside its profile.
+pub(super) fn cuts_outside(definition: &Value) -> bool {
+    definition.get("outside").is_some_and(|value| {
+        !value.is_null()
+            && value != &json!(false)
+            && value != &json!({"kind":"literal","value":false})
+    })
 }
 
 /// A union of opposite sweeps distributes over join and cut, but not intersection:
@@ -804,16 +811,7 @@ fn prove_first_side(
     ctx: &mut Context,
     proofs: std::ops::Range<usize>,
 ) {
-    let at = ctx.extra.len();
-    for pending in ctx
-        .blends
-        .iter_mut()
-        .skip(proofs.start)
-        .take(proofs.len())
-        .filter(|pending| pending.extra.is_none())
-    {
-        pending.extra = Some(at);
-    }
+    prove_next_extra(ctx, proofs);
     let (Some(first), Some(second)) = (a.as_object_mut(), b.as_object_mut()) else {
         return;
     };
@@ -827,8 +825,23 @@ fn prove_first_side(
     }
 }
 
+/// Gives `proofs` to the feature that is written to `ctx.extra` next, so that they run on the
+/// body before that feature and not on the body before the last one of the source step.
+pub(super) fn prove_next_extra(ctx: &mut Context, proofs: std::ops::Range<usize>) {
+    let at = ctx.extra.len();
+    for pending in ctx
+        .blends
+        .iter_mut()
+        .skip(proofs.start)
+        .take(proofs.len())
+        .filter(|pending| pending.extra.is_none())
+    {
+        pending.extra = Some(at);
+    }
+}
+
 /// A pending proof with no input edge or face: only the feature's result is checked.
-fn result_only() -> super::blend::Pending {
+pub(super) fn result_only() -> super::blend::Pending {
     super::blend::Pending {
         feature: 0,
         outcome: 0,
@@ -1719,6 +1732,10 @@ fn legacy_outside_region(
                 continue
             }
             Some("extrude") if op.get("op").and_then(Value::as_str) == Some("cut") => continue,
+            // The row names only the first of its sketches: the box would miss the others.
+            Some("extrude") if op.get("additional_sweeps").is_some() => {
+                return Err(refused.to_owned())
+            }
             Some("block") => {
                 let (low, extent) = super::primitive::box_bounds(op)?;
                 let [x, y, z] = low;
