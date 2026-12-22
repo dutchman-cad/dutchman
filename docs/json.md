@@ -3281,3 +3281,9 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+
+With `--json`, report commands write exactly one JSON document to stdout, including
+layer-listing failures. Progress and warnings go to stderr. Watch and Sync keep
+streaming newline-delimited JSON on stdout, one event object per line, with no final
+result object. An empty Watch or Sync run may produce an empty stream.

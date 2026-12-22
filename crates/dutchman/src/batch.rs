@@ -932,7 +932,29 @@ fn plan_with_zip_detection(
         let root = extracted.as_deref().unwrap_or(input.as_path());
         if root.is_dir() {
             let mut left = dutchman_core::MAX_SEARCHED;
-            search(root, root, 0, &mut found, &mut skipped, include, &mut left);
+            let mut nested_zips = Vec::new();
+            search(
+                root,
+                root,
+                0,
+                &mut found,
+                &mut skipped,
+                include,
+                &mut left,
+                &mut nested_zips,
+            );
+            if project_files.is_some() {
+                for relative in nested_zips {
+                    problems.push(report::failure(
+                        report::CONVERT,
+                        report::input(input),
+                        &format!(
+                            "nested ZIP {} is not supported yet; extract it and pass its folder separately",
+                            relative.display()
+                        ),
+                    ));
+                }
+            }
             if left == 0 {
                 problems.push(report::failure(
                     report::CONVERT,
@@ -1390,6 +1412,7 @@ fn search(
     skipped: &mut BTreeMap<String, usize>,
     include: fn(&Path) -> bool,
     left: &mut usize,
+    nested_zips: &mut Vec<PathBuf>,
 ) {
     if depth > MAX_DEPTH || *left == 0 {
         return;
@@ -1415,11 +1438,16 @@ fn search(
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left);
+            search(root, &path, depth + 1, out, skipped, include, left, nested_zips);
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
             && !crate::tool_library::is_library(&path)
         {
+            if extension_of(&path) == "zip" {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    nested_zips.push(relative.to_path_buf());
+                }
+            }
             *skipped.entry(extension_of(&path)).or_insert(0) += 1;
         } else if meta.is_file() {
             let relative = path
@@ -1743,8 +1771,10 @@ impl Journal {
             )
         };
         let mut known = BTreeMap::new();
+        let mut needs_newline = false;
         match std::fs::read_to_string(path) {
             Ok(text) => {
+                needs_newline = !text.is_empty() && !text.ends_with('\n');
                 for line in text.lines() {
                     // A line cut short by a stopped run is simply not recorded.
                     let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -1772,11 +1802,15 @@ impl Journal {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
-        let file = std::fs::OpenOptions::new()
+        let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .map_err(io)?;
+        // Keep a stopped record separate from the next completed report.
+        if needs_newline {
+            writeln!(file).and_then(|()| file.flush()).map_err(io)?;
+        }
         Ok(Journal { file, known })
     }
 
@@ -3017,6 +3051,62 @@ mod tests {
     }
 
     #[test]
+    fn project_zip_wrapping_folder_keeps_the_flat_zip_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let flat = dir.path().join("export.zip");
+        let wrapped = dir.path().join("wrapped.zip");
+        let entries = export_entries();
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        project_zip(&flat, &borrowed);
+        let wrapped_entries: Vec<_> = entries
+            .iter()
+            .map(|(name, bytes)| (format!("export/{name}"), bytes.as_slice()))
+            .collect();
+        let borrowed: Vec<_> = wrapped_entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), *bytes))
+            .collect();
+        project_zip(&wrapped, &borrowed);
+        let out = dir.path().join("out");
+        let flat = plan(&[flat], &out);
+        let wrapped = plan(&[wrapped], &out);
+        assert!(flat.problems.is_empty(), "{:?}", flat.problems);
+        assert!(wrapped.problems.is_empty(), "{:?}", wrapped.problems);
+        assert_eq!(converted_names(&flat), converted_names(&wrapped));
+        assert_eq!(
+            flat.jobs.iter().map(|job| &job.output).collect::<Vec<_>>(),
+            wrapped.jobs.iter().map(|job| &job.output).collect::<Vec<_>>()
+        );
+        assert_eq!(flat.skipped, wrapped.skipped);
+    }
+
+    #[test]
+    fn project_zip_names_nested_zips_and_keeps_supported_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner.zip");
+        project_zip(&inner, &[("part.f3d", b"synthetic")]);
+        let inner_bytes = std::fs::read(&inner).unwrap();
+        for sibling in [false, true] {
+            let archive = dir.path().join("project.zip");
+            let mut entries = vec![("wrapper/inside.ZIP", inner_bytes.as_slice())];
+            if sibling {
+                entries.push(("wrapper/outer.f3d", b"synthetic"));
+            }
+            project_zip(&archive, &entries);
+            let planned = plan(&[archive], &dir.path().join("out"));
+            assert_eq!(planned.jobs.len(), usize::from(sibling));
+            assert_eq!(planned.problems.len(), 1);
+            let message = planned.problems.first().unwrap().to_string();
+            assert!(message.contains("wrapper/inside.ZIP"), "{message}");
+            assert!(message.contains("not supported yet"), "{message}");
+            assert!(message.contains("extract it"), "{message}");
+        }
+    }
+
+    #[test]
     fn a_folder_without_a_manifest_converts_every_design_and_both_archive_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("plain");
@@ -3810,3 +3900,19 @@ mod hierarchy_progress_tests {
 #[cfg(all(test, unix))]
 #[path = "batch_interrupt_tests.rs"]
 mod interrupt_tests;
+
+#[cfg(test)]
+mod interrupted_journal_tests {
+    #![allow(clippy::unwrap_used)]
+    #[test]
+    fn separates_incomplete_record_from_next_append() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.jsonl");
+        std::fs::write(&path, b"{\"unfinished\":").unwrap();
+        let mut journal = super::Journal::open(&path).unwrap();
+        writeln!(journal.file, "{{}}").unwrap();
+        journal.file.flush().unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{\"unfinished\":\n{}\n");
+    }
+}

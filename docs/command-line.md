@@ -876,3 +876,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `-h` | Show help for the command. |
 | `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
 | `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |
+
+Files still growing wait for another settle period. On Windows, files locked by another
+program wait for a later scan instead of producing a failure. With `--once`, a locked
+file is left for the next invocation.

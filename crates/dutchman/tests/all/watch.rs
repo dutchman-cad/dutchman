@@ -807,3 +807,96 @@ fn rename_while_watching(replace: bool) {
     assert!(out.join(Path::new(name).with_extension("sc")).is_file());
     assert!(events(&watch(&inbox, &out, "0")).is_empty());
 }
+
+#[test]
+fn growing_upload_waits_then_converts_once() {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    let input = inbox.join("cube.f3d");
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../dutchman-core/tests/fixtures/generated_unit_cube.f3d"
+    ))
+    .unwrap();
+    let mut upload = std::fs::File::create(&input).unwrap();
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "2", "--no-verify", "--json"]),
+    );
+    for chunk in bytes.chunks(bytes.len().div_ceil(12)) {
+        upload.write_all(chunk).unwrap();
+        upload.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!out.join("cube.sc").exists());
+        assert!(!out.join("cube.failed.json").exists());
+    }
+    drop(upload);
+    let deadline = Instant::now() + FILE_WAIT;
+    while !out.join(".dutchman-watch.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Let several more scans pass to catch duplicate conversions.
+    std::thread::sleep(Duration::from_secs(3));
+    service.child.kill().unwrap();
+    let result = service.output();
+    assert!(out.join("cube.sc").exists(), "{:?}", result);
+    let lines = events(&result);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "converted");
+    assert!(events(&watch(&inbox, &out, "0")).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn exclusively_locked_upload_is_retried_after_release() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Instant;
+
+    let root = tempfile::tempdir().unwrap();
+    let inbox = root.path().join("in");
+    let out = root.path().join("out");
+    std::fs::create_dir(&inbox).unwrap();
+    let input = inbox.join("cube.f3d");
+    cube(&input);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&input)
+        .unwrap();
+    let locked = watch(&inbox, &out, "0");
+    assert!(locked.status.success(), "{locked:?}");
+    assert!(events(&locked).is_empty());
+    let mut service = Drained::spawn(
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .arg("watch")
+            .arg(&inbox)
+            .arg("--out-dir")
+            .arg(&out)
+            .args(["--interval", "1", "--settle", "0", "--no-verify", "--json"]),
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!out.join("cube.failed.json").exists());
+    assert!(!out.join("cube.sc").exists());
+    drop(lock);
+    let deadline = Instant::now() + FILE_WAIT;
+    while !out.join("cube.report.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    service.child.kill().unwrap();
+    let result = service.output();
+    assert!(out.join("cube.sc").exists(), "{result:?}");
+    let lines = events(&result);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["event"], "converted");
+    assert!(events(&watch(&inbox, &out, "0")).is_empty());
+}

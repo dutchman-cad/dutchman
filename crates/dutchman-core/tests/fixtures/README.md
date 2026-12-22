@@ -748,3 +748,16 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+
+## Layers command goldens
+
+`crates/dutchman/tests/golden/synthetic-board.layers.txt` and `.json` are expected
+outputs from `layers_synthetic_board_golden` in `crates/dutchman/src/cli.rs`.
+That test constructs a synthetic board layer listing at the electronics-module
+boundary in code, including artwork, drill roles, omitted layers, and body counts.
+It uses no native file or third-party design.
+
+Project ZIP regression tests in `crates/dutchman/src/batch.rs` build their archives
+in code with `ZipWriter`. Wrapping-folder tests reuse the synthetic export entries;
+nested-ZIP tests use placeholder file contents and check planning only.

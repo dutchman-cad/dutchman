@@ -13,7 +13,10 @@ Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
-When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+If SolidCraft refuses because available memory looks too low, Dutchman checks that CLI’s render help
+and retries once with `--legacy-memory-admission` when supported. This skips only the free-memory
+check and keeps the same overall time limit. If the retry fails, the report keeps the first reason.
+When rendering doesn't succeed, the report gives SolidCraft's reason, such as too little free memory; open and save
 the design in SolidCraft to create the picture.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -240,6 +243,10 @@ we send it directly to that module in the desktop app and CLI. We keep the proje
 archive route for every other ZIP, including when the module is missing, does not
 support ZIP detection yet, or cannot answer within its query limit.
 
+A project ZIP may wrap its files in a single top-level folder. ZIPs inside a project
+ZIP are not supported yet: the report names each one and asks you to extract it
+and pass its folder separately. Supported files beside nested ZIPs are still planned.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 When `convert` receives a folder, it identifies it as a folder and suggests
 `convert-all` with the same input and options. Use `--out-dir` in place of
@@ -334,6 +341,16 @@ beside it carry the same number. `--replace` replaces it. If writing fails becau
 and suggests making it writable or choosing another output. On Linux and macOS,
 `--replace` can still replace a read-only file when the folder permits it. Nothing is written when the
 conversion fails.
+
+File-access errors on stderr include the path, the system reason, and a suggested
+next step. Check the path for a missing file, check permissions for an unreadable
+file or unwritable output folder, or export a supported format for an unknown
+file type. These conversion failures return exit code 1; bad option values return
+exit code 2 and show command usage.
+
+JSON report commands write one document to stdout, with progress and warnings on
+stderr. Watch and Sync instead stream newline-delimited JSON event objects on
+stdout with `--json`; empty runs may emit no lines.
 
 Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
 This includes `convert`, `convert-all`, and `diagnose`, and suppresses progress even
@@ -966,7 +983,20 @@ component limit (usually 255 characters). If Windows rejects a name or path as
 too long, shorten the file name or move the input and output folders closer to
 the drive root, for example `C:\CAD` and `C:\out`.
 
+If you stop `convert-all` with Ctrl-C or SIGTERM, completed designs stay in place;
+a pending design write does not appear under its final name. Rerun with the same
+arguments to continue. With `--journal FILE`, unchanged inputs whose completed
+reports were recorded are skipped (including recorded failures), provided successful
+outputs still exist and conversion choices and the Dutchman version still match.
+An interrupted journal line is ignored. A design completed just before its report
+was recorded may be converted again. Without a journal, all inputs are converted
+again: existing designs are kept and new designs receive numbered names, or are
+replaced when `--replace` is set. Remove a failed input's journal record or use a
+new journal to retry an unchanged recorded failure.
+
 ### Watch a folder
+
+Watch waits for uploads to settle and retries files locked by another program on Windows.
 
 [Watch a folder](command-line.md#watch-a-folder)
 
@@ -1869,6 +1899,24 @@ with `--layer "NAME=plated-holes"` or `"NAME=unplated-holes"`. Use
 `dutchman layers board.PcbDoc --json` for the complete, pretty-printed module
 JSON, including purposes and counts, for scripts. For an Altium project,
 `--board NAME` chooses its board.
+
+The default drawing column uses these labels (JSON `drawn_as` names in parentheses):
+
+| Default drawing | JSON role | Meaning |
+| --- | --- | --- |
+| Copper (1), Copper (2) | `copper-1`, `copper-2` | Numbered copper layers, starting at the top. |
+| Copper, every layer | `copper-all` | Artwork shared by all copper layers. |
+| Silkscreen top, Silkscreen bottom | `silkscreen-top`, `silkscreen-bottom` | Component markings on either face. |
+| Solder mask top, Solder mask bottom | `mask-top`, `mask-bottom` | Solder mask on either face. |
+| Paste top, Paste bottom | `paste-top`, `paste-bottom` | Solder paste artwork on either face. |
+| Mechanical | `mechanical` | Mechanical artwork. |
+| Board outline | `outline` | The board boundary. |
+| Plated holes, Unplated holes | `plated-holes`, `unplated-holes` | Drill holes with or without plating. |
+| Left out | `left-out`, `none` | Artwork omitted from the default drawing. |
+| Via Part bodies | `left-out`, `none` | Only 3D bodies are present; the Part bodies setting controls them. |
+| Left out; bodies via Part bodies | `left-out`, `none` | Artwork is omitted, while the Part bodies setting controls the bodies. |
+
+These describe the listing; the mapping options below select conversion roles.
 
 Use repeatable conversion options such as
 `--layer "Mechanical 10=silkscreen-top"` or

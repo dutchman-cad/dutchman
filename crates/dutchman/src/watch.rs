@@ -79,11 +79,15 @@ fn stamp(path: &Path) -> Result<Stamp, String> {
 
 /// The SHA-256 of a file, as lowercase hex.
 pub(crate) fn hash(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    hash_read(path).map_err(|e| e.to_string())
+}
+
+fn hash_read(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
         }
@@ -96,6 +100,22 @@ pub(crate) fn hash(path: &Path) -> Result<String, String> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+// Windows sharing and lock violations are temporary even when the file's metadata
+// has stopped changing. Keep the OS error until the watch loop can classify it.
+fn retry_read(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return true;
+    }
+    false
 }
 
 fn ignored(path: &Path) -> bool {
@@ -468,9 +488,14 @@ fn run_loop(
                 {
                     continue;
                 }
-                let digest = match hash(&job.input) {
+                let digest = match hash_read(&job.input) {
                     Ok(digest) => digest,
+                    Err(error) if retry_read(&error) => {
+                        observed.remove(&relative);
+                        continue;
+                    }
                     Err(error) => {
+                        let error = error.to_string();
                         let report = crate::json::failure(
                             crate::json::CONVERT,
                             crate::json::input(&job.input),

@@ -530,3 +530,10 @@ Describe what could not be read and what the person can do next; say "not suppor
 for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
 exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
 and reason separated by tabs. Keep exceptions narrow so new messages remain checked.
+
+The layers command's text and JSON goldens are in
+`crates/dutchman/tests/golden/synthetic-board.layers.*`. The
+`layers_synthetic_board_golden` test builds a synthetic board listing in code at
+the electronics-module boundary and checks its role names against the board
+section of `docs/guide.md`. Set `DUTCHMAN_UPDATE_GOLDEN=1` when running that test
+to refresh both files; review the resulting diff before accepting output changes.
