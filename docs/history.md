@@ -971,3 +971,9 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+A simple hole that ends at the first face it meets gets a fixed depth when one stored
+cylindrical wall proves it: the wall has the hole's radius and axis, starts at the entry
+face, and has two complete circular rims. The report says that the link to the face is not
+kept, and the replay must match the stored result. The sketch that holds a hole's places
+stays before the hole when the history stops at a later step.
