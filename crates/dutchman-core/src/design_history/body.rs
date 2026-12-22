@@ -2,7 +2,8 @@
 use super::json::{kind, number, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 type Projection = Result<(Value, Vec<String>), String>;
 
 pub(super) fn project(
@@ -311,6 +312,7 @@ pub(super) fn historical(
         "face",
         false,
         super::json::state_input_after(state),
+        false,
     )?;
     let held = state
         .get("faces")
@@ -339,6 +341,7 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .filter(|v| !v.is_empty() && v.len() <= 10_000)
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
+    let mut repeats = Repeats::default();
     for pick in picks {
         if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
             return Err("a native body reference is not supported yet".into());
@@ -358,12 +361,15 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
             if kind(body) != Some("body") {
                 return Err("its selection does not resolve only to bodies".into());
             }
-            bodies.push(
-                payload(body)
-                    .as_str()
-                    .ok_or("its moved body identity is absent")?
-                    .to_owned(),
-            );
+            let id = payload(body)
+                .as_str()
+                .ok_or("its moved body identity is absent")?;
+            // A pick with several resolutions never collapses: the mapper refuses a
+            // body it then finds twice.
+            if resolved.len() == 1 && repeats.repeats(pick, id)? {
+                continue;
+            }
+            bodies.push(id.to_owned());
         }
     }
     Ok(bodies)
@@ -463,13 +469,15 @@ pub(super) fn input_bodies(
         .ok_or("its body picks are missing or exceed the limit")?;
     let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
     let mut bodies = BTreeSet::new();
-    for pick in picks {
+    let mut repeats = Repeats::default();
+    for stated in picks {
+        let pick = without_alias(stated, picks);
+        let pick = pick.as_ref();
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         if let Some(producer) = named_feature(pick).filter(|_| pick.get("witness").is_none()) {
             let body = feature_body(producer, feature, held, plan)?;
-            if !bodies.insert(body.to_owned()) {
-                return Err("its body selection repeats a body".into());
-            }
+            repeats.repeats(pick, body)?;
+            bodies.insert(body.to_owned());
             continue;
         }
         let resolved = pick.get("resolved").and_then(Value::as_array);
@@ -540,9 +548,8 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        repeats.repeats(pick, body)?;
+        bodies.insert(body.to_owned());
     }
     Ok(bodies.into_iter().collect())
 }
@@ -551,13 +558,87 @@ pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
-    named_with_resolved_native(value, expected, false, None)
+    named_with_resolved_native(value, expected, false, None, false)
+}
+
+const AMBIGUOUS_REPEAT: &str =
+    "its body selection is ambiguous: a named body resolves to a different body";
+
+/// The body identities picked so far by an operand that is a set, so several picks of
+/// one body count once. Every pick is checked on its own before it is recorded here.
+#[derive(Default)]
+struct Repeats(BTreeMap<String, bool>);
+
+impl Repeats {
+    /// Whether an earlier pick already named `id`. A repeat is refused when any of its
+    /// picks names one body and resolves to another.
+    fn repeats(&mut self, pick: &Value, id: &str) -> Result<bool, String> {
+        let other = pick.pointer("/target/kind").and_then(Value::as_str) == Some("body")
+            && pick.pointer("/target/value").and_then(Value::as_str) != Some(id);
+        match self.0.entry(id.to_owned()) {
+            Entry::Vacant(entry) => {
+                entry.insert(other);
+                Ok(false)
+            }
+            Entry::Occupied(entry) if other || *entry.get() => Err(AMBIGUOUS_REPEAT.into()),
+            Entry::Occupied(_) => Ok(true),
+        }
+    }
+}
+
+/// The decoder marks a pick it proved to repeat another pick's entity. In a set the mark
+/// adds nothing, so it is dropped when that other pick is in the same list.
+pub(super) fn without_alias<'a>(pick: &'a Value, picks: &[Value]) -> Cow<'a, Value> {
+    let proven = pick.get("resolution") == Some(&json!({"kind":"alias"}))
+        && pick.get("resolved").is_some_and(|resolved| {
+            picks.iter().any(|other| {
+                other.get("resolution").is_none() && other.get("resolved") == Some(resolved)
+            })
+        });
+    if !proven {
+        return Cow::Borrowed(pick);
+    }
+    let mut pick = pick.clone();
+    if let Some(fields) = pick.as_object_mut() {
+        fields.remove("resolution");
+    }
+    Cow::Owned(pick)
+}
+
+/// Read a selection with the typed reader. It refuses a pick stated twice in one list,
+/// so for an operand that is a set, `each` pick is read on its own.
+pub(super) fn readable(selection: &Value, each: bool) -> Result<(), String> {
+    let read = |value: Value| {
+        serde_json::from_value::<cadmpeg_ir::design::selection::OrderedSelection>(value)
+            .map(drop)
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))
+    };
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| each && (2..=10_000).contains(&picks.len()));
+    let Some(picks) = picks else {
+        return read(selection.clone());
+    };
+    let mut empty = selection.clone();
+    if let Some(list) = empty.pointer_mut("/picks/value") {
+        *list = json!([]);
+    }
+    for pick in picks {
+        let mut single = empty.clone();
+        if let Some(list) = single.pointer_mut("/picks/value") {
+            *list = json!([pick]);
+        }
+        read(single)?;
+    }
+    Ok(())
 }
 fn named_with_resolved_native(
     value: Option<&Value>,
     expected: &str,
     allow_native: bool,
     input_after: Option<&str>,
+    set_of_bodies: bool,
 ) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
@@ -579,7 +660,7 @@ fn named_with_resolved_native(
     if let Some(picks) = value
         .pointer("/picks/value")
         .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
+        .filter(|picks| !set_of_bodies && picks.len() <= 10_000)
     {
         let mut seen = BTreeSet::new();
         for pick in picks {
@@ -601,8 +682,7 @@ fn named_with_resolved_native(
             }
         }
     }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    readable(value, set_of_bodies)?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -619,7 +699,14 @@ fn named_with_resolved_native(
         .ok_or("its body picks are empty or exceed the selection limit")?;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for pick in picks {
+    let mut repeats = Repeats::default();
+    for stated in picks {
+        let pick = if set_of_bodies {
+            without_alias(stated, picks)
+        } else {
+            Cow::Borrowed(stated)
+        };
+        let pick = pick.as_ref();
         let target = pick.get("target").ok_or("its body target is missing")?;
         // A native target's source name sits beside it. It is provenance: the resolved
         // identity alone binds the body.
@@ -654,7 +741,11 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if set_of_bodies {
+            if repeats.repeats(pick, id)? {
+                continue;
+            }
+        } else if !seen.insert(id.to_owned()) {
             return Err("its body selection repeats a body".into());
         }
         out.push(id.to_owned());
@@ -953,13 +1044,13 @@ fn combine_selection(
     let refusal = "a named combine body has no unique earlier stored result";
     let value = value.ok_or(refusal)?;
     if value.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
-        return super::pattern::generated_seeds(value, feature, plan)
+        return super::pattern::generated_seeds(value, feature, plan, true)
             .map(|(selection, _)| (selection, Vec::new()));
     }
     // Preserve every operand accepted before named-body support was added.
     // In particular, final IDs and pinned producer selections keep their original
     // tool naming, retention and version gates in the SolidCraft mapper.
-    if let Ok(bodies) = selection(Some(value)) {
+    if let Ok(bodies) = named_with_resolved_native(Some(value), "body", false, None, true) {
         return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
     }
     // Read the neutral resolved identities without replacing a native target with
@@ -975,8 +1066,14 @@ fn combine_selection(
             Vec::new(),
         ));
     }
-    let bodies = named_with_resolved_native(Some(value), "body", true, None)
-        .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    let bodies = named_with_resolved_native(Some(value), "body", true, None, true)
+        .map_err(|reason| {
+            if reason == AMBIGUOUS_REPEAT {
+                reason
+            } else {
+                "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned()
+            }
+        })?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

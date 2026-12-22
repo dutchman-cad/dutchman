@@ -832,7 +832,22 @@ fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
     {
         return None;
     }
-    let outputs = feature.get("outputs")?.as_array()?;
+    let mut outputs = feature.get("outputs")?.as_array()?.clone();
+    // A checkpoint can expose a newly added body while the name table also
+    // identifies modified existing bodies. Neither is the complete target set
+    // alone; only a complete source comparison can admit their union.
+    if ctx.target_version >= crate::SolidCraftVersion::V0_60_0 {
+        if let Some(named) = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.states().map(|states| states.named_outputs(id)))
+        {
+            outputs.extend(named.into_iter().map(Value::String));
+            outputs.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            outputs.dedup();
+        }
+    }
+
     if outputs.is_empty() {
         return None;
     }

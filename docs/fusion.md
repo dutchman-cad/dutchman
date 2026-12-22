@@ -952,7 +952,9 @@ transform, and each component as a product definition.
   where the part is, and the report says so; when another joint already holds that copy itself
   to the same occurrence, as a rigid group holding both does, the part's joint is left out
   instead. A part inside a design inserted into a component, which Fusion names by its key
-  alone, is found inside that component. A component empty in its source becomes an empty
+  alone, is found inside that component. A joint whose path ends in such keys is written when the
+  keys, taken together, fit exactly one placement; else the report says that the file doesn't
+  hold the component, or doesn't say which placement of it is meant. A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint is left out, and reported as
   Dropped (`joints`), when it is of another kind, joins a component to itself or to one in
   another design, or grounds a part inside a component placed more than once (grounding it would
@@ -1283,6 +1285,8 @@ refused native pick can additionally resolve through its explicit neutral body
 identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+Several picks of one body in a Combine, Move, or Boolean target count as that one body;
+a repeat that names one body and resolves to another, and a repeated pattern seed, stay unsupported.
 
 Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections

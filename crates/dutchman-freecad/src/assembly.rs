@@ -255,6 +255,13 @@ fn operand(connector: &Value, paths: &BTreeMap<String, Vec<usize>>) -> Result<Ve
     let container = operand
         .get("container")
         .ok_or("the operand has no container")?;
+    // The component below the named occurrence is stated by key alone.
+    if operand.get("native_keys").is_some() {
+        return Err(
+            "nested or subelement joint operands are not supported yet in FreeCAD output"
+                .to_owned(),
+        );
+    }
     if container.get("kind").and_then(Value::as_str) != Some("occurrence") {
         return Err(
             "root and external CADIR operands are not supported yet in FreeCAD output".to_owned(),

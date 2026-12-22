@@ -582,6 +582,14 @@ impl<'a> StateIndex<'a> {
         self.sampled.borrow_mut().clear();
     }
 
+    fn final_faces(&self) -> &FinalFaces<'a> {
+        self.final_faces.get_or_init(|| {
+            #[cfg(test)]
+            self.final_faces_built.set(self.final_faces_built.get() + 1);
+            FinalFaces::new(&self.ir.geometry)
+        })
+    }
+
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
         #[cfg(test)]
         self.resolve_calls.set(self.resolve_calls.get() + 1);
@@ -813,7 +821,9 @@ impl<'a> StateIndex<'a> {
         }
         final_outputs_at(self, self.outputs.places.get(feature))
     }
-    pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+    /// Body identities explicitly named as outputs of this feature, including
+    /// modified bodies that already existed in its input state.
+    pub fn named_outputs(&self, feature: &str) -> Vec<String> {
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }

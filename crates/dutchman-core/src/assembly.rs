@@ -1196,6 +1196,7 @@ fn local_components_in_document(
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
+    resolve_keyed_joints(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
     // Keep the identities of bodies covered by explicit placement refusals.
     // The final body audit must not report those same omissions a second time.
@@ -1464,7 +1465,8 @@ fn local_components_in_document(
     }
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
-    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let mut member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    require_placed_key_paths(&mut member_joints, &frame_paths);
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
@@ -1673,6 +1675,193 @@ fn native_joint_aliases(document: &Value) -> Vec<(String, String)> {
             Some((format!("{actual}#{key}"), actual.to_owned()))
         })
         .collect()
+}
+
+/// Why a joint is left out when the keys that name its component match no placement.
+const NOT_HELD: &str = "it joins a component that the file doesn't hold";
+/// Why a joint is left out when the keys that name its component match several placements.
+const NOT_SAID: &str =
+    "it joins a component placed more than once, and the file doesn't say which placement";
+
+/// The key an occurrence id ends in.
+fn own_key(id: &str) -> &str {
+    id.rsplit(['#', ':']).next().unwrap_or(id)
+}
+
+/// A joint path can end in the source's own keys for occurrences (`native_keys`). Complete
+/// each such path where the keys, taken together and in order, name exactly one chain of
+/// placements below the last occurrence the path holds; else leave the joint out with why.
+fn resolve_keyed_joints(document: &mut Value) {
+    let keyed = |row: &Value| {
+        (0..2).any(|index| {
+            row.pointer(&format!(
+                "/operands/value/connectors/{index}/operand/native_keys"
+            ))
+            .is_some()
+        })
+    };
+    let joints = document
+        .pointer("/model/assembly_joints")
+        .and_then(Value::as_array);
+    if !joints.is_some_and(|rows| rows.iter().any(keyed)) {
+        return;
+    }
+    let aliases: BTreeSet<(String, String)> = native_joint_aliases(document)
+        .into_iter()
+        .filter_map(|(alias, actual)| Some((actual, alias.rsplit_once('#')?.1.to_lowercase())))
+        .collect();
+    let mut placed = BTreeSet::new();
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in listed(document.pointer("/model/occurrences")) {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        placed.insert(id.to_owned());
+        if let Some(parent) = row.pointer("/parent/occurrence").and_then(Value::as_str) {
+            children
+                .entry(parent.to_owned())
+                .or_default()
+                .push(id.to_owned());
+        }
+    }
+    let Some(rows) = document
+        .pointer_mut("/model/assembly_joints")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for row in rows {
+        if !keyed(row) {
+            continue;
+        }
+        match complete_keyed_paths(row, &placed, &children, &aliases) {
+            Ok(()) => {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("named_by_key".to_owned(), Value::Bool(true));
+                }
+            }
+            Err(reason) => *row = keyed_left_out(row, reason),
+        }
+    }
+}
+
+/// The row that leaves a joint out for `reason`.
+fn keyed_left_out(row: &Value, reason: &str) -> Value {
+    serde_json::json!({"id": row.get("id"), "name": row.get("name"),
+        "suppressed": row.get("suppressed"), "frame_projection_error": reason})
+}
+
+fn complete_keyed_paths(
+    row: &mut Value,
+    placed: &BTreeSet<String>,
+    children: &BTreeMap<String, Vec<String>>,
+    aliases: &BTreeSet<(String, String)>,
+) -> Result<(), &'static str> {
+    for index in 0..2 {
+        let Some(operand) = row
+            .pointer_mut(&format!("/operands/value/connectors/{index}/operand"))
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(keys) = operand.remove("native_keys") else {
+            continue;
+        };
+        let keys: Vec<&str> = listed(Some(&keys))
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let container = operand
+            .get_mut("container")
+            .and_then(Value::as_object_mut)
+            .ok_or(NOT_HELD)?;
+        let mut below = listed(container.get("occurrence_path")).to_vec();
+        let start = below
+            .last()
+            .or_else(|| container.get("occurrence"))
+            .and_then(Value::as_str)
+            .ok_or(NOT_HELD)?;
+        if !placed.contains(start) {
+            return Err("it joins a component the design does not place");
+        }
+        let found = keyed_path(start, &keys, children, aliases)?;
+        below.extend(found.into_iter().map(Value::String));
+        container.insert("occurrence_path".to_owned(), Value::Array(below));
+    }
+    Ok(())
+}
+
+/// The one chain of placements below `start` that `keys` name, outermost first. A placement
+/// answers to the key its id ends in, or to the key the file's records give it.
+fn keyed_path(
+    start: &str,
+    keys: &[&str],
+    children: &BTreeMap<String, Vec<String>>,
+    aliases: &BTreeSet<(String, String)>,
+) -> Result<Vec<String>, &'static str> {
+    let mut chains: Vec<Vec<&str>> = vec![Vec::new()];
+    for key in keys {
+        let mut next = Vec::new();
+        for chain in &chains {
+            let at = chain.last().copied().unwrap_or(start);
+            for child in children.get(at).into_iter().flatten() {
+                if own_key(child).eq_ignore_ascii_case(key)
+                    || aliases.contains(&(child.clone(), key.to_lowercase()))
+                {
+                    if next.len() >= MAX_PLACEMENTS {
+                        return Err(NOT_SAID);
+                    }
+                    let mut longer = chain.clone();
+                    longer.push(child.as_str());
+                    next.push(longer);
+                }
+            }
+        }
+        chains = next;
+    }
+    match chains.as_slice() {
+        [one] => Ok(one.iter().map(|id| (*id).to_owned()).collect()),
+        [] => Err(NOT_HELD),
+        _ => Err(NOT_SAID),
+    }
+}
+
+/// A path completed from keys is used only when every occurrence on it is placed, each inside
+/// the one before: otherwise the joint's frame would be read in the wrong component.
+fn require_placed_key_paths(rows: &mut [Value], paths: &BTreeMap<&str, Located>) {
+    for row in rows
+        .iter_mut()
+        .filter(|row| row.get("named_by_key").is_some())
+    {
+        let placed = (0..2).all(|index| {
+            let Some(container) = row.pointer(&format!(
+                "/operands/value/connectors/{index}/operand/container"
+            )) else {
+                return true;
+            };
+            if container.get("kind").and_then(Value::as_str) != Some("occurrence") {
+                return true;
+            }
+            let mut above: Option<&[usize]> = None;
+            container
+                .get("occurrence")
+                .into_iter()
+                .chain(listed(container.get("occurrence_path")))
+                .all(|id| {
+                    let Some(located) = id.as_str().and_then(|id| paths.get(id)) else {
+                        return false;
+                    };
+                    let inside = above.is_none_or(|above| {
+                        located.own.len() > above.len() && located.own.starts_with(above)
+                    });
+                    above = Some(located.own.as_slice());
+                    inside
+                })
+        });
+        if !placed {
+            *row = keyed_left_out(row, "it joins a component the design does not place");
+        }
+    }
 }
 
 /// The v11 Fusion legacy projection states nested connector frames in the referenced
@@ -3510,6 +3699,10 @@ fn side_path(
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
 ) -> Result<(Located, Placement3x4, Placement3x4), String> {
+    // Keys nothing has looked up yet must not place the joint on the component above them.
+    if operand.get("native_keys").is_some() {
+        return Err(NOT_HELD.to_owned());
+    }
     let container = operand.get("container").unwrap_or(&Value::Null);
     match container.get("kind").and_then(Value::as_str) {
         Some("root") => Ok((Located::default(), IDENTITY, IDENTITY)),
@@ -3571,20 +3764,11 @@ fn side_path(
             // first. Its frame is in the deepest of them, and the joint holds the occurrence
             // that inserts the design: the inserted design's own joints are not carried, so
             // its parts move as one.
-            let named = listed(operand.get("subelements"))
+            let keys: Vec<&str> = listed(operand.get("subelements"))
                 .iter()
-                .rev()
                 .filter_map(Value::as_str)
-                .find_map(|key| {
-                    let mut found = inserted
-                        .keys()
-                        .filter(|id| id.rsplit_once('#').map(|(_, own)| own) == Some(key));
-                    match (found.next(), found.next()) {
-                        (Some(id), None) => Some(*id),
-                        _ => None,
-                    }
-                })
-                .ok_or("it joins a component of another design")?;
+                .collect();
+            let named = inserted_placement(&keys, paths, inserted)?;
             let holder = inserted.get(named).copied().unwrap_or(named);
             let located = paths
                 .get(holder)
@@ -3593,6 +3777,51 @@ fn side_path(
             Ok((located.clone(), world(named), world(holder)))
         }
         _ => Err("it is malformed".to_owned()),
+    }
+}
+
+/// The one occurrence inside an inserted design that `keys`, outermost first, name: the
+/// last key is its own, and where several occurrences end in it, the keys before it must
+/// name occurrences above it, in that order.
+fn inserted_placement<'a>(
+    keys: &[&str],
+    paths: &BTreeMap<&str, Located>,
+    inserted: &BTreeMap<&'a str, &str>,
+) -> Result<&'a str, String> {
+    let (last, above) = keys
+        .split_last()
+        .ok_or("it joins a component of another design")?;
+    let found: Vec<&'a str> = inserted
+        .keys()
+        .copied()
+        .filter(|id| id.rsplit_once('#').map(|(_, own)| own) == Some(*last))
+        .collect();
+    match found.as_slice() {
+        [] => return Err(NOT_HELD.to_owned()),
+        [one] => return Ok(*one),
+        _ => {}
+    }
+    let fits = |id: &str| {
+        let Some(at) = paths.get(id) else {
+            return false;
+        };
+        let mut holders: Vec<(&str, usize)> = paths
+            .iter()
+            .filter(|(_, holder)| {
+                holder.own.len() < at.own.len() && at.own.starts_with(&holder.own)
+            })
+            .map(|(id, holder)| (*id, holder.own.len()))
+            .collect();
+        holders.sort_by_key(|(_, depth)| *depth);
+        let mut holders = holders.into_iter();
+        above
+            .iter()
+            .all(|key| holders.any(|(holder, _)| own_key(holder) == *key))
+    };
+    let mut fitting = found.into_iter().filter(|id| fits(id));
+    match (fitting.next(), fitting.next()) {
+        (Some(one), None) => Ok(one),
+        _ => Err(NOT_SAID.to_owned()),
     }
 }
 
@@ -9948,6 +10177,146 @@ mod tests {
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(assembly.joints.is_empty());
         assert_eq!(notes, ["joint 1: it joins a component of another design"]);
+    }
+
+    /// A connector on occurrence `key`, then on the placements below it that `keys` name,
+    /// which the design states by key alone.
+    fn keyed_connector(key: u32, keys: &[&str]) -> Value {
+        let mut out = connector(Some((key, &[])));
+        out["operand"]["native_keys"] = json!(keys);
+        out
+    }
+
+    /// A placement whose id, in the scope `scope`, ends in `key`.
+    fn keyed_placed(
+        scope: &str,
+        key: &str,
+        ordinal: u32,
+        definition: &str,
+        parent: Value,
+        x: f64,
+    ) -> Value {
+        let mut row = placed(ordinal, definition, parent, x);
+        row["id"] = json!(format!("f3d:{scope}/model:occurrence#{key}"));
+        row
+    }
+
+    #[test]
+    fn a_component_placed_twice_takes_each_joint_value_at_its_own_arm() {
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                keyed_placed("a", "finger", 1, "block", inside(0), 10.0),
+                placed(2, "block", inside(0), 30.0),
+                placed(3, "frame", root(), 200.0),
+                keyed_placed("b", "finger", 4, "block", inside(3), 20.0),
+                placed(5, "block", inside(3), 30.0),
+            ])),
+        );
+        let fixed = |x: f64| json!({"kind": "fixed", "translation_offset": [x, 0.0, 0.0]});
+        let model = with_joints(
+            model,
+            json!([
+                joint(
+                    1,
+                    fixed(5.0),
+                    keyed_connector(0, &["finger"]),
+                    connector(Some((2, &[])))
+                ),
+                joint(
+                    2,
+                    fixed(7.0),
+                    keyed_connector(3, &["finger"]),
+                    connector(Some((5, &[])))
+                ),
+            ]),
+        );
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let sides: Vec<_> = assembly
+            .joints
+            .iter()
+            .map(|j| (j.a.clone(), j.b.clone()))
+            .collect();
+        assert_eq!(sides, [(vec![0, 0], vec![0, 1]), (vec![1, 0], vec![1, 1])]);
+        for (joint, x) in assembly.joints.iter().zip([5.0, 7.0]) {
+            assert!(near(&joint.frame_a, &IDENTITY), "{joint:?}");
+            assert!(near(&joint.frame_b, &at([x, 0.0, 0.0], 0.0)), "{joint:?}");
+        }
+    }
+
+    #[test]
+    fn keys_that_name_one_placement_join_it_and_the_others_say_why() {
+        // Two placements in the frame answer to `mid`; only the first holds a `leaf`.
+        let first = keyed_placed("a", "mid", 1, "mid", inside(0), 0.0);
+        let leaf = keyed_placed(
+            "a",
+            "leaf",
+            3,
+            "block",
+            json!({"kind": "occurrence", "occurrence": first["id"]}),
+            5.0,
+        );
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                first,
+                leaf,
+                keyed_placed("b", "mid", 2, "mid", inside(0), 50.0),
+                placed(4, "block", inside(0), 30.0),
+            ])),
+        );
+        let fixed = json!({"kind": "fixed"});
+        let with = |id: u32, keys: &[&str]| {
+            joint(
+                id,
+                fixed.clone(),
+                keyed_connector(0, keys),
+                connector(Some((4, &[]))),
+            )
+        };
+        let model = with_joints(
+            model,
+            json!([
+                with(1, &["mid", "leaf"]),
+                with(2, &["mid"]),
+                with(3, &["thumb"]),
+            ]),
+        );
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert_eq!(assembly.joints.len(), 1, "{notes:?}");
+        assert_eq!(assembly.joints[0].a.len(), 3, "{:?}", assembly.joints[0]);
+        assert_eq!(
+            notes,
+            [
+                "joint 2: it joins a component placed more than once, and the file doesn't say \
+                 which placement",
+                "joint 3: it joins a component that the file doesn't hold",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_inserted_placement_is_chosen_by_its_whole_path() {
+        let located = |own: Vec<usize>| Located {
+            path: own.clone(),
+            own,
+            shared: None,
+        };
+        let paths: BTreeMap<&str, Located> = BTreeMap::from([
+            ("x#left", located(vec![0])),
+            ("x#right", located(vec![1])),
+            ("a#part", located(vec![0, 0])),
+            ("b#part", located(vec![1, 0])),
+        ]);
+        let inserted = BTreeMap::from([("a#part", "x#left"), ("b#part", "x#right")]);
+        let chosen = |keys: &[&str]| inserted_placement(keys, &paths, &inserted);
+        assert_eq!(chosen(&["right", "part"]), Ok("b#part"));
+        assert_eq!(chosen(&["part"]), Err(NOT_SAID.to_owned()));
+        assert_eq!(chosen(&["gone", "part"]), Err(NOT_SAID.to_owned()));
+        assert_eq!(chosen(&["left", "gone"]), Err(NOT_HELD.to_owned()));
     }
 
     #[test]

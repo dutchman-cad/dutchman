@@ -5312,7 +5312,6 @@ fn solidcraft_replays_curved_hole_entries_after_a_vertical_fillet_or_through_hol
 }
 
 #[test]
-#[ignore = "0.7-blocker #1939: a later hole on a curved face stops history"]
 fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = curved_hole_cli() else { return };
@@ -5360,7 +5359,13 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     for face in state["face_geometry"].as_array_mut().unwrap() {
         face["surface"]["origin"]["z"] = json!(10.0);
     }
-    let mut rim = state["edge_geometry"][4].clone();
+    let mut rim = state["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["edge"] == "test:curved-hole:edge#4")
+        .unwrap()
+        .clone();
     rim["edge"] = json!("test:curved-hole:edge#5");
     for key in ["start", "interior", "end"] {
         rim[key]["x"] = json!(rim[key]["x"].as_f64().unwrap() + 4.0);
@@ -20788,6 +20793,18 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
     let writer = SolidCraftWriter::new();
     let (document, report) = convert(&model, &writer);
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        let (bytes, report) = written_with(&model, &writer.target_version(Some(target)));
+        assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+        assert!(history_line(&report).contains("preserve imported body names"));
+        if let Some(cli) = solidcraft() {
+            let mut measured = volumes(&cli, &bytes);
+            measured.sort_by(f64::total_cmp);
+            assert_eq!(measured, vec![3000.0, 6000.0]);
+        }
+        return;
+    }
     assert_eq!(
         report.outcome().unwrap().mode,
         Mode::PartialHistory,
@@ -26455,11 +26472,26 @@ fn scoped_extrudes_keep_the_previous_mapping_without_source_proof() {
     }
 }
 
+// These recipes explicitly request scoped selections written for 0.60. The
+// byte-preservation tests above cover older targets; replay needs a matching CLI.
+fn scoped_bodies_cli() -> Option<PathBuf> {
+    let cli = solidcraft()?;
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))?;
+    let version: dutchman_solidcraft::SolidCraftVersion =
+        version.split_whitespace().last()?.parse().ok()?;
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: scoped body replay needs SolidCraft 0.60 or newer");
+        return None;
+    }
+    Some(cli)
+}
+
 #[test]
-#[ignore = "0.7-blocker #1937: a cut limited to several bodies fails its replay check"]
 fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = solidcraft() else { return };
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
     let mut model = scoped_extrude("cut");
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     for arena in [
@@ -26498,7 +26530,7 @@ fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.44.0".parse().unwrap())),
+            .target_version(Some("0.60.0".parse().unwrap())),
     );
     let scoped = document["features"]
         .as_array()
@@ -26549,10 +26581,11 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1936: a Boolean that consumes a mirrored body stops history"]
 fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = solidcraft() else { return };
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Independently construct the saved result: a box from -10 to +10 along X.
@@ -26611,7 +26644,7 @@ fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.44.0".parse().unwrap())),
+            .target_version(Some("0.60.0".parse().unwrap())),
     );
     let features = document["features"].as_array().unwrap();
     let mirror = features
@@ -31846,6 +31879,11 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
 /// Synthetic SolidWorks mapper regressions: a 30 by 20 by 10 block, with
 /// either a centered outside cut or a hole starting three millimeters above it.
 fn solidworks_outside_datum_model(outside: bool) -> Model {
+    solidworks_datum_model(outside, 13.0, |_| {})
+}
+
+/// The same model with its hole's datum at `height` and `change` applied to the hole.
+fn solidworks_datum_model(outside: bool, height: f64, change: impl FnOnce(&mut Value)) -> Model {
     let mut model = holed_cube(4.0, directed_hole);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -31887,7 +31925,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
         datum["name"] = json!("Hole start plane");
         datum["ordinal"] = json!(3);
         datum["definition"]["value"] = json!({"kind":"datum_plane","value":{"frame":{
-            "origin":{"x":0.0,"y":0.0,"z":13.0},
+            "origin":{"x":0.0,"y":0.0,"z":height},
             "normal":{"x":0.0,"y":0.0,"z":1.0},
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}
         }}});
@@ -31896,6 +31934,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
             json!({"kind":"blind","length":7.0});
         // This fixture measures a cylindrical bore with a flat floor.
         m["features"][3]["definition"]["value"]["value"]["bottom"] = json!({"kind":"flat"});
+        change(&mut m["features"][3]["definition"]["value"]["value"]);
         m["features"].as_array_mut().unwrap().insert(3, datum);
     }
     let ir = common::legacy::from_value(wire).unwrap();
@@ -31992,6 +32031,81 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
         assert_eq!(got.len(), 1);
         assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
     }
+}
+
+/// A pointed hole 7 mm deep from a datum 3 mm above the block goes 4 mm into it, plus its point.
+#[test]
+fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
+    let _integration_test = crate::parallel_test();
+    let model = solidworks_datum_model(false, 13.0, |hole| {
+        hole["bottom"] = json!({"kind": "angled", "included_angle": std::f64::consts::FRAC_PI_2,
+            "depth_to_tip": false});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let hole = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "hole")
+        .unwrap();
+    assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]));
+    assert!(hole.get("depth").is_none(), "{hole}");
+    let Some(cli) = datum_hole_cli() else { return };
+    let got = volumes(&cli, &written(&model).0);
+    let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+}
+
+/// SolidCraft cuts a counterbore from the face the hole enters: right when the datum lies on
+/// that face, too deep when it stands above it.
+#[test]
+fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = datum_hole_cli() else { return };
+    let counterbore = |hole: &mut Value| {
+        hole["shape"]["construction"]["value"]["kind"] =
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0});
+    };
+    let (bytes, report) = written(&solidworks_datum_model(false, 10.0, counterbore));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let got = volumes(&cli, &bytes);
+    let expected = 6000.0 - std::f64::consts::PI * (4.0 * 7.0 + (16.0 - 4.0) * 2.0);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+
+    let (_, report) = written(&solidworks_datum_model(false, 13.0, counterbore));
+    assert!(
+        hole_reason(&report)
+            .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// Holes that start on a datum keep their end position from SolidCraft 0.60 on.
+fn datum_hole_cli() -> Option<PathBuf> {
+    let cli = solidcraft()?;
+    let version = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: holes from a datum need SolidCraft 0.60.0 or newer");
+        return None;
+    }
+    Some(cli)
 }
 
 /// Synthetic CADIR: an unchanged captured box followed by an outward directed bore.
@@ -33419,6 +33533,107 @@ fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() 
             assert_eq!(document["features"][1]["profiles"]["type"], "all");
         }
     }
+}
+
+#[test]
+fn design_history_canvas_and_coordinate_system_are_not_needed() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Mapped, NotNeeded};
+    for kind in ["f3d:Canvas", "f3d:CoordinateSystem"] {
+        for position in 0..=2 {
+            let mut features = vec![
+                design_feature(
+                    1,
+                    "Sketch",
+                    json!({"kind":"sketch","value":"se:design:sketch#1"}),
+                ),
+                design_feature(
+                    2,
+                    "Block",
+                    design_extrude(
+                        1,
+                        design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                        json!({"kind":"new_body"}),
+                    ),
+                ),
+            ];
+            features.insert(
+                position,
+                design_feature(
+                    3,
+                    "Reference",
+                    json!({"kind":"native",
+                "value":{"kind":kind,"native_options":{},"source_settings":{}}}),
+                ),
+            );
+            let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+            let outcome = report.outcome().unwrap();
+            assert_eq!(
+                outcome
+                    .features
+                    .iter()
+                    .filter(|row| row.status == Mapped)
+                    .count(),
+                2,
+                "{report:?}"
+            );
+            assert_eq!(
+                outcome
+                    .features
+                    .iter()
+                    .find(|row| row.name.as_deref() == Some("Reference"))
+                    .unwrap()
+                    .status,
+                NotNeeded
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("not needed for the body")));
+        }
+    }
+}
+
+#[test]
+fn design_history_canvas_keeps_a_verified_single_part_verified() {
+    let _integration_test = crate::parallel_test();
+    let model = design_block(design_span(
+        json!({"kind":"at_origin"}),
+        design_amount(10.0),
+    ));
+    let writer =
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()));
+    let (_, baseline) = convert(&model, &writer);
+    assert_eq!(
+        baseline.outcome().unwrap().check,
+        Check::Verified,
+        "{baseline:?}"
+    );
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let canvas = design_feature(
+        9,
+        "Reference",
+        json!({"kind":"native","value":{
+        "kind":"f3d:Canvas","marker":"reference_image","native_options":{},"source_settings":{}}}),
+    );
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(canvas.clone());
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":canvas["id"]}));
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    };
+    let (_, report) = convert(&model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{report:?}"
+    );
 }
 
 /// A box from an extrude that starts 3 mm along its reversed direction, then a step whose

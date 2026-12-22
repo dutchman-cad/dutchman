@@ -94,6 +94,11 @@ Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle*
 reveals it and **Send to Dutchman** opens private report review with it attached.
 To share a document with us, send the .onshape-bundle; never send your keys.
 
+Fusion canvases and coordinate systems in design history are reported as `not_needed`
+for the body, so later features can rebuild. The report says these reference items
+were left out. A feature that needs an unresolved reference to one still refuses,
+naming the reference; a resolved placement or axis continues through the usual checks.
+
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
 
@@ -282,7 +287,7 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target. Partial histories with independent roots require SolidCraft 0.60 or newer to preserve imported body names. Blind holes starting on a datum require 0.60 or newer to preserve their end positions; older targets retain the original geometry with a named reason.
 
 
 ## Your first conversion
@@ -486,6 +491,13 @@ refused with that reason rather than written as an empty design; the conversion 
 other refused one.
 When a solid region becomes an open sheet, a Degraded geometry line counts the
 affected regions. Intended surface bodies are not reported as degraded for being open.
+When SolidCraft states that a body has no faces and gives it no bounding box, Dutchman writes its
+faces as separate open surfaces and opens the design again. The report names the body and how many
+of its faces show, and the result stays partial: surfaces are not a whole solid. A body that is
+stated to have no faces as surfaces either is left out and named. A body SolidCraft only can't
+measure is never taken away: a solid stays as written and is named, and a surface model is written
+face by face only when that shows more of it. This needs SolidCraft to check the design; without it
+nothing is rewritten.
 Doctor includes these findings and the assembly's placement counts.
 
 Mirrored assembly placements use a shared mirrored copy of the component's geometry;
