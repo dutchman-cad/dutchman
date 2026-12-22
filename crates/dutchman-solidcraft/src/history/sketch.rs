@@ -1643,7 +1643,7 @@ struct Spline {
 }
 
 /// A CADIR spline as one uniform control spline or exact Bézier pieces. Periodic
-/// curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
+/// and unclamped curves are clamped first; nonuniform knots are inserted to full degree multiplicity.
 fn spline(curve: Option<&Value>) -> Result<Spline, String> {
     spline_parts(curve, false)
 }
@@ -1699,13 +1699,18 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
         .map(Value::as_f64)
         .collect::<Option<_>>()
         .ok_or("its spline is malformed")?;
-    if periodic {
-        (knots, points) = clamp_periodic(order - 1, knots, points)
-            .ok_or("its periodic spline cannot be clamped on its active knot domain")?;
+    let unclamped = !knots.iter().take(order).all(|k| Some(k) == knots.first())
+        || !knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| Some(k) == knots.last());
+    if periodic || unclamped {
+        (knots, points) = clamp_spline_domain(order - 1, knots, points)
+            .ok_or("its spline cannot be clamped on its active knot domain")?;
         if points.len() > MAX_POLES {
             return Err(
-                "clamping its periodic spline needs more than SolidCraft's 500 control points"
-                    .to_owned(),
+                "clamping its spline needs more than SolidCraft's 500 control points".to_owned(),
             );
         }
     }
@@ -1731,8 +1736,12 @@ fn spline_parts(curve: Option<&Value>, bezier: bool) -> Result<Spline, String> {
         .unwrap_or_default()
         .to_vec();
     let pieces = inner.len() + 1;
-    // Exact periodic conversion must not round nearly uniform source knots into shape.
-    let tolerance = if periodic { 8.0 * f64::EPSILON } else { EVEN };
+    // Exact clamping must not round nearly uniform source knots into shape.
+    let tolerance = if periodic || unclamped {
+        8.0 * f64::EPSILON
+    } else {
+        EVEN
+    };
     let even = inner.iter().enumerate().all(|(i, k)| {
         let want = first + span * (i + 1) as f64 / pieces as f64;
         (k - want).abs() <= tolerance * span
@@ -1863,12 +1872,13 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
 
 /// Restrict the full CADIR knot vector to [U[p], U[pole_count]]. Repeating each
 /// boundary knot p+1 times makes the first and last poles points on the curve;
-/// discarding the outside knots and poles then leaves the same polynomial curve.
-fn clamp_periodic(
+/// discarding the outside knots and poles then leaves the same curve. Coordinates
+/// may be Euclidean or homogeneous (weighted coordinates followed by weight).
+fn clamp_spline_domain<const N: usize>(
     degree: usize,
     mut knots: Vec<f64>,
-    mut points: Vec<P2>,
-) -> Option<(Vec<f64>, Vec<P2>)> {
+    mut points: Vec<[f64; N]>,
+) -> Option<(Vec<f64>, Vec<[f64; N]>)> {
     if degree == 0
         || degree > MAX_DEGREE as usize
         || points.len() > MAX_POLES
@@ -1883,6 +1893,15 @@ fn clamp_periodic(
     let end = *knots.get(points.len())?;
     if start >= end || !(end - start).is_finite() {
         return None;
+    }
+    let mut run = 0usize;
+    let mut previous = None;
+    for &knot in &knots {
+        run = if previous == Some(knot) { run + 1 } else { 1 };
+        if run > degree + 1 {
+            return None;
+        }
+        previous = Some(knot);
     }
     for boundary in [start, end] {
         let multiplicity = knots.iter().filter(|k| **k == boundary).count();
@@ -1903,10 +1922,10 @@ fn clamp_periodic(
 }
 
 /// One Boehm insertion: untouched poles on either side, affine blends between.
-fn insert_spline_knot(
+fn insert_spline_knot<const N: usize>(
     degree: usize,
     knots: &mut Vec<f64>,
-    points: &mut Vec<P2>,
+    points: &mut Vec<[f64; N]>,
     value: f64,
 ) -> Option<()> {
     let span = knots.iter().rposition(|k| *k <= value)?;
@@ -1933,12 +1952,13 @@ fn insert_spline_knot(
             if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
                 return None;
             }
-            let [ax, ay] = *points.get(i - 1)?;
-            let [bx, by] = *points.get(i)?;
-            [
-                (1.0 - alpha) * ax + alpha * bx,
-                (1.0 - alpha) * ay + alpha * by,
-            ]
+            let a = points.get(i - 1)?;
+            let b = points.get(i)?;
+            let mut blended = [0.0; N];
+            for ((out, a), b) in blended.iter_mut().zip(a).zip(b) {
+                *out = (1.0 - alpha) * a + alpha * b;
+            }
+            blended
         };
         if point.iter().any(|v| !v.is_finite()) {
             return None;
@@ -2519,10 +2539,58 @@ mod tests {
     }
 
     #[test]
+    fn unclamped_splines_preserve_polynomial_and_rational_positions() {
+        for degree in [2, 3, 5] {
+            for periodic in [false, true] {
+                let (knots, mut points) = periodic_curve(degree);
+                if !periodic {
+                    points.last_mut().unwrap()[1] += 3.0;
+                }
+                let mut curve = nurbs(degree as u64, &knots, &points);
+                curve["periodic"] = json!(periodic);
+                assert!(spline(Some(&curve)).is_ok());
+                for rational in [false, true] {
+                    let cycle = points.len() - degree;
+                    let homogeneous: Vec<[f64; 3]> = points
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let w = if rational {
+                                1.0 + (i % cycle) as f64 / 4.0
+                            } else {
+                                1.0
+                            };
+                            [p[0] * w, p[1] * w, w]
+                        })
+                        .collect();
+                    let (clamped, poles) =
+                        clamp_spline_domain(degree, knots.clone(), homogeneous.clone()).unwrap();
+                    let at = |knots: &[f64], poles: &[[f64; 3]], t| {
+                        let xy: Vec<P2> = poles.iter().map(|p| [p[0], p[1]]).collect();
+                        let weights: Vec<P2> = poles.iter().map(|p| [p[2], 0.0]).collect();
+                        let numerator = evaluate(degree, knots, &xy, t);
+                        let denominator = evaluate(degree, knots, &weights, t)[0];
+                        [numerator[0] / denominator, numerator[1] / denominator]
+                    };
+                    for i in 0..=1000 {
+                        let t = knots[degree]
+                            + (knots[points.len()] - knots[degree]) * i as f64 / 1000.0;
+                        assert!(
+                            distance(at(&knots, &homogeneous, t), at(&clamped, &poles, t))
+                                < 1e-9 * 20.0
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn periodic_clamping_preserves_sampled_positions() {
         for degree in 1..=9 {
             let (knots, points) = periodic_curve(degree);
-            let (clamped, poles) = clamp_periodic(degree, knots.clone(), points.clone()).unwrap();
+            let (clamped, poles) =
+                clamp_spline_domain(degree, knots.clone(), points.clone()).unwrap();
             let start = knots[degree];
             let end = knots[points.len()];
             assert!(clamped[..=degree].iter().all(|k| *k == start));
@@ -2556,7 +2624,7 @@ mod tests {
         let degree = 3;
         let knots = vec![-2.0, -1.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 2.0, 3.0];
         let points: Vec<P2> = (0..7).map(|i| [i as f64, (i * i % 5) as f64]).collect();
-        let (clamped, poles) = clamp_periodic(degree, knots.clone(), points.clone()).unwrap();
+        let (clamped, poles) = clamp_spline_domain(degree, knots.clone(), points.clone()).unwrap();
         for i in 0..1000 {
             let t = i as f64 / 1000.0;
             assert!(
@@ -2566,7 +2634,7 @@ mod tests {
                 ) < 1e-9
             );
         }
-        let (again, same) = clamp_periodic(degree, clamped.clone(), poles.clone()).unwrap();
+        let (again, same) = clamp_spline_domain(degree, clamped.clone(), poles.clone()).unwrap();
         assert_eq!((again, same), (clamped, poles));
         let mut curve = nurbs(degree as u64, &knots, &points);
         curve["periodic"] = json!(true);
@@ -2599,18 +2667,18 @@ mod tests {
             point["weight"] = json!(2.0);
         }
         assert!(spline(Some(&curve)).is_ok());
-        assert!(clamp_periodic(3, vec![], vec![]).is_none());
-        assert!(clamp_periodic(3, vec![0.0; 11], points.clone()).is_none());
+        assert!(clamp_spline_domain::<2>(3, vec![], vec![]).is_none());
+        assert!(clamp_spline_domain(3, vec![0.0; 11], points.clone()).is_none());
         let mut almost_uniform = nurbs(3, &knots, &points);
         almost_uniform["periodic"] = json!(true);
         almost_uniform["knots"][4] = json!(1.0 + 1e-10);
         assert!(spline(Some(&almost_uniform)).unwrap().pieces.len() > 1);
         let mut decreasing = knots.clone();
         decreasing[4] = -100.0;
-        assert!(clamp_periodic(3, decreasing, points.clone()).is_none());
+        assert!(clamp_spline_domain(3, decreasing, points.clone()).is_none());
         let mut nonfinite = knots;
         nonfinite[0] = f64::NAN;
-        assert!(clamp_periodic(3, nonfinite, points).is_none());
+        assert!(clamp_spline_domain(3, nonfinite, points).is_none());
     }
 
     #[test]
