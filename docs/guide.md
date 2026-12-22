@@ -804,6 +804,9 @@ This page used to hold everything. Each part now has its own page:
 If an upload exceeds the server’s limit, the message names the limit and gives a local
 conversion command. See [upload limits](web.md#uploads).
 
+If an upload exceeds the server’s limit, the message names the limit and gives a local
+conversion command. See [upload limits](web.md#uploads).
+
 ### SolidCraft (optional, recommended)
 
 [SolidCraft (optional, recommended)](install.md#solidcraft-optional-recommended)
@@ -1946,7 +1949,9 @@ In the desktop report, browser HTML report, saved text report, and command-line 
 missing or open bodies come first in each body's component section, with the reason each
 could not be carried over as a solid. Changes naming a body or feature remain visible.
 Changed notes naming only internal face, edge, or decoder identities are collected at the end
-as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+as **Developer details (N)**. The browser report is the server results page described in
+[Dutchman Web](web.md), rather than a file saved beside the conversion.
+This group starts collapsed in the desktop app and HTML;
 text reports and CLI summaries show one count line. Expand the group for the individual
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 

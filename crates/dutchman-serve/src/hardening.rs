@@ -89,7 +89,8 @@ pub async fn security_headers(request: Request, next: Next) -> Response {
 /// Storage admission shared by upload services.
 #[derive(Debug)]
 pub enum StorageError {
-    Full,
+    MaxData,
+    MinFree,
     Io(std::io::Error),
 }
 
@@ -120,7 +121,7 @@ pub fn check_storage(
             } else {
                 total = total.saturating_add(metadata.len());
                 if total > max_data {
-                    return Err(StorageError::Full);
+                    return Err(StorageError::MaxData);
                 }
             }
         }
@@ -129,7 +130,7 @@ pub fn check_storage(
     {
         let stats = rustix::fs::statvfs(data_dir).map_err(|err| StorageError::Io(err.into()))?;
         if stats.f_bavail.saturating_mul(stats.f_frsize) < min_free {
-            return Err(StorageError::Full);
+            return Err(StorageError::MinFree);
         }
     }
     Ok(())

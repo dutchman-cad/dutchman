@@ -20,6 +20,10 @@ deleted after a while (an hour by default).
 Result cards display part names, paths, and reasons as literal text, including quotes,
 ampersands, and non-ASCII characters. HTML in these fields is escaped before display.
 
+The server UI is currently English, and its pages declare `lang="en"` for screen readers.
+Result cards use ordered headings and native expandable groups. The format table uses
+row headers, and the decorative logo is hidden from screen readers.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
@@ -101,6 +105,14 @@ them.
 At most `--runs` × `--jobs` files convert at once, each holding up to `--max-memory`. Give the
 server or container that much memory, or lower them.
 
+Upload refusals name the setting to adjust: `DUTCHMAN_WEB_MAX_UPLOAD` (HTTP 413),
+`DUTCHMAN_WEB_MAX_UNZIPPED` (HTTP 400), and `DUTCHMAN_WEB_UPLOADS`,
+`DUTCHMAN_WEB_MAX_DATA`, or `DUTCHMAN_WEB_MIN_FREE` (HTTP 503).
+`DUTCHMAN_WEB_RUNS` queues additional conversions rather than refusing them.
+Timeout and memory limits stop individual files; their failure messages name
+`DUTCHMAN_WEB_TIMEOUT` or `DUTCHMAN_WEB_MAX_MEMORY`. The API still returns HTTP 200
+with the batch report, including those failures.
+
 ## Uploads
 
 Uploads over `--max-upload` receive a message naming the limit and explaining how to
@@ -109,6 +121,11 @@ upload fewer files at once. The default limit is 200 MB.
 
 - Design files are converted as they are. Files Dutchman does not know are skipped and
   counted.
+- An upload over the size limit (`--max-upload`), a request that is not a
+  `multipart/form-data` form, and an upload cut off before it finishes are each refused with
+  a plain message that says what happened (status 413, 415, and 400), as a page
+  in the browser and `{"error": "…"}` from the API. Oversized and interrupted uploads
+  also name the size limit. Nothing is kept from a refused upload.
 - A `.zip` is unpacked first, keeping its folders, so an Inventor assembly finds its part
   files: zip the whole project folder. A zip of one folder unpacks as that folder. Entries
   that would land outside it are refused and symbolic links are skipped. All zips of one
@@ -231,7 +248,7 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
-| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
+| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, 415, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
 | `GET /jobs/<job>/designs.zip` | Every design of the job, in one zip |

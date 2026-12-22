@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use askama::Template;
 use axum::body::Body;
+use axum::extract::multipart::MultipartRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as UrlPath, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -212,9 +213,13 @@ pub use dutchman_serve::hardening::prepare_data_dir;
 fn check_storage(config: &Config) -> Result<(), Problem> {
     hardening::check_storage(&config.data_dir, config.max_data, config.min_free).map_err(|err| {
         match err {
-            hardening::StorageError::Full => Problem::new(
+            hardening::StorageError::MaxData => Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "The server has too little storage for a new job. Try again after saved jobs expire.",
+                "The saved data limit (DUTCHMAN_WEB_MAX_DATA) was exceeded; the server has too little storage for a new job. Try again after saved jobs expire.",
+            ),
+            hardening::StorageError::MinFree => Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The free disk space minimum (DUTCHMAN_WEB_MIN_FREE) was not met; the server has too little storage for a new job. Free disk space and try again.",
             ),
             hardening::StorageError::Io(err) => server_error(&err),
         }
@@ -349,15 +354,29 @@ impl Problem {
     }
 }
 
-async fn convert_page(State(app): State<Shared>, form: Multipart) -> Response {
-    match convert(&app, form, true).await {
+async fn convert_page(
+    State(app): State<Shared>,
+    form: Result<Multipart, MultipartRejection>,
+) -> Response {
+    let result = match form {
+        Ok(form) => convert(&app, form, true).await,
+        Err(rejection) => Err(rejected(&app, &rejection)),
+    };
+    match result {
         Ok((job, _)) => Redirect::to(&format!("jobs/{job}")).into_response(),
         Err(problem) => problem.page(&app.config.base_path),
     }
 }
 
-async fn convert_api(State(app): State<Shared>, form: Multipart) -> Response {
-    match convert(&app, form, false).await {
+async fn convert_api(
+    State(app): State<Shared>,
+    form: Result<Multipart, MultipartRejection>,
+) -> Response {
+    let result = match form {
+        Ok(form) => convert(&app, form, false).await,
+        Err(rejection) => Err(rejected(&app, &rejection)),
+    };
+    match result {
         Ok((job, mut report)) => {
             if let Some(fields) = report.as_object_mut() {
                 fields.insert("job".to_owned(), json!(job));
@@ -440,6 +459,54 @@ async fn saved_report(app: &App, job: &str) -> Result<Value, Problem> {
     Ok(report)
 }
 
+/// The upload limit in words: whole megabytes, or bytes for a limit under one.
+fn limit_text(max: u64) -> String {
+    if max >= 1 << 20 {
+        format!("{} MB", max >> 20)
+    } else {
+        format!("{max} bytes")
+    }
+}
+
+/// A request that is not a readable upload form, in words for people.
+fn rejected(app: &App, rejection: &MultipartRejection) -> Problem {
+    let status = rejection.status();
+    if status == StatusCode::PAYLOAD_TOO_LARGE {
+        return too_large(app);
+    }
+    let message = if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+        "Send the files as a multipart form (multipart/form-data) with a \"files\" field."
+    } else {
+        "The upload could not be read as a form. Send the files again as multipart/form-data."
+    };
+    Problem::new(status, message)
+}
+
+fn too_large(app: &App) -> Problem {
+    Problem::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "Uploads are limited to {}. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`. The server setting is DUTCHMAN_WEB_MAX_UPLOAD.",
+            limit_text(app.config.max_upload)
+        ),
+    )
+}
+
+/// A form that stopped or broke before it was complete, such as an interrupted transfer.
+fn cut_off(err: &axum::extract::multipart::MultipartError, app: &App) -> Problem {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return too_large(app);
+    }
+    Problem::new(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "The upload was cut off or could not be read, so nothing was converted. \
+             Send the files again; uploads are limited to {}.",
+            limit_text(app.config.max_upload)
+        ),
+    )
+}
+
 // ---- Converting ----------------------------------------------------------------------------
 
 /// Saves the upload in a new job folder, converts it, saves the report and returns the job
@@ -452,7 +519,7 @@ async fn convert(
     let receiving = app.uploads.try_acquire().map_err(|_| {
         Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The server is receiving too many uploads. Try again later.",
+            "The server is receiving too many uploads (DUTCHMAN_WEB_UPLOADS). Try again later.",
         )
     })?;
     let config = app.config.clone();
@@ -491,21 +558,12 @@ async fn convert_in(
     let mut files = 0usize;
     let mut total = 0u64;
     let mut zip_budget = app.config.zip;
-    let too_big = || {
-        Problem::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "Uploads are limited to {} MB. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`.",
-                app.config.max_upload >> 20
-            ),
-        )
-    };
+    let too_big = || too_large(app);
     loop {
         let field = match form.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => break,
-            Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => return Err(too_big()),
-            Err(err) => return Err(Problem::new(err.status(), err.body_text())),
+            Err(err) => return Err(cut_off(&err, app)),
         };
         match field.name() {
             Some("files" | "folder") => {
@@ -547,10 +605,7 @@ async fn convert_in(
                     let chunk = match field.chunk().await {
                         Ok(Some(chunk)) => chunk,
                         Ok(None) => break,
-                        Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                            return Err(too_big())
-                        }
-                        Err(err) => return Err(Problem::new(err.status(), err.body_text())),
+                        Err(err) => return Err(cut_off(&err, app)),
                     };
                     total = total.saturating_add(chunk.len() as u64);
                     if total > app.config.max_upload {
@@ -566,7 +621,13 @@ async fn convert_in(
                 if upload::is_zip(&path) {
                     let into = in_dir.clone();
                     zip_budget = tokio::task::spawn_blocking(move || {
-                        upload::unzip(&path, &into, &mut zip_budget)?;
+                        upload::unzip(&path, &into, &mut zip_budget).map_err(|message| {
+                            if message.contains("unpacks to more than") {
+                                format!("{message} (unpacked upload limit: DUTCHMAN_WEB_MAX_UNZIPPED)")
+                            } else {
+                                message
+                            }
+                        })?;
                         Ok::<_, String>(zip_budget)
                     })
                     .await
@@ -887,6 +948,9 @@ async fn require_login(State(app): State<Shared>, request: Request, next: Next) 
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod accessibility_tests;
 
 #[cfg(test)]
 mod tests {
