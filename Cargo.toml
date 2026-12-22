@@ -24,13 +24,13 @@ dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cade
 aho-corasick = "1.1"
 # cadmpeg main 8763b86798 plus one validation fix, on our fork. Move back to cadmpeg main when
 # the fix is merged there (dutchman issue 1942).
-cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "6c3b4a4a7944e00ae706f6ef5a0385a79c4c6839" }
-cadmpeg-codec-onshape = { git = "https://github.com/raykholo/cadmpeg", rev = "6c3b4a4a7944e00ae706f6ef5a0385a79c4c6839" }
-cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "6c3b4a4a7944e00ae706f6ef5a0385a79c4c6839" }
-cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "6c3b4a4a7944e00ae706f6ef5a0385a79c4c6839" }
+cadmpeg-codec-f3d = { git = "https://github.com/raykholo/cadmpeg", rev = "c61f5f30487f25a980cb58186e55ac1791633cfc" }
+cadmpeg-codec-onshape = { git = "https://github.com/raykholo/cadmpeg", rev = "c61f5f30487f25a980cb58186e55ac1791633cfc" }
+cadmpeg-core = { git = "https://github.com/raykholo/cadmpeg", rev = "c61f5f30487f25a980cb58186e55ac1791633cfc" }
+cadmpeg-ir = { git = "https://github.com/raykholo/cadmpeg", rev = "c61f5f30487f25a980cb58186e55ac1791633cfc" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its
 # `formats` feature for all of them), dutchman-solidcraft the STEP writer.
-cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "6c3b4a4a7944e00ae706f6ef5a0385a79c4c6839", default-features = false }
+cadmpeg-registry = { git = "https://github.com/raykholo/cadmpeg", rev = "c61f5f30487f25a980cb58186e55ac1791633cfc", default-features = false }
 # The OpenSCAD language reader (clean-room, std and serde only), from SolidCraft's public repository.
 solidcraft-scad = { git = "https://github.com/raykholo/solidcraft", tag = "scad-2026-12-02" }
 getrandom = "0.4"
