@@ -250,13 +250,19 @@ fn stated_span(c: Curve, ends: &Value) -> Result<(f64, f64), String> {
     };
     let start = point(start)?;
     let end = point(end)?;
-    let parameter = |p| {
+    // An angle a rounding error below an open arc's start reads as almost a full turn, so an end
+    // that is the carrier's own end is taken from the carrier.
+    let (first, last) = c.bounds();
+    let parameter = |p, own: f64| {
+        if !c.closed() && near(c.at(own), p) {
+            return Ok(own);
+        }
         c.parameter(p)
             .filter(|t| near(c.at(*t), p))
             .ok_or("fragment ends do not lie on their carrier")
     };
-    let a = parameter(start)?;
-    let mut b = parameter(end)?;
+    let a = parameter(start, first)?;
+    let mut b = parameter(end, last)?;
     if near(start, end) {
         return Err("coincident fragment ends do not state a unique span yet".into());
     }
@@ -900,6 +906,34 @@ mod tests {
         ] {
             assert!(stated_span(circle, &ends).is_err());
         }
+    }
+
+    #[test]
+    fn a_fragment_may_begin_and_end_at_its_own_arc_ends() {
+        let mut rounded_below = 0;
+        for degrees in 1..360_u32 {
+            let start = f64::from(degrees).to_radians();
+            let middle = start + 0.5;
+            let arc = Curve::Round((7.3, -2.9), 4.7, start, start + 1., false);
+            let ellipse = Curve::read(&json!({"kind":"ellipse","center":{"u":7.3,"v":-2.9},
+                "major_angle":0.3,"major_radius":4.7,"minor_radius":2.1,
+                "bounds":[start, start + 1.]}))
+            .unwrap();
+            for curve in [arc, ellipse] {
+                let at = |t| {
+                    let (u, v) = curve.at(t);
+                    json!({"u":u,"v":v})
+                };
+                rounded_below += usize::from(curve.parameter(curve.at(start)).is_none());
+                let (a, b) = stated_span(curve, &json!([at(start), at(middle)])).unwrap();
+                assert!(a == start && (b - middle).abs() < 1e-9, "{degrees}");
+                let (a, b) = stated_span(curve, &json!([at(middle), at(start + 1.)])).unwrap();
+                assert!((a - middle).abs() < 1e-9 && b == start + 1., "{degrees}");
+                assert!(stated_span(curve, &json!([at(middle), at(start)])).is_err());
+            }
+        }
+        // Some of these starts must round down, or the test proves nothing.
+        assert!(rounded_below > 0);
     }
 
     #[test]
