@@ -371,14 +371,14 @@ pub(crate) fn write(
     if let (false, Some(fields)) = (visibility.is_empty(), doc.as_object_mut()) {
         fields.insert("visibility".to_owned(), Value::Object(visibility));
     }
-    let before = builder.outcomes.len();
+    let mut unproven = false;
     if !builder.writer.import_only {
         let projected = builder
             .design_rows
             .get_or_insert_with(|| design_rows(model));
-        retain_unassigned_rows(projected, &mut builder.outcomes);
+        unproven = retain_unassigned_rows(projected, &mut builder.outcomes);
     }
-    if builder.outcomes.len() > before {
+    if unproven {
         builder
             .histories
             .push((model.name.clone(), unassigned_check()));
@@ -626,9 +626,7 @@ pub(crate) fn plan(
             features.extend(rows);
         }
     }
-    let before = features.len();
-    retain_unassigned_rows(&projected, &mut features);
-    if features.len() > before {
+    if retain_unassigned_rows(&projected, &mut features) {
         checks.push((model.name.clone(), unassigned_check()));
     }
     rooted(model, writer.import_only, outcome(&checks, features))
@@ -2164,7 +2162,9 @@ fn unassigned_check() -> Check {
 }
 
 // Slicing must never turn a read step into an absent step in the design totals.
-fn retain_unassigned_rows(rows: &Value, reported: &mut Vec<FeatureOutcome>) {
+// True when one of the added steps could have changed a shape.
+fn retain_unassigned_rows(rows: &Value, reported: &mut Vec<FeatureOutcome>) -> bool {
+    let mut unproven = false;
     let mut listed: BTreeSet<String> = reported
         .iter()
         .filter_map(|row| row.source_id.clone())
@@ -2181,18 +2181,37 @@ fn retain_unassigned_rows(rows: &Value, reported: &mut Vec<FeatureOutcome>) {
         if !listed.insert(id.to_owned()) {
             continue;
         }
+        let (status, reason) = history::shapeless(source).unwrap_or((
+            FeatureStatus::Blocked,
+            "the step was read, but its part ownership or output could not be proven; the original geometry is retained",
+        ));
+        unproven |= status == FeatureStatus::Blocked;
         reported.push(FeatureOutcome {
             source_id: Some(id.to_owned()),
-            selected_face_ids: Vec::new(), fillet_order_evidence: None,
-            blend_diagnostics: Vec::new(), output: Default::default(),
-            name: source.get("name").and_then(Value::as_str).map(str::to_owned),
-            kind: source.pointer("/definition/value/kind").and_then(Value::as_str).unwrap_or("unknown").to_owned(),
-            status: FeatureStatus::Blocked,
-            reason: Some("the step was read, but its part ownership or output could not be proven; the original geometry is retained".to_owned()),
-            ordinal: source.get("ordinal").and_then(Value::as_u64), variant: None,
-            profile_unverified: false, reapplied: false, final_body: false, inferred: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: source
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            kind: source
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned(),
+            status,
+            reason: Some(reason.to_owned()),
+            ordinal: source.get("ordinal").and_then(Value::as_u64),
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
         });
     }
+    unproven
 }
 
 fn independent_sketch_outcomes(
@@ -2733,6 +2752,36 @@ mod feature_history_accounting_tests {
                 .reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("could not be proven"))));
+    }
+
+    #[test]
+    fn feature_history_suppressed_step_is_left_out_and_keeps_the_design_complete() {
+        let source = json!({"features":[{"id":"hole", "suppressed":true,
+            "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{}}}}]});
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(&source, &mut rows));
+        assert_eq!(rows[0].status, FeatureStatus::LeftOut);
+        assert_eq!(rows[0].reason.as_deref(), Some("suppressed in the source"));
+    }
+
+    #[test]
+    fn feature_history_datum_plane_is_not_needed_and_keeps_the_design_complete() {
+        let source = json!({"features":[{"id":"plane",
+            "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}}]});
+        let mut rows = Vec::new();
+        assert!(!retain_unassigned_rows(&source, &mut rows));
+        assert_eq!(rows[0].status, FeatureStatus::NotNeeded);
+    }
+
+    #[test]
+    fn feature_history_unassigned_shape_step_stays_blocked() {
+        let source = json!({"features":[
+            {"id":"plane", "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}},
+            {"id":"boss", "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{}}}}
+        ]});
+        let mut rows = Vec::new();
+        assert!(retain_unassigned_rows(&source, &mut rows));
+        assert_eq!(rows[1].status, FeatureStatus::Blocked);
     }
 
     #[test]

@@ -3272,3 +3272,6 @@ the output design.
 Assembly feature totals retain projected source steps that no part reports. These steps
 have `status: "blocked"`, no output ids, and a reason explaining that part ownership
 or output could not be proven. Their presence prevents a complete-history verdict.
+A step that is suppressed in the source or changes no geometry is `left_out` instead, and a
+step that builds no shape, such as a datum plane, is `not_needed`, as inside a part. Neither
+prevents a complete-history verdict.
