@@ -85,8 +85,16 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":match body.get("angle") {
+                None => std::f64::consts::TAU,
+                Some(value) => {
+                    let angle = binder.number(value)?;
+                    if !angle.is_finite() || angle <= 0.0 || angle > std::f64::consts::TAU {
+                        return Err("its angle is malformed".into());
+                    }
+                    angle
+                }
+            }});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
