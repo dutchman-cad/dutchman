@@ -886,7 +886,6 @@ fn additive_seeds(operation: &Value, feature: &str, plan: &Plan) -> bool {
         })
 }
 
-
 // Keep proof collection and its sole reader on the same exact output contract.
 pub(super) fn reads_join_proof(output: &Value) -> bool {
     output
