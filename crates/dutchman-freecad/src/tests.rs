@@ -1371,6 +1371,34 @@ fn nested_model() -> Model {
 }
 
 #[test]
+fn macro_notes_name_a_joint_as_the_source_does() {
+    let mut model = nested_model();
+    let assembly = model.assembly.as_mut().unwrap();
+    let mut inside = assembly.joints[0].clone();
+    inside.a = vec![1];
+    inside.b = vec![1, 0];
+    inside.label = Some("joint \"Hinge\"".to_owned());
+    let mut loose = inside.clone();
+    loose.a = Vec::new();
+    loose.b = vec![0];
+    loose.label = Some("joint \"Swing\"".to_owned());
+    assembly.joints = vec![inside, loose];
+    let (script, report) = written(&model, FreeCadWriter::new());
+    let details: Vec<_> = report.losses().iter().map(|loss| &loss.detail).collect();
+    for start in [
+        "FreeCAD joint \"Hinge\": a joint between a sub-assembly and a part inside it",
+        "FreeCAD joint \"Swing\": moving or suppressed joints to the assembly itself",
+    ] {
+        assert!(
+            details.iter().any(|detail| detail.starts_with(start)),
+            "{details:?}"
+        );
+    }
+    // Only the notes use the source's names.
+    assert!(!script.contains("Hinge") && !script.contains("Swing"));
+}
+
+#[test]
 fn joints_inside_a_sub_assembly_are_solved_there() {
     let (script, report) = written(&nested_model(), FreeCadWriter::new());
     let scopes = macro_data(&script)["scopes"].clone();

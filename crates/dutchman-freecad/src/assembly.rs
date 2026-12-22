@@ -68,7 +68,7 @@ pub(crate) fn finish(
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
             match converted(joint, index) {
-                Ok(Converted::Pair(row)) => rows.push(row),
+                Ok(Converted::Pair(row)) => rows.push((joint.note_label(index), row)),
                 Ok(Converted::Ground(path)) => held.push(path),
                 Err(reason) => note(report, &joint.note_label(index), &reason),
             }
@@ -83,7 +83,8 @@ pub(crate) fn finish(
             .and_then(Value::as_array);
         let raw = raw.map_or(&[][..], Vec::as_slice);
         let paths = direct_paths(&wire, assembly);
-        for (row, label) in raw.iter().zip(dutchman_core::joint_labels(raw)) {
+        let labels = dutchman_core::source_joint_labels(model, &wire);
+        for (row, label) in raw.iter().zip(labels) {
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))
@@ -105,7 +106,7 @@ pub(crate) fn finish(
                 }
             } else {
                 match raw_joint(row, &paths, &assembly.joints) {
-                    Ok((Some(mapped), None)) => rows.push(mapped),
+                    Ok((Some(mapped), None)) => rows.push((label.clone(), mapped)),
                     Ok((None, Some(path))) => held.push(path),
                     Ok(_) => {}
                     Err(reason) => note(report, &label, &reason),
@@ -499,17 +500,17 @@ type Scope = (Vec<Value>, Vec<Vec<usize>>);
 
 /// Group joints and grounds by the deepest sub-assembly holding both sides: FreeCAD solves
 /// each sub-assembly's own joints, and moves a sub-assembly as one body in its parent.
-/// Paths inside a scope are relative to it, deepest scopes first.
-fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> Vec<Value> {
+/// Paths inside a scope are relative to it, deepest scopes first. Each row comes with how notes
+/// name it, which the macro does not carry.
+fn scopes(
+    rows: Vec<(String, Value)>,
+    mut held: Vec<Vec<usize>>,
+    report: &mut Report,
+) -> Vec<Value> {
     let mut grouped: BTreeMap<Vec<usize>, Scope> = BTreeMap::new();
-    for mut row in rows {
+    for (label, mut row) in rows {
         let (a, b) = (path_of(&row, "a"), path_of(&row, "b"));
         let shared = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-        let name = row
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("a joint")
-            .to_owned();
         if shared == a.len() || shared == b.len() {
             // One side is a sub-assembly holding the other.
             let (outer, inner) = if a.len() < b.len() {
@@ -522,7 +523,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
             if fixed && inner.len() == outer.len() + 1 {
                 held.push(inner.clone());
             } else {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD {name}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
             }
             continue;
         }
@@ -536,7 +537,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
         if (local_a.len() > 1 || local_b.len() > 1)
             && row.get("kind").and_then(Value::as_str) != Some("Fixed")
         {
-            report.push(Severity::Info, "joints", format!("FreeCAD {name} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
+            report.push(Severity::Info, "joints", format!("FreeCAD {label} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
         }
         if let Some(fields) = row.as_object_mut() {
             fields.insert("a".to_owned(), json!(local_a));

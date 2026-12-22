@@ -246,9 +246,65 @@ pub struct Joint {
     /// Whether the two frames meet with their z axes the same way (the source's frame sense
     /// `aligned`), rather than face to face as two snapped faces do.
     pub flip: bool,
-    /// How notes name it, as [`joint_labels`] does; `None` for a joint built without a source
-    /// row.
+    /// How notes name it: by the source's name, else by number; `None` for a joint built without
+    /// a source row.
     pub label: Option<String>,
+}
+
+/// The order joint notes number the source's rows in, and the joints are read in.
+fn ordered_joint_rows<'a>(model: &Model, rows: &'a [Value], features: &[Value]) -> Vec<&'a Value> {
+    // The design reader already traverses the scoped timeline. Sorting its rows by
+    // identity here would undo that order (joint features have no model-view row).
+    let has_design_joints = model.ir.design.features.iter().any(|feature| {
+        serde_json::to_value(feature).ok().is_some_and(|row| {
+            row.pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("joint")
+        })
+    });
+    let mut ordered: Vec<&Value> = if has_design_joints {
+        rows.iter().collect()
+    } else {
+        joints_in_timeline_order(rows, features)
+    };
+    // Solve grounding first while preserving the reader's timeline and exported row order.
+    ordered.sort_by_key(|row| {
+        row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
+    });
+    ordered
+}
+
+/// How notes name each row of `document`'s `model.assembly_joints`, in that order: as the
+/// conversion of `model`'s components names the same joint, for a writer that reads the rows
+/// itself. `document` is `model`'s, as [`crate::ir_wire::to_value`] gives it.
+pub fn source_joint_labels(model: &Model, document: &Value) -> Vec<String> {
+    let arena = |name: &str| {
+        document
+            .pointer(&format!("/model/{name}"))
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let mut rows = arena("assembly_joints").to_vec();
+    let stated = rows.len();
+    freecad_ground_rows(model, &mut rows);
+    let occurrences: Vec<&Value> = arena("occurrences").iter().collect();
+    let rows = per_instance_member_joints(&rows, &occurrences);
+    let ordered = ordered_joint_rows(model, &rows, arena("features"));
+    let labels: BTreeMap<*const Value, String> = ordered
+        .iter()
+        .copied()
+        .map(std::ptr::from_ref::<Value>)
+        .zip(joint_labels(ordered.iter().copied()))
+        .collect();
+    rows.iter()
+        .take(stated)
+        .map(|row| {
+            labels
+                .get(&std::ptr::from_ref(row))
+                .cloned()
+                .unwrap_or_else(|| "a joint".to_owned())
+        })
+        .collect()
 }
 
 /// The longest source name of a joint a note repeats, in characters.
@@ -277,7 +333,7 @@ fn joint_name(row: &Value) -> Option<String> {
 /// How notes name each of `rows`: `joint "Assemble1"` by the name the source gives it, with its
 /// place among the rows when another has the same name (`joint "Rigid1" (number 3)`), and
 /// `joint 3` for one the source does not name.
-pub fn joint_labels<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+fn joint_labels<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
     let names: Vec<Option<String>> = rows.into_iter().map(joint_name).collect();
     let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
     for name in names.iter().flatten() {
@@ -1525,24 +1581,7 @@ fn local_components_in_document(
         &frame_worlds,
         &inserted,
     );
-    // The design reader already traverses the scoped timeline. Sorting its rows by
-    // identity here would undo that order (joint features have no model-view row).
-    let has_design_joints = model.ir.design.features.iter().any(|feature| {
-        serde_json::to_value(feature).ok().is_some_and(|row| {
-            row.pointer("/definition/operation/kind")
-                .and_then(Value::as_str)
-                == Some("joint")
-        })
-    });
-    let mut ordered: Vec<&Value> = if has_design_joints {
-        normalized.iter().collect()
-    } else {
-        joints_in_timeline_order(&normalized, arena("features"))
-    };
-    // Solve grounding first while preserving the reader's timeline and exported row order.
-    ordered.sort_by_key(|row| {
-        row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
-    });
+    let ordered = ordered_joint_rows(model, &normalized, arena("features"));
     let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
@@ -7648,18 +7687,28 @@ mod tests {
 
     /// The model with a feature at each ordinal naming the joint with that key, as cadmpeg
     /// binds a joint to the timeline step that made it.
-    fn with_joint_features(mut model: Model, bound: &[(u64, &str)]) -> Model {
+    /// `rows` are those `model` got its joints from.
+    fn with_joint_features(mut model: Model, rows: &Value, bound: &[(u64, &str)]) -> Model {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         // Joint features already live in the design timeline. Reorder those members
         // directly rather than appending model-view rows that the document drops.
-        let order: BTreeMap<_, _> = bound.iter().map(|(at, id)| (*id, *at)).collect();
-        let positions: BTreeMap<_, _> = wire["design"]["features"]
-            .as_array()
-            .unwrap()
+        // The fixture names a row's feature by the row's position.
+        let features = wire["design"]["features"].as_array().unwrap();
+        let positions: BTreeMap<String, u64> = bound
             .iter()
-            .filter_map(|feature| {
-                let at = order.get(feature["name"].as_str()?)?;
-                Some((feature["id"].as_str()?.to_owned(), *at))
+            .map(|(at, id)| {
+                let index = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .position(|row| row["id"] == *id)
+                    .unwrap_or_else(|| panic!("no joint row {id}"));
+                let feature = format!("synthetic:design:feature#joint{index}");
+                assert!(
+                    features.iter().any(|row| row["id"] == feature.as_str()),
+                    "no joint feature for {id}"
+                );
+                (feature, *at)
             })
             .collect();
         for container in wire["design"]["containers"].as_array_mut().unwrap() {
@@ -7699,31 +7748,27 @@ mod tests {
 
     #[test]
     fn joints_solve_in_timeline_order_not_id_order() {
-        let rows = |model: Model| {
-            with_joints(
-                model,
-                json!([
-                    joint(
-                        1,
-                        json!({"kind": "fixed"}),
-                        connector(None),
-                        connector_at(1, &[], facing(IDENTITY))
-                    ),
-                    joint(
-                        2,
-                        json!({"kind": "fixed"}),
-                        connector(None),
-                        connector_at(2, &[], facing(IDENTITY))
-                    ),
-                    joint(
-                        3,
-                        json!({"kind": "fixed"}),
-                        connector(None),
-                        connector_at(3, &[], facing(IDENTITY))
-                    ),
-                ]),
-            )
-        };
+        let stated = json!([
+            joint(
+                1,
+                json!({"kind": "fixed"}),
+                connector(None),
+                connector_at(1, &[], facing(IDENTITY))
+            ),
+            joint(
+                2,
+                json!({"kind": "fixed"}),
+                connector(None),
+                connector_at(2, &[], facing(IDENTITY))
+            ),
+            joint(
+                3,
+                json!({"kind": "fixed"}),
+                connector(None),
+                connector_at(3, &[], facing(IDENTITY))
+            ),
+        ]);
+        let rows = |model: Model| with_joints(model, stated.clone());
         let base = || {
             nested(
                 false,
@@ -7738,6 +7783,7 @@ mod tests {
         let by_id = local_components(&rows(base())).unwrap().unwrap().0;
         let timeline = with_joint_features(
             rows(base()),
+            &stated,
             &[
                 (1, "f3d:model:joint#3"),
                 (2, "f3d:model:joint#2"),
@@ -8789,9 +8835,11 @@ mod tests {
                     bound.iter().map(|(n, id)| (*n, id.as_str())).collect();
                 let mut stored = rows.as_array().unwrap().clone();
                 stored.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-                let timeline = with_joints(model.clone(), json!(stored));
+                let stored = json!(stored);
+                let timeline = with_joints(model.clone(), stored.clone());
                 let mut wire =
-                    crate::ir_wire::to_value(&with_joint_features(timeline, &bound).ir).unwrap();
+                    crate::ir_wire::to_value(&with_joint_features(timeline, &stored, &bound).ir)
+                        .unwrap();
                 if posed {
                     wire["native"]["f3d"]["xref_references"] = json!([
                         {"id": "f3d:xref:reference#0", "current_pose": {"carrier_record_index": 7}}
@@ -10211,6 +10259,38 @@ mod tests {
                 "joint \"Rigid1\" (number 2): it joins a component to itself",
                 "joint \"Rigid1\" (number 3): it joins a component the design does not place",
                 "joint 4: it joins a component to itself",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_writer_reading_the_rows_numbers_them_as_the_conversion_does() {
+        let named = |key: u32| {
+            let part = || connector(Some((1, &[])));
+            let mut row = joint(key, json!({"kind": "fixed"}), part(), part());
+            row["name"] = json!("Rigid1");
+            row
+        };
+        let ground = json!({"id": "f3d:model:joint#9", "operands": {"kind": "grounded",
+            "value": {"connector": connector(Some((1, &[])))}}, "suppressed": false});
+        // A held part is solved first, so it takes the first number.
+        let model = with_joints(nested(false, None), json!([named(1), ground, named(2)]));
+        let (_, left_out) = local_components(&model).unwrap().unwrap();
+        assert_eq!(
+            left_out,
+            [
+                "joint \"Rigid1\" (number 2): it joins a component to itself",
+                "joint \"Rigid1\" (number 3): it joins a component to itself",
+            ]
+        );
+        // The rows state the held part last.
+        let document = crate::ir_wire::to_value(&model.ir).unwrap();
+        assert_eq!(
+            source_joint_labels(&model, &document),
+            [
+                "joint \"Rigid1\" (number 2)",
+                "joint \"Rigid1\" (number 3)",
+                "joint 1",
             ]
         );
     }
