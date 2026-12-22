@@ -1,6 +1,10 @@
 //! Summary contract tests. Synthetic workers isolate reporting from native decoding.
 #![cfg(unix)]
-#![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
 
 use serde_json::Value;
 use std::path::Path;
@@ -63,9 +67,7 @@ fn convert_all_summary_goldens() {
         let input = dir.path().join(name);
         std::fs::write(&input, b"synthetic worker input").unwrap();
         inputs.push(input);
-        script.push_str(&format!(
-            "*{name}) cat <<'REPORT'\n{sample}\nREPORT\n;;\n"
-        ));
+        script.push_str(&format!("*{name}) cat <<'REPORT'\n{sample}\nREPORT\n;;\n"));
     }
     script.push_str("*) exit 2;;\nesac\n");
     let worker = dir.path().join("worker");

@@ -2526,7 +2526,11 @@ mod tests {
             line("b", [10.0, 0.0], [0.0, 10.0]),
             line("c", [0.0, 10.0], [0.0, 0.0]),
         ];
-        let unique = [entities[0].clone(), entities[2].clone(), entities[3].clone()];
+        let unique = [
+            entities[0].clone(),
+            entities[2].clone(),
+            entities[3].clone(),
+        ];
         let expected = closure_audit(&unique, &["a", "b", "c"]);
         assert!(expected.is_some());
         assert_eq!(closure_audit(&entities, &["a", "b", "c"]), expected);

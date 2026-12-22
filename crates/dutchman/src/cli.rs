@@ -3864,7 +3864,10 @@ mod documented_examples_tests {
 
     #[test]
     fn documented_examples_parse() {
-        assert!(check_help(&mut Cli::command()) >= 3, "missing help examples");
+        assert!(
+            check_help(&mut Cli::command()) >= 3,
+            "missing help examples"
+        );
         let mut fence = None;
         let mut count = 0;
         for line in include_str!("../../../docs/command-line.md").lines() {

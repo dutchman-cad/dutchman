@@ -14,7 +14,6 @@ fn json_docs_examples_parse_with_documented_schemas() -> Result<(), Box<dyn std:
         "dutchman.formats/1",
         "dutchman.inspect/1",
         "dutchman.contents/1",
-        "dutchman.watch-event/1",
         "dutchman.diagnostics/1",
         "dutchman.diagnostics/1",
         "dutchman.preflight/1",
@@ -22,7 +21,17 @@ fn json_docs_examples_parse_with_documented_schemas() -> Result<(), Box<dyn std:
     let mut examples = Vec::new();
     let mut block = None;
     let mut in_fence = false;
+    // JSON Lines examples hold one object per line instead of one document.
+    let mut in_lines = false;
     for (index, line) in include_str!("../../../../docs/json.md").lines().enumerate() {
+        if in_lines && !line.trim().starts_with("```") {
+            let event: Value = serde_json::from_str(line)
+                .map_err(|error| format!("docs/json.md:{}: {error}", index + 1))?;
+            assert!(event.is_object(), "docs/json.md:{}", index + 1);
+        }
+        if line.trim().starts_with("```") {
+            in_lines = !in_fence && line.trim() == "```jsonl";
+        }
         if !in_fence && line.trim() == "```json" {
             block = Some((index + 1, String::new()));
             in_fence = true;

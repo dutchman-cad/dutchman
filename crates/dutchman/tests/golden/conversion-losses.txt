@@ -1,4 +1,4 @@
-dutchman: Dropped: body "Wire": No writable geometry.
+dutchman: Dropped: body "Wire": No writable geometry. …
 dutchman: Degraded: Some colors or appearances weren't carried over to the converted design.
 dutchman: Dropped: The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.
 dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)

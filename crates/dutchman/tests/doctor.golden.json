@@ -14,7 +14,7 @@
       "converted": true,
       "file": 1,
       "geometry_checks": null,
-      "history_replay": null,
+      "history_replay": "not_applicable",
       "placement_checks": {
         "advisory": true,
         "bounds": "unavailable: no independent assembly envelope in the decoded model",

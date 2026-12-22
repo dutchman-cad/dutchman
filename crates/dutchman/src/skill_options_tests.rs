@@ -87,8 +87,8 @@ fn skill_options_exist_on_their_commands() {
         let path = entry.unwrap().path().join("SKILL.md");
         if path.is_file() {
             let text = std::fs::read_to_string(&path).unwrap();
-            checked += check_skill(&text)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            checked +=
+                check_skill(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         }
     }
     assert!(checked > 0, "no skill options were checked");
@@ -100,5 +100,7 @@ fn skill_option_checker_rejects_removed_and_misplaced_options() {
     assert!(check_skill("<!-- cli-options: inspect -->\nUse `--out-dir DIR`.").is_err());
     assert!(check_skill("Use `--json`.").is_err());
     assert!(check_skill("<!-- cli-options: onshape fetch -->\nUse `--max-calls 50`.").is_ok());
-    assert!(check_skill("<!-- cli-options: convert -->\nUse `--no-stand-up` and `--quiet`.").is_ok());
+    assert!(
+        check_skill("<!-- cli-options: convert -->\nUse `--no-stand-up` and `--quiet`.").is_ok()
+    );
 }

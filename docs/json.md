@@ -1534,7 +1534,7 @@ order of `formats`, is the same everywhere:
 
 | Row | Fields | Why |
 |---|---|---|
-| `module_board` (circuit boards) | `status`, `converts` | Boards are read by the optional electronics module (`dutchman-electronics`). With it next to `dutchman`, in the per-user modules folder, or on `PATH`, `status` is `converts` and `converts` describes the placed parts and board layers. Without it, `status` is `not_supported`. `extensions` stays the fixed fallback list, so it does not vary. |
+| `module_board` (circuit boards) | `status` | Boards are read by the optional electronics module (`dutchman-electronics`). With it next to `dutchman`, in the per-user modules folder, or on `PATH`, `status` is `converts`. Without it, `status` is `not_supported`. `converts` describes the placed parts and board layers either way. `extensions` stays the fixed fallback list, so it does not vary. |
 | `freecad_document` | `status`, `converts` | A build made without the `freecad` feature leaves FreeCAD documents out: `status` is `not_supported` and `converts` says the build left them out. Release builds include them. |
 
 `level` comes from the cadmpeg release a build links, so builds of different releases can
@@ -1819,7 +1819,7 @@ enclosing array or final batch report. Each object has:
 Each event kind has the same fields. The nested reports below are abbreviated; see
 `dutchman.convert/1` above for their full fields.
 
-```json
+```jsonl
 {"schema":"dutchman.watch-event/1","event":"converted","path":"parts/cube.f3d","elapsed_ms":120,"message":"","report":{"schema":"dutchman.convert/1","ok":true,"output":{"path":"/converted/parts/cube.solidcraft"}}}
 {"schema":"dutchman.watch-event/1","event":"failed","path":"parts/cube.f3d","elapsed_ms":8,"message":"cannot read input: permission denied","report":{"schema":"dutchman.convert/1","ok":false,"error":{"message":"cannot read input: permission denied"}}}
 {"schema":"dutchman.watch-event/1","event":"skipped","path":"parts/cube.f3d","elapsed_ms":93,"message":"input changed during conversion","report":null}
@@ -2424,7 +2424,8 @@ The check names are `placement_checks`, `history_replay`, `step_comparison`, and
 `geometry_checks`; each is null when it was not run or no result was recorded.
 A placement check uses `status: checked`. An unavailable STEP or geometry comparison
 has `status: unavailable`, empty `parts`, and a fixed `reason` explaining recovery.
-Non-SolidCraft output leaves `geometry_checks` and `history_replay` null.
+Non-SolidCraft output leaves `geometry_checks` null. `history_replay` is
+`not_applicable` when the design has no feature history to check.
 
 Each doctor file also has nullable `completeness`, containing numeric `placed`,
 `placed_empty`, `placements`, and `left_out` (the number left out, without names or

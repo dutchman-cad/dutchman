@@ -64,6 +64,24 @@ fn inspect_json_matches_documented_golden() {
         assert!(actual[key].as_str().is_some_and(|text| !text.is_empty()));
         actual[key] = format!("<{key}>").into();
     }
+    // `names` lists the temporary input path and its folders, so check it apart from the golden.
+    let names = actual["names"].take();
+    let names: Vec<_> = names
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert!(names.is_sorted(), "{names:?}");
+    for name in [
+        input.to_str().unwrap(),
+        "cube.step",
+        "unit cube",
+        "top face",
+    ] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    actual["names"] = "<names>".into();
     let text = format!("{}\n", serde_json::to_string_pretty(&actual).unwrap());
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/inspect/cube.golden.json");
     if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some_and(|value| value == "1") {

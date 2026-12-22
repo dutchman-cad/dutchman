@@ -14,7 +14,7 @@ Alibre Design assembly (.AD_ASM)  reads geometry  L4  converts: placed component
 Rhino (.3dm)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
 ACIS (.sat, .sab, .smt, .smb)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
 STEP (.step, .stp)  reads geometry  L8  converts: geometry through STEP; solids and surfaces SolidCraft can import
-Onshape bundle (.onshape-bundle)  reads geometry  <build-dependent>
+Onshape bundle (.onshape-bundle)  reads geometry  L4  <build-dependent>
 IGES (.igs, .iges)  open it in SolidCraft directly  L9  not yet: SolidCraft imports IGES itself (File > Import)
 OpenSCAD script (.scad)  reads geometry  converts: top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report
 Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)  reads geometry with the electronics module  <build-dependent>: placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)

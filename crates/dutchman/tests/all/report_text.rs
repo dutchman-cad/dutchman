@@ -40,7 +40,10 @@ fn conversion_with_different_loss_codes_keeps_text_and_order() {
     let report = serde_json::json!({"ok": true, "losses": json::losses(&source)});
     for (verbose, expected) in [
         (false, include_str!("../golden/conversion-losses.txt")),
-        (true, include_str!("../golden/conversion-losses-verbose.txt")),
+        (
+            true,
+            include_str!("../golden/conversion-losses-verbose.txt"),
+        ),
     ] {
         let losses = json::listed_losses(&report, verbose);
         let mut actual = String::new();

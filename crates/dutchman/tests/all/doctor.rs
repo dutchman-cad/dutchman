@@ -354,7 +354,6 @@ fn assert_documented(value: &Value, docs: &str) {
     }
 }
 
-
 #[test]
 fn doctor_finishes_offline_and_reports_each_check() {
     let _integration_test = crate::parallel_test();

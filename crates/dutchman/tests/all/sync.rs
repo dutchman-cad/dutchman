@@ -1028,13 +1028,16 @@ fn sync_json_shape_matches_golden() {
         "convert",
         "--json",
         "--no-verify",
+        "--no-link-record",
         "--solidcraft-version",
         "0.44.1",
         input.to_str().unwrap(),
         dir.path().join("reference.sc").to_str().unwrap(),
     ]);
     assert!(reference.status.success(), "{}", text(&reference));
-    let reference: Value = serde_json::from_slice(&reference.stdout).unwrap();
+    let mut reference: Value = serde_json::from_slice(&reference.stdout).unwrap();
+    assert!(reference["names"].is_array());
+    reference["names"] = "<names>".into();
     let mut events = Vec::new();
     let moved = dir.path().join("moved.f3d");
     for state in ["unchanged", "moved", "changed"] {
@@ -1062,7 +1065,13 @@ fn sync_json_shape_matches_golden() {
         if state == "changed" {
             assert_eq!(event["report"]["schema"], "dutchman.convert/1");
             assert_eq!(event["report"]["ok"], true);
-            assert_eq!(json_shape(&event["report"]), json_shape(&reference));
+            // Sync adds the file's time, and `names` lists the different folders each run met.
+            let mut report = event["report"].clone();
+            let elapsed = report.as_object_mut().unwrap().remove("elapsed_ms");
+            assert!(elapsed.is_some_and(|value| value.is_u64()));
+            assert!(report["names"].is_array());
+            report["names"] = "<names>".into();
+            assert_eq!(json_shape(&report), json_shape(&reference));
             // Snapshot the sync envelope; the complete nested shape was checked above.
             event["report"] = "<dutchman.convert/1>".into();
         }

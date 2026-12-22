@@ -1,5 +1,5 @@
 //! `dutchman formats --json` can differ by build. With the optional electronics module
-//! installed, the circuit board row changes `status` and `converts`; nothing else does.
+//! installed, the circuit board row changes `status`; nothing else does.
 //! The module here is a shell script that answers `info` the way the real one does.
 // Tests run their programs directly.
 #![allow(clippy::disallowed_methods)]
@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 /// The fields of the circuit board row that depend on the module being installed.
-const MODULE_FIELDS: &[&str] = &["status", "converts"];
+const MODULE_FIELDS: &[&str] = &["status"];
 
 fn install_module(dir: &Path) {
     let script = r#"#!/bin/sh
@@ -86,7 +86,6 @@ fn only_the_documented_fields_differ_with_the_electronics_module() {
     let (a, b) = (row(&without, "module_board"), row(&with, "module_board"));
     assert_eq!(a["status"], "not_supported");
     assert_eq!(b["status"], "converts");
-    assert_ne!(a["converts"], b["converts"]);
     let (a, b) = (a.as_object().unwrap(), b.as_object().unwrap());
     assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
     for (key, value) in a {
