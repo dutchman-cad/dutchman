@@ -777,6 +777,24 @@ pub(super) fn extrude_op(
     Ok("new_body")
 }
 
+/// `output` as a revolve, loft or sweep reads it: a join with unread targets and no body
+/// before it makes the first body, by the same proof as for an extrude. Any other output is
+/// returned as stated.
+pub(super) fn settle_first_body(output: &Value, feature: &str, plan: &Plan) -> Value {
+    let mut settled = output.clone();
+    let unread_join = output.pointer("/boolean/op/kind").and_then(Value::as_str) == Some("join")
+        && output
+            .pointer("/boolean/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("unread");
+    if unread_join && matches!(extrude_op(output, feature, plan), Ok("new_body")) {
+        if let Some(boolean) = settled.get_mut("boolean") {
+            *boolean = json!({"kind": "new_body"});
+        }
+    }
+    settled
+}
+
 /// Whether the output is a solid. A form the design leaves unstated is left unstated.
 fn solid(output: &Value) -> Result<Option<bool>, String> {
     match output.get("body").and_then(kind) {
@@ -1416,7 +1434,8 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    let output = settle_first_body(output, feature, plan);
+    row.insert("op".to_owned(), json!(required_op(&output)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -3248,6 +3267,39 @@ mod boolean_target_tests {
             required_op(&output).unwrap_err(),
             "its named Boolean targets are not supported yet for this operation"
         );
+    }
+
+    #[test]
+    fn an_unread_join_is_settled_only_when_it_makes_the_first_body() {
+        let plan = |earlier: &str| {
+            Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":"earlier"},{"kind":"feature","value":"consumer"}]}}],
+                "features":[{"id":"earlier","definition":{"operation":{"kind":earlier}}},
+                    {"id":"consumer","definition":{"operation":{"kind":"revolve"}}}]}))
+            .unwrap()
+        };
+        let output = |body: Value, op: &str| {
+            let mut output = json!({"boolean":{"kind":"apply","op":{"kind":op},
+                "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+            if !body.is_null() {
+                output["body"] = body;
+            }
+            output
+        };
+        let join = output(json!({"kind":"solid"}), "join");
+        assert_eq!(
+            settle_first_body(&join, "consumer", &plan("datum"))["boolean"],
+            json!({"kind":"new_body"})
+        );
+        // A body may exist, or the output does not state enough: the output stays as stated.
+        assert_eq!(settle_first_body(&join, "consumer", &plan("extrude")), join);
+        for kept in [
+            output(Value::Null, "join"),
+            output(json!({"kind":"solid"}), "cut"),
+        ] {
+            assert_eq!(settle_first_body(&kept, "consumer", &plan("datum")), kept);
+        }
     }
 
     #[test]

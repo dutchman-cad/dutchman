@@ -23,6 +23,10 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    operand_with(doc, &[])
+}
+
+fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -33,6 +37,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let projected = Sketches::new(design);
     let selections = Selections {
         input_after: None,
+        own,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
@@ -44,6 +49,31 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let op = &design["features"][2]["definition"]["operation"]["value"];
     normalize(op, &selections)
 }
+#[test]
+fn a_loft_takes_its_own_sketches_that_no_timeline_feature_carries() {
+    let mut doc = document();
+    for sketch in [0, 1] {
+        doc["design"]["sketches"][sketch]["owner"] = json!("loft");
+    }
+    let own = |doc: &Value| Plan::new(&doc["design"]).unwrap().owned.remove("loft");
+    assert_eq!(
+        own(&doc).unwrap(),
+        ["test:design:sketch#1", "test:design:sketch#2"]
+    );
+    assert!(operand_with(&doc, &own(&doc).unwrap()).is_ok());
+    // One carried by a timeline feature keeps the order check, and so does one it does not own.
+    let mut carried = doc.clone();
+    carried["design"]["features"][1]["definition"]["operation"]["value"] =
+        json!("test:design:sketch#2");
+    carried["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"a"},{"kind":"feature","value":"loft"},
+        {"kind":"feature","value":"b"}]);
+    assert_eq!(own(&carried).unwrap(), ["test:design:sketch#1"]);
+    assert!(operand_with(&carried, &own(&carried).unwrap())
+        .unwrap_err()
+        .contains("not available before"));
+}
+
 #[test]
 fn projects_source_operands_and_refuses_unknown_settings() {
     let doc = document();
@@ -118,6 +148,7 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
     };
     let selections = Selections {
         input_after: None,
+        own: &[],
         profile: &profile,
         faces: &|_| Err("no topology".into()),
         projected: &projected,

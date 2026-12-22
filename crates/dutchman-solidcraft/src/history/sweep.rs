@@ -8,7 +8,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::extrude::{body_names, operation};
+use super::extrude::{body_names, first_body, operation};
 use super::profile::profile;
 use super::sketch::number;
 use super::{name, Context};
@@ -169,7 +169,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let operation = if surface {
         "new_body"
     } else {
-        operation(shape.get("op"))?
+        first_body(operation(shape.get("op"))?, ctx)
     };
     if let Some(selection) = definition.get("targets") {
         if surface {

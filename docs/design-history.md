@@ -326,3 +326,16 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+## The first body
+
+A join with no body before it has nothing to join, so it makes the first body. This holds for
+extrudes, revolves, lofts, and sweeps. Where the design does not state which bodies a join
+takes, we read it this way only when no earlier feature can have made a body and the design
+states that the result is a solid.
+
+## Sketches a loft owns
+
+A loft section or guide may be a sketch that belongs to the loft itself and that no timeline
+feature carries. We write it just before the loft. A sketch owned by a later feature, or
+carried by a feature that does not come before the loft, is refused.
