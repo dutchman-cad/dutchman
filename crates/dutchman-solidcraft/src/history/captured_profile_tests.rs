@@ -35,6 +35,7 @@ fn source() -> Model {
     let cached = serde_json::from_value(evaluation(1, SCOPE, None, &geometry)).unwrap();
     ir.design.evaluations.push(cached);
     Model {
+        preview: None,
         ir,
         fidelity: None,
         name: "Source".to_owned(),

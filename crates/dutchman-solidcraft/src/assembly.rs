@@ -2527,6 +2527,7 @@ fn independent_sketches_reuse_the_history_the_sketch_wire_projected() {
     design["features"] = json!(features);
     design["sketches"] = json!(sketches);
     let model = Model {
+        preview: None,
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         fidelity: None,
         name: "synthetic".to_owned(),
@@ -2970,6 +2971,7 @@ mod feature_history_accounting_tests {
 
     fn model(ir: cadmpeg_ir::CadIr) -> Model {
         Model {
+            preview: None,
             ir,
             fidelity: None,
             name: "Synthetic assembly".to_owned(),
