@@ -942,25 +942,44 @@ pub(super) fn swept_profile(
 }
 
 /// Restates an extrude's taper on the sides of its projected extent.
+///
+/// `may_omit_holes` lets a source that states nothing about inner loops through; the writer
+/// then has to prove that the profile has none.
 fn extrude_draft(
     draft: &Value,
     span: Option<&Value>,
     row: &mut Map<String, Value>,
     binder: &Binder<'_>,
+    may_omit_holes: bool,
 ) -> Result<(), String> {
-    const UNSUPPORTED: &str =
-        "this taper's neutral plane, inner loops, or span is not supported yet";
+    const NO_EXTENT: &str = "a taper on this extent is not supported yet";
     let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
         .map_err(|error| format!("its taper is not completely readable: {error}"))?;
-    if draft.get("neutral").and_then(Value::as_str) != Some("origin") {
-        return Err(UNSUPPORTED.into());
+    match draft.get("neutral").and_then(Value::as_str) {
+        Some("origin") => {}
+        Some(_) => {
+            return Err("a taper measured from the extrude's start limit, which is its neutral plane, is not supported yet".into())
+        }
+        None => return Err("its taper does not state a neutral plane".into()),
     }
     match draft.pointer("/holes/kind").and_then(Value::as_str) {
         Some("with_region") => {}
         Some("with_outer") => {
             row.insert("inner_wire_taper".into(), json!("same_as_outer"));
         }
-        _ => return Err(UNSUPPORTED.into()),
+        None if may_omit_holes => {
+            row.insert("inner_wire_taper".into(), json!("unstated"));
+        }
+        None => {
+            return Err(
+                "its taper does not state how inner loops taper; this is not supported yet".into(),
+            )
+        }
+        Some(_) => {
+            return Err(
+                "a taper that gives inner loops their own angles is not supported yet".into(),
+            )
+        }
     }
     // CADIR's positive draft narrows material; the writer's positive taper grows it
     // outward. Convert the convention once for each travel side.
@@ -971,16 +990,16 @@ fn extrude_draft(
             .transpose()
     };
     let (to_end, to_start) = (angle("end")?, angle("start")?);
-    let span = span.ok_or(UNSUPPORTED)?;
+    let span = span.ok_or("a taper on an extrude with no resolved span is not supported yet")?;
     let from_start = span.pointer("/end/kind").and_then(Value::as_str) == Some("at_origin");
     let extent = row
         .get_mut("extent")
         .and_then(Value::as_object_mut)
-        .ok_or(UNSUPPORTED)?;
+        .ok_or(NO_EXTENT)?;
     let drafted = |side: Option<Value>, angle: f64| -> Result<Value, String> {
-        let mut side = side.ok_or(UNSUPPORTED)?;
+        let mut side = side.ok_or(NO_EXTENT)?;
         side.as_object_mut()
-            .ok_or(UNSUPPORTED)?
+            .ok_or(NO_EXTENT)?
             .insert("draft".into(), json!(angle));
         Ok(side)
     };
@@ -988,7 +1007,7 @@ fn extrude_draft(
         Some("one_sided") => {
             if !from_start
                 && span.pointer("/end/kind").and_then(Value::as_str) == Some("amount")
-                && binder.number(span.pointer("/end/value").ok_or(UNSUPPORTED)?)? <= 0.0
+                && binder.number(span.pointer("/end/value").ok_or(NO_EXTENT)?)? <= 0.0
             {
                 return Err("a taper against the profile normal is not supported yet".into());
             }
@@ -1020,7 +1039,7 @@ fn extrude_draft(
             extent.insert("first".into(), first);
             extent.insert("second".into(), second);
         }
-        _ => return Err(UNSUPPORTED.into()),
+        _ => return Err(NO_EXTENT.into()),
     }
     Ok(())
 }
@@ -1223,7 +1242,15 @@ fn extrude(
         }
     }
     if let Some(draft) = operation.get("draft") {
-        extrude_draft(draft, operation.get("span"), &mut row, binder)?;
+        // Onshape states one angle for the whole profile and nothing about inner loops.
+        let may_omit_holes = feature.starts_with("onshape:");
+        extrude_draft(
+            draft,
+            operation.get("span"),
+            &mut row,
+            binder,
+            may_omit_holes,
+        )?;
     }
     match reversed {
         Some(true) => {

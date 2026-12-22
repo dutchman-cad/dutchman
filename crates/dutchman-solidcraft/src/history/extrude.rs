@@ -484,6 +484,20 @@ pub(crate) fn map(
                 .to_owned(),
         );
     }
+    // A taper that says nothing about inner loops is written only where there are none.
+    if extent.contains_key("taper")
+        && definition.get("inner_wire_taper").and_then(Value::as_str) == Some("unstated")
+        && (thin.is_some()
+            || face_profile
+            || spatial_profile
+            || outside_proof
+            || !super::profile::without_inner_loops(ctx, &sketch_id))
+    {
+        return Err(
+            "its taper does not state how inner loops taper, and its profile is not proven to have none; this is not supported yet"
+                .to_owned(),
+        );
+    }
     if surface && (thin.is_some() || extent.contains_key("taper") || face_profile) {
         return Err(
             "sheet extrudes with thin walls, draft, or a body-face profile are not supported yet"
