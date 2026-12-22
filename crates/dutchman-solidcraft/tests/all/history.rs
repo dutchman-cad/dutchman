@@ -2854,6 +2854,17 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
 
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
 fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
+    with_document(bytes, |document| {
+        for param in document["params"].as_array_mut().unwrap() {
+            if param["name"] == name {
+                param["expr"] = json!(expr);
+            }
+        }
+    })
+}
+
+/// The design with its `document.json` edited by `change`.
+fn with_document(bytes: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2863,11 +2874,7 @@ fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
         entry.read_to_end(&mut data).unwrap();
         if path == "document.json" {
             let mut document: Value = serde_json::from_slice(&data).unwrap();
-            for param in document["params"].as_array_mut().unwrap() {
-                if param["name"] == name {
-                    param["expr"] = json!(expr);
-                }
-            }
+            change(&mut document);
             data = serde_json::to_vec(&document).unwrap();
         }
         out.start_file(path, zip::write::SimpleFileOptions::default())
@@ -29789,6 +29796,358 @@ fn through_next_extrudes_replay_the_first_input_face() {
     );
     assert_ne!(report.outcome().unwrap().check, Check::Verified);
     assert!(!history_line(&report).starts_with("3 of 3 features rebuilt"));
+}
+
+const NEXT: &str = "Next extrude";
+const NEXT_SKETCH: &str = "test:next:sketch#profile";
+
+/// An axis-aligned box as its low and high corners.
+type NextBox = ([f64; 3], [f64; 3]);
+
+/// The lower block of the next-body designs, from the base sketch up to 3 mm.
+const LOWER: NextBox = ([0.0, 0.0, 0.0], [10.0, 10.0, 3.0]);
+/// The body in the way: with the 2 mm gap to `LOWER` filled, the two are the stored 10 mm cube.
+const UPPER: NextBox = ([0.0, 0.0, 5.0], [10.0, 10.0, 10.0]);
+
+/// The edges of a rectangle in a sketch.
+fn next_rectangle(low: [f64; 2], high: [f64; 2]) -> Vec<Value> {
+    let corners = [low, [high[0], low[1]], high, [low[0], high[1]]];
+    (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}})
+        })
+        .collect()
+}
+
+/// A 10 mm wide profile, 6 mm deep at its sides, closed by a quadratic spline whose middle
+/// control point is at `pole`: the spline itself reaches halfway from 6 mm to there.
+fn next_spline_profile(pole: f64) -> Vec<Value> {
+    let mut edges = next_rectangle([0.0, 0.0], [10.0, 6.0]);
+    edges[2] = json!({"kind": "nurbs", "curve": {"degree": 2, "periodic": false,
+        "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        "poles": {"kind": "polynomial", "points": [
+            {"u": 10.0, "v": 6.0}, {"u": 5.0, "v": pole}, {"u": 0.0, "v": 6.0}]}}});
+    edges
+}
+
+/// `LOWER` and `others`, each its own body, then a join of `profile` that starts on a face of
+/// the gap above `LOWER` and runs to the next body: up from 3 mm, or down from 5 mm when
+/// `reversed`. The extrude's stored input holds every face of every body.
+fn next_body_extrude(others: &[NextBox], profile: &[Value], reversed: bool) -> Value {
+    let mut wire = cube_wire_with_history(LOWER.1[2], first_profile(), None);
+    let model = &mut wire["model"];
+    let base_sketch = model["sketches"][0].clone();
+    let sketch_row = model["features"][0].clone();
+    let extrude_row = model["features"][1].clone();
+    let mut ordinal = 2;
+    let mut add = |sketch: &str, edges: &[Value], feature: &str, name: &str, op: &str| {
+        let ids: Vec<String> = (0..edges.len())
+            .map(|i| format!("{sketch}-edge{i}"))
+            .collect();
+        let mut row = base_sketch.clone();
+        row["id"] = json!(sketch);
+        row["name"] = json!(format!("{name} sketch"));
+        row["profiles"] = json!([ids
+            .iter()
+            .map(|id| json!({"entity": id, "reversed": false}))
+            .collect::<Vec<_>>()]);
+        model["sketches"].as_array_mut().unwrap().push(row);
+        for (id, geometry) in ids.iter().zip(edges) {
+            let mut edge = entity(1, geometry.clone());
+            edge["id"] = json!(id);
+            edge["sketch"] = json!(sketch);
+            model["sketch_entities"].as_array_mut().unwrap().push(edge);
+        }
+        let sketch_feature = format!("{feature}-sketch");
+        let mut row = sketch_row.clone();
+        row["id"] = json!(sketch_feature);
+        row["ordinal"] = json!(ordinal);
+        row["name"] = json!(format!("{name} sketch"));
+        row["definition"]["value"]["value"]["sketch"]["sketch"] = json!(sketch);
+        model["features"].as_array_mut().unwrap().push(row);
+        let mut row = extrude_row.clone();
+        row["id"] = json!(feature);
+        row["ordinal"] = json!(ordinal + 1);
+        row["name"] = json!(name);
+        row["dependencies"] = json!([sketch_feature]);
+        row["outputs"] = json!([]);
+        let definition = &mut row["definition"]["value"]["value"];
+        definition["op"] = json!(op);
+        definition["profile"]["value"] =
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": [0]}});
+        model["features"].as_array_mut().unwrap().push(row);
+        ordinal += 2;
+        model["features"].as_array().unwrap().len() - 1
+    };
+    let mut bodies = vec!["synthetic:cube:body#0".to_owned()];
+    let mut placed = Vec::new();
+    for (i, (low, high)) in others.iter().enumerate() {
+        let edges = next_rectangle([low[0], low[1]], [high[0], high[1]]);
+        let at = add(
+            &format!("test:next:sketch#{i}"),
+            &edges,
+            &format!("test:next:feature#{i}"),
+            &format!("Other body {i}"),
+            "new_body",
+        );
+        bodies.push(format!("test:next:body#{i}"));
+        placed.push((at, low[2], high[2] - low[2]));
+    }
+    let next = add(NEXT_SKETCH, profile, "test:next:feature#next", NEXT, "join");
+    let features = model["features"].as_array_mut().unwrap();
+    for (body, (at, start, length)) in bodies.iter().skip(1).zip(placed) {
+        features[at]["outputs"] = json!([body]);
+        let definition = &mut features[at]["definition"]["value"]["value"];
+        definition["start"] = json!({"kind": "offset_profile_plane", "offset": start});
+        definition["extent"]["side"]["termination"]["length"] = json!(length);
+    }
+    let definition = &mut features[next]["definition"]["value"]["value"];
+    definition["start"] =
+        json!({"kind": "offset_profile_plane", "offset": if reversed { 5.0 } else { 3.0 }});
+    if reversed {
+        definition["direction"] = json!({"kind": "reversed_profile_normal"});
+    }
+    definition["extent"] =
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "through_next"}}});
+
+    let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+    let (mut faces, mut edges) = (Vec::new(), Vec::new());
+    let (mut geometry, mut owners) = (Vec::new(), Vec::new());
+    for (b, (low, high)) in std::iter::once(&LOWER).chain(others).enumerate() {
+        for axis in 0..3 {
+            for end in [low[axis], high[axis]] {
+                let face = format!("test:next:face#{}", faces.len());
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                let ring = [
+                    (low[u], low[v]),
+                    (high[u], low[v]),
+                    (high[u], high[v]),
+                    (low[u], high[v]),
+                ]
+                .map(|(at_u, at_v)| {
+                    let mut p = [end; 3];
+                    p[u] = at_u;
+                    p[v] = at_v;
+                    p
+                });
+                for i in 0..4 {
+                    let (p, q) = (ring[i], ring[(i + 1) % 4]);
+                    let length = (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt();
+                    let edge = format!("test:next:edge#{}", edges.len());
+                    geometry.push(json!({"edge": edge, "start": point(p), "end": point(q),
+                        "interior": point(std::array::from_fn(|k| (p[k] + q[k]) / 2.0)),
+                        "tangent": point(std::array::from_fn(|k| (q[k] - p[k]) / length)),
+                        "supports": [], "faces": [face]}));
+                    edges.push(edge);
+                }
+                owners.push(json!({"face": face, "body": bodies[b]}));
+                faces.push(face);
+            }
+        }
+    }
+    model["feature_input_topologies"] = json!([{"id": "test:next:feature-input#next",
+        "input_of": "test:next:feature#next", "edges": edges, "faces": faces,
+        "edge_geometry": geometry, "bodies": bodies, "face_owners": owners,
+        "face_geometry": [], "body_writers": [], "vertices": []}]);
+    wire
+}
+
+/// Fills the gap after the extrude, so a design whose profile leaves part of it open still ends
+/// as the stored cube. The source states the one body left between the two steps; its box is
+/// already the cube's.
+fn fill_after_next(wire: &mut Value) {
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut fill = features[1].clone();
+    let next = features.last_mut().unwrap();
+    next["outputs"] = json!(["synthetic:cube:body#0"]);
+    next["source_properties"] = json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+    fill["id"] = json!("test:next:feature#fill");
+    fill["ordinal"] = json!(features.len());
+    fill["name"] = json!("Fill");
+    fill["outputs"] = json!([]);
+    let definition = &mut fill["definition"]["value"]["value"];
+    definition["op"] = json!("join");
+    definition["start"] = json!({"kind": "offset_profile_plane", "offset": 3.0});
+    definition["extent"]["side"]["termination"]["length"] = json!(2.0);
+    features.push(fill);
+}
+
+fn next_writer(verification: Verification) -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .target_version(Some("0.52.0".parse().unwrap()))
+        .verification(verification)
+}
+
+/// The SolidCraft CLI for the next-body replays, when it has what they are written for.
+fn next_solidcraft() -> Option<PathBuf> {
+    solidcraft().filter(|cli| {
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+            >= "0.52.0".parse().unwrap()
+    })
+}
+
+fn written_next(document: &Value) -> Option<&Value> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == NEXT)
+}
+
+/// Replays `wire` and checks that every step is rebuilt, that the result is the stored cube,
+/// and that the extrude is written as a join ending on the face of the next body.
+fn assert_next_replays(cli: &Path, wire: &Value, reversed: bool) -> Vec<u8> {
+    let count = wire["model"]["features"].as_array().unwrap().len();
+    let writer =
+        next_writer(Verification::With(cli.to_path_buf())).replay(Verification::With(cli.into()));
+    let (bytes, report) = written_with(&cube_model(wire), &writer);
+    let line = history_line(&report);
+    assert!(
+        line.starts_with(&format!("{count} of {count} features rebuilt")),
+        "{line}"
+    );
+    assert_eq!(report.outcome().unwrap().check, Check::Verified, "{line}");
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    let next = written_next(&document).unwrap();
+    assert_eq!(next["type"], "extrude");
+    assert_eq!(next["operation"], "join");
+    let extent = &next["extent"];
+    let (direction, start, end) = if reversed {
+        ("negative", "5 mm", 3.0)
+    } else {
+        ("positive", "3 mm", 5.0)
+    };
+    assert_eq!(extent["direction"], direction, "{extent}");
+    assert_eq!(extent["start_offset"], start, "{extent}");
+    assert_eq!(extent["to"][2], end, "{extent}");
+    assert!(extent.get("through_all").is_none(), "{extent}");
+    assert!(next.get("_shape_result").is_none(), "{next}");
+    assert_eq!(volumes(cli, &bytes).len(), 1);
+    bytes
+}
+
+/// Checks that the extrude is refused for `reason`, and that the stored shape stays instead.
+fn assert_next_refused(wire: &Value, reason: &str) {
+    let (document, report) = convert(&cube_model(wire), &next_writer(Verification::Off));
+    let outcome = report.outcome().unwrap();
+    let row = outcome
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some(NEXT))
+        .unwrap();
+    assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(
+        row.reason.as_deref().unwrap().contains(reason),
+        "{:?}",
+        row.reason
+    );
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    assert!(written_next(&document).is_none());
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
+}
+
+const NEXT_MANY_FACES: &str = "a to-shape sweep ending on multiple faces, or without a unique first target face, is not supported yet";
+const NEXT_NOT_COVERED: &str = "through-next extrude is not supported yet without complete profile coverage by one convex planar end and no earlier input face";
+
+#[test]
+fn next_body_covering_the_profile_ends_the_extrude_in_both_directions() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = next_solidcraft() else { return };
+    for reversed in [false, true] {
+        let wire = next_body_extrude(
+            &[UPPER],
+            &next_rectangle([0.0, 0.0], [10.0, 10.0]),
+            reversed,
+        );
+        let bytes = assert_next_replays(&cli, &wire, reversed);
+        let volume = volumes(&cli, &bytes);
+        assert!((volume[0] - 1000.0).abs() < 1e-3, "{volume:?}");
+    }
+}
+
+#[test]
+fn next_body_covering_part_of_the_profile_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let square = next_rectangle([0.0, 0.0], [10.0, 10.0]);
+    // Half of the profile meets the body; the rest runs past it.
+    let half: NextBox = ([0.0, 0.0, 5.0], [5.0, 10.0, 10.0]);
+    assert_next_refused(&next_body_extrude(&[half], &square, false), NEXT_MANY_FACES);
+    // A post inside the outline is met first, though every corner reaches the body beyond it.
+    let post: NextBox = ([3.0, 3.0, 3.5], [7.0, 7.0, 4.5]);
+    for reversed in [false, true] {
+        assert_next_refused(
+            &next_body_extrude(&[post, UPPER], &square, reversed),
+            NEXT_NOT_COVERED,
+        );
+    }
+}
+
+#[test]
+fn next_body_ends_a_spline_profile_in_both_directions() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = next_solidcraft() else { return };
+    for reversed in [false, true] {
+        let mut wire = next_body_extrude(&[UPPER], &next_spline_profile(10.0), reversed);
+        fill_after_next(&mut wire);
+        let bytes = assert_next_replays(&cli, &wire, reversed);
+        // Without the fill, the two blocks and the 2 mm bridge remain: 10 x 6 mm, and two
+        // thirds of the 10 x 4 mm triangle over it under the spline.
+        let volume = volumes(&cli, &without_feature(&bytes, "Fill"));
+        let expected = 300.0 + 500.0 + 2.0 * (60.0 + 20.0 * 2.0 / 3.0);
+        assert_eq!(volume.len(), 1, "{volume:?}");
+        assert!((volume[0] - expected).abs() < 0.1, "{volume:?} {expected}");
+    }
+}
+
+#[test]
+fn next_extrude_bounds_a_decoded_spline_before_the_replay() {
+    let _integration_test = crate::parallel_test();
+    // Without a result check the extrude still stops, but no longer for want of a bound.
+    let wire = next_body_extrude(&[UPPER], &next_spline_profile(10.0), false);
+    let (document, report) = convert(&cube_model(&wire), &next_writer(Verification::Off));
+    assert!(written_next(&document).is_none());
+    let line = history_line(&report);
+    assert!(line.contains(NEXT), "{line}");
+    assert!(!line.contains("finite enclosure"), "{line}");
+    assert!(!line.contains(NEXT_MANY_FACES), "{line}");
+    assert!(!line.contains(NEXT_NOT_COVERED), "{line}");
+}
+
+#[test]
+fn next_body_missed_or_preceded_by_a_spline_bulge_is_refused() {
+    let _integration_test = crate::parallel_test();
+    for reversed in [false, true] {
+        // The spline's ends are over the block, but its middle reaches 11 mm, past the edge.
+        assert_next_refused(
+            &next_body_extrude(&[UPPER], &next_spline_profile(16.0), reversed),
+            NEXT_MANY_FACES,
+        );
+        // A post under the bulge alone, clear of the straight edges and the spline's ends.
+        let post: NextBox = ([4.5, 7.0, 3.5], [5.5, 7.5, 4.5]);
+        assert_next_refused(
+            &next_body_extrude(&[post, UPPER], &next_spline_profile(10.0), reversed),
+            NEXT_NOT_COVERED,
+        );
+    }
+}
+
+/// The design with the feature called `name` suppressed.
+fn without_feature(bytes: &[u8], name: &str) -> Vec<u8> {
+    with_document(bytes, |document| {
+        document["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["name"] == name)
+            .unwrap()["suppressed"] = json!(true);
+    })
 }
 
 #[test]

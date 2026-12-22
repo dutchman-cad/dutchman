@@ -595,19 +595,20 @@ fn curve_enclosure(g: &Value) -> Option<Vec<P2>> {
             }
             Some(points)
         }
-        "spline" => {
-            let poles = g.get("poles")?;
+        "nurbs" => {
+            let curve = g.get("curve")?;
+            let poles = curve.get("poles")?;
             let rational = match poles.get("kind")?.as_str()? {
                 "rational" => true,
-                "non_rational" => false,
+                "polynomial" | "non_rational" => false,
                 _ => return None,
             };
             let points = poles.get("points")?.as_array()?;
-            let degree = usize::try_from(g.get("degree")?.as_u64()?).ok()?;
+            let degree = usize::try_from(curve.get("degree")?.as_u64()?).ok()?;
             if degree == 0 || degree > 9 || points.len() <= degree || points.len() > 500 {
                 return None;
             }
-            let knots = g.get("knots")?.as_array()?;
+            let knots = curve.get("knots")?.as_array()?;
             if knots.len() != points.len().checked_add(degree)?.checked_add(1)? {
                 return None;
             }
@@ -2787,7 +2788,7 @@ mod through_next_bounds_tests {
         json!({"kind":"arc","center":{"u":0.0,"v":0.0},"radius":2.0,"start_angle":0.0,"end_angle":std::f64::consts::PI})
     }
     fn spline() -> Value {
-        json!({"kind":"spline","degree":2,"knots":[0,0,0,1,1,1],"poles":{"kind":"non_rational","points":[{"u":0,"v":0},{"u":1,"v":3},{"u":2,"v":0}]}})
+        json!({"kind":"nurbs","curve":{"degree":2,"periodic":false,"knots":[0,0,0,1,1,1],"poles":{"kind":"polynomial","points":[{"u":0,"v":0},{"u":1,"v":3},{"u":2,"v":0}]}}})
     }
     #[test]
     fn through_next_arc_extrema_include_the_bulge() {
@@ -2818,10 +2819,10 @@ mod through_next_bounds_tests {
     #[test]
     fn through_next_rational_spline_requires_positive_weights() {
         let mut g = spline();
-        g["poles"] = json!({"kind":"rational","points":[{"point":{"u":0,"v":0},"weight":1},{"point":{"u":1,"v":3},"weight":0.5},{"point":{"u":2,"v":0},"weight":1}]});
+        g["curve"]["poles"] = json!({"kind":"rational","points":[{"point":{"u":0,"v":0},"weight":1},{"point":{"u":1,"v":3},"weight":0.5},{"point":{"u":2,"v":0},"weight":1}]});
         assert!(curve_enclosure(&g).is_some());
         for weight in [0.0, -1.0] {
-            g["poles"]["points"][1]["weight"] = json!(weight);
+            g["curve"]["poles"]["points"][1]["weight"] = json!(weight);
             assert!(curve_enclosure(&g).is_none());
         }
     }
