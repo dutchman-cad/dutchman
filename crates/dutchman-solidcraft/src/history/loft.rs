@@ -247,6 +247,48 @@ pub(crate) fn map(
         }
         sections.push(json!({"sketch": sketch.feature, "profiles": profiles}));
     }
+    // Explicit boundaries carry holes in deterministic profile order. SolidCraft pairs
+    // inner loops by that order; a point end has no holes to pair.
+    let hole_counts = sections
+        .iter()
+        .map(|section| {
+            section
+                .pointer("/profiles/profiles")
+                .and_then(Value::as_array)
+                .map(|profiles| {
+                    profiles
+                        .iter()
+                        .map(|profile| {
+                            profile
+                                .get("holes")
+                                .and_then(Value::as_array)
+                                .map_or(0, Vec::len)
+                        })
+                        .sum::<usize>()
+                })
+                .unwrap_or(0)
+        })
+        .collect::<Vec<_>>();
+    if hole_counts.iter().any(|count| *count > 0) {
+        if hole_counts
+            .iter()
+            .any(|count| Some(count) != hole_counts.first())
+        {
+            return Err("loft sections with mismatched hole counts are not supported yet".into());
+        }
+        if sections.iter().any(|section| {
+            section
+                .pointer("/profiles/profiles")
+                .and_then(Value::as_array)
+                .is_none_or(|profiles| profiles.len() != 1)
+        }) {
+            return Err("loft holes across several material regions are not supported yet".into());
+        }
+        let minimum: crate::SolidCraftVersion = "0.58.0".parse()?;
+        if ctx.target_version < minimum {
+            return Err(format!("loft sections with holes need SolidCraft {minimum} or newer (target SolidCraft {})", ctx.target_version));
+        }
+    }
     // A surface loft is a sheet of its own; SolidCraft makes it a new surface body.
     let operation = if surface {
         "new_body"

@@ -4914,6 +4914,13 @@ fn map_feature(
         {
             modify::mirror(feature, definition, ctx).map(Mapped::Feature)
         }
+        Some("pattern") if definition.get("compute").and_then(Value::as_str) == Some("adjust")
+            && !pattern::adjust_is_identity(definition) => {
+            let mapped = base::adjusted_pattern(feature, ctx)?;
+            report.push_coded(Severity::Degraded, describe(feature), "history/adjust-pattern-imported",
+                "Stored result imported because Adjust re-evaluates each instance and identical copies are not proven; later features continue on the retained bodies");
+            Ok(Mapped::Feature(mapped))
+        }
         Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("fillet" | "chamfer") => {
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
