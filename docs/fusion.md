@@ -336,8 +336,9 @@ component or move it into another component (Copy/Paste and Cut/Paste of compone
 placed occurrences carry them. Unresolved connector context and
 assumed motion bindings are reported separately.
 
-A joint or rigid group that cadmpeg types but cannot decode does not stop the history
-either: it changes no body. It is left out, and a Degraded note names it.
+A joint or rigid group that Dutchman can't read yet does not stop the history either,
+because it changes no body. It is left out, and the report names it. The parts it holds
+may sit where Fusion last stored them.
 
 Bodies a Combine used up as a tool, or that a Remove step took out of the design, are left out when cadmpeg marks them hidden and no component owns them; an Info `bodies` note gives the count. A body an active Remove deletes is left out too, even when cadmpeg lists it as shown, as long as cadmpeg resolves which body the Remove names; an Info note on the Remove gives the count. Bodies you hid yourself stay available and are written marked hidden: SolidCraft 0.42 and newer open them hidden, while older releases show a part with both shown and hidden bodies whole. An Info note gives the count. A hidden body the editable history rebuilds has no STEP of its own to carry that mark, so it is listed in the design's hidden bodies instead, at every placement of its part, and opens hidden too.
 

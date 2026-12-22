@@ -3860,22 +3860,30 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
 }
 
 #[test]
-fn a_joint_without_a_stated_definition_does_not_stop_the_history() {
+fn a_joint_that_cannot_be_read_does_not_stop_the_history() {
     for family in ["joint", "rigid_group"] {
-        let unstated = json!({"kind":"unresolved",
-            "value":{"family":family,"native_options":{},"source_settings":{}}});
-        let ir = design_only(vec![feature(1, "Step", unstated)], Vec::new(), None);
-        let mut report = Report::default();
-        let (projected, counts) = super::project(&ir, &mut report).unwrap();
-        assert_eq!(counts.unprojected, 0, "{family}");
-        assert_eq!(
-            projected["features"][0]["definition"]["value"]["kind"],
-            "assembly_joint"
-        );
-        assert!(report
-            .losses()
-            .iter()
-            .any(|loss| loss.detail.contains("states no definition for this joint")));
+        for suppressed in [false, true] {
+            let unread = json!({"kind":"unresolved",
+                "value":{"family":family,"native_options":{},"source_settings":{}}});
+            let mut step = feature(1, "Step", unread);
+            step["suppressed"] = json!({"kind":"literal","value":suppressed});
+            let ir = design_only(vec![step], Vec::new(), None);
+            let mut report = Report::default();
+            let (projected, counts) = super::project(&ir, &mut report).unwrap();
+            assert_eq!(counts.unprojected, 0, "{family}");
+            let row = &projected["features"][0];
+            assert_eq!(row["definition"]["value"]["kind"], "assembly_joint");
+            assert_eq!(row["source_properties"]["unread_joint"], "true");
+            assert_eq!(
+                report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.detail.contains(super::UNREAD_JOINT))
+                    .count(),
+                usize::from(!suppressed),
+                "{family} {suppressed}"
+            );
+        }
     }
 }
 

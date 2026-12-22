@@ -656,6 +656,17 @@ fn a_joint_the_decoder_could_not_build_is_reported() {
 }
 
 #[test]
+fn a_suppressed_joint_the_decoder_could_not_build_is_not_reported() {
+    let mut step = feature("step", joint(json!({"kind":"rigid"})));
+    step["definition"]["operation"] = json!({"kind":"unresolved","value":{"family":"joint"}});
+    step["suppressed"] = json!({"kind":"literal","value":true});
+    let wire = document(vec![step, feature("joint", joint(json!({"kind":"rigid"})))]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert!(reasons(&result.rows).is_empty());
+    assert_eq!(result.rows.len(), 1);
+}
+
+#[test]
 fn an_unresolved_member_is_counted_once_with_or_without_its_locator() {
     for (number, reported) in [("2", 0), ("3", 1)] {
         let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");

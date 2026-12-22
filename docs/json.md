@@ -3077,11 +3077,13 @@ after are exactly equal and it has no consumers. Its detail is "the feature was
 left out because it makes no solid geometry; its complete stored states before
 and after are equal". The subject is the feature name.
 
-The `design-history/joint-not-stated` loss identifies a joint or rigid group that
+The `design-history/joint-not-read` loss identifies a joint or rigid group that
 the reader typed but could not decode. The step is projected as an assembly joint
-row, so it does not stop the part's history. Its detail is "left out: the source
-states no definition for this joint, which changes no body". The subject is the
-feature name.
+row with `source_properties.unread_joint` set to `"true"`, so it does not stop the
+part's history, and the history reports it as left out. Its detail is "left out:
+this joint can't be read yet. It changes no body, but parts it holds may sit where
+Fusion last stored them". The subject is the feature name. A suppressed step gets
+no loss.
 
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys

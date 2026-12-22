@@ -248,7 +248,12 @@ fn unread_feature(id: &str, feature: &Value, reason: &str) -> Vec<Value> {
             let family = operation
                 .and_then(|operation| operation.pointer("/value/family"))
                 .and_then(Value::as_str);
-            usize::from(matches!(family, Some("joint" | "rigid_group")))
+            // A suppressed step holds nothing, so there is nothing to report as missing.
+            let suppressed = feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true);
+            usize::from(!suppressed && matches!(family, Some("joint" | "rigid_group")))
         }
         Some("rigid_group") => {
             count("/value/members").map_or(1, |members| members.saturating_sub(1).max(1))

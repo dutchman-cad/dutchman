@@ -2313,6 +2313,24 @@ fn map_into(
             ));
             continue;
         }
+        // A joint the design reader could not decode builds nothing, but it is not a row the
+        // target has no use for: what it holds together is missing. The design projection
+        // has already noted it.
+        if feature
+            .pointer("/source_properties/projected_from")
+            .and_then(Value::as_str)
+            == Some("design")
+            && feature
+                .pointer("/source_properties/unread_joint")
+                .and_then(Value::as_str)
+                == Some("true")
+        {
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some(dutchman_core::design_history::UNREAD_JOINT.to_owned()),
+            ));
+            continue;
+        }
         if unchanged_geometry(feature) {
             report.push(
                 Severity::Info,

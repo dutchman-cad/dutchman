@@ -33262,3 +33262,57 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn design_history_continues_past_a_joint_that_cannot_be_read() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{LeftOut, Mapped};
+    let features = vec![
+        design_feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch","value":"se:design:sketch#1"}),
+        ),
+        design_feature(
+            2,
+            "Unread",
+            json!({"kind":"unresolved",
+                "value":{"family":"joint","native_options":{},"source_settings":{}}}),
+        ),
+        design_feature(
+            3,
+            "Block",
+            design_extrude(
+                1,
+                design_span(json!({"kind":"at_origin"}), design_amount(10.0)),
+                json!({"kind":"new_body"}),
+            ),
+        ),
+    ];
+    let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+    let outcome = report.outcome().unwrap();
+    let status = |name: &str| {
+        outcome
+            .features
+            .iter()
+            .find(|row| row.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    assert_eq!(status("Block").status, Mapped, "{report:?}");
+    assert_eq!(status("Unread").status, LeftOut, "{report:?}");
+    assert_eq!(
+        status("Unread").reason.as_deref(),
+        Some(dutchman_core::design_history::UNREAD_JOINT)
+    );
+    assert_eq!(
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss
+                .detail
+                .contains(dutchman_core::design_history::UNREAD_JOINT))
+            .count(),
+        1,
+        "{report:?}"
+    );
+}
