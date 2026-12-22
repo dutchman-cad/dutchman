@@ -347,6 +347,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     plan.collect_join_proofs(&outputs_index);
+    plan.collect_target_producers(&outputs_index);
     // Count consumers before resolving or cloning any stored input topology.
     plan.input_topology_limit_exceeded = plan
         .order
@@ -723,6 +724,8 @@ struct Plan {
     input_topology_limit_exceeded: bool,
     input_topologies_by_feature: BTreeMap<String, Vec<usize>>,
     proven_joins: BTreeMap<String, String>,
+    /// The bodies each feature made, for the features a Boolean or hole target names.
+    target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -755,6 +758,28 @@ impl Plan {
                     .is_some_and(ops::reads_join_proof)
             })
             .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
+            .collect();
+    }
+
+    /// Reads the stored result of every feature that a Boolean or hole target names.
+    fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
+        let named: BTreeSet<&str> = self
+            .features
+            .values()
+            .flat_map(|feature| {
+                [
+                    "/definition/operation/value/output/boolean/targets/picks/value",
+                    "/definition/operation/value/targets/picks/value",
+                ]
+                .into_iter()
+                .filter_map(|path| feature.pointer(path)?.as_array())
+            })
+            .flatten()
+            .filter_map(body::named_feature)
+            .collect();
+        self.target_producers = named
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
             .collect();
     }
 
@@ -830,6 +855,7 @@ impl Plan {
             input_topology_limit_exceeded: false,
             input_topologies_by_feature: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             references: BTreeMap::new(),

@@ -250,13 +250,19 @@ fn stated_span(c: Curve, ends: &Value) -> Result<(f64, f64), String> {
     };
     let start = point(start)?;
     let end = point(end)?;
-    let parameter = |p| {
+    // An angle a rounding error below an open arc's start reads as almost a full turn, so an end
+    // that is the carrier's own end is taken from the carrier.
+    let (first, last) = c.bounds();
+    let parameter = |p, own: f64| {
+        if !c.closed() && near(c.at(own), p) {
+            return Ok(own);
+        }
         c.parameter(p)
             .filter(|t| near(c.at(*t), p))
             .ok_or("fragment ends do not lie on their carrier")
     };
-    let a = parameter(start)?;
-    let mut b = parameter(end)?;
+    let a = parameter(start, first)?;
+    let mut b = parameter(end, last)?;
     if near(start, end) {
         return Err("coincident fragment ends do not state a unique span yet".into());
     }
@@ -518,6 +524,58 @@ pub(super) fn whole_loops(
         },
         Loops::Several(rings) => Loops::Several(rings.into_iter().map(without_intervals).collect()),
     })
+}
+
+/// Two curves of one ring may meet this close to an end of both, in millimeters. Where a line
+/// runs into an arc without a corner, a rounding of 1e-9 moves the computed point by up to 1e-4.
+const JOINT: f64 = 1e-3;
+
+/// Whether the curves of a ring meet only where their ends join. `whole_ring` follows the ends
+/// and does not see two sides that cross, as in a bow tie. A pair with a curve of another
+/// family, such as a spline, stays unchecked, as `whole_ring` leaves it.
+pub(super) fn meets_only_at_ends(geometries: &BTreeMap<String, Value>) -> Result<(), String> {
+    let mut curves = Vec::new();
+    for geometry in geometries.values() {
+        if !matches!(
+            text(geometry, "kind"),
+            Some("line" | "arc" | "circle" | "ellipse")
+        ) {
+            continue;
+        }
+        let curve = Curve::read(geometry)?;
+        if matches!(curve, Curve::Line(a, b) if near(a, b)) {
+            return Err("a boundary line has no length".into());
+        }
+        curves.push(curve);
+    }
+    let at_end = |curve: Curve, p: P| {
+        let (a, b) = curve.bounds();
+        !curve.closed()
+            && [a, b].into_iter().any(|end| {
+                let d = sub(curve.at(end), p);
+                dot(d, d) <= JOINT * JOINT
+            })
+    };
+    for (index, a) in curves.iter().enumerate() {
+        for b in curves.iter().skip(index + 1) {
+            if a.shares_stretch(*b) {
+                return Err("two boundary curves run along each other".into());
+            }
+            // Two arcs of one circle that share no stretch meet only at their ends.
+            if a.cut_ends(*b).is_some() {
+                continue;
+            }
+            let crossed = intersections(*a, *b)?.into_iter().any(|p| {
+                a.parameter(p).is_some()
+                    && b.parameter(p).is_some()
+                    && !(at_end(*a, p) && at_end(*b, p))
+            });
+            if crossed {
+                return Err("two boundary curves cross or touch between their ends".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 // Diagnose only after the existing chain proof fails. These counts never select
@@ -900,6 +958,34 @@ mod tests {
         ] {
             assert!(stated_span(circle, &ends).is_err());
         }
+    }
+
+    #[test]
+    fn a_fragment_may_begin_and_end_at_its_own_arc_ends() {
+        let mut rounded_below = 0;
+        for degrees in 1..360_u32 {
+            let start = f64::from(degrees).to_radians();
+            let middle = start + 0.5;
+            let arc = Curve::Round((7.3, -2.9), 4.7, start, start + 1., false);
+            let ellipse = Curve::read(&json!({"kind":"ellipse","center":{"u":7.3,"v":-2.9},
+                "major_angle":0.3,"major_radius":4.7,"minor_radius":2.1,
+                "bounds":[start, start + 1.]}))
+            .unwrap();
+            for curve in [arc, ellipse] {
+                let at = |t| {
+                    let (u, v) = curve.at(t);
+                    json!({"u":u,"v":v})
+                };
+                rounded_below += usize::from(curve.parameter(curve.at(start)).is_none());
+                let (a, b) = stated_span(curve, &json!([at(start), at(middle)])).unwrap();
+                assert!(a == start && (b - middle).abs() < 1e-9, "{degrees}");
+                let (a, b) = stated_span(curve, &json!([at(middle), at(start + 1.)])).unwrap();
+                assert!((a - middle).abs() < 1e-9 && b == start + 1., "{degrees}");
+                assert!(stated_span(curve, &json!([at(middle), at(start)])).is_err());
+            }
+        }
+        // Some of these starts must round down, or the test proves nothing.
+        assert!(rounded_below > 0);
     }
 
     #[test]
@@ -1365,6 +1451,60 @@ mod ellipse_tests {
         let far = Curve::Round((100., 100.), 1., 0., TAU, true);
         assert!(intersections(a, far).unwrap().is_empty());
         assert!(intersections(far, a).unwrap().is_empty());
+    }
+    #[test]
+    fn a_ring_meets_only_at_its_ends() {
+        let line =
+            |a: P, b: P| json!({"kind":"line","start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}});
+        let arc = |c: P, r: f64, from: f64, to: f64| {
+            json!({"kind":"arc","center":{"u":c.0,"v":c.1},"radius":r,
+                "start_angle":from,"end_angle":to})
+        };
+        let check = |curves: Vec<Value>| {
+            let named = curves.into_iter().enumerate();
+            meets_only_at_ends(&named.map(|(i, curve)| (i.to_string(), curve)).collect())
+        };
+        let quarter = TAU / 4.;
+        // A square with one rounded corner: both lines run into the arc without a corner.
+        let rounded = |radius: f64| {
+            vec![
+                line((0., 0.), (10., 0.)),
+                line((10., 0.), (10., 10. - radius)),
+                arc((10. - radius, 10. - radius), radius, 0., quarter),
+                line((10. - radius, 10.), (0., 10.)),
+                line((0., 10.), (0., 0.)),
+            ]
+        };
+        for radius in [0.1, 1. / 3., 3., 9.7] {
+            check(rounded(radius)).unwrap();
+        }
+        // Two half circles make one ring.
+        check(vec![
+            arc((0., 0.), 5., 0., 2. * quarter),
+            arc((0., 0.), 5., 2. * quarter, 4. * quarter),
+        ])
+        .unwrap();
+        let bow_tie = [(0., 0.), (10., 10.), (0., 10.), (10., 0.), (0., 0.)];
+        let sides = bow_tie.iter().zip(bow_tie.iter().skip(1));
+        assert!(check(sides.map(|(a, b)| line(*a, *b)).collect()).is_err());
+        // The arc bulges through the opposite side.
+        assert!(check(vec![
+            line((-5., 0.), (-5., 3.)),
+            line((-5., 3.), (5., 3.)),
+            line((5., 3.), (5., 0.)),
+            arc((0., 0.), 5., 0., 2. * quarter),
+        ])
+        .is_err());
+        // A corner that touches the middle of another side.
+        assert!(check(vec![
+            line((0., 0.), (10., 0.)),
+            line((10., 0.), (5., 5.)),
+            line((5., 5.), (5., 0.)),
+        ])
+        .is_err());
+        // One line there and back, and a line without length.
+        assert!(check(vec![line((0., 0.), (9., 0.)), line((9., 0.), (0., 0.))]).is_err());
+        assert!(check(vec![line((1., 1.), (1., 1.))]).is_err());
     }
     #[test]
     fn unproved_ellipse_intersections_are_refused() {
