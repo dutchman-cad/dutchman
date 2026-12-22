@@ -943,9 +943,12 @@ fn native_sketch_profile(
         return Err("its profile is read in a state other than its input".into());
     }
     let refusal = "its native sketch profile has an unsupported selection context";
-    if picks.len() > 256
-        || selection != &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
-    {
+    if picks.len() > 256 {
+        return Err(
+            "its native sketch profile has more than 256 picks, which is not supported yet".into(),
+        );
+    }
+    if selection != &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}) {
         return Err(refusal.into());
     }
     let mut normalized = Vec::new();
@@ -1010,8 +1013,26 @@ fn restated_profile(
     if !resolves_to_a_sketch {
         return Ok(None);
     }
-    Ok(super::profile_reference::resolve(selection)?
-        .map(|super::profile_reference::Resolved::Sketch(restated)| restated))
+    let Some(super::profile_reference::Resolved::Sketch(mut restated)) =
+        super::profile_reference::resolve(selection)?
+    else {
+        return Ok(None);
+    };
+    for pick in restated
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let sketch = pick
+            .pointer("/target/value/sketch")
+            .and_then(Value::as_str)
+            .and_then(|id| sketches.resolve(id));
+        if let (Some(sketch), Some(region)) = (sketch, pick.pointer_mut("/target/value/region")) {
+            *region = sketches.bounded_region(sketch, region)?;
+        }
+    }
+    Ok(Some(restated))
 }
 
 pub(super) fn swept_profile(
@@ -3808,6 +3829,30 @@ mod native_sketch_profile_tests {
         .unwrap()
         .is_none());
         assert_eq!(run(&d, &s).unwrap().0["kind"], "sketch_selection");
+    }
+
+    #[test]
+    fn a_name_that_states_the_input_faces_keeps_them() {
+        let faces =
+            json!({"kind":"historical_faces","value":{"state":"s","faces":["f"],"native":[]}});
+        let mut s = selection(None);
+        s["picks"]["value"][0]["native"]["value"]["value"] = json!(faces.to_string());
+        assert_eq!(run(&design(), &s).unwrap().0, faces);
+    }
+
+    #[test]
+    fn an_oversized_sketch_is_refused_for_its_size() {
+        let mut d = design();
+        let mut entities = vec![circle("circle-a", 0.0)];
+        for n in 0..256 {
+            let mut helper = circle(&format!("helper-{n}"), 0.0);
+            helper["construction"] = json!(true);
+            entities.push(helper);
+        }
+        d["sketch_entities"] = json!(entities);
+        assert!(run(&d, &selection(None))
+            .unwrap_err()
+            .contains("more than 256 sketch entities"));
     }
 
     #[test]

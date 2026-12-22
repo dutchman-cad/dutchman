@@ -89,6 +89,17 @@ pub(super) fn resolve(selection: &Value) -> Result<Option<Resolved>, String> {
             }
         }
     }
+    // The region projection reads only the region picks, so a whole sketch beside one
+    // would be dropped.
+    if projected.len() > 1
+        && projected
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("sketch"))
+    {
+        return Err(
+            "a whole sketch picked together with other profile picks is not supported yet".into(),
+        );
+    }
     // Keep region boundaries and their directions exactly as the design states them.
     let picks = json!({"kind":"named","value":projected});
     Ok(Some(Resolved::Sketch(
@@ -116,6 +127,16 @@ mod tests {
                 Some(&json!("b"))
             );
         }
+    }
+    #[test]
+    fn a_whole_sketch_beside_a_region_is_not_narrowed_to_the_region() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"native"},"resolved":[{"kind":"sketch","value":"s"}]},
+            {"target":{"kind":"native"},"resolved":[{"kind":"sketch_region",
+                "value":{"sketch":"s","region":{"outer":[{"entity":"a"}],"holes":[]}}}]}]}});
+        assert!(resolve(&selection)
+            .err()
+            .is_some_and(|reason| reason.contains("whole sketch")));
     }
     #[test]
     fn faces_and_edges_each_get_a_specific_refusal() {
