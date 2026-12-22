@@ -962,3 +962,93 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
+
+#[test]
+fn unchanged_writer_requires_complete_empty_deltas() {
+    use cadmpeg_ir::design::evaluation::{StateBase, StateDelta};
+
+    let mut ir = history(|earlier, nothing| {
+        let mut shared = state(2, 2, nothing);
+        shared["content"]["base"] = json!({
+            "kind": "evaluation", "value": "test:design:evaluation#1"
+        });
+        vec![state(1, 1, earlier), shared]
+    });
+    let writer = |ir: &CadIr, n: usize| {
+        super::unchanged_writer(&super::StateIndex::new(ir), &ir.design.evaluations[n])
+    };
+    assert_eq!(writer(&ir, 0), writer(&ir, 1));
+    let projected = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(
+        projected["body_writers"][0]["writer"],
+        writer(&ir, 0).unwrap()
+    );
+
+    // A replaced body record is a barrier, even when its content compares equal.
+    let records = ir.design.evaluations[0]
+        .content
+        .as_ref()
+        .unwrap()
+        .delta
+        .records
+        .clone();
+    ir.design.evaluations[1]
+        .content
+        .as_mut()
+        .unwrap()
+        .delta
+        .records = records;
+    assert_ne!(writer(&ir, 0), writer(&ir, 1));
+
+    // Names and placements also break the proof without changing topology.
+    for field in ["names", "poses"] {
+        let mut delta = serde_json::to_value(StateDelta::default()).unwrap();
+        delta[field] = if field == "names" {
+            json!([[{"kind":"body","value":"synthetic:earlier:body#0"}, null]])
+        } else {
+            json!([[[], null]])
+        };
+        ir.design.evaluations[1].content.as_mut().unwrap().delta =
+            serde_json::from_value(delta).unwrap();
+        assert_ne!(writer(&ir, 0), writer(&ir, 1), "{field}");
+    }
+    ir.design.evaluations[1].content.as_mut().unwrap().delta = StateDelta::default();
+    ir.design.evaluations[0].content = None;
+    assert_eq!(writer(&ir, 1), None);
+    let id = ir.design.evaluations[1].id.clone();
+    ir.design.evaluations[1].content.as_mut().unwrap().base = StateBase::Evaluation(id);
+    assert_eq!(writer(&ir, 1), None);
+}
+
+#[test]
+fn unchanged_writer_refuses_duplicate_and_cross_scope_ancestry() {
+    let base = history(|earlier, nothing| {
+        let mut shared = state(2, 2, nothing);
+        shared["content"]["base"] = json!({
+            "kind": "evaluation", "value": "test:design:evaluation#1"
+        });
+        vec![state(1, 1, earlier), shared]
+    });
+    let mut duplicate = base.clone();
+    duplicate
+        .design
+        .evaluations
+        .push(base.design.evaluations[0].clone());
+    assert_eq!(
+        super::unchanged_writer(
+            &super::StateIndex::new(&duplicate),
+            &duplicate.design.evaluations[1]
+        ),
+        None
+    );
+    let mut other_scope = base.clone();
+    other_scope.design.evaluations[0].scope =
+        serde_json::from_value(json!("test:design:product-definition#2")).unwrap();
+    assert_eq!(
+        super::unchanged_writer(
+            &super::StateIndex::new(&other_scope),
+            &other_scope.design.evaluations[1]
+        ),
+        None
+    );
+}

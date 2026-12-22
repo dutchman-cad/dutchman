@@ -249,6 +249,8 @@ struct Evaluations<'a> {
     /// The scopes with any evaluation at all.
     scopes: BTreeSet<&'a str>,
     ids: BTreeMap<&'a str, &'a Evaluation>,
+    /// Ids that more than one evaluation states.
+    repeated: BTreeSet<&'a str>,
     states: BTreeMap<(&'a str, u8, &'a str), Vec<&'a Evaluation>>,
     tools: BTreeMap<&'a str, Vec<&'a Evaluation>>,
     #[cfg(test)]
@@ -268,16 +270,20 @@ impl<'a> Evaluations<'a> {
         let mut index = Self {
             scopes: evaluations.iter().map(|e| e.scope.as_str()).collect(),
             ids: BTreeMap::new(),
+            repeated: BTreeSet::new(),
             states: BTreeMap::new(),
             tools: BTreeMap::new(),
             #[cfg(test)]
             visited: std::cell::Cell::new(0),
         };
         for evaluation in evaluations {
-            index
+            let first = *index
                 .ids
                 .entry(evaluation.id.as_str())
                 .or_insert(evaluation);
+            if !std::ptr::eq(first, evaluation) {
+                index.repeated.insert(evaluation.id.as_str());
+            }
             match &evaluation.of {
                 Evaluated::State(position) if evaluation.content.is_some() => {
                     let (kind, id) = position_key(position);
@@ -983,6 +989,37 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
 /// The most edges of a stored input state the projection samples.
 const SAMPLED_EDGES: usize = 2_000;
 
+/// The state whose change last wrote the bodies `evaluation` holds. Two states share it only when
+/// every state between them records an empty difference. A change to any body, a name or a
+/// placement ends the search, because the difference doesn't say which body it belongs to.
+fn unchanged_writer(index: &StateIndex<'_>, evaluation: &Evaluation) -> Option<String> {
+    let mut current = evaluation;
+    let mut seen = BTreeSet::new();
+    for _ in 0..SAMPLED_EDGES {
+        if !seen.insert(current.id.as_str())
+            || current.scope != evaluation.scope
+            || current.configuration != evaluation.configuration
+            || index.evaluations.repeated.contains(current.id.as_str())
+        {
+            return None;
+        }
+        // A missing or unreadable state never supplies an unchanged-body proof.
+        index.resolve(current)?;
+        let content = current.content.as_ref()?;
+        if content.delta != StateDelta::default() {
+            return Some(current.id.as_str().to_owned());
+        }
+        match &content.base {
+            StateBase::Evaluation(id) => current = *index.evaluations.ids.get(id.as_str())?,
+            // Do not join independent current-state or empty roots.
+            StateBase::Current(_) | StateBase::Empty => {
+                return Some(current.id.as_str().to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// The input topology of `feature` as the history mappers read it: the faces and edges of the
 /// state stored just before it, with each edge sampled and the faces beside it named. A face
 /// that borders an edge the projection cannot sample (a carrier other than a line or a circle)
@@ -1077,6 +1114,21 @@ fn input_topology_in(
         }),
     );
     fields.insert("input_of".to_owned(), json!(feature));
+    let body_writers = unchanged_writer(index, evaluation)
+        .and_then(|writer| {
+            Some(
+                state
+                    .get("bodies")?
+                    .as_array()?
+                    .iter()
+                    .map(|body| json!({"body": body, "writer": writer}))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    state
+        .as_object_mut()?
+        .insert("body_writers".into(), json!(body_writers));
     // The feature whose end state is the input the consumer reads, so a pick pinned
     // to that state is recognized as an input pick.
     if let (None, Some(previous), Some(fields)) =
