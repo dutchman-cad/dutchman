@@ -971,3 +971,9 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Hole location sketches stay before the holes that use them, including in a partial
+history. A fixed constraint on a 3D sketch with stored solved geometry is reported
+as not supported yet and left out; its solved curve is retained. A fixed operand
+without stored solved geometry still stops that sketch. Replay and geometry
+verification continue to apply.
