@@ -70,6 +70,11 @@ salvage mode under cadmpeg's desktop ceilings, folds cadmpeg's loss notes into t
 geometry or with validation errors is refused. A panic inside cadmpeg is caught and
 returned as a decode error.
 
+The mappers read the model as JSON (`ir_wire`). `outline` leaves out the geometry that a
+design's stored history states hold, because JSON takes several times the memory of the
+records; the states themselves are read from the typed model. JSON that is read back into a
+model comes from `to_value`, which keeps everything.
+
 Shared `.prt` and numbered `.prt.N` suffixes use cadmpeg's bounded content detector before
 choosing Creo or NX. Inconclusive contents remain recognized without choosing a reader.
 Dutchman's `Format::reads_geometry` records whether the reader supplies geometry. Formats
