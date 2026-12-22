@@ -561,3 +561,81 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+#[test]
+fn apply_rule_validates_operands_without_building_geometry() {
+    let operands = json!({"thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}});
+    let source = sheet("apply_rule", json!({"rule":operands}));
+    let (row, dependencies) = run(source.clone()).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_rule");
+    assert!(dependencies.is_empty());
+    let mut selected = source.clone();
+    selected["kind"]["value"]["bodies"] = selection(json!({"kind":"body","value":"b"}));
+    assert!(run(selected).unwrap_err().contains("body selection"));
+    let mut incomplete = source;
+    incomplete["kind"]["value"]["rule"]["k_factor"] = Value::Null;
+    assert!(run(incomplete).unwrap_err().contains("neutral_factor"));
+}
+
+#[test]
+fn wall_inherits_only_one_preceding_rule_in_its_scope() {
+    let mut d = design();
+    let application = sheet(
+        "apply_rule",
+        json!({"rule":{
+        "thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}}}),
+    );
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":application});
+    let value = sheet("wall", json!({}));
+    let plan = Plan::new(&d).unwrap();
+    let resolved = governing_sheet(&value, &feature_id(2), &plan, &Binder::new(&d)).unwrap();
+    let mut operands = json!({});
+    rule(
+        &resolved["kind"]["value"],
+        &mut operands,
+        &plan,
+        &Binder::new(&d),
+    )
+    .unwrap();
+    assert_eq!(
+        operands,
+        json!({"thickness":2.0,"bend_radius":3.0,"neutral_factor":0.4})
+    );
+    // A later application cannot govern an earlier operation.
+    assert_eq!(
+        governing_sheet(&value, &feature_id(1), &plan, &Binder::new(&d)).unwrap(),
+        value
+    );
+}
+
+#[test]
+fn multiple_rule_applications_do_not_choose_a_default() {
+    let mut d = design();
+    let application = sheet(
+        "apply_rule",
+        json!({"rule":{
+        "thickness":{"kind":"literal","value":2.0},
+        "bend_radius":{"kind":"literal","value":3.0},
+        "k_factor":{"kind":"literal","value":0.4}}}),
+    );
+    d["features"][0]["definition"]["operation"] = json!({"kind":"sheet_metal","value":application});
+    let mut second = d["features"][0].clone();
+    second["id"] = json!(feature_id(3));
+    d["features"].as_array_mut().unwrap().push(second);
+    d["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":feature_id(1)},
+        {"kind":"feature","value":feature_id(3)},
+        {"kind":"feature","value":feature_id(2)}]);
+    assert!(governing_sheet(
+        &sheet("wall", json!({})),
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Binder::new(&d)
+    )
+    .unwrap_err()
+    .contains("ambiguous"));
+}
