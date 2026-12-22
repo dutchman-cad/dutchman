@@ -1039,7 +1039,10 @@ impl SolidCraftWriter {
                 .ok()?;
             let (outcome, bodies, notes) =
                 verify::source_checkpoint(&counted, self.timeout, &design, &[], stored);
-            if !matches!(&outcome, verify::Outcome::Unverified(why) if why == "checkpoint evaluation failed")
+            // SolidCraft refuses a blend as a whole evaluation or as one failed feature.
+            let refused = matches!(&outcome, verify::Outcome::Unverified(why) if why == "checkpoint evaluation failed")
+                || bodies.is_none() && matches!(outcome, verify::Outcome::Differs(_));
+            if !refused
                 && bodies.as_ref().is_none_or(|bodies| {
                     bodies
                         .iter()
@@ -1053,7 +1056,9 @@ impl SolidCraftWriter {
                 _ => Some(
                     notes.is_empty()
                         && matches!(outcome, verify::Outcome::Matches)
-                        && verify::bodies_match(Some(stored), bodies.as_deref()),
+                        && verify::bodies_match(Some(stored), bodies.as_deref())
+                        // A box center does not move with the chain: volumes and faces do.
+                        && verify::profile_bodies_differ(Some(stored), bodies.as_deref()).is_none(),
                 ),
             }
         };

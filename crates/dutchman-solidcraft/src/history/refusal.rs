@@ -18,13 +18,18 @@ const GAPS: &[(&str, &str, &str)] = &[
 ];
 
 pub(super) fn report(feature: &Value, reason: &str, report: &mut Report) {
+    report_subject(&super::describe(feature), reason, report);
+}
+
+/// [`report`] for a feature already named as the report names it.
+pub(super) fn report_subject(subject: &str, reason: &str, report: &mut Report) {
     if let Some((_, code, explanation)) = GAPS
         .iter()
         .find(|(prefix, _, _)| reason.starts_with(prefix))
     {
         report.push_coded(
             Severity::Degraded,
-            super::describe(feature),
+            subject,
             code,
             format!("{explanation} The imported final geometry is retained. {reason}"),
         );

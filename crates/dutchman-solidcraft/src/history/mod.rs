@@ -2602,6 +2602,7 @@ fn map_into(
                 for proof in ctx.terminal_faces.drain(terminal_faces..) {
                     ctx.blends.push(blend::Pending {
                         chain_unspecified: false,
+                        held: None,
                         feature: main,
                         outcome: out.len().saturating_sub(1),
                         subject: describe(feature),
@@ -3275,8 +3276,14 @@ pub(crate) fn prove_blends(
                                         )
                                     })
                                     .transpose()?;
+                                if let Some(held) = &pending.held {
+                                    if blend::chain_adds_edges(&selections, &before.bodies, &held.on) {
+                                        refusal::report_subject(&pending.subject, &held.refusal, &mut mapping.notes);
+                                        return Err(held.refusal.clone());
+                                    }
+                                }
                                 chain_adds_edges = pending.chain_unspecified
-                                    && blend::chain_adds_edges(&selections, &before.bodies);
+                                    && blend::chain_adds_edges(&selections, &before.bodies, &[]);
                                 let added = selections.len().saturating_sub(1);
                                 let at = pending.feature.saturating_add(inserted);
                                 split_blend(history, at, pending.outcome, selections)?;

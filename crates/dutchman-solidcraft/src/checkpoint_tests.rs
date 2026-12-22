@@ -616,6 +616,8 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
 struct BlendHost {
     fault: Option<(bool, Fault)>,
     refused: bool,
+    /// A refusal reported as a failed feature, not as a failed evaluation.
+    refused_feature: bool,
     on_matches: bool,
     off_matches: bool,
     calls: Mutex<Vec<bool>>,
@@ -641,6 +643,11 @@ impl SolidCraftEvaluator for BlendHost {
                     _ => Err("synthetic evaluator stopped".into()),
                 };
             }
+        }
+        if !off && self.refused && self.refused_feature {
+            return Ok(
+                json!({"bodies":[],"timeline":[{"name":"Round","error":"synthetic refusal"}]}),
+            );
         }
         if !off && self.refused {
             return Ok(
@@ -671,14 +678,17 @@ fn blend_volume() -> f64 {
 
 #[test]
 fn unstated_blend_chain_only_changes_history_for_a_matching_retry() {
-    for (refused, on_matches, off_matches, stored, expected, calls) in [
+    for (refused_feature, (refused, on_matches, off_matches, stored, expected, calls)) in [
         (true, false, true, true, Some(false), vec![false, true]),
         (false, false, true, true, Some(false), vec![false, true]),
         (false, true, true, true, None, vec![false]),
         (true, false, false, true, None, vec![false, true]),
         (false, false, false, true, None, vec![false, true]),
         (true, false, true, false, None, vec![]),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|row| [(false, row.clone()), (true, row)])
+    {
         let (model, step, mut history) = fixture();
         history.features =
             vec![json!({"id":4,"type":"fillet","radius":"1 mm","edges":[[0,6,20]],"body":"Prism"})];
@@ -698,6 +708,7 @@ fn unstated_blend_chain_only_changes_history_for_a_matching_retry() {
         let host = std::sync::Arc::new(BlendHost {
             fault: None,
             refused,
+            refused_feature,
             on_matches,
             off_matches,
             calls: Mutex::new(Vec::new()),
@@ -748,6 +759,7 @@ fn stopped_blend_comparisons_preserve_history() {
             let host = std::sync::Arc::new(BlendHost {
                 fault: None,
                 refused: false,
+                refused_feature: false,
                 on_matches: false,
                 off_matches: true,
                 calls: Mutex::new(Vec::new()),
@@ -801,6 +813,7 @@ fn unavailable_blend_measurements_preserve_history() {
             let host = std::sync::Arc::new(BlendHost {
                 fault: Some((off, fault)),
                 refused: false,
+                refused_feature: false,
                 on_matches: false,
                 off_matches: true,
                 calls: Mutex::new(Vec::new()),
