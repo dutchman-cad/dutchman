@@ -2263,6 +2263,7 @@ fn a_sketch_belongs_to_the_scope_whose_timeline_holds_its_owning_feature() {
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     };

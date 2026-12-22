@@ -45,6 +45,10 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
     if saved {
         crate::design_history::project(&selected, report);
     }
+    if !saved {
+        // The mesh shows the saved configuration.
+        model.preview = None;
+    }
     model.ir = selected;
     model.name = format!("{} [{requested}]", model.name);
 }
@@ -520,6 +524,31 @@ mod tests {
                 .left_out
                 .iter()
                 .any(|part| { part.file.as_deref() == Some(name) && part.reason == loss.detail }));
+        }
+    }
+
+    #[test]
+    fn only_the_saved_configuration_keeps_the_measures_of_the_display_mesh() {
+        let preview = crate::Preview {
+            size: [1.0; 3],
+            area: 6.0,
+            corners: [1.0; 3],
+            apart: 0.0,
+        };
+        let mut part = cube();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &[],
+        );
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.preview = Some(preview);
+        for (requested, expected) in [("Short", Some(preview)), ("Tall", None)] {
+            let mut selected = part.clone();
+            select_configuration(&mut selected, requested, &mut Report::default());
+            assert!(selected.name.ends_with(&format!("[{requested}]")));
+            assert_eq!(selected.display_preview(), expected, "{requested}");
         }
     }
 
