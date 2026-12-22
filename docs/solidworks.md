@@ -2,14 +2,16 @@
 
 For general conversion support, see [SolidWorks parts](sldprt.md).
 
-Constant fillets and equal-distance chamfers with bounded generated-face edge
+Constant fillets and chamfers with bounded generated-face edge
 picks use the body rebuilt before the blend when their design input state has no
 legacy edge geometry. Each pick must identify exactly one edge by its adjacent
 generated faces and any stated end faces. Missing faces, missing edges and
 ambiguous matches retain the original geometry with a named reason. Source edge
-indexes cannot break a tie between replayed edges.
+indexes cannot break a tie between replayed edges. A chamfer with unequal
+setbacks also needs a straight edge and a matching chamfer face on the source's
+final body, which says which face takes the first distance.
 
-Generated-face edge picks require SolidCraft 0.53.0 or newer. Older targets keep
+Generated-face edge picks require SolidCraft 0.60.0 or newer. Older targets keep
 the original geometry with the existing version reason. Picks with stored input
 edge samples continue to use those samples. Pinned, scoped, and unsupported blend
 treatments retain their existing checks; final-body edges are not substituted

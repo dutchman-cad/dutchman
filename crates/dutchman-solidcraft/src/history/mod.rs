@@ -3286,9 +3286,14 @@ pub(crate) fn prove_blends(
                                     .unequal
                                     .as_ref()
                                     .map(|unequal| {
+                                        let inputs = blend::cut_inputs(
+                                            pending,
+                                            &selections,
+                                            &before.bodies,
+                                        )?;
                                         blend::cuts(
                                             unequal,
-                                            &pending.edges,
+                                            &inputs,
                                             &before.bodies,
                                             &before.faces,
                                         )
