@@ -28,7 +28,7 @@ pub(super) fn project(
     }
     let mut states = topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states.next();
     let missing_state = || match family {
         "draft" => "a draft requires faces from its own input topology".to_owned(),
@@ -290,9 +290,16 @@ fn selection_ids(
     let picks = selection
         .get("picks")
         .ok_or("its dress-up picks are missing")?;
+    let seeds;
     let picks = match kind(picks) {
         Some("named") => payload(picks).as_array(),
-        Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+        Some("rule") => match payload(picks).get("resolved").and_then(Value::as_array) {
+            Some(resolved) => Some(resolved),
+            None => {
+                seeds = explicit_seeds(payload(picks));
+                seeds.as_ref()
+            }
+        },
         _ => None,
     }
     .filter(|p| !p.is_empty() && p.len() <= 10_000)
@@ -309,7 +316,7 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, super::pick::WITH_RESOLVED, &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
         let identity = if let Some(resolved) = pick.get("resolved") {
             let [identity] = resolved
@@ -319,7 +326,8 @@ fn selection_ids(
             else {
                 return Err("its dress-up selection needs one identity per pick".into());
             };
-            if !super::body::topology_target(target, target_kind) {
+            if !super::body::topology_target(target, target_kind) && kind(target) != Some("native")
+            {
                 return Err("its dress-up selection is not a feature result".into());
             }
             identity
@@ -344,6 +352,30 @@ fn selection_ids(
             json!({"kind":"historical","value":{"state":format!("{feature}:design-input"),"faces":ids,"native":"design input faces"}}),
         )
     }
+}
+
+/// The seed picks of a rule that lists its seeds and takes nothing else: every term is an explicit
+/// list with no propagation (or propagation off), and nothing is excluded. Such a rule selects
+/// exactly its seeds, in order.
+fn explicit_seeds(rule: &Value) -> Option<Vec<Value>> {
+    if rule
+        .get("excluded")
+        .is_some_and(|e| e.as_array().is_none_or(|e| !e.is_empty()))
+    {
+        return None;
+    }
+    let mut seeds = Vec::new();
+    for term in rule.get("terms")?.as_array()? {
+        if term.get("rule").and_then(kind) != Some("explicit")
+            || term
+                .get("propagation")
+                .is_some_and(|p| kind(p) != Some("off"))
+        {
+            return None;
+        }
+        seeds.extend(term.get("seeds")?.as_array()?.iter().cloned());
+    }
+    Some(seeds)
 }
 
 #[cfg(test)]

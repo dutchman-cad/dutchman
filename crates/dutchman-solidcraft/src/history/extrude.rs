@@ -27,6 +27,26 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
+/// Resolve a scoped Boolean only through bodies already written by the history.
+pub(super) fn boolean_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("targets") else {
+        return Ok(None);
+    };
+    const REASON: &str = "a Boolean targeting only some input bodies is not supported yet";
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return Err(format!(
+            "{REASON} before SolidCraft 0.44.0; choose a newer target"
+        ));
+    }
+    super::modify::body_names(feature, selection, ctx)
+        .map(Some)
+        .map_err(|_| REASON.to_owned())
+}
+
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -34,6 +54,7 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let scoped_targets = boolean_targets(feature, definition, ctx)?;
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -640,6 +661,11 @@ pub(crate) fn map(
     }
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
+    }
+    if let Some(targets) = scoped_targets {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("targets".into(), json!(targets));
+        }
     }
     Ok(out)
 }
@@ -1363,6 +1389,33 @@ fn mm(length: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_boolean_targets_preserve_the_other_body() {
+        let model = json!({"features":[
+            {"id":"seed-a","ordinal":1,"outputs":["a"],"source_properties":{"affected_bodies":"1"}},
+            {"id":"seed-b","ordinal":2,"outputs":["b"],"source_properties":{"affected_bodies":"2"}}],
+            "feature_input_topologies":[{"id":"input","input_of":"consumer","bodies":["input:1","input:2"]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_44_0;
+        ctx.named_bodies
+            .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
+        let feature = json!({"id":"consumer","ordinal":3});
+        for op in ["join", "cut", "intersect"] {
+            let definition = json!({"op":op,"targets":{"kind":"historical","value":{"state":"input","bodies":["input:1"]}}});
+            assert_eq!(
+                boolean_targets(&feature, &definition, &ctx).unwrap(),
+                Some(vec!["Body A".into()])
+            );
+            assert_eq!(ctx.named_bodies.len(), 2);
+            let mut unresolved = definition.clone();
+            unresolved["targets"]["value"]["bodies"] = json!(["input:3"]);
+            assert_eq!(
+                boolean_targets(&feature, &unresolved, &ctx).unwrap_err(),
+                "a Boolean targeting only some input bodies is not supported yet"
+            );
+        }
+    }
 
     fn extent(extent: Option<&Value>, forward: bool) -> Result<Map<String, Value>, String> {
         super::extent(

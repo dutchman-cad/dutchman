@@ -181,6 +181,22 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         .get(sketch)
         .ok_or("its sketch is not an earlier mapped sketch")?;
     let selection = match kind {
+        "inferred_arrangement_points" => {
+            let frame = sketch_to_mapped(
+                ctx.row("sketches", sketch).ok_or("its sketch is missing")?,
+                mapped,
+            )
+            .ok_or("its sketch placement is not supported yet")?;
+            let points: Vec<P2> = serde_json::from_value(
+                value
+                    .get("points")
+                    .cloned()
+                    .ok_or("its region points are missing")?,
+            )
+            .map_err(|_| "its region points are not supported yet")?;
+            let points: Vec<P2> = points.into_iter().map(frame).collect();
+            json!({"type":"points","points":points})
+        }
         "sketch_profiles" => {
             let indices = value
                 .get("profiles")
@@ -2327,6 +2343,19 @@ mod tests {
         assert!(!super::only_line_region(
             &entities.iter().collect::<Vec<_>>()
         ));
+    }
+
+    #[test]
+    fn native_within_sketch_uses_legacy_single_region_safeguards() {
+        // The design projection deliberately supplies no native annotation text.
+        let native = json!({"kind":"sketch_selection",
+            "value":{"sketch":"s","selections":[]}});
+        let one = json!({"sketches":[{"id":"s","profiles":[[
+            {"entity":"e0","reversed":false},
+            {"entity":"e1","reversed":false},
+            {"entity":"e2","reversed":false}]]}]});
+        assert_eq!(select(&one, native.clone()).unwrap(), json!({"type":"all"}));
+        assert!(select(&model(), native).unwrap_err().contains("2 profiles"));
     }
 
     #[test]

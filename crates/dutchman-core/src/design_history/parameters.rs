@@ -647,7 +647,9 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let (cache, _) =
         amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
     match cache {
-        Some(ParameterAmount::Number(_) | ParameterAmount::Integer(_)) => {}
+        Some(ParameterAmount::Number(_)) => {}
+        Some(ParameterAmount::Integer(value))
+            if (-9_007_199_254_740_992..=9_007_199_254_740_992).contains(&value) => {}
         Some(_) => return Err(format!("the parameter {name} does not state a number")),
         None => return Err(format!("the parameter {name} has no resolved value")),
     }

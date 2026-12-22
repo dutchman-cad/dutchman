@@ -230,8 +230,8 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
-/// Measure a complete single polyhedral body from the captured output, rather
-/// than reading the final body's geometry or legacy checkpoint properties.
+/// Measure a complete single polyhedral body at the captured output boundary.
+/// An explicitly matching scope current position can supply that boundary too.
 fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
@@ -240,27 +240,69 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
         return None;
     }
     let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
-        evaluation.content.is_some()
-            && matches!(&evaluation.of,
+        matches!(&evaluation.of,
             Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
     });
-    let evaluation = candidates.next()?;
+    let Some(evaluation) = candidates.next() else {
+        return current_centers(feature, ctx);
+    };
     if candidates.next().is_some() {
         return None;
     }
-    // A source-reference-only cache may bind final geometry to an earlier body
-    // identity. It is useful for selection, but is not a neutral checkpoint proof.
-    if evaluation.native_ref.is_some() {
-        return None;
-    }
     let content = evaluation.content.as_ref()?;
-    if !matches!(
-        &content.base,
-        cadmpeg_ir::design::evaluation::StateBase::Empty
-    ) || !content.delta.poses.is_empty()
-        || !content.delta.instance_bodies.is_empty()
+    // Native snapshot aliases can contain final geometry under an earlier body
+    // identity. An evaluation-based delta instead describes this boundary: let
+    // the resolver apply its base and removals before measuring the result.
+    if evaluation.native_ref.is_some()
+        && matches!(
+            &content.base,
+            cadmpeg_ir::design::evaluation::StateBase::Empty
+        )
     {
         return None;
+    }
+    // Measurements are local topology only. Reject placement/instance changes
+    // throughout the chain, including those inherited from a base checkpoint.
+    let evaluations: BTreeMap<_, _> = ir
+        .design
+        .evaluations
+        .iter()
+        .map(|row| (&row.id, row))
+        .collect();
+    let mut current = evaluation;
+    for _ in 0..=ir.design.evaluations.len() {
+        let content = current.content.as_ref()?;
+        if !content.delta.poses.is_empty() || !content.delta.instance_bodies.is_empty() {
+            return None;
+        }
+        match &content.base {
+            cadmpeg_ir::design::evaluation::StateBase::Empty => break,
+            cadmpeg_ir::design::evaluation::StateBase::Evaluation(base) => {
+                current = evaluations.get(base)?;
+            }
+            cadmpeg_ir::design::evaluation::StateBase::Current(position) => {
+                // Topology comes from the shared resolver. This walk only guards
+                // local measurement against placements inherited from any base.
+                let scope = ir
+                    .design
+                    .scopes
+                    .iter()
+                    .find(|scope| scope.definition == current.scope)?;
+                if scope.current.len() > 4096 {
+                    return None;
+                }
+                let position = serde_json::to_value(position).ok()?;
+                let mut matches = scope.current.iter().filter_map(|state| {
+                    let state = serde_json::to_value(state).ok()?;
+                    (state.get("at") == Some(&position)).then_some(state)
+                });
+                let state = matches.next()?;
+                if matches.next().is_some() || !state.get("poses")?.as_array()?.is_empty() {
+                    return None;
+                }
+                break;
+            }
+        }
     }
     if !matches!(
         &evaluation.status,
@@ -288,8 +330,72 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     {
         return None;
     }
-    let records = serde_json::to_value(state.records()).ok()?;
+    let records = serde_json::to_value(topology.as_ref()).ok()?;
     checkpoint_centers(&records)
+}
+
+/// Current model geometry is evidence only at the position explicitly named by
+/// the source scope. Never use it for an earlier timeline boundary.
+fn current_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    let ir = &ctx.source?.ir;
+    let id = feature.get("id")?.as_str()?;
+    let mut candidate = None;
+    if ir.design.scopes.len() > 4096 {
+        return None;
+    }
+    for scope in &ir.design.scopes {
+        if scope.current.len() > 4096 {
+            return None;
+        }
+        for current in &scope.current {
+            let current = serde_json::to_value(current).ok()?;
+            if current.pointer("/at/kind")?.as_str()? != "after"
+                || current.pointer("/at/value/kind")?.as_str()? != "feature"
+                || current.pointer("/at/value/value")?.as_str()? != id
+            {
+                continue;
+            }
+            if candidate.is_some() {
+                return None;
+            }
+            candidate = Some(current);
+        }
+    }
+    let current = candidate?;
+    if current.get("status")?.as_str()? != "current"
+        || !current.get("poses")?.as_array()?.is_empty()
+    {
+        return None;
+    }
+    let bodies = current.get("bodies")?.as_array()?;
+    // checkpoint_centers requires a complete single solid, including every
+    // positional record. Its identity must also be exactly the stated body.
+    if bodies.len() != 1 || ir.geometry.bodies.len() != 1 {
+        return None;
+    }
+    if bodies.first()?.as_str()? != ir.geometry.bodies.first()?.id.as_str() {
+        return None;
+    }
+    let topology = &ir.geometry;
+    if [
+        topology.points.len(),
+        topology.vertices.len(),
+        topology.edges.len(),
+        topology.coedges.len(),
+        topology.loops.len(),
+        topology.faces.len(),
+        topology.shells.len(),
+        topology.regions.len(),
+        topology.bodies.len(),
+        topology.curves.len(),
+        topology.surfaces.len(),
+    ]
+    .into_iter()
+    .any(|size| size > 4096)
+    {
+        return None;
+    }
+    checkpoint_centers(&serde_json::to_value(topology).ok()?)
 }
 
 fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>> {
@@ -4859,6 +4965,9 @@ fn map_feature(
             reference::map(feature, feature.pointer("/source_properties/design_reference").unwrap_or(&Value::Null), ctx, report).map(Mapped::Feature)
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
+        Some("base_feature") if base::holds_none(definition) && base::consumed_stored(feature, ctx) => {
+            base::import_after(feature, ctx).map(Mapped::Feature)
+        }
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),

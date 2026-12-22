@@ -361,7 +361,9 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | Typed extrudes, revolves, fillets, chamfers, and more, with selections often native. | Extrudes, revolves, lofts, sweeps, spheres, tori, coils, and whole cylinders map and whole cones on SolidCraft 0.24.1 and newer (see ARCHITECTURE.md for the cases); boxes map when their frame lies along the model axes; simple, counterbore, and countersink holes drilled at a sketch's points map, on a face of the extrusion or box made just before them; constant-radius fillets and equal-setback chamfers map from proven feature input edge geometry, including on full circles such as a boss's top edge or a hole's rim, and 45-degree distance-and-angle chamfers along a round's arc, the edges beside it, or only those edges, when SolidCraft's replay shows their faces, and those of the edges its tangent chain carries the chamfer on to, meeting square, and unequal chamfers on straight edges and full circles with the face their distance runs along proven on the source's final body, matched on SolidCraft's own replay of the history before them; an edge that a later group of the same size repeats (for example through a selected face) is blended once; groups of the same size whose edges run on smoothly into each other (an edge, then a round's arc beside it) become one blend, since SolidCraft's first blend would otherwise take the next group's edges along; selections on several bodies become one independent blend per body, with one mapped source outcome (a fillet with a tangency weight of exactly 1 maps as a circular fillet, with an Info note; any other weight is refused, curvature-continuous (G2) fillets map on SolidCraft 0.54.1 and newer only along straight edges between planar faces with planar end faces, when replay verification passes; older targets and unproven or unsupported geometry stop the history there; a fillet or chamfer set with its tangent chain off blends only its listed edges; a chord-length fillet maps as SolidCraft's chord fillet, with the same width between its contact lines; a fillet or chamfer that states non-default or unknown corner options, vertex setbacks, overflow options, or a second size value beside its radius or distance is refused by name rather than mapped with the wrong shape); a fillet with an edge cadmpeg picked as the likeliest of several possible edges (its loss `history.fillet-edge-ambiguous`) stops the history there with the Degraded loss `history/fillet-edge-ambiguous`, since a mirror-image edge would round to the same size and can pass the final check; other blends and holes placed on unresolved faces wait on input geometry (see guide.md). |
 
 Typed fillets accept an explicit rolling-ball corner style or no corner style. Setback
-fillet corners and native corner styles are not supported yet and receive named refusals.
+fillet corners and other native corner styles are not supported yet and receive named refusals.
+Typed chamfers accept Fusion's default corner (`f3d:chamfer`); mitered and blended chamfer
+corners are not supported yet and receive named refusals.
 
 Fusion fillet and chamfer option defaults audited at cadmpeg
 `ca79146b3a0394d3db1ff1950dc46290d88b9d21`:
@@ -641,6 +643,12 @@ example a sheet-metal settings record it could not read), the report says so ins
 timeline is in the file, but cadmpeg could not decode it, followed by what it could not read.
 
 ## Trimmed and unresolved profile regions
+
+For unresolved extrusion picks, Dutchman can enumerate bounded faces from arrangements
+of lines and circles. It splits crossings as well as T-junctions. Dangling edges
+do not form candidates. Exactly one candidate must reproduce the source result. The last builder
+can be compared with the final body when no after-state is stored. Discovery and
+candidate comparisons retain deterministic work limits; ambiguous matches refuse.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
@@ -1292,3 +1300,12 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Repeated picks that resolve to the same body form one body operand. Different
+resolved bodies remain separate operands; picks with several possible identities
+remain unsupported. An exact stored input position takes precedence when several
+container boundaries share a timeline traversal position.
+
+Named Boolean targets on extrusions and revolutions remain tied to their stored input
+state. A strict subset is carried into scoped Boolean replay; missing or ambiguous
+input membership remains unsupported.

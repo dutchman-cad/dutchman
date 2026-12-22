@@ -50,7 +50,7 @@ pub(super) fn project(
                     json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
-                    if let Some(state) = plan.input_topologies.iter().find(|state| {
+                    if let Some(state) = plan.inputs(feature).find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
                                 state
@@ -299,9 +299,8 @@ pub(super) fn historical(
     plan: &Plan,
 ) -> Result<Value, String> {
     let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .inputs(feature)
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -309,7 +308,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -340,12 +339,14 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
-        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            && pick.get("resolved").is_none()
+        {
             return Err("a native body reference is not supported yet".into());
         }
         if pick.get("context").is_some()
             || pick.get("domain").is_some()
-            || pick.get("native").is_some()
+            || pick.get("resolution").is_some()
         {
             return Err("moved body instances are not supported yet".into());
         }
@@ -377,9 +378,8 @@ pub(super) fn input_bodies(
 ) -> Result<Vec<String>, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|s| text(s, "input_of") == Some(feature));
+        .inputs(feature)
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states.next().ok_or("its input topology is missing")?;
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
@@ -433,9 +433,7 @@ pub(super) fn input_bodies(
         if body.is_none() {
             let face_selection =
                 json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-            if let Ok(faces) =
-                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
-            {
+            if let Ok(faces) = super::extent::plan_input_faces(&face_selection, feature, plan) {
                 let face = faces.pointer("/value/faces/0");
                 body = state
                     .get("face_owners")
@@ -476,9 +474,9 @@ pub(super) fn input_bodies(
         let body = body
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
             .ok_or(refusal)?;
-        if !bodies.insert(body.to_owned()) {
-            return Err("its body selection repeats a body".into());
-        }
+        // Different picks can resolve to the same input body. Membership above
+        // proves the identity before treating the operands as a set.
+        bodies.insert(body.to_owned());
     }
     Ok(bodies.into_iter().collect())
 }
@@ -510,35 +508,6 @@ fn named_with_resolved_native(
     {
         return Err("its body selection is not at its input state".into());
     }
-    // Preserve a plain-language duplicate reason even when the typed selection
-    // reader rejects repeated resolved identities before projection can inspect them.
-    if let Some(picks) = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
-    {
-        let mut seen = BTreeSet::new();
-        for pick in picks {
-            if let Some(resolved) = pick
-                .get("resolved")
-                .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
-            {
-                for target in resolved
-                    .iter()
-                    .filter(|target| kind(target) == Some(expected))
-                {
-                    if let Some(id) = payload(target).as_str() {
-                        if !seen.insert(id) {
-                            return Err("its body selection repeats a body".into());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -556,14 +525,15 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        // Validate each pick without letting duplicate resolved identities across
+        // picks obscure their otherwise identical meaning.
+        let single = json!({"at":value.get("at"),"picks":{"kind":"named","value":[pick]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(single)
+            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
         let target = pick.get("target").ok_or("its body target is missing")?;
-        // A native target's source name sits beside it. It is provenance: the resolved
-        // identity alone binds the body.
-        let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
-        } else {
-            &["target", "resolved"]
-        };
+        // The source's own name for a pick and the geometry it witnesses sit beside the target.
+        // They are provenance: the resolved identity alone binds the body.
+        let known: &[&str] = &["target", "resolved", "native", "witness"];
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
@@ -590,10 +560,11 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if seen.insert(id) {
+            out.push(id.to_owned());
+        } else if expected != "body" {
             return Err("its body selection repeats a body".into());
         }
-        out.push(id.to_owned());
     }
     Ok(out)
 }
@@ -903,9 +874,8 @@ fn combine_selection(
     // a topology reference (topology references are not typed selection targets).
     if let Ok(bodies) = input_bodies(value, feature, plan) {
         let state = plan
-            .input_topologies
-            .iter()
-            .find(|s| text(s, "input_of") == Some(feature))
+            .inputs(feature)
+            .find(|s| super::implicit_input_of(s, feature))
             .ok_or("its input topology is missing")?;
         return Ok((
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),

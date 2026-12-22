@@ -614,6 +614,10 @@ A body kept only earlier in the timeline is imported from the source's history b
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
+When a later feature consumes a Fusion Base Feature's stored result, Dutchman imports
+the bodies from that checkpoint under their source identities so history can continue.
+An unconsumed empty Base Feature stays marked as not needed. If a later feature needs
+it but its stored body is missing, the report explains that gap.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
 A hole on a planar face can retain its history even when that face has a rounded corner or
@@ -1056,6 +1060,9 @@ Use `--solidcraft-version 0.44.1` to select this patch release. The exact target
 effect through input preparation and geometry-only fallbacks; JSON displays its minor, `0.44`.
 Older targets report `blends on closed input circles need SolidCraft 0.44 patch 1 or newer`
 and keep the original geometry. The existing history status and reason fields report refusals.
+Missing input topology reasons distinguish absent evaluations, ambiguous evaluations within a
+component scope, and evaluation resolver failures. Resolver failures include the evaluation id
+and the resolver’s reason.
 
 Chamfers with unequal distances or a distance and an angle other than 45 degrees keep
 editable history when the source's final body proves which face takes the distance.

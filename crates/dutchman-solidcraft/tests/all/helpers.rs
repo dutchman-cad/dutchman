@@ -319,10 +319,11 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     let mut model = model;
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut report = Report::default();
+    let model = dutchman_core::read(Format::FreeCadDocument, &path, &mut report).unwrap();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
     assert!(
         mapping.features.is_ok(),
-        "{:?}",
+        "{:?}; {report:?}",
         mapping.features.as_ref().err()
     );
     let attached = mapping

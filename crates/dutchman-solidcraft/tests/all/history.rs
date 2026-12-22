@@ -14542,6 +14542,25 @@ fn solidcraft_rebuilds_shape_ended_extrudes() {
 }
 
 #[test]
+fn object_distance_offsets_reach_solidcraft_with_their_sign() {
+    for offset in [0.75, -0.75] {
+        let (document, report) = convert(
+            &face_ended_extrude(false, offset, true),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let extent = &document["features"][2]["extent"];
+        assert_eq!(extent["direction"], "negative");
+        assert_eq!(extent["to_offset"], format!("{offset} mm"));
+        assert_eq!(extent["start_offset"], "12 mm");
+    }
+}
+
+#[test]
 fn resolved_face_ends_and_starts_use_solidcraft_picks() {
     let _integration_test = crate::parallel_test();
     for resolved in [false, true] {
@@ -23973,6 +23992,246 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
 }
 
 #[test]
+fn an_inferred_partial_profile_checks_current_position() {
+    for case in [
+        "complete",
+        "absent",
+        "stale",
+        "other-body",
+        "earlier",
+        "duplicate",
+        "open",
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        // A later timeline row makes this a partial-history conversion, so the
+        // generic final-result proof cannot mask the current-position check.
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:cube:feature#later", "ordinal":2, "name":"Later",
+                "suppressed":false, "definition":{"kind":"operation","value":{
+                    "kind":"native","value":{"kind":"Reference blocker","parameters":{}}}},
+                "dependencies":[], "source_properties":{}, "source_content":[], "outputs":[]
+            }));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["evaluations"] = json!([]);
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        let mut current = json!({
+            "at":{"kind":"after","value":{"kind":"feature",
+                "value":wire["design"]["features"][1]["id"]}},
+            "bodies":[body], "poses":[], "status":"current"
+        });
+        match case {
+            "stale" => current["status"] = json!("stale"),
+            "other-body" => current["bodies"] = json!(["synthetic:cube:body#other"]),
+            "earlier" => {
+                current["at"]["value"]["value"] = wire["design"]["features"][0]["id"].clone()
+            }
+            "open" => {
+                wire["geometry"]["faces"].as_array_mut().unwrap().pop();
+            }
+            _ => {}
+        }
+        // The missing/current identity cases must not recover legacy body witnesses.
+        wire["design"]["scopes"][0]["current"] = match case {
+            "absent" => json!([]),
+            "duplicate" => json!([current.clone(), current]),
+            _ => json!([current]),
+        };
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default())),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            case == "complete",
+            "{case}: {report:?}"
+        );
+        if case != "complete" {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(
+                    "its inferred profile region could not be confirmed by the source body check"
+                ),
+                "{case}: {report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_inferred_partial_profile_checks_resolved_delta_state() {
+    for (missing_base, split_face, duplicate, mapped) in [
+        (false, false, false, true),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:cube:feature#later", "ordinal":2, "name":"Later",
+                "suppressed":false, "definition":{"kind":"operation","value":{
+                    "kind":"native","value":{"kind":"Reference blocker","parameters":{}}}},
+                "dependencies":[], "source_properties":{}, "source_content":[], "outputs":[]
+            }));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        if split_face {
+            split_checkpoint_face(&mut records);
+        }
+        let base_delta = cadmpeg_ir::design::evaluation::StateDelta {
+            records,
+            ..Default::default()
+        };
+        let base = json!({
+            "id":"synthetic:cube:evaluation#base",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][0]["id"]}}},
+            "status":"current", "content":{"base":{"kind":"empty"},"delta":base_delta}
+        });
+        let output = json!({
+            "id":"synthetic:cube:evaluation#output",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][1]["id"]}}},
+            "status":"current", "native_ref":"synthetic:cube:asm-delta-state#output",
+            "content":{"base":{"kind":"evaluation","value":"synthetic:cube:evaluation#base"},
+                "delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
+        });
+        let mut evaluations = vec![output.clone()];
+        if !missing_base {
+            evaluations.push(base);
+        }
+        if duplicate {
+            let mut other = output;
+            other["id"] = json!("synthetic:cube:evaluation#duplicate");
+            evaluations.push(other);
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default())),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if missing_base || duplicate {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(
+                    "its inferred profile region could not be confirmed by the source body check"
+                ),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_inferred_partial_profile_checks_current_base_chain() {
+    for (missing_base, split_face, duplicate, different, mapped) in [
+        (false, false, false, false, true),
+        (true, false, false, false, false),
+        (false, true, false, false, false),
+        (false, false, true, false, false),
+        (false, false, false, true, false),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:cube:feature#later", "ordinal":2, "name":"Later",
+                "suppressed":false, "definition":{"kind":"operation","value":{
+                    "kind":"native","value":{"kind":"Reference blocker","parameters":{}}}},
+                "dependencies":[], "source_properties":{}, "source_content":[], "outputs":[]
+            }));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        if split_face {
+            split_checkpoint_face(&mut records);
+        }
+        let base_delta = cadmpeg_ir::design::evaluation::StateDelta {
+            records,
+            ..Default::default()
+        };
+        let mut base = json!({
+            "id":"synthetic:cube:evaluation#base",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][0]["id"]}}},
+            "status":"current", "content":{"base":{"kind":"empty"},"delta":base_delta}
+        });
+        let position = base["of"]["value"].clone();
+        base["content"]["base"] = json!({"kind":"current","value":position});
+        // Only the scope current state supplies topology; both deltas are empty.
+        // A split face must still fail the complete-body measurement check.
+        wire["geometry"] = serde_json::to_value(&base_delta.records).unwrap();
+        base["content"]["delta"] = json!(cadmpeg_ir::design::evaluation::StateDelta::default());
+        wire["design"]["scopes"][0]["current"] = if missing_base {
+            json!([])
+        } else {
+            json!([{"at":position,"bodies":[wire["geometry"]["bodies"][0]["id"]],
+                "poses":[],"status":"current"}])
+        };
+        let output = json!({
+            "id":"synthetic:cube:evaluation#output",
+            "scope":wire["design"]["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":wire["design"]["features"][1]["id"]}}},
+            "status":"current", "native_ref":"synthetic:cube:asm-delta-state#output",
+            "content":{"base":{"kind":"evaluation","value":"synthetic:cube:evaluation#base"},
+                "delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
+        });
+        let mut evaluations = vec![output.clone()];
+        evaluations.push(base);
+        if duplicate {
+            let mut other = output;
+            other["id"] = json!("synthetic:cube:evaluation#duplicate");
+            evaluations.push(other);
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if missing_base || duplicate {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(
+                    "its inferred profile region could not be confirmed by the source body check"
+                ),
+                "{report:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state() {
     let _integration_test = crate::parallel_test();
     for (center, mapped) in [
@@ -27915,6 +28174,63 @@ fn body_moves_rebuild_from_a_captured_base_with_two_identity_aliases() {
                 "{report:?}"
             );
         }
+    }
+}
+
+#[test]
+fn body_moves_use_the_stored_base_state_with_unchanged_face_ids() {
+    let (base, mut legacy) = based_cube_changed_later_fixture(false);
+    let features = legacy["model"]["features"].as_array_mut().unwrap();
+    features.retain(|f| f["ordinal"] == 0 || f["ordinal"] == 9);
+    let moved = features.iter_mut().find(|f| f["ordinal"] == 9).unwrap();
+    moved["definition"]["value"] = body_move([7.0, 0.0, 0.0], None);
+    // State this fixture's edited timeline without retaining the old design timeline.
+    legacy["design"] = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap()["design"].clone();
+    let ir = common::legacy::from_str(&legacy.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    let records = wire["geometry"].clone();
+    // Final geometry is the translated cube; all topology identities survive.
+    wire["geometry"]["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 7.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let producer = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["definition"]["operation"]["kind"] == "stored")
+        .unwrap()["id"]
+        .clone();
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#base", "scope":scope, "status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":producer}}},
+        "content":{"base":{"kind":"empty"},"delta":delta}
+    }]);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).contains("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let moved = features.iter().find(|f| f["type"] == "move").unwrap();
+    let imported = features.iter().find(|f| f["type"] == "import").unwrap();
+    assert_eq!(moved["bodies"], imported["body_names"]);
+    assert_eq!(moved["translate"], json!(["7 mm", "0 mm", "0 mm"]));
+    if let Some(cli) = solidcraft() {
+        let (_, report) = convert(&model, &writer.verification(Verification::With(cli)));
+        assert!(history_line(&report).contains("verified"), "{report:?}");
     }
 }
 
@@ -33116,4 +33432,107 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
         "{pad:?}"
     );
     assert_eq!(pad, feature_reason(&whole, "Pad"));
+}
+
+fn evaluated_base_box(stored: bool, consumed: bool) -> Model {
+    let model = rolled_back_history(None, &[]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.retain(|row| row["name"] != "Boss B" && (consumed || row["name"] != "Boss A"));
+    let base = features
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#2")
+        .unwrap();
+    base["name"] = json!("Base box");
+    base["definition"] = json!({"kind":"operation","value":{"kind":"base_feature",
+        "value":{"bodies":{"kind":"resolved","value":{"bodies":[]}}}}});
+    base["dependencies"] = json!([]);
+    base["outputs"] = json!([]);
+    let mut model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    if stored {
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = wire["geometry"].clone();
+        let body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        delta["owners"][&body] = scope.clone();
+        wire["design"]["evaluations"].as_array_mut().unwrap().push(json!({
+            "id":"synthetic:base:evaluation#1", "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#2"}}},
+            "content":{"base":{"kind":"empty"},"delta":delta}
+        }));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    }
+    model
+}
+
+#[test]
+fn consumed_base_box_imports_once_and_join_targets_its_identity() {
+    let (document, report) = convert(
+        &evaluated_base_box(true, true),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    for name in ["Base box", "Boss A"] {
+        let row = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|row| row.name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(row.status, dutchman_core::FeatureStatus::Mapped, "{row:?}");
+    }
+    let features = document["features"].as_array().unwrap();
+    let imports: Vec<_> = features
+        .iter()
+        .filter(|row| row["name"] == "Base box")
+        .collect();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0]["type"], "import");
+    let join = features.iter().find(|row| row["name"] == "Boss A").unwrap();
+    assert_eq!(join["targets"], imports[0]["body_names"]);
+}
+
+#[test]
+fn unconsumed_base_box_stays_not_needed() {
+    let (_, report) = convert(
+        &evaluated_base_box(true, false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Base box"))
+        .unwrap();
+    assert_eq!(row.status, dutchman_core::FeatureStatus::NotNeeded);
+}
+
+#[test]
+fn consumed_base_box_without_stored_bodies_explains_what_is_missing() {
+    let (_, report) = convert(
+        &evaluated_base_box(false, true),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let row = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Base box"))
+        .unwrap();
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("its stored body is missing")),
+        "{row:?}"
+    );
 }

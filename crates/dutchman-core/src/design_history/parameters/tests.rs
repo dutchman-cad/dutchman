@@ -597,3 +597,37 @@ fn round_trip_parameter_diagnostics() {
         );
     }
 }
+
+#[test]
+fn integer_parameters_bind_exact_numeric_dimensions() {
+    for (value, accepted) in [
+        (4_i64, true),
+        (-4, true),
+        (9_007_199_254_740_992, true),
+        (9_007_199_254_740_993, false),
+    ] {
+        let design = json!({"parameters":[{"id":"count","name":"count",
+            "kind":{"kind":"integer"},"value":{"kind":"integer","value":value}}]});
+        for kind in ["parameter", "negated"] {
+            let result = bound(&design, &json!({"kind":kind,"value":"count"}));
+            if accepted {
+                let found = result.unwrap().unwrap();
+                assert_eq!(
+                    found.value,
+                    if kind == "negated" {
+                        -(value as f64)
+                    } else {
+                        value as f64
+                    }
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+    for (kind, value) in [("boolean", json!(true)), ("text", json!("4"))] {
+        let design = json!({"parameters":[{"id":"count","kind":{"kind":kind},
+            "value":{"kind":kind,"value":value}}]});
+        assert!(bound(&design, &json!({"kind":"parameter","value":"count"})).is_err());
+    }
+}

@@ -636,6 +636,17 @@ fn sketches_check(writer: &SolidCraftWriter) -> Check {
 /// An assembly whose own history is held only in its root's design layer (CADIR v11), which no
 /// part's slice carries: when nothing else was written, that unmapped history is the stop.
 fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
+    if !import_only {
+        if let Some((rows, _)) =
+            dutchman_core::design_history::project(&model.ir, &mut Report::default())
+        {
+            retain_unreported_rows(
+                &rows,
+                model.source_file.as_deref().unwrap_or(&model.name),
+                &mut result.features,
+            );
+        }
+    }
     if !import_only
         && matches!(result.check, Check::NotApplicable(_))
         && crate::design_history_to_rebuild(model)
@@ -643,6 +654,71 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
         result.check = Check::Flattened(crate::history::DESIGN_ONLY_UNMAPPED.to_owned());
     }
     result
+}
+
+/// Slicing may discard rows with neither body outputs nor component ownership.
+/// Reporting must not depend on whether a later feature references such a row.
+fn retain_unreported_rows(rows: &Value, file: &str, reported: &mut Vec<FeatureOutcome>) {
+    let mut seen: BTreeSet<String> = reported
+        .iter()
+        .filter_map(|row| row.source_id.clone())
+        .collect();
+    for source in rows
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = source.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let kind = source
+            .pointer("/definition/value/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let suppressed = source.get("suppressed").and_then(Value::as_bool) == Some(true);
+        let opaque = source
+            .pointer("/source_properties/skipped_opaque_fusion")
+            .and_then(Value::as_str)
+            == Some("true");
+        let structural = matches!(kind, "insert_component" | "assembly_joint");
+        let (status, reason) = if suppressed {
+            (FeatureStatus::LeftOut, "suppressed in the source")
+        } else if opaque {
+            (
+                FeatureStatus::LeftOut,
+                "an unidentified Fusion operation with no stored result was skipped",
+            )
+        } else if structural {
+            (
+                FeatureStatus::NotNeeded,
+                "the target needs no feature for this source row",
+            )
+        } else {
+            (FeatureStatus::LeftOut, "no component history retained this source row; its geometry remains in the imported final shape")
+        };
+        reported.push(FeatureOutcome {
+            source_id: Some(id.to_owned()),
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: Some(format!(
+                "{file}: {}",
+                source.get("name").and_then(Value::as_str).unwrap_or(id)
+            )),
+            kind: kind.to_owned(),
+            status,
+            reason: Some(reason.to_owned()),
+            ordinal: source.get("ordinal").and_then(Value::as_u64),
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        });
+    }
 }
 
 fn plan_parts(
@@ -2638,4 +2714,29 @@ mod outcome_tests {
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn assembly_reports_rows_without_component_or_output_links() {
+    let rows = json!({"features": [
+        {"id":"test:marker", "name":"Marker", "ordinal":0,
+         "definition":{"value":{"kind":"insert_component"}}},
+        {"id":"test:opaque", "ordinal":1,
+         "definition":{"value":{"kind":"native"}},
+         "source_properties":{"skipped_opaque_fusion":"true"}},
+        {"id":"test:unsupported", "ordinal":2,
+         "definition":{"value":{"kind":"native"}}}
+    ]});
+    let mut reported = Vec::new();
+    retain_unreported_rows(&rows, "Assembly", &mut reported);
+    assert_eq!(reported.len(), 3);
+    assert_eq!(reported[0].status, FeatureStatus::NotNeeded);
+    assert_eq!(reported[1].status, FeatureStatus::LeftOut);
+    assert_eq!(reported[2].status, FeatureStatus::LeftOut);
+    assert!(reported
+        .iter()
+        .all(|row| row.reason.is_some() && row.output.ids.is_empty()));
+    retain_unreported_rows(&rows, "Assembly", &mut reported);
+    assert_eq!(reported.len(), 3);
 }

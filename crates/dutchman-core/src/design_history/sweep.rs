@@ -13,12 +13,12 @@ pub(super) fn project(
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
     native_options(operation)?;
-    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
-        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+    let sketches_rows: Vec<Value> = super::json::rows(plan.design, "sketches")
+        .chain(super::json::rows(plan.design, "spatial_sketches"))
         .cloned()
         .collect();
-    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
-        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+    let entity_rows: Vec<Value> = super::json::rows(plan.design, "sketch_entities")
+        .chain(super::json::rows(plan.design, "spatial_sketch_entities"))
         .cloned()
         .collect();
     let sketches = index(&sketches_rows)?;
@@ -247,7 +247,7 @@ impl Selections<'_> {
         let mut curves = Vec::new();
         let mut spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));
@@ -588,7 +588,7 @@ pub(super) fn dependencies(
             sketches.build(id)?;
             dependencies.insert(carrier.clone());
         } else if let Some(record) =
-            super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
+            super::json::rows(plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
         {
             let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
             let producer = plan
@@ -602,7 +602,7 @@ pub(super) fn dependencies(
             if producer >= consumer {
                 return Err("its path sketch is not available at input".into());
             }
-            super::spatial::project(&plan.design, id)?;
+            super::spatial::project(plan.design, id)?;
             dependencies.insert(owner.to_owned());
         }
     }

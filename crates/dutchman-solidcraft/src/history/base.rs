@@ -43,6 +43,55 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+/// Empty source selections can still have an evaluated result needed downstream.
+/// Do not activate imports for unconsumed rows: their final geometry stays as before.
+pub(super) fn consumed_stored(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let stored = ctx
+        .states()
+        .map(|states| states.after_bodies(id))
+        .unwrap_or_default();
+    let ids: Vec<&str> = stored.iter().map(|body| body.id.as_str()).collect();
+    !later_changes(feature, &ids, ctx).is_empty()
+        || ctx.arena("features").iter().any(|row| {
+            row.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && row.get("ordinal").and_then(Value::as_u64)
+                    > feature.get("ordinal").and_then(Value::as_u64)
+                && row
+                    .get("dependencies")
+                    .and_then(Value::as_array)
+                    .is_some_and(|dependencies| {
+                        dependencies
+                            .iter()
+                            .any(|dependency| dependency.as_str() == Some(id))
+                    })
+        })
+}
+
+pub(super) fn import_after(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let bodies = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states().map(|states| states.after_bodies(id)))
+        .unwrap_or_default();
+    let first = bodies.first().ok_or("its stored body is missing")?;
+    let label = name(feature).unwrap_or("Base Feature").to_owned();
+    let source = ctx.source.ok_or("its source geometry is not available")?;
+    let model = nested_model(source, first, &label, ctx)?;
+    let ids: Vec<&str> = bodies.iter().map(|body| body.id.as_str()).collect();
+    let part = dutchman_core::with_bodies(&model, &ids, label.clone())
+        .map_err(|why| format!("its stored body {why}"))?;
+    let text = step::restate(&part, &mut Report::default()).map_err(|err| err.to_string())?;
+    let names = super::faces::import_names(ctx, &ids, Some(&text));
+    ctx.builds = true;
+    Ok(json!({
+        "id": ctx.id(), "name": label, "type": "import", "suppressed": false,
+        "file": format!("{label}.step"), "step": "", STEP: text, "body_names": names
+    }))
+}
+
 /// Maps a base feature whose operation is `definition`.
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
@@ -351,7 +400,23 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
     let [_] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    produced(feature, ctx).or_else(|| {
+        // Rigid motion preserves face identities. A complete stored result can
+        // therefore be historical even when `made_by` sees the final face set.
+        // Use the producer's exact body, never a nearby or differently named one.
+        if !later_changes(feature, ids, ctx)
+            .iter()
+            .any(|row| super::operation_kind(row) == Some("move_body"))
+        {
+            return None;
+        }
+        let id = feature.get("id")?.as_str()?;
+        let bodies = ctx.states()?.after_bodies(id);
+        let [body] = ids else { return None };
+        let mut matches = bodies.into_iter().filter(|stored| stored.id == *body);
+        let stored = matches.next()?;
+        matches.next().is_none().then_some(stored)
+    })
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
@@ -395,6 +460,43 @@ fn import_history_body(
             let alias = nest.id.clone();
             ctx.body_aliases.insert(alias.clone());
             ctx.named_bodies.push((alias, name.clone()));
+        }
+    }
+    if let [name] = names.as_slice() {
+        // Input checkpoints may rename the sole live body without storing faces.
+        // A chain of non-copying moves retains that body; bind its resolved input
+        // identities only when each exact checkpoint proves a single-body model.
+        let aliases: Vec<String> = later_changes(feature, &[body], ctx)
+            .into_iter()
+            .take_while(|row| {
+                super::operation_kind(row) == Some("move_body")
+                    && super::operation(row)
+                        .get("copies")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        == 0
+            })
+            .filter(|row| {
+                row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    ctx.states().and_then(|states| states.body_counts(id)) == Some((1, 1))
+                })
+            })
+            .filter_map(|row| {
+                let definition = super::operation(row);
+                let selection = definition.get("bodies")?;
+                let ids = match selection.get("kind").and_then(Value::as_str) {
+                    Some("bodies") => selection.get("value")?.as_array()?,
+                    _ => return None,
+                };
+                let [id] = ids.as_slice() else { return None };
+                id.as_str().map(str::to_owned)
+            })
+            .collect();
+        for alias in aliases {
+            if !ctx.named_bodies.iter().any(|(id, _)| *id == alias) {
+                ctx.body_aliases.insert(alias.clone());
+                ctx.named_bodies.push((alias, name.clone()));
+            }
         }
     }
     let mut mapped = json!({

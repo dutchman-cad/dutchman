@@ -454,10 +454,14 @@ fn points(
     let mut entities = Vec::new();
     let mut whole = false;
     for pick in picks {
-        if !pick.as_object().is_some_and(|pick| pick.len() == 1) {
-            return Err(
-                "a point pick states more than its target, which is not projected yet".to_owned(),
-            );
+        let fields = pick.as_object().ok_or("a point pick is malformed")?;
+        if let Some(field) = fields
+            .keys()
+            .find(|field| !matches!(field.as_str(), "target" | "resolved" | "witness" | "native"))
+        {
+            return Err(format!(
+                "a point pick states its {field}, which is not projected yet"
+            ));
         }
         let target = pick.get("target").unwrap_or(&Value::Null);
         let id = payload(target)
@@ -569,9 +573,8 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     }
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
-            .input_topologies
-            .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+            .inputs(feature)
+            .filter(|s| super::implicit_input_of(s, feature))
             .take(2)
             .collect();
         if states.len() > 1 {
@@ -619,9 +622,8 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         return Err("its input topology exceeds the face resolution limit".to_owned());
     }
     let mut states = plan
-        .input_topologies
-        .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .inputs(feature)
+        .filter(|s| super::implicit_input_of(s, feature));
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;
@@ -1040,7 +1042,7 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|s| super::implicit_input_of(s, feature));
     let Some(state) = states.next() else {
         return Ok(false);
     };

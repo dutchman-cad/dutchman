@@ -9,45 +9,110 @@ pub(super) const DISAGREEMENT: &str =
 /// Failed proofs retain the original typed operand and its reader's refusal.
 pub(super) fn normalize(operation: &Value, feature: &str, states: &[Value]) -> Value {
     let mut result = operation.clone();
-    visit(&mut result, feature, states, 0, None);
+    visit(&mut result, feature, states, 0, None, false);
     result
 }
 
-fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expected: Option<&str>) {
+/// Settle explicitly tied blend operands, then apply the shared input-state proof.
+pub(super) fn settle_blend(
+    operation: &mut Value,
+    feature: &str,
+    states: &[Value],
+    assumed: &mut [bool; 2],
+    binder: &super::parameters::Binder<'_>,
+) -> Result<bool, String> {
+    let changed =
+        super::blend_candidates::settle_bound(operation, feature, states, assumed, Some(binder))?;
+    if changed {
+        *operation = normalize(operation, feature, states);
+    }
+    Ok(changed)
+}
+
+fn visit(
+    value: &mut Value,
+    feature: &str,
+    states: &[Value],
+    depth: usize,
+    expected: Option<&str>,
+    many: bool,
+) {
     if depth > 64 {
         return;
     }
     if value.get("at").is_some() && value.get("picks").is_some() {
         let mut proven = false;
-        let mut inputs = states
-            .iter()
-            .filter(|s| text(s, "input_of") == Some(feature));
+        let mut inputs = states.iter().filter(|s| {
+            text(s, "input_of") == Some(feature)
+                && value.get("at").is_some_and(|at| {
+                    s.get("selection_at") == Some(at)
+                        || (s.get("selection_at").is_none()
+                            && super::json::at_input(at, super::json::state_input_after(s)))
+                })
+        });
         let state = inputs.next();
-        if let Some(state) = state.filter(|_| inputs.next().is_none()) {
-            if value
-                .get("at")
-                .is_some_and(|at| super::json::at_input(at, super::json::state_input_after(state)))
-            {
+        let state = state.filter(|_| inputs.next().is_none());
+        if let Some(state) = state {
+            if value.get("at").is_some_and(|at| {
+                state.get("selection_at") == Some(at)
+                    || super::json::at_input(at, super::json::state_input_after(state))
+            }) {
                 if let Some(picks) = value
                     .pointer_mut("/picks/value")
                     .and_then(Value::as_array_mut)
                 {
                     if !picks.is_empty() && picks.len() <= 256 {
                         proven = true;
-                        for pick in picks {
-                            if let Some(target) = resolve(pick, state, expected) {
-                                *pick = json!({"target":target,"resolved":[target]});
+                        let mut projected = Vec::new();
+                        for pick in picks.iter_mut() {
+                            if let Some(targets) = resolve_members(pick, state, expected, many) {
+                                let mut resolved = pick.clone();
+                                resolved["resolved"] = json!(targets);
+                                projected.push(resolved);
+                                continue;
                             } else if pick.get("resolved").is_some_and(|v| !v.is_null())
                                 && pick.get("witness").is_some_and(|v| !v.is_null())
                                 && pick.get("resolution").is_none_or(Value::is_null)
                             {
                                 pick["resolution"] =
-                                    json!({"kind":"unresolved","reason":DISAGREEMENT});
+                                    json!({"kind":"unresolved","reason":"conflicting_identities"});
                                 proven = false;
                             } else {
                                 proven = false;
                             }
+                            projected.push(pick.clone());
                         }
+                        if projected.len() <= 256 {
+                            *picks = projected;
+                        } else {
+                            proven = false;
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(
+            value.pointer("/at/kind").and_then(Value::as_str),
+            Some("input" | "pinned")
+        ) {
+            if let Some(picks) = value
+                .pointer_mut("/picks/value")
+                .and_then(Value::as_array_mut)
+            {
+                for pick in picks {
+                    if matches!(pick.get("target").and_then(kind), Some("native" | "entity"))
+                        && pick.get("resolved").is_some_and(|v| !v.is_null())
+                        && pick.get("resolution").is_none_or(Value::is_null)
+                        && state.is_none_or(|state| {
+                            resolve_members(pick, state, expected, many).is_none()
+                        })
+                    {
+                        let reason = if state.is_none() {
+                            "different_evaluation"
+                        } else {
+                            "not_found"
+                        };
+                        pick["resolution"] = json!({"kind":"unresolved","reason":reason});
                     }
                 }
             }
@@ -63,7 +128,7 @@ fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expec
             // Rule seeds and cached results retain the rule itself. Resolve only
             // individual members; propagation and exclusions remain reader checks.
             if let Some(rule) = value.pointer_mut("/picks/value") {
-                visit_rule(rule, feature, states, depth + 1, expected);
+                visit_rule(rule, feature, states, depth + 1, expected, many);
             }
         }
         return;
@@ -77,12 +142,23 @@ fn visit(value: &mut Value, feature: &str, states: &[Value], depth: usize, expec
                     "bodies" | "body" => Some("body"),
                     _ => expected,
                 };
-                visit(child, feature, states, depth + 1, operand);
+                visit(
+                    child,
+                    feature,
+                    states,
+                    depth + 1,
+                    operand,
+                    match key.as_str() {
+                        "bodies" | "faces" | "edges" | "removed" | "targets" | "seeds" => true,
+                        "body" | "face" | "edge" | "target" => false,
+                        _ => many,
+                    },
+                );
             }
         }
         Value::Array(rows) => {
             for child in rows {
-                visit(child, feature, states, depth + 1, expected);
+                visit(child, feature, states, depth + 1, expected, many);
             }
         }
         _ => {}
@@ -95,33 +171,76 @@ fn visit_rule(
     states: &[Value],
     depth: usize,
     expected: Option<&str>,
+    many: bool,
 ) {
     if depth > 64 {
         return;
     }
-    if value.get("target").and_then(kind) == Some("native") {
-        let selection =
-            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[value.clone()]}});
-        let mut normalized = selection;
-        visit(&mut normalized, feature, states, depth + 1, expected);
-        if let Some(pick) = normalized.pointer("/picks/value/0") {
-            *value = pick.clone();
+    if let Some(rows) = value
+        .as_array()
+        .filter(|rows| rows.iter().all(|row| row.get("target").is_some()))
+    {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}});
+        visit(&mut selection, feature, states, depth + 1, expected, many);
+        if let Some(rows) = selection.pointer("/picks/value") {
+            *value = rows.clone();
         }
         return;
     }
     match value {
         Value::Object(fields) => {
             for child in fields.values_mut() {
-                visit_rule(child, feature, states, depth + 1, expected);
+                visit_rule(child, feature, states, depth + 1, expected, many);
             }
         }
         Value::Array(rows) => {
             for child in rows {
-                visit_rule(child, feature, states, depth + 1, expected);
+                visit_rule(child, feature, states, depth + 1, expected, many);
             }
         }
         _ => {}
     }
+}
+
+pub(super) fn resolve_members(
+    pick: &Value,
+    state: &Value,
+    expected: Option<&str>,
+    many: bool,
+) -> Option<Vec<Value>> {
+    let rows = pick.get("resolved").and_then(Value::as_array);
+    let Some(rows) = rows.filter(|rows| rows.len() > 1) else {
+        return resolve(pick, state, expected).map(|target| vec![target]);
+    };
+    if !many || rows.len() > 256 {
+        return None;
+    }
+    let expected = expected.or_else(|| rows.first().and_then(kind));
+    let mut targets = Vec::new();
+    for row in rows {
+        let mut single = pick.clone();
+        if let Some(fields) = single.as_object_mut() {
+            fields.insert("resolved".into(), json!([row]));
+            fields.remove("witness");
+        }
+        let target = resolve(&single, state, expected)?;
+        if targets.contains(&target) {
+            return None;
+        }
+        targets.push(target);
+    }
+    if pick.get("witness").is_some_and(|v| !v.is_null()) {
+        let mut witnessed = pick.clone();
+        if let Some(fields) = witnessed.as_object_mut() {
+            fields.remove("resolved");
+            fields.remove("native");
+            fields.insert("target".into(), json!({"kind":"native","value":{}}));
+        }
+        if !targets.contains(&resolve(&witnessed, state, expected)?) {
+            return None;
+        }
+    }
+    Some(targets)
 }
 
 pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Option<Value> {
@@ -156,6 +275,9 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
         (members.iter().filter(|id| *id == payload(target)).count() == 1).then(|| target.clone())
     };
     if let Some(rows) = pick.get("resolved").filter(|v| !v.is_null()) {
+        if rows.as_array().is_none_or(|rows| rows.len() != 1) {
+            return None;
+        }
         if let Some([target]) = rows.as_array().map(Vec::as_slice) {
             if let Some(target) = held(target) {
                 if pick.get("witness").is_some_and(|v| !v.is_null()) {
@@ -193,19 +315,30 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
             }
         }
     }
-    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
-    if let Some(feature) = text(state, "input_of") {
-        if let Ok(faces) =
-            super::extent::input_faces(&selection, feature, std::slice::from_ref(state))
+    if let Some(surface) = pick.pointer("/witness/surface") {
+        if pick
+            .get("witness")
+            .and_then(Value::as_object)
+            .is_some_and(|fields| fields.len() == 1)
         {
-            if let Some(id) = faces.pointer("/value/faces/0") {
-                if state
-                    .get("faces")
-                    .and_then(Value::as_array)
-                    .is_some_and(|members| {
-                        members.iter().filter(|member| *member == id).count() == 1
+            let members = state.get("faces").and_then(Value::as_array);
+            if let Some(rows) = state
+                .get("face_geometry")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() <= 10_000)
+            {
+                let candidates: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.get("surface") == Some(surface))
+                    .filter_map(|row| row.get("face"))
+                    .filter(|id| {
+                        members.is_some_and(|members| {
+                            members.len() <= 10_000
+                                && members.iter().filter(|member| *member == *id).count() == 1
+                        })
                     })
-                {
+                    .collect();
+                if let [id] = candidates.as_slice() {
                     matches.push(json!({"kind":"face","value":id}));
                 }
             }
@@ -312,7 +445,13 @@ mod tests {
             "at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"native"},"resolved":[{"kind":"face","value":"member"}]}]}}}});
         let state = json!({"input_of":"other","faces":["member"]});
-        assert_eq!(normalize(&operation, "f", &[state]), operation);
+        let unresolved = normalize(&operation, "f", &[state]);
+        assert_eq!(unresolved["kind"], operation["kind"]);
+        assert_eq!(unresolved["value"]["thickness"], 2.0);
+        assert_eq!(
+            unresolved.pointer("/value/faces/picks/value/0/resolution/kind"),
+            Some(&json!("unresolved"))
+        );
         let pick = json!({"target":{"kind":"native"}});
         assert!(resolve(&pick, &json!({}), None).is_none());
     }
@@ -321,7 +460,7 @@ mod tests {
     fn face_witness_must_match_exactly_one_input_member() {
         let surface = json!({"kind":"plane","value":{"origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0}}});
         let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
-        let mut state = json!({"input_of":"f","faces":["a", "b"],"face_geometry":[{"face":"a","surface":surface}]});
+        let mut state = json!({"id":"input","input_of":"f","faces":["a", "b"],"face_geometry":[{"face":"a","surface":surface}]});
         assert_eq!(
             resolve(&pick, &state, None),
             Some(json!({"kind":"face","value":"a"}))
@@ -340,7 +479,7 @@ mod ownership_tests {
     fn witnessed_face_proves_only_its_unique_input_owner() {
         let surface = json!({"kind":"plane"});
         let pick = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
-        let mut state = json!({"input_of":"f","faces":["face"],"bodies":["body"],
+        let mut state = json!({"id":"input","input_of":"f","faces":["face"],"bodies":["body"],
             "face_geometry":[{"face":"face","surface":surface}],
             "face_owners":[{"face":"face","body":"body"}]});
         assert_eq!(
@@ -387,7 +526,7 @@ mod stored_path_tests {
     fn stored_entity_paths_use_resolved_input_membership() {
         let pick = json!({"target":{"kind":"entity","value":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"integers","value":[3,7]}}}},
             "resolved":[{"kind":"face","value":"face"}]});
-        let state = json!({"input_of":"f","faces":["face"]});
+        let state = json!({"id":"input","input_of":"f","faces":["face"]});
         assert_eq!(
             resolve(&pick, &state, Some("face")),
             Some(json!({"kind":"face","value":"face"}))
@@ -412,7 +551,7 @@ mod stored_path_tests {
         let normalized = normalize(&operation, "f", &[state]);
         assert_eq!(
             normalized.pointer("/value/edges/picks/value/0/resolution/reason"),
-            Some(&json!(DISAGREEMENT))
+            Some(&json!("conflicting_identities"))
         );
     }
 }
@@ -447,11 +586,101 @@ mod operation_tests {
             state[members] = json!(["member"]);
             let normalized = normalize(&operation, "f", &[state.clone()]);
             assert_eq!(
-                normalized["value"][field]["picks"]["value"][0]["target"]["kind"], topology,
+                normalized["value"][field]["picks"]["value"][0]["resolved"][0]["kind"], topology,
                 "{family}/{field}"
             );
+            assert_eq!(
+                normalized["value"][field]["picks"]["value"][0]["resolved"][0]["value"],
+                "member"
+            );
             state["input_of"] = json!("other");
-            assert_eq!(normalize(&operation, "f", &[state]), operation);
+            let unresolved = normalize(&operation, "f", &[state]);
+            assert_eq!(unresolved["kind"], operation["kind"]);
+            assert_eq!(
+                unresolved["value"][field]["picks"]["value"][0]["target"],
+                operation["value"][field]["picks"]["value"][0]["target"]
+            );
+            assert_eq!(
+                unresolved["value"][field]["picks"]["value"][0]["resolution"]["kind"],
+                "unresolved"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_lists_expand_only_for_list_operands() {
+        for (topology, arena) in [("edge", "edges"), ("face", "faces"), ("body", "bodies")] {
+            let pick = json!({"target":{"kind":"native","value":{}},"resolved":[
+                {"kind":topology,"value":"a"},{"kind":topology,"value":"b"}]});
+            let mut state = json!({"input_of":"f"});
+            state[arena] = json!(["a", "b"]);
+            assert_eq!(
+                resolve_members(&pick, &state, Some(topology), true),
+                Some(
+                    json!([
+                {"kind":topology,"value":"a"},{"kind":topology,"value":"b"}])
+                    .as_array()
+                    .unwrap()
+                    .clone()
+                )
+            );
+            assert!(resolve_members(&pick, &state, Some(topology), false).is_none());
+            state[arena] = json!(["a"]);
+            assert!(resolve_members(&pick, &state, Some(topology), true).is_none());
+        }
+    }
+
+    #[test]
+    fn a_list_witness_must_prove_one_of_its_resolved_members() {
+        let surface = json!({"kind":"plane"});
+        let mut pick = json!({"target":{"kind":"entity","value":{}},"resolved":[
+            {"kind":"face","value":"a"},{"kind":"face","value":"b"}],"witness":{"surface":surface}});
+        let state = json!({"id":"input","input_of":"f","faces":["a","b","c"],
+            "face_geometry":[{"face":"b","surface":surface}]});
+        assert_eq!(
+            resolve_members(&pick, &state, Some("face"), true)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(resolve_members(&pick, &state, Some("face"), false).is_none());
+        pick["resolved"][1]["value"] = json!("c");
+        assert!(resolve_members(&pick, &state, Some("face"), true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn normalized_resolved_lists_remain_valid_design_selections() {
+        for (topology, arena) in [("edge", "edges"), ("face", "faces"), ("body", "bodies")] {
+            let first = format!("test:brep:{topology}#1");
+            let second = format!("test:brep:{topology}#2");
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},"resolved":[
+                    {"kind":topology,"value":first},{"kind":topology,"value":second}]}]}});
+            let mut state = json!({"input_of":"f"});
+            state[arena] = json!([first, second]);
+            let mut operation = json!({"kind":"synthetic","value":{}});
+            operation["value"][arena] = selection;
+            let normalized = normalize(&operation, "f", &[state]);
+            let selected = normalized["value"][arena].clone();
+            let _: cadmpeg_ir::design::selection::OrderedSelection =
+                serde_json::from_value(selected.clone()).unwrap();
+            assert_eq!(selected["picks"]["value"].as_array().unwrap().len(), 1);
+            assert_eq!(selected["picks"]["value"][0]["target"]["kind"], "native");
+            assert_eq!(selected["picks"]["value"][0]["resolved"][0]["value"], first);
+            assert_eq!(
+                selected["picks"]["value"][0]["resolved"][1]["value"],
+                second
+            );
         }
     }
 }
