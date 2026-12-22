@@ -1277,6 +1277,8 @@ refused native pick can additionally resolve through its explicit neutral body
 identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+Several picks of one body in a Combine, Move, or Boolean target count as that one body;
+a repeat that names one body and resolves to another, and a repeated pattern seed, stay unsupported.
 
 Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections

@@ -345,3 +345,145 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+/// A pick of one synthetic body; `name` keeps two picks of one body distinct, as real ones are.
+fn picked(name: u8, body: u8) -> Value {
+    json!({"target":{"kind":"feature_result","value":format!("test:design:feature#{name}")},
+        "resolved":[{"kind":"body","value":format!("test:model:body#{body}")}]})
+}
+
+fn named_picks(picks: &[Value]) -> Value {
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+}
+
+fn input_plan() -> Plan {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["test:model:body#1","test:model:body#2"]})];
+    plan
+}
+
+#[test]
+fn repeated_picks_of_one_body_count_once_in_a_combine() {
+    let plan = input_plan();
+    let alias = {
+        let mut pick = picked(4, 2);
+        pick["resolution"] = json!({"kind":"alias"});
+        pick
+    };
+    for picks in [
+        vec![picked(1, 2), picked(2, 1), picked(3, 2)],
+        vec![picked(1, 2), picked(2, 1), picked(1, 2)],
+        vec![picked(1, 2), picked(2, 1), alias.clone()],
+    ] {
+        let (row, _) = combine_selection(Some(&named_picks(&picks)), "consumer", &plan).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"bodies","value":["test:model:body#2","test:model:body#1"]})
+        );
+        // Outside a set of bodies the repeat is still refused.
+        assert!(selection(Some(&named_picks(&picks))).is_err());
+    }
+    // A mark with no other pick to repeat is not proof of anything.
+    assert!(combine_selection(Some(&named_picks(&[alias])), "consumer", &plan).is_err());
+}
+
+#[test]
+fn repeated_picks_of_one_body_move_it_once() {
+    let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
+    assert_eq!(
+        moved_bodies(Some(&twice)).unwrap(),
+        ["test:model:body#2", "test:model:body#1"]
+    );
+    // A pick with several resolutions is not collapsed; the mapper refuses the repeat.
+    let mut several = picked(3, 2);
+    several["resolved"] = json!([{"kind":"body","value":"test:model:body#2"},
+        {"kind":"body","value":"test:model:body#1"}]);
+    let kept = moved_bodies(Some(&named_picks(&[picked(1, 2), several]))).unwrap();
+    assert_eq!(kept.len(), 3);
+}
+
+#[test]
+fn repeated_picks_of_one_input_body_count_once() {
+    let plan = input_plan();
+    let twice = named_picks(&[picked(1, 2), picked(2, 1), picked(3, 2)]);
+    assert_eq!(
+        input_bodies(&twice, "consumer", &plan).unwrap(),
+        ["test:model:body#1", "test:model:body#2"]
+    );
+}
+
+#[test]
+fn a_repeat_does_not_hide_a_pick_that_is_refused_on_its_own() {
+    let plan = input_plan();
+    let mut other_body = picked(3, 2);
+    other_body["target"] = json!({"kind":"body","value":"test:model:body#1"});
+    for picks in [
+        [picked(1, 2), other_body.clone()],
+        [other_body.clone(), picked(1, 2)],
+    ] {
+        let selected = named_picks(&picks);
+        for error in [
+            input_bodies(&selected, "consumer", &plan).unwrap_err(),
+            moved_bodies(Some(&selected)).unwrap_err(),
+            combine_selection(Some(&selected), "consumer", &plan).unwrap_err(),
+        ] {
+            assert!(error.contains("ambiguous"), "{error}");
+        }
+    }
+    let mut several = picked(3, 2);
+    several["resolved"] = json!([{"kind":"body","value":"test:model:body#2"},
+        {"kind":"body","value":"test:model:body#1"}]);
+    let mut instance = picked(3, 2);
+    instance["context"] = json!({"occurrence":"instance"});
+    for bad in [several, instance] {
+        let selected = named_picks(&[picked(1, 2), bad]);
+        assert!(input_bodies(&selected, "consumer", &plan).is_err());
+        assert!(combine_selection(Some(&selected), "consumer", &plan).is_err());
+    }
+    let mut ambiguous = input_plan();
+    let state = ambiguous.input_topologies[0].clone();
+    ambiguous.input_topologies.push(state);
+    let twice = named_picks(&[picked(1, 2), picked(3, 2)]);
+    assert!(input_bodies(&twice, "consumer", &ambiguous)
+        .unwrap_err()
+        .contains("ambiguous"));
+}
+
+#[test]
+fn repeated_faces_and_edges_stay_refused() {
+    for expected in ["face", "edge"] {
+        let pick = |name: u8| {
+            json!({"target":{"kind":"feature_result","value":format!("test:design:feature#{name}")},
+                "resolved":[{"kind":expected,"value":format!("test:model:{expected}#1")}]})
+        };
+        assert_eq!(
+            named(Some(&named_picks(&[pick(1), pick(2)])), expected).unwrap_err(),
+            "its body selection repeats a body"
+        );
+    }
+}
+
+#[test]
+fn a_pinned_combine_operand_counts_one_body_once_and_a_seed_list_does_not() {
+    let mut plan = input_plan();
+    plan.positions.insert("test:design:feature#1".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    let pick = json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]});
+    let mut selected = named_picks(&[pick.clone(), pick]);
+    selected["at"] = json!({"kind":"pinned","value":{"kind":"after",
+        "value":{"kind":"feature","value":"test:design:feature#1"}}});
+    let (row, _) = combine_selection(Some(&selected), "consumer", &plan).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"generated","value":{"bodies":[
+            {"feature":"test:design:feature#1","local_id":"test:model:body#1"}]}})
+    );
+    assert!(
+        crate::design_history::pattern::generated_seeds(&selected, "consumer", &plan, false)
+            .is_err()
+    );
+}

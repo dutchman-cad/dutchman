@@ -470,7 +470,10 @@ pub(super) fn combine(
     };
     let tools = body_names(source, operands.get("tools").unwrap_or(&Value::Null), ctx)?;
     if tools.contains(&target) {
-        return Err("its target is also a tool body".to_owned());
+        return Err(
+            "it uses one body as both the target and a tool, and a body cannot be combined with itself"
+                .to_owned(),
+        );
     }
     let operation = definition
         .get("op")
@@ -1216,6 +1219,17 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_combine_refuses_one_body_as_target_and_tool() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let body = json!({"kind": "bodies", "value": ["body"]});
+        let definition = json!({"operands": {"target": body, "tools": body}, "op": "join"});
+        let error = combine(&json!({}), &definition, &mut ctx).unwrap_err();
+        assert!(error.contains("both the target and a tool"), "{error}");
+    }
 
     #[test]
     fn a_several_body_state_resolves_a_body_by_its_history_slot() {
