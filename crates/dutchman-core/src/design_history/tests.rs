@@ -1645,6 +1645,59 @@ fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() 
 }
 
 #[test]
+fn an_unread_target_stays_unread_when_another_component_builds_a_body() {
+    let active = |n, name, op| {
+        let mut row = feature(n, name, op);
+        row["suppressed"] = json!({"kind":"literal","value":false});
+        row
+    };
+    let unread_cut = || {
+        let mut boolean = unread_join();
+        boolean["op"]["kind"] = json!("cut");
+        boolean
+    };
+    let sketch = || json!({"kind":"sketch","value":sketch_id(2)});
+    let body = || extrude(2, Some(blind(6.0)), new_body());
+    let cut = |n| extrude(n, Some(blind(3.0)), unread_cut());
+    // The other component makes its own body, cuts this one's body, or only holds a sketch.
+    for (theirs, mapped) in [(body(), false), (cut(2), false), (sketch(), true)] {
+        let ir = design_only(
+            vec![
+                active(1, "Arm", extrude(1, Some(blind(5.0)), new_body())),
+                active(2, "Theirs", theirs),
+                active(3, "Cut", cut(3)),
+            ],
+            vec![
+                square_sketch(1, 1),
+                square_sketch(2, 2),
+                square_sketch(3, 3),
+            ],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["component"] = json!("test:design:product-definition#3");
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let projected = rows(&ir);
+        let last = projected.iter().find(|row| row["name"] == "Cut").unwrap();
+        assert_eq!(operation(last)["kind"] == "extrude", mapped);
+        assert_eq!(
+            codes(&report).contains(&super::CODE_INFERRED_TARGET.to_owned()),
+            mapped
+        );
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "Cut"
+                    && loss.detail.contains("a body of another component")),
+            !mapped
+        );
+    }
+}
+
+#[test]
 fn unread_join_after_an_active_seed_and_apply_needs_no_evaluations() {
     let active = |n, name, op| {
         let mut row = feature(n, name, op);

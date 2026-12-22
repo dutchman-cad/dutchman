@@ -138,6 +138,9 @@ and patterns or mirrors of joins and cuts preserve it. Suppressed steps have no
 effect; unknown operations or unknown suppression end the proof. A new-body boss
 (including merge-result-off) adds a body, making later unread targets ambiguous.
 A stored input state decides instead of the timeline where the source has one.
+The proof needs a design in which only one component builds bodies. In a design where
+several do, and in a part split out of a design, the target stays unread: the component
+that owns a step doesn't say whose body the step changes.
 A join, cut, hole, pattern, or mirror can leave a body in separate pieces, so after such
 a step the target stays unread unless the source saves one solid body, or no more
 bodies than its complete timeline states. Inferred targets receive the Info code
