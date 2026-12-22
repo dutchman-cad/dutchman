@@ -246,6 +246,10 @@ the card counts those features apart ("43 of 235 features rebuilt, 76 kept and r
 final body") and says "Base Feature 1 holds the body as the design ends. The features after it are
 kept but re-apply to that body, so editing them may not change the shape."
 
+When a history stops early and the source doesn't store its bodies at that point, the card counts
+the features it couldn't compare, such as "2 rebuilt features weren't compared with the original;
+their shapes may be in the wrong place." The JSON report marks each with `body_unchecked`.
+
 A result card ends with how many rebuilt extrudes may use the wrong sketch region, such as "2
 rebuilt extrudes may use the wrong sketch region; it couldn't be checked against the source."
 They replay, but nothing proves they swept the right region; the JSON report marks each with

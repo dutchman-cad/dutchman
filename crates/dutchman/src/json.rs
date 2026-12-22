@@ -1191,6 +1191,7 @@ fn part_fields(parts: &[dutchman_core::PartHistory]) -> Value {
                 "rebuilt": part.rebuilt,
                 "needing": part.needing,
                 "reapplied": part.reapplied,
+                "unchecked": part.unchecked,
             })
         })
         .collect()
@@ -1258,6 +1259,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
+            if let (true, Some(fields)) = (feature.body_unchecked, row.as_object_mut()) {
+                fields.insert("body_unchecked".to_owned(), json!(true));
+            }
             if let (true, Some(fields)) = (feature.reapplied, row.as_object_mut()) {
                 fields.insert("reapplied".to_owned(), json!(true));
             }
@@ -1293,6 +1297,11 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         .iter()
         .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
         .count();
+    let unchecked = outcome
+        .features
+        .iter()
+        .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
+        .count();
     let needing = outcome
         .features
         .iter()
@@ -1313,7 +1322,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         json!({"status": status, "reason": reason}),
     );
     let mut history = json!({"mapped": mapped, "total": total, "rebuilt": rebuilt,
-        "needing": needing, "reapplied": reapplied, "features": features});
+        "needing": needing, "reapplied": reapplied, "unchecked": unchecked, "features": features});
     // The first feature not converted: from it on, the design is one imported body.
     if let (Mode::PartialHistory, Some(rest), Some(fields)) = (
         outcome.mode,
@@ -2075,6 +2084,7 @@ mod tests {
         mapped.source_id = Some("feature-1".into());
         mapped.selected_face_ids = vec!["face-1".into()];
         mapped.profile_unverified = true;
+        mapped.body_unchecked = true;
         mapped.reapplied = true;
         mapped.final_body = true;
         mapped.inferred = Some(Inferred {
@@ -2099,6 +2109,7 @@ mod tests {
             rebuilt: 0,
             needing: 2,
             reapplied: 1,
+            unchecked: 0,
         });
         report.record_missing_geometry(dutchman_core::MissingGeometry {
             name: "Test".into(),
@@ -2526,6 +2537,7 @@ mod tests {
                 ordinal: Some(3),
                 variant: Some("fillet, 1 radius group".to_owned()),
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -2867,6 +2879,7 @@ mod tests {
             ordinal: None,
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -2978,6 +2991,7 @@ mod tests {
             rebuilt: 1,
             needing: 2,
             reapplied: 0,
+            unchecked: 0,
         });
         report.push_part(dutchman_core::PartHistory {
             name: "Rail".to_owned(),
@@ -2987,13 +3001,14 @@ mod tests {
             rebuilt: 0,
             needing: 0,
             reapplied: 0,
+            unchecked: 0,
         });
         let out = Value::Object(success(CONVERT, json!({}), &report));
         assert_eq!(
             out["history"]["parts"],
             json!([
-                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0},
-                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0},
+                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0, "unchecked": 0},
+                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0, "unchecked": 0},
             ])
         );
     }
@@ -3185,6 +3200,7 @@ mod compact_loss_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3472,6 +3488,7 @@ mod output_link_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
