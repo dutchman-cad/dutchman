@@ -182,6 +182,8 @@ const SUBJECT: &str = "design history";
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// A step whose body the source does not settle, tried on the only body there is.
 pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
+/// A target body that the source leaves unread, taken from a timeline that holds only one.
+pub const CODE_INFERRED_TARGET: &str = CODE_ONLY_BODY;
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -393,6 +395,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .iter()
         .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
         .count();
+    if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
+        plan.final_body_count = Some(
+            ir.geometry
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+        );
+    }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -818,6 +829,8 @@ struct Plan<'a> {
     final_solids: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
     split_out: bool,
+    /// How many solids the source saves, where one component builds them all.
+    final_body_count: Option<usize>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -1002,6 +1015,7 @@ impl<'a> Plan<'a> {
             unevaluated: BTreeSet::new(),
             final_solids: 0,
             split_out: false,
+            final_body_count: None,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1447,6 +1461,14 @@ impl<'a> Plan<'a> {
                     &header.name,
                     "design-history/expression-evaluated",
                     format!("the parameter {name} was worked out from its neutral expression"),
+                );
+            }
+            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_INFERRED_TARGET,
+                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
                 );
             }
             for option in ignored {

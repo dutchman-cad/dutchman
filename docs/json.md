@@ -3087,6 +3087,13 @@ It also records a Solid Edge reference plane that names how it was made (its con
 method, the object that selects the method, or its parent objects): the plane keeps its
 stored position, and the link to what it was made from is not kept.
 
+When a hole's target body isn't stated and the source stores no bodies for that point in the
+history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an
+`Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
+The schema is unchanged. The hole stops with a reason when the earlier steps leave several
+bodies, when one of them doesn't say whether it is active, or when another component builds a
+body.
+
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
 Those rebuilt features require a successful geometry comparison with the original;
