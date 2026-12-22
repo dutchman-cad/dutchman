@@ -155,7 +155,7 @@
             "type": "number"
           },
           "out": {
-            "description": "Bundle file path (default: <element ID>.onshape-bundle, prefixed with the host for Enterprise). An existing file is replaced only after a successful fetch.",
+            "description": "Bundle file path (default: <document name> - <tab name>.onshape-bundle, or the element ID when no name is known). An existing file is replaced only after a successful fetch.",
             "type": "string"
           },
           "version": {
