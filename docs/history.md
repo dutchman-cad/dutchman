@@ -501,6 +501,10 @@ A cut or intersection that comes before any feature builds a body has nothing to
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
 
+Through-all cuts can also follow joins, cuts, holes, fillets, chamfers, and patterns or
+mirrors of joins, cuts, or holes when the written history proves one original solid
+seed. A second new body, a body pattern, or an unsupported step prevents this proof.
+
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
 That is not mapped yet, and the report says its profile is several selected regions merged into

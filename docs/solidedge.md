@@ -128,7 +128,7 @@ Typed thickness, bend radius, neutral factor, relief, and side operands still mu
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
 
-Unread join, cut, intersect and hole targets can use the only body proven by the
+Unread join, cut, intersect, and hole targets can use the only body proven by the
 shared timeline. This proof is program-neutral. Active fillets, chamfers, holes,
 and patterns or mirrors of joins and cuts preserve it. Suppressed steps have no
 effect; unknown operations or unknown suppression end the proof. A new-body boss
