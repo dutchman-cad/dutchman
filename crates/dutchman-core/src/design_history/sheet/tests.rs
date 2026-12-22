@@ -561,3 +561,174 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+#[test]
+fn wall_keeps_a_proven_region_boundary() {
+    let mut d = design();
+    let region = json!({"outer":(0..4).map(|k| json!({"entity":format!("test:design:sketch-entity#1{k}")})).collect::<Vec<_>>(),"holes":[]});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":region}})),"thickness":{"kind":"literal","value":1.0}}),
+    );
+    d["features"][1]["definition"]["operation"]["value"] = operation.clone();
+    let (row, dependencies) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["profile"]["kind"], "sketch_profiles");
+    assert_eq!(row["value"]["profile"]["value"]["profiles"], json!([0]));
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}
+
+#[test]
+fn wall_refuses_a_region_with_a_missing_carrier() {
+    let profile = selection(
+        json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":[{"entity":"missing"}],"holes":[]}}}),
+    );
+    assert!(run(sheet("wall", json!({"profile":profile}))).is_err());
+}
+
+#[test]
+fn contour_accepts_a_whole_open_sketch() {
+    let mut d = design();
+    d["sketch_entities"].as_array_mut().unwrap().truncate(2);
+    let operation = sheet(
+        "contour_flange",
+        json!({
+        "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":8.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":1.0},"side":{"kind":"left"}}},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"}}),
+    );
+    let (row, deps) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(
+        row["value"]["construction"]["profile"]["value"]["entities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(deps, vec![feature_id(1)]);
+}
+
+#[test]
+fn a_stored_states_own_sketch_can_feed_a_later_sheet() {
+    let mut d = design();
+    d["features"][0]["definition"]["operation"] = json!({"kind":"stored","value":{}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    d["features"][1]["definition"]["operation"]["value"] = operation.clone();
+    let plan = Plan::new(&d).unwrap();
+    let (_, deps) = project(
+        &operation,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(deps.len(), 1);
+    assert_ne!(deps[0], feature_id(2));
+}
+
+#[test]
+fn a_projected_curve_needs_its_own_solved_geometry() {
+    let mut d = design();
+    d["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{"form":{"kind":"projection"},"solved":{"kind":"line","value":{"start":{"u":0.0,"v":0.0},"end":{"u":10.0,"v":0.0}}}}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null)
+    )
+    .is_ok());
+}
+
+#[test]
+fn sheet_profile_refuses_a_forward_sketch_carrier() {
+    let mut d = design();
+    d["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .is_err());
+}
+
+#[test]
+fn sheet_profile_refuses_a_projected_curve_without_solved_geometry() {
+    let mut d = design();
+    d["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"projection"}}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)}))}),
+    );
+    assert!(project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .is_err());
+}
+
+#[test]
+fn sheet_geometric_profile_keeps_trimmed_boundary_and_history_dependency() {
+    let d = design();
+    let edges = d["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entity| entity["definition"]["value"].clone())
+        .collect::<Vec<_>>();
+    let boundary = json!({"kind":"sketch_profile","value":{"sketch":sketch_id(1),"loops":[edges]}});
+    let operation = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"native","value":{
+            "codec":"test","value":{"kind":"text","value":boundary.to_string()}}}))}),
+    );
+    let (row, dependencies) = project(
+        &operation,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["profile"]["kind"], "sketch_regions");
+    assert_eq!(
+        row["value"]["profile"]["value"]["regions"][0]["kind"],
+        "trimmed"
+    );
+    assert_eq!(dependencies, vec![feature_id(1)]);
+}

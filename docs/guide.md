@@ -2176,3 +2176,18 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+Sheet-metal base flanges can use a selected region of one sketch when its boundary
+is proven from that sketch's curves. Contour flanges can use an open sketch or
+ordered picks of its curves. Projected curves need solved geometry in the sketch;
+a stored-state sketch copy needs its own curves and an earlier history carrier.
+An unsupported sheet operation stops rebuilding at that feature and retains the
+earlier editable history, including a prefix containing only sketches.
+
+For sheet profiles that carry a decoded geometric boundary and explicitly name
+its sketch, Dutchman proves each line or arc against a unique bounded carrier in
+that sketch (absolute tolerance 0.0000001 mm). Trimmed line segments and arc spans
+are retained as trimmed regions; the ordered outer loop and holes must close.
+This supports regions bounded by intersecting sketch lines without selecting the
+whole sketch. Missing, ambiguous, off-carrier, or open boundaries remain blocked.
+Opaque native profile identifiers still need decoded boundary data.

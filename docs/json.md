@@ -3268,3 +3268,12 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Sheet profile picks can retain proven sketch regions rather than expanding to the
+whole sketch. Unproven sheet boundaries produce a `blocked` feature with a reason;
+earlier editable sketches remain in partial history even when no earlier feature
+builds a solid. This adds no report fields.
+
+Decoded geometric sheet boundaries retain trimmed parameter ranges after bounded
+line/arc carrier and loop closure proofs. Failure remains a blocked feature with
+its reason; no report schema fields change.
