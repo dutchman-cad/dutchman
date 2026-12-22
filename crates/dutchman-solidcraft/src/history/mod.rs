@@ -2965,6 +2965,21 @@ impl SketchWire {
         Self::default()
     }
 
+    /// The feature rows the design layer projects for `ir`, when the wire of `ir` is already
+    /// built. `None` when it is not, or when the Onshape reader's own rows stand in their place.
+    pub(crate) fn projected_features(&self, ir: &cadmpeg_ir::CadIr) -> Option<&[Value]> {
+        if ir.native.namespace("onshape").is_some() {
+            return None;
+        }
+        let wire = self.wire.get()?.as_ref()?;
+        // A wire with no feature rows is that of a design that projects none.
+        Some(
+            wire.get("features")
+                .and_then(Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
     #[cfg(test)]
     fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
         self.wire.set(wire)
