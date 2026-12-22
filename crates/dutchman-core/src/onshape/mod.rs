@@ -2,6 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
+mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -17,8 +18,8 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
+pub(crate) use archive::{failure as bundle_failure, is_assembly};
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
@@ -471,6 +472,13 @@ pub(super) fn read(
     bundle.admit_records();
     bundle.report_losses(report);
     let manifest = bundle.json("manifest.json")?;
+    if rows(manifest, "elements")
+        .map_err(Error::Decode)?
+        .iter()
+        .any(|element| element.get("type").and_then(Value::as_str) == Some("ASSEMBLY"))
+    {
+        return assembly::read(ctx, path, bytes, &bundle, manifest, report, progress);
+    }
     let mut reference_budget = 256 << 20;
     read_studio(
         ctx,
