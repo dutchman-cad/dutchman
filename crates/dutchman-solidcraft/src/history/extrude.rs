@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::profile::profile;
-use super::sketch::{dot, number, unit, v3};
+use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
@@ -1064,6 +1064,11 @@ fn side(
                     );
                 }
             }
+            if termination.get("offset_kind").and_then(Value::as_str) == Some("distance") {
+                let offset = number(termination.get("offset"))
+                    .ok_or("its object offset is malformed")?;
+                return normal_offset_end(feature, selection, offset, ctx, normal, travel);
+            }
             let point = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -1178,6 +1183,56 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
             );
         }
     }
+}
+
+/// The end of an extrude at a face that is offset along its own normals. A positive offset
+/// lies farther along the travel, whichever way the face points. For a plane parallel to the
+/// sketch that is a shift along the travel; no other surface keeps its shape under both.
+fn normal_offset_end(
+    feature: &Value,
+    selection: Option<&Value>,
+    offset: f64,
+    ctx: &mut Context,
+    normal: V3,
+    travel: V3,
+) -> Result<Side, String> {
+    let refused =
+        |why: &str| format!("a normal offset of its end face is not supported yet: {why}");
+    let historical = selection
+        .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+        .and_then(|s| s.get("value"));
+    let curved = super::faces::historical_surface(ctx, feature, historical)
+        .filter(|kind| *kind != "plane")
+        .map(|kind| refused(&format!("the face is curved ({kind})")));
+    if let Some(why) = curved {
+        ctx.curved_end = true;
+        return Err(why);
+    }
+    let why = match super::faces::pick(ctx, feature, selection, normal, false) {
+        Ok((point, _)) => return Ok(Side::ToObject(point, Some(offset))),
+        Err(why) => why,
+    };
+    // The face can be gone from the finished body; its own input state still states the plane.
+    let (origin, face_normal) =
+        super::faces::start_plane(ctx, feature, selection).map_err(|_| refused(&why))?;
+    if dot(face_normal, normal).abs() < ALONG_NORMAL {
+        return Err(refused("the face is not parallel to the sketch"));
+    }
+    let [x, y, z] = origin;
+    let [tx, ty, tz] = travel;
+    let point = [x + tx * offset, y + ty * offset, z + tz * offset];
+    if !point.iter().all(|v| v.is_finite()) {
+        return Err(refused("the offset is too large"));
+    }
+    if !ctx.builds {
+        return Ok(Side::ToObject(point, None));
+    }
+    if !crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version) {
+        return Err(refused(
+            "it requires SolidCraft 0.46 or newer; choose a newer target",
+        ));
+    }
+    Ok(Side::ToPlane(point))
 }
 
 /// The start offset from the sketch plane, if any.

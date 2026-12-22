@@ -470,6 +470,8 @@ use two one-sided features from the same profile, keeping each side’s draft. N
 extrudes join the second side to the first body; joins and cuts apply both sides.
 The report counts one source feature. Intersections remain unsupported because successive
 intersections cannot preserve the union of the two sweeps.
+An end at an offset from a flat face parallel to the sketch keeps the offset along the travel,
+whichever way the face points. Curved and slanted end faces with such an offset stop with the reason.
 
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,

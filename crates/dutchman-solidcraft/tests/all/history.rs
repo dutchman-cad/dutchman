@@ -33263,3 +33263,56 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// The end lies farther along the travel by the offset, whichever way the target face points.
+#[test]
+fn a_normal_offset_of_a_flat_end_face_follows_the_travel() {
+    let _integration_test = crate::parallel_test();
+    let written = |surface: Value, offset: f64| {
+        let model = historical_curved_end("join", surface);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let termination = &mut wire["model"]["features"][2]["definition"]["value"]["value"]
+            ["extent"]["side"]["termination"];
+        termination["offset_kind"] = json!("distance");
+        termination["offset"] = json!(offset);
+        convert(&cube_model(&wire), &trim_extent_writer())
+    };
+    let plane = |normal: [f64; 3]| {
+        json!({"kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.0},
+            "normal":{"x":normal[0],"y":normal[1],"z":normal[2]},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}})
+    };
+    let length = |normal: [f64; 3], offset: f64| {
+        let (document, report) = written(plane(normal), offset);
+        let row = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Face extent")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)))
+            .clone();
+        assert!(row["extent"].get("to_offset").is_none(), "{row}");
+        let distance = row["extent"]["distance"].as_str().unwrap().to_owned();
+        distance
+            .strip_suffix(" mm")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let up = [0.0, 0.0, 1.0];
+    let down = [0.0, 0.0, -1.0];
+    for offset in [2.0, -2.0] {
+        assert!((length(up, offset) - length(down, offset)).abs() < 1e-9);
+    }
+    assert!((length(down, 2.0) - length(down, -2.0) - 4.0).abs() < 1e-9);
+
+    for (surface, reason) in [
+        (torus_ring(), "curved (torus)"),
+        (plane([0.0, 0.6, 0.8]), "not parallel to the sketch"),
+    ] {
+        let (_, report) = written(surface, 2.0);
+        let line = history_line(&report);
+        assert!(line.contains("a normal offset of its end face"), "{line}");
+        assert!(line.contains(reason), "{line}");
+    }
+}
