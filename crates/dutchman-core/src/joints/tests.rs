@@ -579,3 +579,39 @@ fn every_joint_of_a_design_that_cannot_be_read_is_reported() {
     ids.sort_unstable();
     assert_eq!(ids, ["group:unread:0", "joint:unread:0"]);
 }
+
+#[test]
+fn a_root_stated_by_locator_and_by_an_empty_member_path_is_held_once() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([]));
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["operand"]["container"]["occurrence"], "host");
+    assert_eq!(connectors[0]["frame"][0][3], 7.0);
+}
+
+#[test]
+fn a_rigid_group_member_inside_a_linked_design_keeps_its_whole_path_and_frame() {
+    let mut wire = anchored_group("host/00000000-0000-0000-0000-000000000000");
+    let value = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
+    value["members"][1] = json!([
+        {"occurrence":{"kind":"occurrence","value":"left"}},
+        {"occurrence":{"kind":"occurrence","value":"right"}}
+    ]);
+    value["native_options"]["f3d:locator.2"] = located("left/right", 5.);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.rows.len(), 3, "{:?}", result.rows);
+    assert!(reasons(&result.rows).is_empty());
+    let inner = &result.rows[1]["operands"]["value"]["connectors"][1];
+    assert_eq!(inner["operand"]["container"]["occurrence"], "left");
+    assert_eq!(
+        inner["operand"]["container"]["occurrence_path"],
+        json!(["right"])
+    );
+    assert_eq!(inner["frame"][0][3], 5.0);
+}

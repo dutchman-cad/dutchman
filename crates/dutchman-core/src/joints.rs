@@ -490,6 +490,8 @@ fn rigid_members_in_locator_order<'a>(
         if let Some(member) = waiting.remove(path) {
             ordered.push(RigidMember::Placed(member));
         } else if names_root(path) {
+            // The same root may also be stated as a member with an empty path.
+            waiting.remove("");
             ordered.push(RigidMember::Root(locator_frame(numbers)?));
         } else {
             unplaced = unplaced.saturating_add(1);
