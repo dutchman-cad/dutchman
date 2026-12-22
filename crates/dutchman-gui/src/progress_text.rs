@@ -87,7 +87,8 @@ pub(crate) fn running(locale: Locale, step: &RunningStep, show_name: bool) -> St
         }
     };
     // A stand-in may start the sentence; a design's own name stays as the file has it.
-    match line.chars().next() {
+    let first = line.chars().next();
+    match first {
         Some(first) if step.name.is_none() && line.starts_with(stand_in) => {
             let rest = line.get(first.len_utf8()..).unwrap_or_default();
             format!("{}{rest}", first.to_uppercase())
