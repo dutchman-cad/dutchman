@@ -125,6 +125,7 @@ type Segment = (V3, V3);
 /// A blend whose input edges wait for SolidCraft's replay of the history before it.
 #[derive(Clone, Debug)]
 pub(crate) struct Pending {
+    pub(super) chain_unspecified: bool,
     /// The blend's index in the mapped features.
     pub(crate) feature: usize,
     /// Its source feature's index in the mapping's outcomes.
@@ -353,6 +354,10 @@ pub(super) fn map(
                 fields.insert("dutchman_curvature".to_owned(), json!(curvature));
                 fields.insert("dutchman_set_index".to_owned(), json!(index));
             }
+            let chain = group
+                .get("tangent_chain")
+                .and_then(Value::as_bool)
+                .or(chain);
             if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
                 fields.insert(LISTED.to_owned(), json!(true));
             }
@@ -454,7 +459,15 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
-            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+            if ![
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                "tangent_chain",
+                "dutchman_chain_unspecified",
+            ]
+            .contains(&key.as_str())
                 && stated(value)
             {
                 return Err(what(key));
@@ -627,7 +640,8 @@ fn smooth_continuation(
             group.get("spec"),
             group.get("tangency_weight"),
             group.get("dutchman_curvature"),
-            group.get(LISTED)
+            group.get(LISTED),
+            group.get("dutchman_chain_unspecified")
         ])
     };
     let selection = |group: &Value| {
@@ -1046,6 +1060,9 @@ fn group(
             .unwrap_or_else(|| format!("Blend{id}"))),
     );
     let pending = Pending {
+        chain_unspecified: group.get("dutchman_chain_unspecified") == Some(&json!(true))
+            && !listed_only
+            && !chain,
         feature: 0,
         outcome: 0,
         subject: String::new(),
@@ -2554,6 +2571,22 @@ const TRANSVERSE: f64 = 0.985;
 /// must be proven, and one whose direction cannot be told stops the proof, as does a chain
 /// longer than the blend limit. `faces` are those of the body.
 fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    walk_chain(edge, edges, |other| {
+        if straight(other) {
+            square_planes(other, faces)
+        } else {
+            edge_circle(other)
+                .is_some_and(|circle| circle_sides(circle, other.mid, other, faces).is_some())
+        }
+    })
+}
+
+/// Visit the same bounded tangent continuation for geometric proofs and retry eligibility.
+fn walk_chain(
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+    mut visit: impl FnMut(&ReplayedEdge) -> bool,
+) -> bool {
     let is = |a: &ReplayedEdge, b: &ReplayedEdge| {
         same((a.start, a.end), (b.start, b.end)) && near(a.mid, b.mid)
     };
@@ -2576,14 +2609,7 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
                 if dot(direction, along).abs() <= TRANSVERSE {
                     continue;
                 }
-                let proven = if straight(other) {
-                    square_planes(other, faces)
-                } else {
-                    edge_circle(other).is_some_and(|circle| {
-                        circle_sides(circle, other.mid, other, faces).is_some()
-                    })
-                };
-                if !proven || seen.len() >= LIMIT {
+                if !visit(other) || seen.len() >= LIMIT {
                     return false;
                 }
                 seen.push(other);
@@ -2592,6 +2618,32 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
         }
     }
     true
+}
+
+/// Compare settings only when the replayed picks can run onto an unpicked edge.
+pub(super) fn chain_adds_edges(selections: &[Selection], bodies: &ReplayedBodies) -> bool {
+    selections.iter().any(|selection| {
+        let Some((_, edges)) = bodies.iter().find(|(name, _)| *name == selection.body) else {
+            return false;
+        };
+        let picked = |edge: &ReplayedEdge| {
+            selection.points.iter().any(|point| {
+                if straight(edge) {
+                    on_segment(*point, (edge.start, edge.end))
+                } else {
+                    near(*point, edge.mid)
+                }
+            })
+        };
+        edges.iter().filter(|edge| picked(edge)).any(|edge| {
+            let mut adds = false;
+            walk_chain(edge, edges, |other| {
+                adds = !picked(other);
+                !adds
+            });
+            adds
+        })
+    })
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
@@ -3452,6 +3504,7 @@ mod tests {
 
     fn proof(edges: Vec<super::Input>) -> super::Pending {
         super::Pending {
+            chain_unspecified: false,
             feature: 0,
             outcome: 0,
             subject: "Treatment".to_owned(),
@@ -4999,6 +5052,96 @@ mod tests {
         curved.length += 1.0;
         assert!(!super::curvature_geometry(&curved, &edges, &faces));
         assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn a_chain_without_unpicked_edges_skips_checkpoint_evaluation() {
+        for (extra, all_picked, expected_calls) in
+            [(false, false, 0), (true, true, 0), (true, false, 1)]
+        {
+            let input = straight_input(0.0);
+            let mut edges = vec![rebuilt(&input)];
+            let mut inputs = vec![input];
+            if extra {
+                let mut next = straight_input(0.0);
+                next.ends = ([0.0, 0.0, 10.0], [0.0, 0.0, 20.0]);
+                next.point = [0.0, 0.0, 15.0];
+                edges.push(rebuilt(&next));
+                if all_picked {
+                    inputs.push(next);
+                }
+            }
+            let mut pending = proof(inputs);
+            pending.feature = 1;
+            pending.chain_unspecified = true;
+            let history = super::super::History {
+                features: vec![
+                    json!({"id":1,"type":"extrude"}),
+                    json!({"id":2,"type":"fillet","radius":"1 mm"}),
+                ],
+                blends: vec![pending],
+                ..Default::default()
+            };
+            let mut mapping = super::super::Mapping {
+                notes: Default::default(),
+                result: Ok(history),
+                features: Vec::new(),
+                references: Default::default(),
+                keep_sketches: false,
+            };
+            let mut calls = 0;
+            super::super::prove_blends(
+                &mut mapping,
+                |_, _, _| {
+                    Ok(vec![Ok(crate::verify::Replay {
+                        bodies: vec![("Body".to_owned(), edges.clone())],
+                        faces: Vec::new(),
+                    })])
+                },
+                |_, _| super::super::infer::Fit::Unknown,
+                |_, _, _, _| Ok(super::super::infer::Fit::Unknown),
+                |_, _, _| {
+                    calls += 1;
+                    None
+                },
+            );
+            let history = mapping.result.unwrap();
+            assert_eq!(history.features.len(), 2);
+            assert!(history.stop.is_none());
+            assert_eq!(calls, expected_calls);
+        }
+    }
+
+    #[test]
+    fn projected_set_propagation_reaches_fillet_and_chamfer_commands() {
+        for kind in ["fillet", "chamfer"] {
+            for count in [1, 2] {
+                let groups: Vec<Value> = (0..count).map(|index| {
+                    let mut group = if kind == "fillet" { rounded(&[if index == 0 {"p"} else {"q"}], 1.0) }
+                        else { json!({"edges":picks(&[if index == 0 {"p"} else {"q"}]),"spec":{"kind":"distance","distance":1.0}}) };
+                    group["tangent_chain"] = json!(index != 0);
+                    group
+                }).collect();
+                let (main, extra) = blend(kind, json!(groups), json!({}), None).unwrap();
+                if count == 1 {
+                    assert_eq!(main["tangent_chain"], false);
+                    assert!(extra.is_empty());
+                } else {
+                    assert!(main.get("tangent_chain").is_none());
+                    assert_eq!(extra.len(), 1);
+                    assert_eq!(extra[0]["tangent_chain"], false);
+                }
+            }
+            let mut group = if kind == "fillet" {
+                rounded(&["a"], 1.0)
+            } else {
+                json!({"edges":picks(&["a"]),"spec":{"kind":"distance","distance":1.0}})
+            };
+            group["tangent_chain"] = json!(true);
+            let (main, extra) = blend(kind, json!([group]), json!({}), None).unwrap();
+            assert!(main.get("tangent_chain").is_none());
+            assert!(extra.is_empty());
+        }
     }
 
     #[test]

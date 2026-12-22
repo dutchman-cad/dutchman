@@ -208,6 +208,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             fields.insert("path".to_owned(), json!([]));
             fields.insert("path_edges".to_owned(), json!(points));
             ctx.blends.push(super::blend::Pending {
+                chain_unspecified: false,
                 feature: 0,
                 outcome: 0,
                 subject: String::new(),

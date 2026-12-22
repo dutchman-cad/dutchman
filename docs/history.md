@@ -371,6 +371,19 @@ set records that cannot be read or that disagree and do not pair with the groups
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
 
+Design-layer fillet and chamfer rules keep propagation per set, in source order, even
+when a rule also supplies resolved picks. Propagation off rounds only the listed edges;
+a connected G1 rule keeps the tangent chain. Disagreeing sets remain separate blends.
+Rules with resolved picks and unsupported or disagreeing propagation keep those picks
+and leave propagation unspecified. For unstated propagation, Dutchman compares settings
+only when a picked edge on the replayed input body continues tangentially onto an
+unpicked edge and a stored source body is available. On supported targets, it tries
+only the listed edges after the tangent chain is refused or differs from that body.
+The retry is retained and noted only when it positively matches the stored body.
+A tangent-chain match adds no report note. If neither matches, measurements are
+unavailable, the comparison's separate fixed work budget is spent, or the target is
+too old, history is unchanged and the existing checks decide what is kept.
+
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
 result before that geometry is removed. A wire owned by an earlier mapped sketch resolves

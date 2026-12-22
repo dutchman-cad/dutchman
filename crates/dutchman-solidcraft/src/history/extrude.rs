@@ -602,6 +602,7 @@ pub(crate) fn map(
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         }
         ctx.blends.push(super::blend::Pending {
+            chain_unspecified: false,
             feature: 0,
             outcome: 0,
             subject: String::new(),
