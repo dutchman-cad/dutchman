@@ -46,6 +46,19 @@ pub(crate) fn opens(bytes: &[u8]) -> bool {
     open(bytes).is_ok()
 }
 
+/// Whether the bytes begin like a zip archive but do not open as one: a file cut off early.
+pub(crate) fn cut_short(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && (bytes.starts_with(&LOCAL) || LOCAL.starts_with(bytes)) && !opens(bytes)
+}
+
+/// What to tell someone whose file was cut off before any whole part could be kept.
+pub(crate) fn cut_short_message() -> String {
+    format!(
+        "This export is incomplete: the file ends early, before any design part could be read \
+         from it, so a copy or download probably cut it short. {RE_EXPORT}, or copy the file again."
+    )
+}
+
 struct Entry {
     header: usize,
     name_len: usize,
@@ -176,11 +189,14 @@ pub(crate) fn recover(bytes: &[u8]) -> Option<Recovered> {
 /// What a damaged-but-recovered archive adds to the report.
 pub(crate) fn recovered_note(recovered: &Recovered) -> String {
     format!(
-        "this export is incomplete: the file ends early (its zip end record is missing, {} byte(s) \
-         after the last whole part are not usable), so only the {} part(s) before that point were \
+        "this export is incomplete: the file ends early (its zip end record is missing, {} {word_byte} \
+         after the last whole part {verb_byte} not usable), so only the {} {word_part} before that point {verb_part} \
          read. {RE_EXPORT} for the rest",
-        recovered.lost_bytes, recovered.kept
-    )
+        recovered.lost_bytes, recovered.kept,
+                word_byte = if recovered.lost_bytes == 1 { "byte" } else { "bytes" },
+                verb_byte = if recovered.lost_bytes == 1 { "is" } else { "are" },
+                verb_part = if recovered.kept == 1 { "was" } else { "were" },
+                word_part = if recovered.kept == 1 { "part" } else { "parts" })
 }
 
 /// Reads the member names of an archive that opens.
@@ -264,8 +280,9 @@ pub(crate) fn missing_geometry(bytes: &[u8]) -> Option<String> {
     let holds = match (member(DESIGN), linked) {
         (true, 0) => "the design's structure".to_owned(),
         (true, links) => format!(
-            "the design's structure and references to {links} other design file(s), whose \
-             contents it does not store"
+            "the design's structure and references to {links} other design {word_file}, whose \
+             contents it does not store",
+            word_file = if links == 1 { "file" } else { "files" }
         ),
         (false, _) => "only its manifest".to_owned(),
     };
@@ -374,6 +391,17 @@ mod tests {
     }
 
     #[test]
+    fn a_zip_cut_before_any_whole_part_is_cut_short_and_nothing_else_is() {
+        let whole = archive(&[("Manifest.dat", &[7; 300])]);
+        assert!(!cut_short(&whole));
+        assert!(cut_short(&whole[..2]));
+        assert!(cut_short(&whole[..20]));
+        assert!(!cut_short(b""));
+        assert!(!cut_short(b"not a zip at all"));
+        assert!(cut_short_message().contains("incomplete"));
+    }
+
+    #[test]
     fn nothing_is_recovered_from_a_file_that_is_not_a_zip_or_not_damaged() {
         assert!(recover(b"not a zip at all").is_none());
         assert!(recover(&archive(&[("Manifest.dat", &[1; 10])])).is_none());
@@ -400,7 +428,7 @@ mod tests {
             message.starts_with("This export is incomplete"),
             "{message}"
         );
-        assert!(message.contains("structure and references to 2 other design file(s)"));
+        assert!(message.contains("structure and references to 2 other design files"));
         assert!(message.contains("Breps part is missing"));
         assert!(message.contains("File > Export > .f3d"));
         assert!(message.contains("or send the .f3z"));

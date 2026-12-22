@@ -103,7 +103,7 @@ impl Expr {
         })
     }
 
-    /// Every leaf's colour, in order.
+    /// Every leaf's color, in order.
     pub(crate) fn colors(&self, out: &mut Vec<Option<[f64; 4]>>) {
         match self {
             Expr::Leaf(leaf) => out.push(leaf.color),
@@ -257,8 +257,9 @@ impl Flatten<'_> {
                 Severity::Degraded,
                 "openscad/parameter-expression",
                 format!(
-                    "a loop whose count is `{expression}` runs {count} time(s) and is written as {count} shape(s): SolidCraft cannot repeat this one by a parameter's count, so editing the parameters will not change it"
-                ),
+                    "a loop whose count is `{expression}` runs {count} {word_time} and is written as {count} {word_shape}: SolidCraft cannot repeat this one by a parameter's count, so editing the parameters will not change it",
+                word_time = if count == 1 { "time" } else { "times" },
+                word_shape = if count == 1 { "shape" } else { "shapes" }),
             );
         }
     }

@@ -32,6 +32,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        input_after: None,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
@@ -80,11 +81,17 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
     )]);
     let region = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:sketch-entity#1"}],"holes":[]}}}}]}});
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
-        region;
+        region.clone();
+    // Shared projection keeps the explicit region; loft consumes whole loop indices.
+    let projected = Sketches::new(&doc["design"]);
+    assert_eq!(
+        projected.selected(&region, "test:design:sketch#1"),
+        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
+    );
     let row = operand(&doc).unwrap();
     assert_eq!(
         row["sections"][0]["value"],
-        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
+        json!({"kind":"sketch_profiles","value":{"sketch":"test:design:sketch#1","profiles":[0]}})
     );
     doc["design"]["sketches"][0]["owner"] = json!("loft");
     assert!(operand(&doc).unwrap_err().contains("not available before"));
@@ -110,6 +117,7 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
         Ok(projected.selected(&selection, sketch))
     };
     let selections = Selections {
+        input_after: None,
         profile: &profile,
         faces: &|_| Err("no topology".into()),
         projected: &projected,

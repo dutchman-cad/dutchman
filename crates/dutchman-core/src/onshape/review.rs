@@ -106,6 +106,19 @@ pub(super) fn decode(bytes: &[u8]) -> ResultModel {
     ResultModel { model, report }
 }
 
+// Admission checks for typed operations exercise the codec boundary directly:
+// the established public fallback deliberately refuses thin-wall conversion.
+pub(super) fn decode_codec(bytes: &[u8]) -> ResultModel {
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut report,
+    )
+    .unwrap();
+    ResultModel { model, report }
+}
+
 pub(super) fn wire(result: &ResultModel) -> Value {
     let mut wire = crate::ir_wire::to_value(result.ir()).unwrap();
     wire["model"]["features"]
