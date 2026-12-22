@@ -556,8 +556,9 @@ class SharedExpressions(unittest.TestCase):
 
     def test_the_same_values_and_refusals(self):
         world, core = load()
-        with open(os.path.join(os.path.dirname(__file__), '..', 'expressions.json'),
-                  encoding='utf-8') as stream:
+        path = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'dutchman-solidcraft',
+                            'tests', 'expressions.json')
+        with open(path, encoding='utf-8') as stream:
             table = json.load(stream)
         known = {p['name']: p for p in table['parameters']}
 
