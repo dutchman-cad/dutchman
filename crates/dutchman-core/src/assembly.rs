@@ -4387,10 +4387,46 @@ fn slice(
         HistoryOwner::Root => Some(IDENTITY),
         HistoryOwner::Unknown => None,
     };
+    // A component without bodies of its own becomes no part, so no slice would hold the steps it
+    // owns. Such a step belongs to the one part holding every body it built, when both
+    // components have the same place: its sketches and planes are then in that part's coordinates.
+    let bodiless: BTreeSet<&str> = wire
+        .get("product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("bodies")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .collect();
+    let occurrences = wire
+        .get("occurrences")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let adopted = |row: &Value| {
+        definition.is_some()
+            && product_definition(row, &root_definitions).is_some_and(|owner| {
+                Some(owner) != definition
+                    && bodiless.contains(owner)
+                    && row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_none_or(|ids| {
+                            ids.iter()
+                                .all(|id| id.as_str().is_some_and(|id| bodies.contains(&id)))
+                        })
+                    && here_world
+                        .zip(single_world(occurrences, Some(owner)))
+                        .is_some_and(|(here, there)| poses::close(&here, &there))
+            })
+    };
     // Explicit ownership takes precedence over output links from older files.
     let foreign = |row: &Value| {
         if let Some(owner) = product_definition(row, &root_definitions) {
-            return Some(owner) != definition;
+            return Some(owner) != definition && !adopted(row);
         }
         // A root sketch has no ownership field: repeated parts must resolve its instance
         // before following its binder, just as for a sketch with an explicit foreign owner.
@@ -4558,6 +4594,28 @@ fn slice(
                     .map(str::to_owned),
             );
         }
+        // A projected native row can omit the profile that its design operation
+        // still names (for example, an extrude with an unsupported extent). Keep
+        // those dependencies too, so slicing does not introduce a missing sketch.
+        for feature in &model.ir.design.features {
+            if !keep.contains_key(feature.id.as_str()) {
+                continue;
+            }
+            let Some(entry) = rows.get(feature.id.as_str()) else {
+                continue;
+            };
+            if !owned(entry.row.value()?.as_ref()) {
+                continue;
+            }
+            let value = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            let mut refs = Vec::new();
+            strings(&value, &mut refs);
+            used.extend(
+                refs.into_iter()
+                    .filter(|id| rows.get(*id).is_some_and(|entry| entry.arena == "sketches"))
+                    .map(str::to_owned),
+            );
+        }
         for sketch in used.iter().map(String::as_str) {
             let Some(builders) = binders.get(sketch) else {
                 continue;
@@ -4615,11 +4673,23 @@ fn slice(
                 )?,
             };
             let Some(movement) = movement else { continue };
+            if let Some((id, _)) = rows.get_key_value(sketch) {
+                keep.insert(id.as_str(), ());
+            }
             carried.insert(sketch.to_owned(), movement);
             for id in builders {
                 keep.insert(id, ());
                 carried_features.insert((*id).to_owned());
             }
+        }
+    }
+    // The steps this part takes over become its own.
+    for id in keep.keys() {
+        let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
+            continue;
+        };
+        if adopted(entry.row.value()?.as_ref()) {
+            carried_features.insert((*id).to_owned());
         }
     }
     // Bindings point to topology, rather than topology pointing to its bindings.
@@ -4681,6 +4751,16 @@ fn typed_part(
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
     history_slice::parameters(&mut ir.design, &source.design)?;
+    // A sketch Dutchman could not project has no model row to keep it by. Its feature still names
+    // it, and the report of that feature needs the sketch the design states.
+    let builders: BTreeSet<&str> = ir.design.features.iter().map(|f| f.id.as_str()).collect();
+    ir.design.sketches = source
+        .design
+        .sketches
+        .iter()
+        .filter(|sketch| kept(sketch.id.as_str()) || builders.contains(sketch.owner.as_str()))
+        .cloned()
+        .collect();
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -6311,6 +6391,239 @@ mod tests {
         assert!(!feature_ids(block).contains(&builder));
     }
 
+    /// The slice of `Block`, beside a component `Other` whose step 2 built `outputs`. `Other`
+    /// is placed at `x` along Block's x axis and holds a body of its own when `with_body`.
+    fn block_beside_other(outputs: &[&str], x: f64, with_body: bool) -> Model {
+        use crate::design_history::tests as design;
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(
+                        1,
+                        "Block",
+                        design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                    ),
+                    design::feature(
+                        2,
+                        "Other",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "other",
+            with_body,
+            0,
+        );
+        let mut document = placed_document(&model);
+        document["model"]["occurrences"][1]["transform"][0][3] = json!(x);
+        let body = document["model"]["product_definitions"][0]["bodies"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let outputs: Vec<&str> = outputs
+            .iter()
+            .map(|id| if *id == "own" { body.as_str() } else { *id })
+            .collect();
+        document["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == design::feature_id(2))
+            .unwrap()["outputs"] = json!(outputs);
+        let slices = slicing::Index::value(&document).unwrap();
+        slice(
+            &model,
+            &slices,
+            &[body.as_str()],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_part_takes_over_the_steps_of_a_component_without_bodies() {
+        use crate::design_history::tests as design;
+        let part = block_beside_other(&["own"], 0.0, false);
+        let step = part
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|row| row.id.as_str() == design::feature_id(2))
+            .expect("the step that built the part's body is kept");
+        assert_eq!(
+            step.component.as_ref().map(|id| id.as_str()),
+            Some("f3d:model:component#block")
+        );
+        assert!(part
+            .ir
+            .design
+            .sketches
+            .iter()
+            .any(|sketch| sketch.id.as_str() == design::sketch_id(2)));
+    }
+
+    #[test]
+    fn a_part_leaves_steps_it_cannot_prove_its_own() {
+        use crate::design_history::tests as design;
+        for (part, why) in [
+            (
+                block_beside_other(&["own"], 30.0, false),
+                "the components have different places",
+            ),
+            (
+                block_beside_other(&["own", "synthetic:copy:body#copy"], 0.0, false),
+                "the step also built a body outside the part",
+            ),
+            (
+                block_beside_other(&["own"], 0.0, true),
+                "the step's component is a part itself",
+            ),
+            (
+                block_beside_other(&[], 0.0, false),
+                "the step built no body",
+            ),
+        ] {
+            assert!(
+                !part
+                    .ir
+                    .design
+                    .features
+                    .iter()
+                    .any(|row| row.id.as_str() == design::feature_id(2)),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_extrude_keeps_its_foreign_profile_sketch() {
+        use crate::design_history::tests as design;
+        let (model, builder) = with_layout_sketch(0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        // A missing extent leaves the projected operation native, without its
+        // profile reference. The original design still names the layout sketch.
+        feature["definition"]["operation"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("span");
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let block = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        let document = placed_document(&model);
+        let slices = slicing::Index::value(&document).unwrap();
+        let body_ids: Vec<_> = block
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        slice(
+            &model,
+            &slices,
+            &body_ids,
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .expect("the foreign-profile history slice must be readable");
+        assert!(feature_ids(block).contains(&builder));
+        // Once the extent is supplied, projection must reach the extrude with
+        // the foreign sketch already present in the sliced history.
+        let mut wire = crate::ir_wire::to_value(&block.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        feature["definition"]["operation"]["value"]["span"] = design::blind(4.0);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = crate::design_history::project(&ir, &mut Report::default()).unwrap();
+        let extrude = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == design::feature_id(1))
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["kind"], "extrude",
+            "{extrude}"
+        );
+    }
+
+    #[test]
+    fn an_ownerless_row_without_outputs_does_not_carry_a_foreign_profile() {
+        use crate::design_history::tests as design;
+        let (model, builder) = with_layout_sketch(0);
+        let mut document = placed_document(&model);
+        let body = document["model"]["product_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "f3d:model:component#block")
+            .unwrap()["bodies"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let features = document["model"]["features"].as_array_mut().unwrap();
+        let row = features
+            .iter_mut()
+            .find(|row| row["id"] == design::feature_id(1))
+            .unwrap();
+        row.as_object_mut().unwrap().remove("product_definition");
+        row["outputs"] = json!([]);
+        // An owned consumer reaches the ownerless row, so it is retained in
+        // the slice, but this does not establish ownership of its profile.
+        features.push(json!({
+            "id":"test:model:feature#consumer", "name":"Consumer",
+            "product_definition":"f3d:model:component#block", "outputs":[body],
+            "definition":{"kind":"operation","value":{"kind":"native","value":{
+                "kind":"synthetic:consumer","parameters":{"source":design::feature_id(1)}
+            }}}
+        }));
+        let slices = slicing::Index::value(&document).unwrap();
+        let part = slice(
+            &model,
+            &slices,
+            &[body.as_str()],
+            HistoryOwner::Definition("f3d:model:component#block"),
+            "Block".to_owned(),
+            true,
+        )
+        .unwrap();
+        assert!(part
+            .ir
+            .design
+            .features
+            .iter()
+            .any(|row| row.id.as_str() == design::feature_id(1)));
+        assert!(!feature_ids(&part).contains(&builder));
+        // The row still names the sketch, so the sketch stays, where its own component puts it.
+        let frame = |wire: &Value| wire["model"]["sketches"][0]["placement"]["frame"].clone();
+        let kept = crate::ir_wire::to_value(&part.ir).unwrap();
+        assert!(frame(&kept).is_object());
+        assert_eq!(frame(&kept), frame(&document));
+    }
+
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
     /// A second, unused profile lies far away, so checking the whole sketch would fail.
     fn repeated_sketch_part(instances: [f64; 2], selection: Value) -> Model {
@@ -6895,6 +7208,33 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn a_component_slice_keeps_the_sketch_of_a_kept_feature_without_a_model_sketch() {
+        use crate::design_history::tests as design;
+        let model = with_history();
+        let document = crate::ir_wire::to_value(&model.ir).unwrap();
+        let slices = slicing::Index::value(&document).unwrap();
+        let owner = design::feature_id(1);
+        let keep = BTreeMap::from([(owner.as_str(), ())]);
+        let part = typed_part(
+            &model,
+            &slices,
+            &keep,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(part.design.sketches.len(), 1);
+        assert_eq!(part.design.sketches[0].id.as_str(), design::sketch_id(1));
+        assert_eq!(part.design.sketch_entities.len(), 4);
+        assert!(!part
+            .design
+            .sketches
+            .iter()
+            .any(|s| s.id.as_str() == design::sketch_id(2)));
     }
 
     #[test]
