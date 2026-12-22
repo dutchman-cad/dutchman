@@ -311,9 +311,7 @@ fn operation(
             let mut entities = Vec::new();
             for pick in picks {
                 let target = pick.get("target").ok_or("its contour target is missing")?;
-                if kind(target) != Some("sketch_entity")
-                    || pick.as_object().is_none_or(|v| v.len() != 1)
-                {
+                if kind(target) != Some("sketch_entity") || super::json::clear_pick(pick).is_err() {
                     return Err("its contour profile is not an ordered sketch-entity chain".into());
                 }
                 let id = payload(target)
@@ -485,7 +483,7 @@ fn profile(value: &Value) -> Result<Value, String> {
     let target = pick
         .get("target")
         .ok_or("its sheet profile target is missing")?;
-    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
+    if kind(target) != Some("sketch") || super::json::clear_pick(pick).is_err() {
         return Err("its sheet profile is not one whole sketch".into());
     }
     Ok(json!({"kind":"sketch", "value":payload(target)}))
@@ -567,7 +565,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             }
             payload(identity)
         } else {
-            if kind(target) != Some("edge") || pick.as_object().is_none_or(|v| v.len() != 1) {
+            if kind(target) != Some("edge") || super::json::clear_pick(pick).is_err() {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(target)

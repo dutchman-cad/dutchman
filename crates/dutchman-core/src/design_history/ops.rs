@@ -494,12 +494,8 @@ pub(super) fn profile<'a>(
             }
             _ => false,
         };
-        if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
-        {
+        super::json::clear_pick(pick)?;
+        if !same {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -1651,6 +1647,17 @@ fn revolve(
                             .map_err(|reason| {
                             format!("its revolve axis sketch reference is not projected: {reason}")
                         })?;
+                        let axis_picks = selection
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .ok_or("its revolve axis picks are missing")?;
+                        for pick in axis_picks {
+                            let id = pick
+                                .pointer("/target/value")
+                                .and_then(Value::as_str)
+                                .ok_or("its revolve axis identity is missing")?;
+                            sketches.check_axis(sketch, id, origin, direction)?;
+                        }
                         if !dependencies.iter().any(|id| id == carrier) {
                             dependencies.push(carrier.to_owned());
                         }
@@ -3844,6 +3851,99 @@ mod revolve_axis_boundary_tests {
                 &Binder::new(&Value::Null),
             )
             .unwrap();
+            for native in [false, true] {
+                for sense in [-1.0, 1.0] {
+                    let mut labeled = operation.clone();
+                    if native {
+                        labeled["axis"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+                            ["native"] =
+                            json!({"codec":"f3d","value":{"kind":"integers","value":[42]}});
+                    }
+                    labeled["axis"]["resolved"]["direction"]["y"] = json!(sense);
+                    let result = revolve(
+                        &labeled,
+                        &feature_id(2),
+                        &plan,
+                        &sketches,
+                        &Binder::new(&Value::Null),
+                    )
+                    .unwrap()
+                    .0;
+                    assert_eq!(
+                        result["value"]["construction"]["value"]["axis"]["direction"]["y"],
+                        sense
+                    );
+                    labeled["axis"]["resolved"]["origin"]["x"] = json!(8.0);
+                    assert!(revolve(
+                        &labeled,
+                        &feature_id(2),
+                        &plan,
+                        &sketches,
+                        &Binder::new(&Value::Null)
+                    )
+                    .unwrap_err()
+                    .contains("contradicts"));
+                }
+            }
+            let mut other = design.clone();
+            let (other_sketch, mut other_entities) = square_sketch(2, 3);
+            for e in &mut other_entities {
+                e["construction"] = json!(false);
+            }
+            other["sketches"].as_array_mut().unwrap().push(other_sketch);
+            other["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .extend(other_entities.clone());
+            other["features"].as_array_mut().unwrap().insert(1, json!({"id":feature_id(3),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}}));
+            other["containers"][0]["value"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .insert(1, json!({"kind":"feature","value":feature_id(3)}));
+            let mut other_operation = operation.clone();
+            other_operation["axis"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+                ["target"]["value"] = other_entities[3]["id"].clone();
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(0.0);
+            let (other_row, other_dependencies) = revolve(
+                &other_operation,
+                &feature_id(2),
+                &Plan::new(&other).unwrap(),
+                &Sketches::new(&other),
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                other_row["value"]["construction"]["value"]["axis"]["reference"]["value"],
+                json!({"sketch":sketch_id(2),"curves":[other_entities[3]["id"]]})
+            );
+            assert_eq!(other_dependencies, [feature_id(1), feature_id(3)]);
+            other_operation["axis"]["resolved"]["origin"]["x"] = json!(8.0);
+            assert!(revolve(
+                &other_operation,
+                &feature_id(2),
+                &Plan::new(&other).unwrap(),
+                &Sketches::new(&other),
+                &Binder::new(&Value::Null)
+            )
+            .unwrap_err()
+            .contains("contradicts"));
+            let mut circular = design.clone();
+            let axis_entity = circular["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["id"] == axis_id)
+                .unwrap();
+            axis_entity["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":2.0}}});
+            assert!(Sketches::new(&circular)
+                .check_axis(
+                    &sketch_id(1),
+                    axis_id.as_str().unwrap(),
+                    [0.0; 3],
+                    [0.0, 1.0, 0.0]
+                )
+                .unwrap_err()
+                .contains("straight line"));
             assert_eq!(dependencies, [feature_id(1)]);
             assert_eq!(
                 row["value"]["construction"]["value"]["profile"]["kind"],

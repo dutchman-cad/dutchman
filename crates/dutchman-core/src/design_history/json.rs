@@ -100,6 +100,27 @@ pub(super) fn native_pick_text(pick: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// A clear target may carry an opaque codec name, but no other pick semantics.
+/// Text, integer, and byte names identify source records, not design identities;
+/// comparing their spelling with a typed ID would invent a contradiction.
+pub(super) fn clear_pick(pick: &Value) -> Result<(), String> {
+    let fields = pick.as_object().ok_or("its pick is not an object")?;
+    if !fields.contains_key("target") || fields.keys().any(|k| k != "target" && k != "native") {
+        return Err("its pick states qualifiers beyond its target and native label, which are not supported yet".into());
+    }
+    if let Some(native) = fields.get("native") {
+        if !matches!(
+            pick.get("target").and_then(kind),
+            Some("sketch" | "sketch_entity" | "sketch_region" | "sketch_loop_region" | "native")
+        ) {
+            return Err("a native label beside this target is not supported yet".into());
+        }
+        serde_json::from_value::<cadmpeg_ir::design::names::NativeName>(native.clone())
+            .map_err(|_| "its native label states more than an opaque codec name or contradicts the clear target; not supported yet".to_owned())?;
+    }
+    Ok(())
+}
+
 /// Append only a bounded kind/family label, never a feature or entity name.
 pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
     match label.filter(|label| {
@@ -134,5 +155,30 @@ mod reason_tests {
             assert_eq!(kind_reason("stop", Some(label)), "stop");
         }
         assert_eq!(kind_reason("stop", None), "stop");
+    }
+}
+
+#[cfg(test)]
+mod clear_pick_tests {
+    use super::*;
+    #[test]
+    fn revolve_native_labels_are_opaque_and_qualifiers_still_refuse() {
+        for target in [
+            json!({"kind":"sketch","value":"s"}),
+            json!({"kind":"sketch_entity","value":"e"}),
+            json!({"kind":"sketch_region","value":{"sketch":"s"}}),
+            json!({"kind":"sketch_loop_region","value":{"sketch":"s"}}),
+        ] {
+            for label in [
+                json!({"kind":"text","value":"source name"}),
+                json!({"kind":"integers","value":[42]}),
+                json!({"kind":"bytes","value":"AQI="}),
+            ] {
+                let mut pick = json!({"target":target,"native":{"codec":"f3d","value":label}});
+                assert!(clear_pick(&pick).is_ok());
+                pick["orientation"] = json!("reverse");
+                assert!(clear_pick(&pick).is_err());
+            }
+        }
     }
 }
