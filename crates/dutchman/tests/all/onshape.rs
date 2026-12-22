@@ -1672,7 +1672,6 @@ fn sketch_only_features() -> Value {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1934: Onshape distance dimensions arrive as native constraints"]
 fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
@@ -2352,9 +2351,12 @@ fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_co
         "native"
     );
     assert!(model.source_step.is_some());
-    assert!(report.losses().iter().any(|loss| loss.subject == "Sketch"
-        && loss.code.as_deref() == Some("onshape/history.not-supported")
-        && loss.detail.contains("kept the final STEP geometry")));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("Sketch")
+            && loss.code.as_deref() == Some("onshape/history.not-supported")
+            && loss.detail.contains("kept the final STEP geometry")));
 }
 
 /// Answers each endpoint from the fixtures, so a document of any size can be fetched.
