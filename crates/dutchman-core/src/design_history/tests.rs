@@ -4144,14 +4144,116 @@ fn first_body_output_reuses_the_timeline_proof_for_all_swept_readers() {
         if !works {
             assert_eq!(normalized, output);
         }
-        for bodies in [json!([]), json!(["test:body#1"])] {
-            plan.input_topologies = vec![json!({"input_of":feature_id(2),"bodies":bodies})];
-            let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
-            assert_eq!(
-                normalized["boolean"]["kind"] == "new_body",
-                works && bodies.as_array().unwrap().is_empty()
+        plan.stored_inputs.insert(feature_id(2));
+        let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
+        assert_eq!(normalized, output);
+    }
+}
+
+#[test]
+fn a_stored_input_state_that_is_not_proven_empty_keeps_the_join() {
+    let mut op = revolve(
+        1,
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":lit(json!(1.0))}}),
+    );
+    op["value"]["output"] = output(unread_join());
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Revolve", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let cube = serde_json::to_string(&ir.geometry).unwrap();
+    let mut empty: Value = serde_json::from_str(&cube).unwrap();
+    for arena in empty.as_object_mut().unwrap().values_mut() {
+        *arena = json!([]);
+    }
+    // 334 cubes hold 2004 faces, past the bound on a sampled input state.
+    let mut large = empty.clone();
+    for n in 0..334 {
+        let copy: Value = serde_json::from_str(
+            &cube.replace("synthetic:cube:", &format!("synthetic:earlier{n}:")),
+        )
+        .unwrap();
+        for (arena, rows) in copy.as_object().unwrap() {
+            large[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().iter().cloned());
+        }
+    }
+    for case in ["empty", "large", "ambiguous", "unreadable"] {
+        let records = if case == "large" { &large } else { &empty };
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id":"test:design:evaluation#input", "scope":SCOPE, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(1)}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,
+                "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        }]);
+        let mut ir = crate::ir_wire::from_value(wire).unwrap();
+        let evaluation = ir.design.evaluations[0].clone();
+        match case {
+            "ambiguous" => {
+                let mut second = evaluation;
+                second.id = serde_json::from_value(json!("test:design:evaluation#other")).unwrap();
+                ir.design.evaluations.push(second);
+            }
+            "unreadable" => {
+                // A state based on itself never resolves.
+                ir.design.evaluations[0].content.as_mut().unwrap().base =
+                    cadmpeg_ir::design::evaluation::StateBase::Evaluation(evaluation.id);
+            }
+            _ => {}
+        }
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let rows = rows(&ir);
+        let row = operation(rows.last().unwrap());
+        if case == "empty" {
+            assert_eq!(row["value"]["op"], "new_body");
+        } else {
+            assert_eq!(row["kind"], "native", "{case}");
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)
+                        && loss.subject == "Revolve"),
+                "{case}"
             );
         }
+    }
+}
+
+#[test]
+fn first_body_eligibility_is_kept_per_component_across_interleaved_features() {
+    let members = [
+        (1, "a", "sketch"),
+        (2, "b", "extrude"),
+        (3, "a", "revolve"),
+        (4, "b", "revolve"),
+        (5, "a", "revolve"),
+    ];
+    let design = json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline",
+            "members":members.map(|(n, _, _)| json!({"kind":"feature","value":feature_id(n)}))}}],
+        "features":members.map(|(n, component, kind)| json!({"id":feature_id(n),
+            "component":component,"definition":{"operation":{"kind":kind,"value":{}}}})),
+    });
+    let plan = super::Plan::new(&design).unwrap();
+    assert_eq!(
+        plan.after_possible_body,
+        BTreeSet::from([feature_id(4), feature_id(5)])
+    );
+    for (n, first) in [(3, true), (4, false), (5, false)] {
+        let normalized =
+            super::ops::first_body_output(&output(unread_join()), &feature_id(n), &plan);
+        assert_eq!(normalized["boolean"]["kind"] == "new_body", first, "{n}");
     }
 }
 

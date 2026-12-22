@@ -643,6 +643,18 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// A join into the input state whose target picks the source does not state.
+pub(super) fn unread_join_output(output: &Value) -> bool {
+    output.get("boolean").is_some_and(|boolean| {
+        kind(boolean) == Some("apply")
+            && boolean.get("op").and_then(kind) == Some("join")
+            && boolean
+                .pointer("/targets/picks/kind")
+                .and_then(Value::as_str)
+                == Some("unread")
+    })
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -676,61 +688,27 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                let mut inputs = plan
-                    .input_topologies
-                    .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
-                if let (Some(input), None) = (inputs.next(), inputs.next()) {
-                    if input
-                        .get("bodies")
-                        .and_then(Value::as_array)
-                        .is_some_and(|bodies| {
-                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
-                        })
-                    {
-                        return Ok(match op {
-                            "join" => "join",
-                            "cut" => "cut",
-                            _ => "intersect",
-                        });
-                    }
+                if plan.single_body_inputs.contains(feature) {
+                    return Ok(match op {
+                        "join" => "join",
+                        "cut" => "cut",
+                        _ => "intersect",
+                    });
                 }
             }
         }
     }
-    if kind(boolean) != Some("apply")
-        || boolean.get("op").and_then(kind) != Some("join")
-        || boolean
-            .pointer("/targets/picks/kind")
-            .and_then(Value::as_str)
-            != Some("unread")
-    {
+    if !unread_join_output(output) {
         return required_op(output);
     }
     if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
-    let position = plan.positions.get(feature).ok_or(refusal)?;
-    let earlier_body = plan.positions.iter().any(|(id, earlier)| {
-        earlier < position
-            && plan.owners.get(id) == plan.owners.get(feature)
-            && !matches!(
-                plan.features
-                    .get(id)
-                    .and_then(|f| f.pointer("/definition/operation"))
-                    .and_then(kind),
-                Some("sketch" | "datum")
-            )
-    });
-    let cached_body = plan.input_topologies.iter().any(|state| {
-        state.get("input_of").and_then(Value::as_str) == Some(feature)
-            && state
-                .get("bodies")
-                .and_then(Value::as_array)
-                .is_some_and(|b| !b.is_empty())
-    });
-    if earlier_body || cached_body {
+    if !plan.positions.contains_key(feature)
+        || plan.after_possible_body.contains(feature)
+        || plan.stored_inputs.contains(feature)
+    {
         return Err(refusal.into());
     }
     if output.get("body") != Some(&json!({"kind":"solid"}))
@@ -3236,11 +3214,14 @@ mod boolean_target_tests {
             "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));
+        plan.index_input_states();
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
         plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
+        plan.index_input_states();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);
         plan.input_topologies.push(plan.input_topologies[0].clone());
+        plan.index_input_states();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
     }
 
