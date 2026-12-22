@@ -430,3 +430,5 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+Sheet-metal rule applications validate thickness, inside bend radius and K-factor without rebuilding geometry; a single preceding rule in the same timeline can supply omitted wall and flange operands. Ambiguous rules and body selections retain a named refusal.
