@@ -93,6 +93,15 @@ impl Mapped {
     }
 }
 
+/// Whether cadmpeg has identified SolidWorks text without its outline.
+pub(super) fn unread_text(entity: &Value) -> bool {
+    entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("native")
+        && entity
+            .pointer("/geometry/native_kind")
+            .and_then(Value::as_str)
+            == Some("sldprt:sketch-text")
+}
+
 /// Maps a sketch feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -1347,6 +1356,14 @@ impl Builder {
                 }
             }
             "external_reference" | "native" => {
+                if unread_text(entity) {
+                    report.push(
+                        Severity::Degraded,
+                        "sketch",
+                        "a sketch text is left out: its outline is not read",
+                    );
+                    return Ok(());
+                }
                 let why = match kind {
                     "external_reference" => {
                         "an external sketch reference has no solved sketch-space geometry"

@@ -111,6 +111,20 @@ fn profile_curve(entity: &Value) -> bool {
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
 }
 
+/// Check the source entities, before any helper curves can be demoted or copied.
+fn whole_sketch_without_text(ctx: &Context, sketch: &str) -> Result<(), String> {
+    if sketch_entities(ctx, sketch).into_iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && super::sketch::unread_text(entity)
+    }) {
+        return Err(
+            "its sketch contains text whose outline is not read; extruding only the other lines would build a different shape"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// The sketch a profile reference uses, and the SolidCraft profile selection for it.
 pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String, Value), String> {
     let profile = planar(profile.ok_or("it has no profile")?);
@@ -132,6 +146,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                     .pointer("/sketch/sketch")
                     .and_then(Value::as_str)
                 {
+                    whole_sketch_without_text(ctx, sketch)?;
                     if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
                         return Err(
                             "its sketch feature has no resolved non-construction profile curves; this is not supported yet"
@@ -148,6 +163,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
     }
     if kind == "sketch" {
         let sketch = value.as_str().ok_or("its profile sketch is malformed")?;
+        whole_sketch_without_text(ctx, sketch)?;
         if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
             return Err(
                 "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"
@@ -212,6 +228,7 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         // Native picks carry no neutral point or index. Infer only a single material
         // region, including a surrounding loop with holes under even-odd nesting.
         "sketch_selection" => {
+            whole_sketch_without_text(ctx, sketch)?;
             let count = profile_count(ctx, sketch);
             let source = ctx
                 .row("sketches", sketch)
