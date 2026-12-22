@@ -31,10 +31,15 @@ for name in dutchman dutchman-mcp dutchman-gui dutchman-sync dutchman-web dutchm
     continue
   fi
   # A library that isn't installed here, such as one for the desktop, is fine. A version of an
-  # installed library that is too old is not.
-  needs=$(ldd "$program" 2>&1 || true)
+  # installed library that is too old is not, and neither is a program the loader can't read at
+  # all, such as one for another processor.
+  readable=1
+  needs=$(ldd "$program" 2>&1) || readable=0
   if grep -F "version \`" <<<"$needs" >&2; then
     echo "$name doesn't start here: it needs a newer system" >&2
+    failed=1
+  elif [[ $readable == 0 ]]; then
+    echo "$name can't be read here: $needs" >&2
     failed=1
   fi
 done
@@ -42,7 +47,11 @@ done
 /release/dutchman --version
 /release/dutchman-sync --version
 /release/dutchman-web --version
-echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | /release/dutchman-mcp | grep -q '"result"'
+answer=$(echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' | /release/dutchman-mcp) || exit 1
+if [[ $answer != *'"result"'* ]]; then
+  echo "dutchman-mcp doesn't answer here: $answer" >&2
+  exit 1
+fi
 echo "all programs start"
 IN_CONTAINER
 done
