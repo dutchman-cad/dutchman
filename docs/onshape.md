@@ -889,9 +889,52 @@ Fetch troubleshooting:
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
 
+Design-layer fillets with an unstated section profile use the ordinary circular
+profile, including when the optional profile is serialized as null. Explicit
+unsupported profiles still retain the original geometry with a named reason.
+
+Typed thin extrusion writer fixtures retain the complete design timeline and sketch
+producer. When ordinary solid-profile projection refuses a thin feature, the writer
+checks its typed wall operands and reports unsupported profile or curve picks by name.
+Other projection refusals still preserve the final geometry.
+
+Stored historical topology is resolved with cadmpeg’s state resolver, including inherited
+records and removals. History projection shares one resolver for each conversion.
+
+Native edge picks require a proved producing feature even when an input evaluation
+names the edge. Resolving native picks in an input state preserves their stated
+producer as a history dependency.
+
+History projection preserves codec refusals for contradictory topology producers
+and repeated feature identities. Holes marked with unstated controls remain native
+features, so assumed drill points and thread controls are not replayed as stated
+settings. A resolved revolve axis gains a producer dependency only when one input
+line and a recorded creation transition prove it.
+
 ### Incomplete bundles
 
 If a derived Part Studio is missing or a Part Studio response is truncated,
 Dutchman names the missing or unreadable data in the conversion report. Parts
 available in the final STEP export still convert; unavailable history is reported
 as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.
+
+Derived Boolean operations resolve bodies from the recorded input evaluation.
+Projected history omits input topology for refused opaque operations and blends, preserving
+the decoded evaluation records for inspection.
+
+A point-only hole sketch needs no circle-center filter. When its target is unread,
+a sole earlier new-body extrusion can supply the target only after the writer
+proves a bounded cap and an inward drilling direction. Isolated sketch points
+do not contribute to the extrusion boundary.
+
+Captured design retention follows sketch entity and constraint membership even
+when a sketch has no explicit loop list, so linked companions keep editable profiles.
+Successive holes retain the original extrusion entry proof because they only remove
+material from that body.
+
+Older targets can reuse a proved alias of a globally unique existing body name
+for a Derived Boolean. Unnamed or ambiguous results still need the existing
+scoped-body support and identity checks.
+
+Variable assignment steps with decoded design parameters retain their expressions without
+changing geometry. Position-scoped reassignment of the same variable name is not supported yet.

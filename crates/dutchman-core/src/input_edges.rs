@@ -427,23 +427,28 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     if evaluations.next().is_some()
         || evaluation.get("status")?.as_str()? != "current"
         || evaluation.get("configuration").is_some()
-        || evaluation.pointer("/content/base/kind")?.as_str()? != "empty"
     {
         return None;
     }
-    let delta = evaluation.pointer("/content/delta")?;
-    // Composed, removed or separately posed records need the state composer.
-    for key in ["removed", "poses", "instance_bodies", "names"] {
-        if !delta.get(key)?.as_array()?.is_empty() {
-            return None;
-        }
+    let id = evaluation.get("id")?.as_str()?;
+    let evaluation = ir
+        .design
+        .evaluations
+        .iter()
+        .find(|row| row.id.as_str() == id)?;
+    let state = ir
+        .evaluation_resolver()
+        .resolve(
+            &evaluation.id,
+            &cadmpeg_core::decode::ResourceLimits::desktop(),
+        )
+        .ok()?;
+    if !state.poses().is_empty() || !state.instance_bodies().is_empty() {
+        return None;
     }
-    for key in ["members", "owners"] {
-        if !delta.get(key)?.as_object()?.is_empty() {
-            return None;
-        }
-    }
-    let records = delta.get("records")?;
+    let records = serde_json::to_value(state.records()).ok()?;
+    let mut stored = ir.clone();
+    stored.geometry = state.records().clone();
     let count = records
         .as_object()?
         .values()
@@ -451,8 +456,6 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     if count > LIMIT {
         return None;
     }
-    let mut stored = ir.clone();
-    stored.geometry = serde_json::from_value(records.clone()).ok()?;
     let rows: BTreeMap<&str, &Value> = records
         .as_object()?
         .values()
@@ -1085,60 +1088,76 @@ mod curved_tests {
     #[test]
     fn design_resolved_native_picks_require_unique_dependency_geometry() {
         use crate::design_history::tests::{design_only, feature, sketch_id, square_sketch};
-        let first = square_sketch(1, 1);
-        let mut second = square_sketch(2, 2);
-        // State the dependency in the design frame: model rows are only a view.
-        second.0["plane"]["inputs"] = json!([{
-            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
-            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
-                "picks": {"kind": "named", "value": [{"target": {"kind": "native",
-                    "value": {"within": {"kind": "feature", "value": "test:design:feature#1"}}}}]}}}
-        }]);
         let mut ir = design_only(
             vec![
                 feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
-                feature(2, "Consumer", json!({"kind":"sketch","value":sketch_id(2)})),
+                feature(
+                    2,
+                    "Consumer",
+                    json!({"kind":"fillet","value":{
+                        "sets":[{"kind":"edges","edges":{
+                            "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                                "target":{"kind":"native","value":{"within":{"kind":"feature","value":"test:design:feature#1"}}},
+                                "resolved":[{"kind":"edge","value":"test:geometry:edge#placeholder"}]
+                            }]}
+                        },"section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},"hold":[null,null]}],
+                        "controls":{"corners":[],"limits":[],"transitions":[]},
+                        "native_options":{},"source_settings":{}
+                    }}),
+                ),
             ],
-            vec![first, second],
+            vec![square_sketch(1, 1)],
             None,
         );
         let wire = crate::ir_wire::to_value(&ir).unwrap();
         let edge = wire["geometry"]["edges"][0]["id"].clone();
-        let mut design = json!({"scopes": [{"definition": "test:model:product_definition#root"}], "features": [
-            {"id": "test:design:feature#1"},
-            {"id": "test:design:feature#2", "definition": {"operation": {
-                "kind": "fillet", "value": {"sets": [{"edges": {
-                    "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-                        "target": {"kind": "native", "value": {"within": {"kind": "feature", "value": "test:design:feature#1"}}},
-                        "resolved": [{"kind": "edge", "value": edge}]
-                    }]}
-                }}]}
-            }}}
-        ], "evaluations": [{
-            "status": "current", "scope": "test:model:product_definition#root",
-            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": "test:design:feature#1"}}},
-            "content": {"base": {"kind": "empty"}, "delta": {
-                "removed": [], "poses": [], "instance_bodies": [], "names": [],
-                "members": {}, "owners": {}, "records": wire["geometry"]
+        // Production reads a wire view of this same IR. Store the named
+        // evaluation and the selection there so the shared resolver owns both.
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"]["value"]["sets"][0]["edges"]["picks"]
+            ["value"][0]["resolved"][0]["value"] = edge.clone();
+        design["evaluations"] = json!([{
+            "id":"test:design:evaluation#dependency",
+            "status":"current","scope":design["scopes"][0]["definition"],
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"test:design:feature#1"}}},
+            "content":{"base":{"kind":"empty"},"delta":{
+                "removed":[],"poses":[],"instance_bodies":[],"names":[],
+                "members":{},"owners":{},"records":wire["geometry"]
             }}
-        }]});
+        }]);
+        ir.design = serde_json::from_value(design).unwrap();
+        let design = serde_json::to_value(&ir.design).unwrap();
         let state = resolved_blend_state(&ir, &design, "test:design:feature#2").unwrap();
         assert_eq!(state["edges"], json!([edge]));
         assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
-        let baseline = design.clone();
+        assert!(resolved_blend_input(&ir, "test:design:feature#2")
+            .unwrap()
+            .is_some());
+        let baseline = ir.clone();
+        let mut design = serde_json::to_value(&ir.design).unwrap();
         design["features"][1]["definition"]["operation"]["value"]["sets"][0]["edges"]["picks"]
             ["value"][0]["resolved"][0]["value"] = json!("test:model:edge#missing");
+        ir.design = serde_json::from_value(design).unwrap();
+        let design = serde_json::to_value(&ir.design).unwrap();
         assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
-        design = baseline.clone();
-        design["evaluations"]
-            .as_array_mut()
-            .unwrap()
-            .push(baseline["evaluations"][0].clone());
+        ir = baseline.clone();
+        let mut repeated = ir.design.evaluations[0].clone();
+        repeated.id = serde_json::from_value(json!("test:design:evaluation#duplicate")).unwrap();
+        ir.design.evaluations.push(repeated);
+        let design = serde_json::to_value(&ir.design).unwrap();
         assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
-        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["design"]["sketches"][1]["plane"]["inputs"] = json!([]);
-        ir = crate::ir_wire::from_value(wire).unwrap();
-        assert!(resolved_blend_state(&ir, &baseline, "test:design:feature#2").is_none());
+        ir = baseline;
+        // A refused consumer keeps its native pick, but its projected row
+        // proves no dependency. Geometry alone must not admit that selection.
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"]["value"]["source_settings"] = json!({
+            "dutchman:projection_refusal":{"kind":"text","value":{"kind":"literal","value":"its synthetic dependency is not supported yet"}}
+        });
+        ir.design = serde_json::from_value(design).unwrap();
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        assert_eq!(wire["model"]["features"][1]["dependencies"], json!([]));
+        assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
     }
 
     #[test]

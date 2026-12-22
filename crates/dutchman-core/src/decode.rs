@@ -1037,6 +1037,9 @@ fn decode_native(
         note.code.to_string().rsplit('/').next() != Some("body.construction")
             || !retained.contains(&note.message)
     }));
+    if format == Format::OnshapeBundle {
+        preserve_onshape_refusals(&mut ir, report)?;
+    }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
@@ -2207,6 +2210,38 @@ pub(crate) fn validate_decoded_whole(
     validate_decoded_inner(ir, depth, policy, input_bytes, report, false, true)
 }
 
+/// A color whose source identity is blank names no object, and cadmpeg's checks refuse the whole
+/// document over it. Drop the blank identity, and the color with it where nothing else says what
+/// it belongs to, so the rest of the design still converts.
+fn omit_unnamed_color_owners(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
+    let mut omitted = 0_usize;
+    ir.model.appearance_bindings.retain_mut(|binding| {
+        let blank = matches!(&binding.source_entity_id, Some(id) if id.trim().is_empty());
+        if !blank {
+            return true;
+        }
+        binding.source_entity_id = None;
+        let keep = binding.native_ref.is_some()
+            || !matches!(
+                binding.target.entity,
+                cadmpeg_ir::appearance::AppearanceTarget::Unresolved
+            );
+        omitted += usize::from(!keep);
+        keep
+    });
+    if omitted > 0 {
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            "appearance",
+            "appearance/owner-unnamed",
+            format!(
+                "{omitted} color(s) left out: the file does not name the object they belong to"
+            ),
+        );
+    }
+}
+
 fn validate_decoded_inner(
     ir: &mut cadmpeg_ir::CadIr,
     depth: DecodeDepth,
@@ -2219,6 +2254,7 @@ fn validate_decoded_inner(
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
+    omit_unnamed_color_owners(ir, report);
 
     // Check the model the way cadmpeg's own conversion does before anything is built on it.
     let arena = DecodeArena::new();
@@ -2598,6 +2634,52 @@ fn refuse_validation_features(
     candidate.design.features = serde_json::from_value(features)
         .map_err(|_| "cannot encode refused feature recipes for validation recovery")?;
     Ok(candidate)
+}
+
+/// Preserve codec admission evidence when model-history views are rebuilt later
+/// without the original decode report. The operation and decoded values stay intact.
+fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &Report) -> Result<(), Error> {
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    if let Some(rows) = features.as_array_mut() {
+        for loss in report.losses() {
+            let refusal = match loss.code.as_deref() {
+                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/record.malformed") if loss.detail.starts_with("a feature repeats an earlier feature") =>
+                    Some("its feature identity is ambiguous because the reader found repeated records".to_owned()),
+                _ => None,
+            };
+            let (Some(reason), Some((_, subject))) =
+                (refusal, loss.detail.rsplit_once("; subject: "))
+            else {
+                continue;
+            };
+            for row in rows
+                .iter_mut()
+                .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
+            {
+                // A through bore may retain an unresolved thread-depth control.
+                // Its absent bottom angle does not affect the material cut.
+                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
+                    && row
+                        .pointer("/definition/operation/value/extent/kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("through_all")
+                {
+                    continue;
+                }
+                if let Some(settings) = row
+                    .pointer_mut("/definition/operation/value/source_settings")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    settings.insert("dutchman:projection_refusal".into(), serde_json::json!({"kind":"text","value":{"kind":"literal","value":reason}}));
+                }
+            }
+        }
+    }
+    ir.design.features = serde_json::from_value(features)
+        .map_err(|e| Error::Decode(format!("cannot retain history admission notes: {e}")))?;
+    Ok(())
 }
 
 fn validation_diagnostics(
@@ -3681,6 +3763,45 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn a_color_with_a_blank_owner_does_not_refuse_the_design() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, new_body, square_sketch,
+        };
+        use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
+        use serde_json::json;
+        for (owner, kept) in [("", 0), (" ", 0), ("Boss", 1)] {
+            let boss = feature(1, "Boss", extrude(1, Some(blind(2.0)), new_body()));
+            let mut ir = design_only(vec![boss], vec![square_sketch(1, 1)], None);
+            let appearance: Appearance = serde_json::from_value(json!({
+                "id": "test:model:appearance#red", "properties": {}, "textures": []
+            }))
+            .unwrap();
+            ir.model.appearance_bindings.push(AppearanceBinding {
+                id: serde_json::from_value(json!("test:model:appearance_binding#1")).unwrap(),
+                target: AppearanceTarget::Unresolved.into(),
+                appearance: appearance.id.clone(),
+                precedence: None,
+                source_entity_id: Some(owner.into()),
+                visible: None,
+                channels: Default::default(),
+                native_ref: None,
+            });
+            ir.model.appearances.push(appearance);
+            let mut report = Report::default();
+            validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
+            assert_eq!(ir.model.appearance_bindings.len(), kept);
+            assert_eq!(ir.design.features.len(), 1);
+            assert_eq!(ir.design.sketches.len(), 1);
+            let told = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("appearance/owner-unnamed"))
+                .count();
+            assert_eq!(told, 1 - kept);
+        }
     }
 
     #[test]

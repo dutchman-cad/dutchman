@@ -1470,6 +1470,10 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
                 .and_then(Value::as_str)
                 .is_some_and(|id| ctx.feature_names.contains_key(id))
                 && super::operation_kind(row) != Some("sketch")
+                // Proven holes only remove material from the same bounded body;
+                // they cannot reverse the original extrusion's inward side.
+                && !(super::operation_kind(row) == Some("hole")
+                    && super::operation(row).get("prove_design_entry").and_then(Value::as_bool) == Some(true))
                 && row.get("ordinal").and_then(Value::as_u64)
                     < feature.get("ordinal").and_then(Value::as_u64)
         })
@@ -1777,7 +1781,12 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
         if entity.get("construction").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let curve = base.curve(entity.get("id")?.as_str()?)?;
+        let entity_id = entity.get("id")?.as_str()?;
+        // Isolated sketch points locate geometry but do not bound an extrusion.
+        if matches!(base.shapes.get(entity_id), Some(Shape::Point(_))) {
+            continue;
+        }
+        let curve = base.curve(entity_id)?;
         if curve.kind != "line" {
             return None;
         }
@@ -2067,7 +2076,7 @@ mod tests {
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
-        ctx.target_version = "0.58.0".parse().unwrap();
+        ctx.target_version = "0.60.0".parse().unwrap();
         ctx.feature_names
             .insert("box".to_owned(), "Box1".to_owned());
         ctx.sketches.insert("s".to_owned(), sketch());

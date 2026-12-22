@@ -154,6 +154,16 @@ fn generated_names(
         ) else {
             return Err("its generated body reference is malformed".to_owned());
         };
+        // A decoded input identity can alias an already named final body.
+        // Legacy whole-body naming needs no scoped-body feature, but still
+        // requires the sole-result proof below and a globally unique name.
+        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
+            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
+                .and_then(Value::as_array).is_some_and(|outputs| {
+                    matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
+                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                    }))
+                });
         let resolved = if let Some((_, name)) = ctx
             .generated_bodies
             .iter()
@@ -172,7 +182,7 @@ fn generated_names(
                 .into_iter()
                 .next()
                 .ok_or("it selects no generated bodies")?
-        } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) || named_alias {
             let selected = json!({"kind": "generated", "value": {"bodies": [body]}});
             generated_output_bodies(source, &selected, ctx)?
                 .into_iter()
