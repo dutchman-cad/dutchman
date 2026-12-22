@@ -418,6 +418,22 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
 }
 
 #[test]
+fn an_input_state_is_never_another_scopes_when_the_scope_states_its_own() {
+    let mut wire = cross_stream_blend();
+    let geometry =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    // The second scope states only the result of the step that needs an input.
+    let mut result = state(2, 3, &geometry);
+    result["scope"] = json!("test:design:product-definition#2");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(result);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(input_topology(&ir, &feature_id(3)).is_none());
+}
+
+#[test]
 fn pinned_capture_cannot_supply_a_body_before_its_new_body_extrude() {
     let ir = history(|_, _| Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
@@ -710,6 +726,13 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             vec![state(1, 1, &before), state(2, 2, &after)]
         });
         let target = super::StateIndex::new(&ir).unique_join(&feature_id(2));
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"unread"}}}});
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        plan.collect_join_proofs(&super::StateIndex::new(&ir));
+        assert_eq!(plan.proven_joins.get(&feature_id(2)), target.as_ref());
         assert_eq!(
             target.as_deref(),
             if touch_both {
@@ -892,4 +915,121 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
         )
         .unwrap();
     assert_eq!(*duplicate.state, original);
+}
+
+#[test]
+fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
+    // Generated cubes with generic identities; no imported design or timing bound.
+    let seed = history(|_, _| Vec::new());
+    let mut records = elsewhere(&seed);
+    let template = records.clone();
+    for body in 1..32 {
+        let cube: Value = serde_json::from_str(
+            &template
+                .to_string()
+                .replace("synthetic:earlier:", &format!("synthetic:body{body}:")),
+        )
+        .unwrap();
+        for (arena, rows) in cube.as_object().unwrap() {
+            records[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+    }
+    let count = 64;
+    let ir = design_only(
+        (1..=count)
+            .map(|n| feature(n, "Cut", extrude(n, Some(blind(2.0)), cut())))
+            .collect(),
+        (1..=count).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!((1..=count)
+        .map(|n| state(n, n, &records))
+        .collect::<Vec<_>>());
+    let ir = crate::ir_wire::from_value(wire.clone()).unwrap();
+    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    let index = super::StateIndex::new(&ir);
+    plan.collect_join_proofs(&index);
+    assert!(plan.proven_joins.is_empty());
+    assert_eq!(index.resolve_calls.get(), 0);
+    // The fixture really has resolvable adjacent states: the previous eager loop
+    // would visit them even though no cut can read the resulting proof.
+    assert!(index.unique_join(&feature_id(2)).is_none());
+    assert!(index.resolve_calls.get() >= 2);
+    let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
+    assert!(super::bodies(&index, place.scope, &place.before).is_some());
+}
+
+/// The cube, then a second extrusion that `op` combines with the bodies `picks` name.
+fn combined(op: &str, picks: &Value, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
+    let ir = history(|earlier, _| evaluations(earlier));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}}});
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn twin(records: &Value) -> Value {
+    serde_json::from_str(
+        &records
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:twin:"),
+    )
+    .unwrap()
+}
+
+fn both(records: &Value) -> Value {
+    let mut all = records.clone();
+    for (arena, rows) in twin(records).as_object().unwrap() {
+        let rows = rows.as_array().unwrap().clone();
+        all[arena].as_array_mut().unwrap().extend(rows);
+    }
+    all
+}
+
+#[test]
+fn a_boolean_target_named_by_its_feature_is_the_body_that_feature_made() {
+    for op in ["join", "cut"] {
+        let rows = |pick: Value| {
+            let ir = combined(op, &json!([pick]), |earlier| vec![state(1, 1, earlier)]);
+            crate::design_history::project(&ir, &mut crate::Report::default())
+                .unwrap()
+                .0
+        };
+        let by_feature = rows(
+            json!({"target":{"kind":"feature_result","value":feature_id(1)},
+            "native":{"codec":"inventor","value":{"kind":"text","value":"synthetic"}}}),
+        );
+        let by_body = rows(json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"body","value":"synthetic:earlier:body#0"}]}));
+        assert_eq!(by_feature["features"], by_body["features"]);
+        let made = by_feature["features"].as_array().unwrap();
+        assert!(
+            made.iter()
+                .any(|row| row.pointer("/definition/value/value/op") == Some(&json!(op))),
+            "{by_feature}"
+        );
+    }
+}
+
+#[test]
+fn a_boolean_target_named_by_its_feature_is_refused_without_one_held_body() {
+    let first = json!([{"target":{"kind":"feature_result","value":feature_id(1)}}]);
+    let itself = json!([{"target":{"kind":"feature_result","value":feature_id(2)}}]);
+    let refusal = |picks: &Value, records: fn(&Value) -> Value| {
+        let ir = combined("join", picks, |earlier| {
+            vec![state(1, 1, &records(earlier))]
+        });
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        format!("{rows}{report:?}")
+    };
+    let several = refusal(&first, both);
+    assert!(several.contains("made 2 bodies"), "{several}");
+    let own = refusal(&itself, Value::clone);
+    assert!(own.contains("does not come earlier"), "{own}");
 }
