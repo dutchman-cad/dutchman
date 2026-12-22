@@ -658,6 +658,12 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+Each kept step comes after what it uses. A sketch that a kept step uses for its profile, path,
+guide rail, loft section, hole points, or pattern path stays before that step; when it would come
+later, Dutchman moves it to right before the first step that uses it. Steps keep their names, and
+the report keeps the order of the source. When a step uses a later step that cannot move, such as
+a pattern of a later extrude, the history stops there and the reason names both steps.
+
 When a partial history is checked against the source's stored bodies, each kept body must
 sit where the source has it: within the larger of 1 mm and 2% of its box diagonal when the
 source's position is approximate, or 0.5 mm and 1% when it is exact.

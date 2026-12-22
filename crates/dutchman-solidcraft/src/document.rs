@@ -352,6 +352,11 @@ pub(crate) fn history_design(
         kept.extend(moved);
         features = kept;
     }
+    debug_assert_eq!(
+        crate::history::order::forward(&features),
+        None,
+        "a step is written before what it uses"
+    );
     let next_id = if let Some(occ) = orig_occurrence {
         occ.saturating_add(1)
     } else if live == Live::Whole && wrap_in_occurrence {

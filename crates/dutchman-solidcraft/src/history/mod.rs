@@ -33,6 +33,7 @@ mod modify;
 mod move_body;
 mod move_face;
 mod open_region;
+pub(crate) mod order;
 pub(crate) mod params;
 mod pattern;
 mod primitive;
@@ -941,40 +942,12 @@ impl History {
             }
         }
         for feature in &mut self.features {
+            order::shift_sketches(feature, offset);
             let Some(fields) = feature.as_object_mut() else {
                 continue;
             };
-            for key in ["id", "sketch", "path_sketch"] {
-                if let Some(id) = fields.get(key).and_then(Value::as_u64) {
-                    if key == "path_sketch" && id == 0 {
-                        continue;
-                    }
-                    fields.insert(key.to_owned(), Value::from(id.saturating_add(offset)));
-                }
-            }
-            // Hole locations and pattern paths name their sketch inside their own row.
-            for (parent, key) in [("points", "sketch"), ("pattern", "path_sketch")] {
-                if let Some(sketch) = fields.get_mut(parent).and_then(|row| row.get_mut(key)) {
-                    if let Some(id) = sketch.as_u64() {
-                        *sketch = Value::from(id.saturating_add(offset));
-                    }
-                }
-            }
-            // A loft names the sketch of each section, and a sweep that of each rail.
-            for key in ["sections", "rails"] {
-                let Some(Value::Array(rows)) = fields.get_mut(key) else {
-                    continue;
-                };
-                for row in rows {
-                    if let Some(sketch) = row.get("sketch").and_then(Value::as_u64) {
-                        if let Some(row) = row.as_object_mut() {
-                            row.insert(
-                                "sketch".to_owned(),
-                                Value::from(sketch.saturating_add(offset)),
-                            );
-                        }
-                    }
-                }
+            if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                fields.insert("id".to_owned(), Value::from(id.saturating_add(offset)));
             }
             fields.insert("component".to_owned(), Value::from(component));
             // Feature distances and angles that name a parameter follow its renaming.
@@ -1017,51 +990,11 @@ impl History {
         self.next_id = self.next_id.saturating_add(offset);
     }
 
-    /// The ids of the sketch features some feature of the history is built on.
-    fn used_sketches(&self) -> std::collections::BTreeSet<u64> {
-        let mut used = std::collections::BTreeSet::new();
-        for feature in &self.features {
-            // A hole names the sketch of its places inside its point selection.
-            if let Some(id) = feature.pointer("/points/sketch").and_then(Value::as_u64) {
-                used.insert(id);
-            }
-            for key in ["sketch", "path_sketch"] {
-                if let Some(id) = feature.get(key).and_then(Value::as_u64) {
-                    used.insert(id);
-                }
-            }
-            for key in ["sections", "rails"] {
-                for row in feature
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(id) = row.get("sketch").and_then(Value::as_u64) {
-                        used.insert(id);
-                    }
-                }
-            }
-        }
-        used
-    }
-
     /// The sketch features no feature of the history is built on, in timeline order: with a
     /// stopped history, those whose feature is part of the imported shape, and the ones kept
     /// for reference only.
     pub(crate) fn folded_sketches(&self) -> Vec<u64> {
-        let mut used = self.used_sketches();
-        // A hole drills at the points of its sketch and a pattern follows the curves of its
-        // path sketch, so those sketches must stay before them.
-        used.extend(
-            self.features
-                .iter()
-                .flat_map(|feature| {
-                    ["/points/sketch", "/pattern/path_sketch"].map(|row| feature.pointer(row))
-                })
-                .flatten()
-                .filter_map(Value::as_u64),
-        );
+        let used: BTreeSet<u64> = self.features.iter().flat_map(order::sketches).collect();
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -1073,9 +1006,14 @@ impl History {
     /// The sketch features that should start hidden: those the source hides, those no
     /// feature of the history is built on (kept for reference only), and, for a program that
     /// hides absorbed sketches, those a feature is built on. A sketch the source states visible
-    /// is never listed.
+    /// is never listed. The path of a pattern builds no shape of its own, so it does not count.
     pub(crate) fn hidden_sketches(&self) -> Vec<Value> {
-        let used = self.used_sketches();
+        let used: BTreeSet<u64> = self
+            .features
+            .iter()
+            .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("pattern"))
+            .flat_map(order::sketches)
+            .collect();
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
@@ -1908,6 +1846,7 @@ fn map_checked_until(
         references,
         keep_sketches,
     };
+    order::settle(&mut mapping);
     discard_reference_sketches(&mut mapping);
     mapping
 }
@@ -1927,32 +1866,16 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("sketch"))
         .filter_map(|f| Some((f.get("id")?.as_u64()?, f)))
         .collect();
-    let mut pending: Vec<&Value> = history
+    let mut needed: BTreeSet<u64> = history
         .features
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) != Some("sketch"))
+        .flat_map(order::sketches)
         .collect();
-    let mut needed = std::collections::BTreeSet::new();
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::Object(fields) => {
-                for (key, value) in fields {
-                    if matches!(key.as_str(), "sketch" | "path_sketch") {
-                        if let Some(id) = value.as_u64() {
-                            if needed.insert(id) {
-                                if let Some(sketch) = sketches.get(&id) {
-                                    pending.push(sketch);
-                                }
-                            }
-                        }
-                    }
-                    if value.is_object() || value.is_array() {
-                        pending.push(value);
-                    }
-                }
-            }
-            Value::Array(values) => pending.extend(values),
-            _ => {}
+    let mut pending: Vec<u64> = needed.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if let Some(sketch) = sketches.get(&id) {
+            pending.extend(order::sketches(sketch).filter(|id| needed.insert(*id)));
         }
     }
     let mut removed = Vec::new();
@@ -3758,8 +3681,16 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Keeps the prefix before a failed source feature, plus independently placed sketches.
+/// Keeps the prefix before a failed source feature, plus independently placed sketches, each
+/// before the first step that uses it.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
+    cut_at(mapping, source, reason);
+    order::settle(mapping);
+    discard_reference_sketches(mapping);
+}
+
+/// Drops every step of source row `source` and later that is no sketch.
+fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping
         .features
         .iter()
@@ -3828,7 +3759,6 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     {
         mapping.result = Err(reason);
     }
-    discard_reference_sketches(mapping);
 }
 
 /// Refuses a CADIR wire version the mapping does not know.
