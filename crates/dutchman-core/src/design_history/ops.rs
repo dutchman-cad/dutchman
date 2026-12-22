@@ -713,12 +713,8 @@ fn stated_body_count(plan: &Plan) -> Option<usize> {
     let mut timeline: Vec<_> = plan.positions.iter().collect();
     timeline.sort_by_key(|(_, position)| **position);
     for (id, _) in timeline {
-        let Some(row) = plan.features.get(id) else {
-            return None;
-        };
-        let Some(op) = row.pointer("/definition/operation") else {
-            return None;
-        };
+        let row = plan.features.get(id)?;
+        let op = row.pointer("/definition/operation")?;
         if matches!(kind(op), Some("sketch" | "datum")) {
             continue;
         }
