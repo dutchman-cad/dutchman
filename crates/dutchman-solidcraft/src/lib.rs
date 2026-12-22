@@ -1818,8 +1818,9 @@ impl SolidCraftWriter {
 
     /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
     /// differs in volume from the original, a second one with the circle written as a spline
-    /// ([`history::spline_loft`]), in the time the first left of the limit. `history` takes the
-    /// spline only when that replay matches; otherwise it and `report` are as after the first.
+    /// ([`history::spline_loft`]), with one time limit for all its evaluations. `history` takes
+    /// the spline only when that replay matches; otherwise it and `report` are as after the
+    /// first, with a note when the second ran out of time.
     fn check_replay(
         &self,
         model: &Model,
@@ -1829,37 +1830,45 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &mut Report,
     ) -> Result<verify::Outcome, Error> {
-        let started = dutchman_core::time::Instant::now();
         let mut first = Report::default();
         let outcome = self.check(model, history, step, written, progress, &mut first)?;
-        let left = self.timeout.saturating_sub(started.elapsed());
+        let mut out_of_time = false;
         // The pairing moves a volume and nothing else a check reads. Releases before this one
         // have not been measured with the spline section.
         if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
-            && !left.is_zero()
             && self.resolved_version() >= SolidCraftVersion::V0_60_0
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
-                let written = self.history_design(model, &splined, step, Live::History, false)?;
-                let mut second = Report::default();
-                let retried = self.clone().timeout(left).check(
-                    model,
-                    &splined,
-                    step,
-                    &written,
-                    progress,
-                    &mut second,
-                )?;
-                if matches!(retried, verify::Outcome::Matches) {
-                    *history = splined;
-                    report.append(second);
-                    report.append(notes);
-                    return Ok(retried);
+                if let Ok(cli) = self.selected_evaluator(&self.verification) {
+                    let written =
+                        self.history_design(model, &splined, step, Live::History, false)?;
+                    let limited = std::sync::Arc::new(evaluator::Deadline::new(cli, self.timeout));
+                    let mut writer = self.clone();
+                    writer.evaluator = Some(limited.clone());
+                    let mut second = Report::default();
+                    let retried =
+                        writer.check(model, &splined, step, &written, progress, &mut second)?;
+                    if matches!(retried, verify::Outcome::Matches) {
+                        *history = splined;
+                        report.append(second);
+                        report.append(notes);
+                        return Ok(retried);
+                    }
+                    out_of_time = limited.cut();
                 }
             }
         }
         report.append(first);
+        if out_of_time {
+            report.push(
+                Severity::Info,
+                HISTORY,
+                "a second history check, with the round section of a loft written as a spline, \
+                 did not finish within the time limit, so the circle is kept"
+                    .to_owned(),
+            );
+        }
         Ok(outcome)
     }
 
