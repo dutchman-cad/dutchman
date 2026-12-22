@@ -17,15 +17,6 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn convert(path: &Path) -> Report {
-    let mut report = Report::default();
-    let model = dutchman_core::read(Format::FreeCadDocument, path, &mut report).unwrap();
-    SolidCraftWriter::default()
-        .write(&model, &mut Vec::new(), &mut report)
-        .unwrap();
-    report
-}
-
 fn helper_pad(with_point: bool) -> dutchman_core::Model {
     let source = dutchman_core::Model {
         ir: cadmpeg_ir::examples::unit_cube().unwrap(),
@@ -277,13 +268,15 @@ fn a_two_body_shape_binder_design_keeps_its_editable_history() {
         eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
         return;
     }
-    let mapping =
-        dutchman_solidcraft::mapped_history(&two_body_shape_binder(), &mut Report::default());
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
+    let mapping = dutchman_solidcraft::mapped_history_prefix(
+        &two_body_shape_binder(),
+        &mut Report::default(),
     );
+    let Ok(dutchman_solidcraft::HistoryPrefix::Stopped { rows, stop }) = mapping.history else {
+        panic!("{:?}", mapping.history);
+    };
+    assert!(stop.contains("multiple modeling timelines"), "{stop}");
+    assert!(!rows.is_empty());
 }
 
 #[test]
@@ -298,11 +291,11 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     // declining the independent solid recipe, rather than joining the timelines.
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    assert!(
-        mapping.features.is_ok(),
-        "{:?}",
-        mapping.features.as_ref().err()
-    );
+    assert!(mapping
+        .features
+        .as_ref()
+        .unwrap_err()
+        .contains("multiple modeling timelines"));
     let helper = mapping
         .outcomes
         .iter()

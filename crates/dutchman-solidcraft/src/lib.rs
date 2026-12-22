@@ -3143,8 +3143,60 @@ pub struct MappedHistory {
     pub parameter_values: std::collections::BTreeMap<String, String>,
 }
 
-/// Maps history without writing a container or running SolidCraft.
+/// Maps history without writing a container or running SolidCraft. A history that stops early
+/// is an error, so no caller can write its first steps as the whole design.
 pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
+    let mapping = map_unreplayed(model, report);
+    MappedHistory {
+        features: mapping.result.and_then(|history| match history.stop {
+            Some(why) => Err(why),
+            None => Ok(history.features),
+        }),
+        sketches: mapping.references.features,
+        outcomes: mapping.features,
+        parameter_values: parameter_values(model, &mapping.references.params),
+    }
+}
+
+/// The mapped rows of a history, told apart by whether they are all of it.
+#[derive(Debug)]
+pub enum HistoryPrefix {
+    /// Every step is in the rows.
+    Whole(Vec<Value>),
+    /// The history stops early, so the rows leave out later steps and any bodies they build.
+    Stopped {
+        /// The features before the stop, in timeline order.
+        rows: Vec<Value>,
+        /// Why it stops there.
+        stop: String,
+    },
+}
+
+/// [`mapped_history`] for a caller that keeps the rows before a stop and says where it is.
+pub struct MappedPrefix {
+    /// The rows, or why there are none.
+    pub history: Result<HistoryPrefix, String>,
+    /// One mapping result per source feature.
+    pub outcomes: Vec<FeatureOutcome>,
+}
+
+/// Maps history as [`mapped_history`] does, keeping the features before a stop. A design with
+/// several modeling timelines stops where the first one's features end.
+pub fn mapped_history_prefix(model: &Model, report: &mut Report) -> MappedPrefix {
+    let mapping = map_unreplayed(model, report);
+    MappedPrefix {
+        history: mapping.result.map(|history| match history.stop {
+            Some(stop) => HistoryPrefix::Stopped {
+                rows: history.features,
+                stop,
+            },
+            None => HistoryPrefix::Whole(history.features),
+        }),
+        outcomes: mapping.features,
+    }
+}
+
+fn map_unreplayed(model: &Model, report: &mut Report) -> history::Mapping {
     let mut mapping = history::map(model, report, SolidCraftVersion::default());
     // Blends are proven only on SolidCraft's replay of the history before them.
     history::prove_blends(
@@ -3156,19 +3208,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }
-    MappedHistory {
-        features: mapping.result.and_then(|history| match history.stop {
-            Some(why)
-                if !why.contains("multiple modeling timelines") && !why.contains("cross-root") =>
-            {
-                Err(why)
-            }
-            _ => Ok(history.features),
-        }),
-        sketches: mapping.references.features,
-        outcomes: mapping.features,
-        parameter_values: parameter_values(model, &mapping.references.params),
-    }
+    mapping
 }
 
 /// The value of each parameter in `params` (the rows the mapped history names), as a quantity:

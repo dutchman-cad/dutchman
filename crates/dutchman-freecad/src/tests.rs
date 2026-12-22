@@ -1519,3 +1519,28 @@ fn single_body_macros_do_not_carry_the_multi_body_helpers() {
     let (script, _) = written(&model("pad"), FreeCadWriter::new());
     assert!(!script.contains("rebuild_bodies"));
 }
+
+#[test]
+fn a_second_modeling_timeline_is_never_a_full_history() {
+    for consumer in [false, true] {
+        let model = common::with_second_timeline(model("pad"), consumer);
+        let (_, report) = written(&model, FreeCadWriter::new());
+        let outcome = report.outcome().unwrap();
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert_ne!(outcome.mode, Mode::History, "{consumer}");
+        assert!(
+            matches!(&outcome.check, Check::Partial(stop) | Check::Flattened(stop)
+                if stop.contains("Other pad") && stop.contains(why)),
+            "{consumer}: {:?}",
+            outcome.check
+        );
+        assert!(outcome
+            .features
+            .iter()
+            .any(|f| f.status == FeatureStatus::Blocked));
+    }
+}

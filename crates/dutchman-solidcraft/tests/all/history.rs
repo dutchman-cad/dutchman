@@ -18293,15 +18293,17 @@ fn blends_refuse_input_geometry(change: fn(&mut Value), reason: &str, twins: boo
     for (kind, dimension) in blend_cases() {
         let base = input_blend(kind, dimension, false);
         let mut wire = serde_json::to_value(&base.ir).unwrap();
-        // A later sketch must never be emitted after the refused blend.
+        // A later step that builds a body must never be emitted after the refused blend. It
+        // reuses the block's profile: sketches alone are kept after a stop, as reference rows.
         let mut later = wire["design"]["features"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|feature| feature["id"] == "f3d:model:feature#1")
+            .find(|feature| feature["id"] == "f3d:model:feature#2")
             .unwrap()
             .clone();
         later["id"] = json!("test:design:feature#later");
+        later["name"] = json!("Later extrusion");
         wire["design"]["features"]
             .as_array_mut()
             .unwrap()
@@ -18343,9 +18345,13 @@ fn blends_refuse_input_geometry(change: fn(&mut Value), reason: &str, twins: boo
             .unwrap()
             .features
             .iter()
-            .find(|feature| feature.kind == kind)
+            .find(|feature| feature.name.as_deref() == Some("Edge treatment"))
             .unwrap();
-        assert_eq!(feature.reason.as_deref(), Some(reason), "{report:?}");
+        assert_eq!(
+            feature.reason.as_deref(),
+            Some(reason),
+            "{kind}: {report:?}"
+        );
     }
 }
 
@@ -18410,11 +18416,15 @@ fn blends_refuse_missing_input_carriers() {
 fn blends_refuse_foreign_input_edges() {
     blends_refuse_input_geometry(
         |design| {
+            // Every record that names the edge names another one instead: an edge left on a
+            // face's boundary is still part of the input. The new name sorts where the old did.
             let records = blend_input_records(design);
-            records["edges"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|edge| edge["id"] != "test:input:entity#near");
+            *records = serde_json::from_str(
+                &records
+                    .to_string()
+                    .replace("test:input:entity#near", "test:input:entity#moved"),
+            )
+            .unwrap();
         },
         "its selected edges are not in its historical input topology",
         false,
@@ -18429,7 +18439,8 @@ fn blends_refuse_unread_input_edges() {
             *blend_input_selection(design) =
                 json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
         },
-        "an unresolved edge reference is not supported yet",
+        "an unresolved edge reference is not supported yet: cadmpeg did not resolve it to a \
+         model edge",
         false,
     );
 }
@@ -18457,7 +18468,7 @@ fn blends_refuse_changed_input_carrier() {
         let carrier = records["curves"].as_array_mut().unwrap().iter_mut()
             .find(|row| row["id"] == curve).unwrap();
         carrier["geometry"]["value"]["origin"]["x"] = json!(5.0);
-    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it", false);
+    }, "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge passes through it; the nearest rebuilt edge is 5.0 mm away, so the body SolidCraft rebuilds before it differs from the source there", false);
 }
 
 #[cfg(unix)]
@@ -18487,13 +18498,14 @@ fn blends_refuse_ambiguous_input_edges() {
     blends_refuse_input_geometry(
         |design| {
             // Two distinct edges carry the same stable native name.
+            let shared = json!({"codec":"test","value":{"kind":"text","value":"shared edge"}});
             let records = blend_input_records(design);
             let edges = records["edges"].as_array().unwrap();
             let names: Vec<_> = edges
                 .iter()
                 .map(|edge| {
                     json!([
-                        {"kind":"edge","value":edge["id"]}, {"native":"shared edge"}
+                        {"kind":"edge","value":edge["id"]}, {"native":shared}
                     ])
                 })
                 .collect();
@@ -18513,7 +18525,7 @@ fn blends_refuse_ambiguous_input_edges() {
                 .unwrap();
             evaluation["content"]["delta"]["names"] = json!(names);
             *blend_input_selection(design) = json!({"at":{"kind":"input"},
-            "picks":{"kind":"named","value":[{"target":{"kind":"native","value":"synthetic"},"native":"shared edge"}]}});
+            "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":shared}]}});
         },
         "its historical input topology is ambiguous",
         false,
@@ -33329,84 +33341,30 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
 }
 
 // Synthetic roots share a solved profile, but never a body-building recipe.
-fn two_pad_roots(consumer: bool) -> Model {
-    let model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let primary = wire["design"]["containers"][0]["value"]["id"].clone();
-    let mut pad = wire["design"]["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| {
-            f.pointer("/definition/operation/kind")
-                .and_then(Value::as_str)
-                == Some("extrude")
-        })
-        .unwrap()
-        .clone();
-    pad["id"] = json!("synthetic:design:feature#other");
-    pad["name"] = json!("Other pad");
-    // Give the independent pad its own profile identities and owner.
-    let copy = |value: &Value| -> Value {
-        serde_json::from_str(
-            &value
-                .to_string()
-                .replace("f3d:model:sketch", "synthetic:other:sketch"),
-        )
-        .unwrap()
-    };
-    for arena in ["sketches", "sketch_entities", "sketch_constraints"] {
-        let mut copied: Vec<Value> = wire["design"][arena]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(copy)
-            .collect();
-        for row in &mut copied {
-            if arena == "sketches" {
-                row["owner"] = json!("synthetic:design:feature#other");
-            }
-        }
-        wire["design"][arena].as_array_mut().unwrap().extend(copied);
-    }
-    pad = copy(&pad);
-    if consumer {
-        pad["definition"]["operation"]["value"]["output"]["boolean"] = json!({
-            "kind":"apply", "op":{"kind":"join"},
-            "targets":{"kind":"selected", "at":{"kind":"input"},
-                "picks":{"kind":"named", "value":[{"target":{"kind":"body",
-                    "value":wire["geometry"]["bodies"][0]["id"]}}]}}});
-    }
-    wire["design"]["features"].as_array_mut().unwrap().push(pad);
-    wire["design"]["containers"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-        "kind":"ordered", "value":{"id":"synthetic:design:container#other", "kind":"body",
-        "members":[{"kind":"feature","value":"synthetic:design:feature#other"}],
-        "folders":[],"rollback":{"kind":"end"}}}));
-    wire["design"]["scopes"][0]["roots"] = json!([primary, "synthetic:design:container#other"]);
-    Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
-        ..model
-    }
-}
-
 #[test]
 fn two_roots_keep_only_the_first_pad() {
     let _integration_test = crate::parallel_test();
     for consumer in [false, true] {
-        let model = two_pad_roots(consumer);
-        let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
-        let features = mapped.features.unwrap();
-        assert_eq!(
-            features.iter().filter(|f| f["type"] == "extrude").count(),
-            1
-        );
+        let model =
+            common::with_second_timeline(cube_with_history(10.0, first_profile(), None), consumer);
+        let mapped = dutchman_solidcraft::mapped_history_prefix(&model, &mut Report::default());
+        let Ok(dutchman_solidcraft::HistoryPrefix::Stopped { rows, stop }) = mapped.history else {
+            panic!("{consumer}: {:?}", mapped.history);
+        };
+        let why = if consumer {
+            "cross-root modeling order"
+        } else {
+            "multiple modeling timelines"
+        };
+        assert!(stop.contains(why), "{consumer}: {stop}");
+        assert_eq!(rows.iter().filter(|f| f["type"] == "extrude").count(), 1);
         assert!(mapped
             .outcomes
             .iter()
             .any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
+        // Writers that take only a whole history get none.
+        let whole = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+        assert_eq!(whole.features.unwrap_err(), stop);
     }
 }
 
