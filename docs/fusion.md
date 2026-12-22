@@ -1294,3 +1294,7 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Dimension parameter bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes and retained native parameter records. Exact
+identities take precedence; missing or ambiguous references retain a named refusal.
