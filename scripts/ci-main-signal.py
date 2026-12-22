@@ -71,6 +71,15 @@ def update(results, repo, sha, run_id, request=api):
                     and not (job in ("test-arm-again", "docker") and value["result"] == "skipped")
                     and not (job == "test-arm" and value["result"] in ("failure", "cancelled")
                              and results["test-arm-again"]["result"] == "success"))
+    if failed and all(results[job]["result"] == "cancelled" for job in failed):
+        # Nothing failed: a check got no machine, was stopped, or ran out of time. One such run says
+        # nothing about main; a second in a row does.
+        before = max((run for page in main_runs for run in page["workflow_runs"]
+                      if int(run["id"]) < int(run_id) and run.get("conclusion") != "cancelled"),
+                     key=lambda run: int(run["id"]), default=None)
+        if before is None or before.get("conclusion") == "success":
+            print("::warning::no result, the issue stays as it is: " + ", ".join(failed))
+            return
     pages = request(f"repos/{repo}/issues?state=all&per_page=100", paginate=True)
     matches = [issue for page in pages for issue in page
                if "pull_request" not in issue and MARKER in (issue.get("body") or "")]

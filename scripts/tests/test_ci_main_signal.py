@@ -99,6 +99,18 @@ class MainSignalTests(unittest.TestCase):
         for arm_result in ("failure", "cancelled"):
             self.assertEqual(self.report(arm_retry=True, arm_result=arm_result), [])
 
+    def test_stopped_checks_alone_do_not_open_the_issue(self):
+        good, stopped = {"id": 98, "conclusion": "success", "head_sha": "old"}, {"id": 99, "conclusion": "cancelled"}
+        self.assertEqual(self.report(docker="cancelled"), [])
+        self.assertEqual(self.report(docker="cancelled", issue=self.issue("closed"), completed=(good, stopped)), [])
+        self.assertEqual(self.report(docker="cancelled", issue=self.issue(), completed=(good,)), [])
+
+    def test_stopped_checks_twice_in_a_row_or_beside_a_failure_are_reported(self):
+        bad = {"id": 99, "conclusion": "failure", "head_sha": "bad"}
+        self.assertTrue(self.report(docker="cancelled", completed=(bad,)))
+        self.assertTrue(self.report(failed=True, docker="cancelled",
+                                    completed=({"id": 99, "conclusion": "success", "head_sha": "old"},)))
+
     def test_moved_head_without_newer_completed_run_reports_failure(self):
         for issue in (None, self.issue()):
             with self.subTest(issue=issue):
