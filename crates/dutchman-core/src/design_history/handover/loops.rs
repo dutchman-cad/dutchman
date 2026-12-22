@@ -108,6 +108,18 @@ fn flat_point(curve: &Value, t: f64) -> Option<P2> {
     }
 }
 
+/// Moves the range of a piece of a round curve by whole turns, so it begins within the first turn
+/// from the curve's own start.
+fn into_turn(curve: &Value, first: f64, from: f64, to: f64) -> (f64, f64) {
+    if !matches!(text(curve, "kind"), Some("circle" | "arc" | "ellipse")) {
+        return (from, to);
+    }
+    // A start a rounding error before the curve's own is that start, not a turn later.
+    let turns = ((from - first + 1e-9) / std::f64::consts::TAU).floor();
+    let shift = turns * std::f64::consts::TAU;
+    (from - shift, to - shift)
+}
+
 fn pieces(source: &Source<'_>, ring: &Value) -> Result<Vec<Piece>, String> {
     let edges = ring
         .as_array()
@@ -133,6 +145,7 @@ fn pieces(source: &Source<'_>, ring: &Value) -> Result<Vec<Piece>, String> {
                     .as_f64()
                     .zip(to.as_f64())
                     .filter(|(from, to)| from < to)
+                    .map(|(from, to)| into_turn(&curve, whole.0, from, to))
                     .ok_or("the range of a boundary piece is not readable")?,
                 Some(_) => return Err("the range of a boundary piece is not readable".to_owned()),
                 None => whole,

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::json::{kind, payload, rows, text, vector};
 use super::geometry::{self, field3, number, P3};
-use super::{loops, picks, Source};
+use super::{loops, picks, Source, Values};
 
 /// Every step of the timeline. A step the projection writes no row for is still listed.
 pub(super) fn list(source: &Source<'_>, projected: &Value) -> Vec<Value> {
@@ -198,23 +198,24 @@ fn effect(source: &Source<'_>, id: &str, row_op: Option<&Value>, targets: Option
     if result == "new_body" {
         return out;
     }
-    let listed = targets.and_then(|targets| {
-        if kind(targets) == Some("all") {
-            return Some(json!({"stated": "all"}));
+    let bodies = match targets.filter(|targets| super::super::ops::stated(targets)) {
+        None => json!({"stated": "no"}),
+        Some(targets) if kind(targets) == Some("all") => json!({"stated": "all"}),
+        Some(targets) => {
+            let mut selection = targets.clone();
+            if kind(targets) == Some("selected") {
+                if let Some(fields) = selection.as_object_mut() {
+                    fields.remove("kind");
+                }
+            }
+            super::super::body::input_bodies(&selection, id, source.plan).map_or_else(
+                |_| json!({"stated": "unread"}),
+                |ids| json!({"stated": "listed", "ids": ids}),
+            )
         }
-        let mut selection = targets.clone();
-        if let Some(fields) = selection.as_object_mut() {
-            fields.remove("kind");
-        }
-        super::super::body::input_bodies(&selection, id, source.plan)
-            .ok()
-            .map(|ids| json!({"stated": "listed", "ids": ids}))
-    });
+    };
     if let Some(fields) = out.as_object_mut() {
-        fields.insert(
-            "bodies".into(),
-            listed.unwrap_or_else(|| json!({"stated": "no"})),
-        );
+        fields.insert("bodies".into(), bodies);
     }
     out
 }
@@ -360,6 +361,12 @@ fn end(
 
 fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
+    if row.get("outside").is_some() {
+        return Err(
+            "it fills the outside of its profile, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     let selected = row.get("profile").ok_or("its profile is not stated")?;
     let section = profile(source, id, selected)?;
     let mut out = Map::new();
@@ -559,39 +566,61 @@ fn revolve(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Va
     Ok(Value::Object(out))
 }
 
+/// Refuses anything `value` states beyond `known`: leaving it out silently would hand over a
+/// different step.
+fn only(value: &Value, known: &[&str]) -> Result<(), String> {
+    let other = value
+        .as_object()
+        .ok_or("its operation is not readable")?
+        .iter()
+        .find(|(key, value)| !known.contains(&key.as_str()) && super::super::ops::stated(value));
+    match other {
+        Some((key, _)) => Err(format!(
+            "it states \"{key}\", which dutchman.history/1 has no description for yet"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A fillet or chamfer, set by set, with each picked edge as far as it is known.
 fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
     let family = kind(raw).ok_or("its kind is not stated")?;
-    if let Some(reason) = source.plan.order.refusals.get(id) {
-        return Err(reason.clone());
+    // The design is read past the row here, so what refuses the row for a reason other than its
+    // edges refuses it here as well.
+    let feature = source.plan.features.get(id).ok_or("it is not stated")?;
+    super::super::suppressed(feature)?;
+    if let Some(reason) = source
+        .plan
+        .order
+        .refusals
+        .get(id)
+        .cloned()
+        .or_else(|| super::super::unsupported_envelope(feature))
+    {
+        return Err(reason);
     }
     let operation = payload(raw);
+    only(
+        operation,
+        &["sets", "controls", "native_options", "source_settings"],
+    )?;
+    if let Some(controls) = operation.get("controls").filter(|v| !v.is_null()) {
+        let mut known = Vec::new();
+        // The plain treatment of corners and of running over an edge is what a fillet does.
+        if family == "fillet" && controls.get("corner_style").and_then(kind) == Some("rolling_ball")
+        {
+            known.push("corner_style");
+        }
+        if controls.get("overflow").and_then(kind) == Some("default") {
+            known.push("overflow");
+        }
+        only(controls, &known)?;
+    }
     let sets = operation
         .get("sets")
         .and_then(Value::as_array)
         .filter(|sets| !sets.is_empty() && sets.len() <= 256)
         .ok_or("its edge sets are not stated")?;
-    // Anything beyond plain sets changes the shape of the blend, so it is not left out silently.
-    for (key, what) in [("setbacks", "setbacks"), ("corner_style", "a corner style")] {
-        let plain =
-            key == "corner_style" && operation.get(key).and_then(kind) == Some("rolling_ball");
-        if !plain && operation.get(key).is_some_and(|v| !v.is_null()) {
-            return Err(format!(
-                "it states {what}, which dutchman.history/1 has no description for yet"
-            ));
-        }
-    }
-    for key in ["corners", "limits", "transitions"] {
-        if operation
-            .pointer(&format!("/controls/{key}"))
-            .and_then(Value::as_array)
-            .is_some_and(|list| !list.is_empty())
-        {
-            return Err(format!(
-                "it states blend {key}, which dutchman.history/1 has no description for yet"
-            ));
-        }
-    }
     let sets = sets
         .iter()
         .map(|set| {
@@ -601,6 +630,11 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
                     "a fillet between faces has no description in dutchman.history/1 yet"
                         .to_owned(),
                 );
+            }
+            if family == "fillet" {
+                only(set, &["kind", "edges", "section"])?;
+            } else {
+                only(set, &["edges", "size", "flip"])?;
             }
             let edges = set.get("edges").ok_or("its edges are not stated")?;
             let (edges, spreads) = picks::blend_edges(source, id, edges);
@@ -617,20 +651,27 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
                         dutchman.history/1 has no description for yet"
                         .to_owned());
                 }
+                // A weight of 1 is the circular arc itself.
+                let mut known = vec!["size", "profile"];
+                if section
+                    .get("weight")
+                    .and_then(super::super::json::literal)
+                    .and_then(Value::as_f64)
+                    == Some(1.0)
+                {
+                    known.push("weight");
+                }
+                only(section, &known)?;
                 section.get("size")
             } else {
-                if set.get("reference").is_some_and(|v| !v.is_null()) {
-                    return Err(
-                        "it measures from a picked face, which dutchman.history/1 has no \
-                        description for yet"
-                            .to_owned(),
-                    );
-                }
                 set.get("size")
             };
             out.insert("size".into(), blend_size(source, size)?);
-            if let Some(flip) = set.get("flip").and_then(super::super::json::literal) {
-                out.insert("flipped".into(), flip.clone());
+            if let Some(flip) = set.get("flip").filter(|flip| !flip.is_null()) {
+                let flip = super::super::json::literal(flip)
+                    .and_then(Value::as_bool)
+                    .ok_or("which side it measures from is bound to a parameter")?;
+                out.insert("flipped".into(), json!(flip));
             }
             Ok(Value::Object(out))
         })
@@ -663,7 +704,13 @@ fn blend_size(source: &Source<'_>, size: Option<&Value>) -> Result<Value, String
 
 fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
-    let bore = raw.pointer("/shape/value").unwrap_or(&Value::Null);
+    let bore = raw.get("shape").unwrap_or(&Value::Null);
+    if row.get("taper_angle").is_some() || bore.get("far_chamfer").is_some() {
+        return Err(
+            "its bore is tapered or has a chamfer at the far end, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     let mut out = Map::new();
     out.insert("kind".into(), json!("hole"));
     let drill = field3(row, "direction");
@@ -671,15 +718,22 @@ fn hole(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value
         Some(places) => places
             .iter()
             .map(|place| {
-                let at = field3(place, "position").or_else(|| field3(place, "origin"));
-                let along = field3(place, "direction").or_else(|| field3(place, "axis"));
-                Some(json!({"at": at?, "direction": along?}))
+                // An axis says where the drill runs, but not where it enters.
+                Some(json!({"at": field3(place, "position")?,
+                    "direction": field3(place, "direction")?}))
             })
             .collect::<Option<Vec<_>>>()
-            .ok_or("a position of the hole is not resolved")?,
+            .ok_or("the point where the hole starts is not stated")?,
         None => sketch_places(source, row, drill)?,
     };
     out.insert("places".into(), json!(places));
+    // The depth is measured from this face when the source names one.
+    if let Some(face) = row.get("face") {
+        out.insert(
+            "start_faces".into(),
+            json!(picks::of_row(source, id, face, "face")),
+        );
+    }
     let shape = row.get("shape").unwrap_or(&Value::Null);
     if let Some(diameter) = number(shape, "diameter") {
         out.insert(
@@ -809,7 +863,19 @@ fn sketch_places(
 }
 
 fn shell(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
-    // Only the plain form is described: one thickness, on a stated side.
+    // Only the plain form is described: one thickness, on a stated side, of every body.
+    if text(row, "mode") == Some("both_sides") {
+        return Err(
+            "it thickens both sides, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
+    if row.get("bodies").is_some() {
+        return Err(
+            "it hollows chosen bodies, which dutchman.history/1 has no description for yet"
+                .to_owned(),
+        );
+    }
     let thickness = number(row, "thickness")
         .ok_or("its thickness has no description in dutchman.history/1 yet")?;
     let outward = row
@@ -919,12 +985,13 @@ fn operand(locus: &Value) -> Value {
             json!({"curve": payload(locus), "at": place})
         }
         Some(_) => json!({"curve": payload(locus)}),
-        None => json!({"curve": locus}),
+        None if locus.is_string() => json!({"curve": locus}),
+        None => json!({"at": "unread"}),
     }
 }
 
 /// A sketch constraint or dimension.
-pub(super) fn constraint(source: &Source<'_>, row: &Value) -> Value {
+pub(super) fn constraint(values: &Values<'_>, row: &Value) -> Value {
     let rule = row.get("definition").unwrap_or(&Value::Null);
     let native = kind(rule).unwrap_or("unknown");
     let pair = |first: &str, second: &str| -> Vec<Value> {
@@ -964,10 +1031,8 @@ pub(super) fn constraint(source: &Source<'_>, row: &Value) -> Value {
         | "curvature") => (name, pair("first", "second")),
         "midpoint" => ("midpoint", pair("point", "entity")),
         "projected_copy" => ("copy_of", pair("result", "source")),
-        "distance" => {
-            let on = entities();
-            (if on.len() == 1 { "length" } else { "distance" }, on)
-        }
+        // The row lists curves only for a length, which is the sum over all of them.
+        "distance" => ("length", entities()),
         "distance_loci" => ("distance", pair("first", "second")),
         name @ ("horizontal_distance" | "vertical_distance") => (name, pair("first", "second")),
         name @ ("radius" | "diameter") => (name, one()),
@@ -986,9 +1051,9 @@ pub(super) fn constraint(source: &Source<'_>, row: &Value) -> Value {
         out.insert("source_kind".into(), json!(label));
     }
     if let Some(id) = text(rule, "parameter") {
-        if let (Some(value), true) = (source.values.get(id), name != "unread") {
+        if let (Some(value), true) = (values.get(id), name != "unread") {
             let stated = json!({"kind": "parameter", "value": id});
-            let mut value = source.dimension(*value, unit, Some(&stated));
+            let mut value = super::dimension(values, *value, unit, Some(&stated));
             // A dimension of zero still belongs to its parameter.
             if let Some(fields) = value.as_object_mut() {
                 fields.insert("parameter".into(), json!(id));

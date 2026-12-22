@@ -54,9 +54,9 @@ pub(super) fn blend_edges(
     });
     // Two states for one selection prove nothing about which the source meant.
     let state = states.next().filter(|_| states.next().is_none());
-    let edges = picks
-        .into_iter()
-        .map(|pick| {
+    let mut edges: Vec<Value> = Vec::new();
+    for pick in picks {
+        let edge = {
             let found = state
                 .ok_or_else(|| "the file stores no shape from before this step".to_owned())
                 .and_then(|state| {
@@ -72,8 +72,13 @@ pub(super) fn blend_edges(
                 Ok(edge) => edge,
                 Err(reason) => described(pick, &reason),
             }
-        })
-        .collect();
+        };
+        // Two picks can name one edge. Edges that aren't known stay apart: they may differ.
+        let again = text(&edge, "known") == Some("stored") && edges.contains(&edge);
+        if !again {
+            edges.push(edge);
+        }
+    }
     (edges, spreads)
 }
 
@@ -172,9 +177,14 @@ fn face_row(
         .and_then(|row| text(row, "body"));
     // The projection states surfaces in their body's own frame but edges in the model's. The two
     // are one frame only when the body is not moved.
-    if pinned || !(source.unmoved)(step, body?) {
+    let apart = if pinned {
+        Some("a body of an earlier shape")
+    } else {
+        (!(source.unmoved)(step, body?)).then_some("a moved body")
+    };
+    if let Some(why) = apart {
         return Some(json!({"id": id, "body": body,
-            "surface": {"kind": "unread", "source_kind": "a moved body"}}));
+            "surface": {"kind": "unread", "source_kind": why}}));
     }
     let reversed = row.get("reversed").and_then(Value::as_bool)?;
     let surface = geometry::surface(row.get("surface")?, reversed);
@@ -317,13 +327,20 @@ pub(super) fn of_row(source: &Source<'_>, step: &str, selection: &Value, of: &st
                 })
                 .collect()
         }
-        // Faces of the final shape. Which face they were before this step is not known.
+        // Faces named by id alone: known when the shape before this step holds that very face, and
+        // otherwise only a face of the final shape.
         Some("faces") => value
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(|id| {
+                let stored = state_before(source, step)
+                    .filter(|_| of == "face")
+                    .and_then(|state| face_row(source, step, state, id, false));
+                if let Some(face) = stored {
+                    return json!({"of": "face", "known": "stored", "id": id, "face": face});
+                }
                 json!({"of": of, "known": "no", "id": id,
                     "reason": "the file names it on the final shape, not on the shape before this step"})
             })

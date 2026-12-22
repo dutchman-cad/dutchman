@@ -128,8 +128,8 @@
     },
     "operand": {
       "type": "object",
-      "properties": {"curve": {"$ref": "#/$defs/id"}, "at": {"enum": ["start", "end", "center", "origin"]}},
-      "anyOf": [{"required": ["curve"]}, {"required": ["at"], "properties": {"at": {"const": "origin"}}}]
+      "properties": {"curve": {"$ref": "#/$defs/id"}, "at": {"enum": ["start", "end", "center", "origin", "unread"]}},
+      "anyOf": [{"required": ["curve"]}, {"required": ["at"], "properties": {"at": {"enum": ["origin", "unread"]}}}]
     },
     "constraint": {
       "type": "object",
@@ -220,6 +220,7 @@
           "properties": {
             "kind": {"const": "hole"},
             "places": {"type": "array", "items": {"type": "object", "required": ["at", "direction"], "properties": {"at": {"$ref": "#/$defs/vec3"}, "direction": {"$ref": "#/$defs/vec3"}}}},
+            "start_faces": {"type": "array", "items": {"$ref": "#/$defs/pick"}},
             "diameter": {"$ref": "#/$defs/dimension"},
             "end": {"oneOf": [
               {"properties": {"kind": {"const": "distance"}, "distance": {"$ref": "#/$defs/dimension"}}, "required": ["kind", "distance"]},
@@ -317,7 +318,7 @@
           "type": "object",
           "required": ["stated"],
           "properties": {
-            "stated": {"enum": ["all", "listed", "no"]},
+            "stated": {"enum": ["all", "listed", "unread", "no"]},
             "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}}
           }
         }

@@ -830,6 +830,8 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
 | `dutchman addin status` | Show whether each export add-in is installed. |
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
+| `dutchman module` | Work with modules: separate programs that add a file format. |
+| `dutchman module export` | Write the folder a module gets for a design. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

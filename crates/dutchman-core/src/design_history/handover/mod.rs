@@ -24,6 +24,9 @@ use crate::{Report, Severity};
 /// The schema name of the history document.
 pub const SCHEMA: &str = "dutchman.history/1";
 
+/// The resolved number of each parameter.
+type Values<'a> = BTreeMap<&'a str, f64>;
+
 /// What every part of the export reads.
 struct Source<'a> {
     design: &'a Value,
@@ -35,35 +38,14 @@ struct Source<'a> {
     /// The projected curve rows by entity id.
     curves: BTreeMap<&'a str, &'a Value>,
     /// The resolved number of each parameter, in millimeters or radians.
-    values: BTreeMap<&'a str, f64>,
+    values: &'a Values<'a>,
 }
 
 impl Source<'_> {
     /// A dimension: its value, its unit, and the parameter that drives it when the design binds
     /// one. `value` is the number the step uses, `stated` what the design states for it.
     fn dimension(&self, value: f64, unit: &str, stated: Option<&Value>) -> Value {
-        let mut out = json!({"value": value, "unit": unit});
-        let bound = stated
-            .filter(|stated| matches!(kind(stated), Some("parameter" | "negated")))
-            .and_then(|stated| payload(stated).as_str());
-        let (Some(id), Some(fields)) = (bound, out.as_object_mut()) else {
-            return out;
-        };
-        let Some(number) = self.values.get(id).copied().filter(|n| *n != 0.0) else {
-            return out;
-        };
-        // The step may use the parameter's value negated, doubled, or halved.
-        let ratio = value / number;
-        if let Some(factor) = [1.0, -1.0, 2.0, -2.0, 0.5, -0.5]
-            .into_iter()
-            .find(|factor: &f64| (ratio - factor).abs() <= 1e-9)
-        {
-            fields.insert("parameter".into(), json!(id));
-            if factor != 1.0 {
-                fields.insert("factor".into(), json!(factor));
-            }
-        }
-        out
+        dimension(self.values, value, unit, stated)
     }
 
     /// A dimension read straight from the design.
@@ -75,6 +57,31 @@ impl Source<'_> {
         };
         Ok(self.dimension(value, unit, Some(stated)))
     }
+}
+
+fn dimension(values: &Values<'_>, value: f64, unit: &str, stated: Option<&Value>) -> Value {
+    let mut out = json!({"value": value, "unit": unit});
+    let bound = stated
+        .filter(|stated| matches!(kind(stated), Some("parameter" | "negated")))
+        .and_then(|stated| payload(stated).as_str());
+    let (Some(id), Some(fields)) = (bound, out.as_object_mut()) else {
+        return out;
+    };
+    let Some(number) = values.get(id).copied().filter(|n| *n != 0.0) else {
+        return out;
+    };
+    // The step may use the parameter's value negated, doubled, or halved.
+    let ratio = value / number;
+    if let Some(factor) = [1.0, -1.0, 2.0, -2.0, 0.5, -0.5]
+        .into_iter()
+        .find(|factor: &f64| (ratio - factor).abs() <= 1e-9)
+    {
+        fields.insert("parameter".into(), json!(id));
+        if factor != 1.0 {
+            fields.insert("factor".into(), json!(factor));
+        }
+    }
+    out
 }
 
 /// The history of `ir` as a `dutchman.history/1` document. `format` is the source format's
@@ -91,9 +98,13 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
     out.insert("units".into(), json!({"length": "mm", "angle": "rad"}));
     out.insert("parameters".into(), parameter_rows(ir, &design));
 
+    let values: Values<'_> = super::json::rows(&design, "parameters")
+        .filter_map(|row| Some((text(row, "id")?, payload(row.get("value")?).as_f64()?)))
+        .filter(|(_, value)| value.is_finite())
+        .collect();
     let (rows, plan) = match projected {
         Some((rows, _, Some(plan))) => (rows, plan),
-        _ => {
+        other => {
             // Without a plan there is no order to hand over. The report holds the reason.
             let reason = report
                 .losses()
@@ -105,7 +116,12 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
                 );
             out.insert("state".into(), json!("none"));
             out.insert("reason".into(), json!(reason));
-            out.insert("sketches".into(), json!([]));
+            // A design saved without history can still hold sketches.
+            let rows = other.map_or(Value::Null, |(rows, _, _)| rows);
+            out.insert(
+                "sketches".into(),
+                sketch_rows(&BTreeMap::new(), &values, &rows),
+            );
             out.insert("steps".into(), json!([]));
             out.insert("bodies".into(), body_rows(ir, &BTreeMap::new()));
             return Value::Object(out);
@@ -121,10 +137,7 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
         curves: super::json::rows(&rows, "sketch_entities")
             .filter_map(|row| Some((text(row, "id")?, row)))
             .collect(),
-        values: super::json::rows(&design, "parameters")
-            .filter_map(|row| Some((text(row, "id")?, payload(row.get("value")?).as_f64()?)))
-            .filter(|(_, value)| value.is_finite())
-            .collect(),
+        values: &values,
     };
     let steps = steps::list(&source, &rows);
     let unread = steps
@@ -147,7 +160,10 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
         "state".into(),
         json!(if unread { "partial" } else { "read" }),
     );
-    out.insert("sketches".into(), sketch_rows(&source, &rows));
+    out.insert(
+        "sketches".into(),
+        sketch_rows(&plan.sketch_features, &values, &rows),
+    );
     out.insert("steps".into(), json!(steps));
     out.insert("bodies".into(), body_rows(ir, &makers));
     Value::Object(out)
@@ -229,7 +245,8 @@ fn body_rows(ir: &CadIr, makers: &BTreeMap<String, String>) -> Value {
         .collect::<Vec<_>>())
 }
 
-fn sketch_rows(source: &Source<'_>, rows_: &Value) -> Value {
+/// The sketches, with the step that carries each.
+fn sketch_rows(carriers: &BTreeMap<String, String>, values: &Values<'_>, rows_: &Value) -> Value {
     let mut curves: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for row in rows(rows_, "sketch_entities") {
         let (Some(sketch), Some(id)) = (text(row, "sketch"), text(row, "id")) else {
@@ -251,7 +268,7 @@ fn sketch_rows(source: &Source<'_>, rows_: &Value) -> Value {
             constraints
                 .entry(sketch)
                 .or_default()
-                .push(steps::constraint(source, row));
+                .push(steps::constraint(values, row));
         }
     }
     json!(rows(rows_, "sketches")
@@ -262,7 +279,7 @@ fn sketch_rows(source: &Source<'_>, rows_: &Value) -> Value {
             if let Some(name) = text(row, "name") {
                 out.insert("name".into(), json!(name));
             }
-            if let Some(step) = source.plan.sketch_features.get(id) {
+            if let Some(step) = carriers.get(id) {
                 out.insert("step".into(), json!(step));
             }
             out.insert(

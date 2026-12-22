@@ -90,8 +90,10 @@ Each size carries its value, its unit, and the parameter behind it when there is
 
 - `{"stated": "all"}`: every body there is at that step.
 - `{"stated": "listed", "ids": […]}`: only these bodies.
-- `{"stated": "no"}`: the file doesn't say, or we can't read it. If `bodies_before` has only one
-  body, it can only be that one.
+- `{"stated": "unread"}`: the file names bodies, but we can't tell which ones yet.
+- `{"stated": "no"}`: the file doesn't state them.
+
+For the last two: if `bodies_before` has only one body, it can only be that one.
 
 ### Extrude and revolve
 
@@ -112,6 +114,13 @@ runs on along every edge that continues a picked one smoothly.
 
 We hand over fillets and chamfers even when we couldn't find their edges. Each edge says how well
 it is known.
+
+### Hole
+
+`places` has the point where each hole starts and the direction it is drilled in. When the source
+names a face it starts on, `start_faces` has it, and the depth counts from there. `end`, `head`, and
+`bottom` give the depth, a counterbore or countersink, and the shape of the bottom.
+`depth_includes_cone` says whether the depth goes to the tip of the cone.
 
 ## Picked edges and faces
 
@@ -137,7 +146,8 @@ faces only.
   give the sketch a position.
 - `curves` has every curve, with `construction: true` for the ones that bound nothing.
 - `constraints` has each constraint and dimension. `on` lists what it acts on: a `curve`, one of its
-  points (`"at": "start"`, `"end"`, or `"center"`), or the sketch's `origin`. A dimension has its
+  points (`"at": "start"`, `"end"`, or `"center"`), or the sketch's `origin`. A `length` over
+  several curves is their total. A dimension has its
   `value` right there. `drives: false` marks one that only measures.
 
 ### Where a piece of a curve begins and ends
@@ -173,7 +183,7 @@ pointing at you. We turn them around if the source has them the other way.
 ## Not in version 1 yet
 
 These stay in the list as `unread`: lofts, sweeps, patterns, mirrors, drafts, combines, splits,
-sheet metal, thin extrusions, fillets with a changing radius, and 3D sketches. A thread on a hole
+sheet metal, thin extrusions, tapered holes, fillets with a changing radius, and 3D sketches. A thread on a hole
 says `not_described`. Assemblies aren't handed over yet.
 
 ## Questions for module authors

@@ -78,6 +78,10 @@ pub(super) fn flat_curve(row: &Value) -> Value {
             let from = n("start_angle")?;
             // The end is the first turn past the start, so `from` is always below `to`.
             let turn = (n("end_angle")? - from).rem_euclid(std::f64::consts::TAU);
+            // Equal ends could be a full turn or nothing.
+            if turn <= 0.0 {
+                return None;
+            }
             Some(
                 json!({"kind": "arc", "center": p("center")?, "radius": n("radius")?,
                 "from": from, "to": from + turn}),
@@ -246,7 +250,7 @@ pub(super) fn spline_point(spline: &Value, t: f64) -> Option<Vec<f64>> {
         return None;
     }
     let (low, high) = (*knots.get(degree)?, *knots.get(count)?);
-    let t = t.clamp(low, high);
+    let t = t.max(low).min(high);
     // The last non-empty span that starts at or before `t`.
     let span = (degree..count).rev().find(|i| {
         knots
