@@ -418,6 +418,12 @@ for a measured input body. A region that is too small is rebuilt from the measur
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
 
+When one saved copy of an edge is wrong and the other copies agree, we drop the wrong copy
+and keep the exact solid, if the repaired model passes every check and still closes. A
+degraded `edge.check-failed` loss names the edge, the check, the distance, and the dropped
+copy. [The guide](guide.md) lists the exact conditions. When that isn't possible, the rule
+below applies.
+
 When model checks fail after the existing retries, we convert the remaining bodies
 only when each error is attributed to a body and the retained model passes the
 checks again. We name each omitted body in a dropped `body.check-failed` loss
