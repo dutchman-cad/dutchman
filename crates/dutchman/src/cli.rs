@@ -3505,7 +3505,6 @@ mod activity_option_tests {
 mod partial_body_exit_tests {
     #[test]
     fn parts_that_were_not_supplied_return_exit_code_three() {
-        let _guard = crate::test_guard();
         let mut linked = dutchman_core::Report::default();
         linked.record_missing_links(&["Pin".into()]);
         let mut not_found = dutchman_core::Report::default();
