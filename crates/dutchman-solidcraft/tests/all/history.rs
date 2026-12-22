@@ -11214,6 +11214,32 @@ fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
 }
 
 #[test]
+fn a_3d_sketch_whose_curves_cannot_be_written_says_so() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    // The source states the curves, and none can be written.
+    let left_out = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        for entity in wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+        {
+            entity["definition"] = solved_ellipse();
+        }
+    });
+    for (model, placeholder) in [(spatial_sweep_history(|_, _| {}), false), (left_out, true)] {
+        let (_, report) = convert(&model, &writer);
+        let (_, reason) = status_and_reason(&report, "Rail sketch");
+        assert_eq!(
+            reason.contains("Empty sketch placeholder: none of its curves could be written"),
+            placeholder,
+            "{reason}"
+        );
+    }
+}
+
+#[test]
 fn a_3d_sketch_left_out_by_choice_says_nothing_about_its_curves_staying() {
     let _integration_test = crate::parallel_test();
     // The first curve comes from model geometry; the ellipse stops the only sweep that uses
@@ -11306,6 +11332,12 @@ fn a_fusion_3d_sketch_with_a_fixed_line_keeps_its_lines() {
             }
         }
     }
+    assert!(
+        !says(&report, "Sketch Sketch2: Empty sketch placeholder"),
+        "{report:?}"
+    );
+    let (_, reason) = status_and_reason(&report, "Sketch2");
+    assert!(!reason.contains("Empty sketch placeholder"), "{reason}");
     // Both lines were drawn, not made from model geometry, and none is left out.
     assert!(!says(&report, "made from model geometry"), "{report:?}");
     assert!(!says(&report, "curve left out"), "{report:?}");
@@ -11328,14 +11360,14 @@ fn a_fusion_3d_sketch_projected_onto_a_cylinder_keeps_its_arcs() {
             assert!((at(2) - 15.0).abs() < 1e-6, "{point}");
         }
     }
-    assert!(says(
-        &report,
-        "made from model geometry kept where the source last solved"
-    ));
-    // A sketch left out by choice says nothing about where its curves stayed.
-    let (sketch, report) = fusion_3d_sketch(file, "Sketch3", false);
-    assert!(sketch.is_none());
+    // The source states drawn curves, with no link to the wall they were projected onto.
     assert!(!says(&report, "made from model geometry"), "{report:?}");
+    assert!(
+        !says(&report, "Sketch Sketch3: Empty sketch placeholder"),
+        "{report:?}"
+    );
+    let (sketch, _) = fusion_3d_sketch(file, "Sketch3", false);
+    assert!(sketch.is_none());
 }
 
 #[test]

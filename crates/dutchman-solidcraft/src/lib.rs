@@ -3104,6 +3104,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
     );
+    mapping.withdraw_notes(report);
     for feature in &mut mapping.features {
         feature.output = Default::default();
     }

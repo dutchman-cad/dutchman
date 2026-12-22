@@ -674,6 +674,7 @@ fn plan_parts(
             writer.plan_deadline,
         );
         writer.plan_blends(&mut mapping);
+        mapping.withdraw_notes(&mut part_report);
         crate::output_links::not_written(&mut mapping.features);
         features.extend(mapping.features.iter().cloned().map(|mut feature| {
             feature.name = Some(format!("{file}: {}", feature.name.unwrap_or_default()));
@@ -978,6 +979,7 @@ fn prepare_history(
         None
     };
 
+    mapping.withdraw_notes(&mut part_report);
     crate::report_sketches(&mapping.features, &mut part_report);
     if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
