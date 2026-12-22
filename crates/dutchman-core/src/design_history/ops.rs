@@ -752,6 +752,22 @@ fn stated_body_count(plan: &Plan) -> Option<usize> {
     Some(count)
 }
 
+/// Whether all steps that can build a body belong to one component. A sketch or datum
+/// of another component builds none, so it does not hide whose the saved bodies are.
+pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    let mut builders = plan.owners.iter().filter(|(id, _)| {
+        !matches!(
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation"))
+                .and_then(kind),
+            Some("sketch" | "datum")
+        )
+    });
+    let first = builders.next().map(|(_, owner)| owner);
+    builders.all(|(_, owner)| Some(owner) == first)
+}
+
 /// Whether an active step before the feature could leave its body in separate pieces
 /// that the saved bodies do not rule out.
 fn split_not_ruled_out(feature: &str, plan: &Plan) -> bool {
@@ -3864,6 +3880,29 @@ mod timeline_body_tests {
         plan.features.get_mut("middle").unwrap()["definition"]["operation"]["kind"] =
             json!("native");
         assert!(!single_body_proof("consumer", &plan).unwrap());
+    }
+
+    #[test]
+    fn only_steps_that_build_bodies_decide_whose_the_saved_bodies_are() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        for (id, owner, kind) in [
+            ("sketch", "other", "sketch"),
+            ("plane", "third", "datum"),
+            ("seed", "part", "extrude"),
+            ("hole", "part", "hole"),
+        ] {
+            plan.owners.insert(id.into(), Some(owner.into()));
+            plan.features
+                .insert(id.into(), json!({"definition":{"operation":{"kind":kind}}}));
+        }
+        assert!(one_component_builds(&plan));
+        plan.owners.insert("hole".into(), Some("other".into()));
+        assert!(!one_component_builds(&plan));
+        // A step whose operation is not stated can build a body.
+        plan.owners.insert("hole".into(), Some("part".into()));
+        plan.owners.insert("unread".into(), Some("other".into()));
+        assert!(!one_component_builds(&plan));
     }
 
     #[test]
