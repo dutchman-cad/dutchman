@@ -382,15 +382,19 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             if aa <= EPS * EPS {
                 return Err("a fragment carrier has zero length".into());
             }
-            let bb = 2. * dot(f, d);
-            let disc = bb * bb - 4. * aa * (dot(f, f) - r * r);
-            if disc < 0. {
+            // Measure the distance to the infinite line directly. Subtracting
+            // two large quadratic terms loses a tangent (or a shallow secant)
+            // when the endpoints are far from the circle.
+            let length = aa.sqrt();
+            let distance = cross(f, d).abs() / length;
+            if distance > r + EPS {
                 return Ok(vec![]);
             }
-            Ok(vec![
-                a.at((-bb - disc.sqrt()) / (2. * aa)),
-                a.at((-bb + disc.sqrt()) / (2. * aa)),
-            ])
+            let middle = -dot(f, d) / aa;
+            // A line just outside the circle within the arrangement's positional
+            // tolerance touches once. Keep genuine secants as two intersections.
+            let offset = ((r - distance).max(0.) * (r + distance)).sqrt() / length;
+            Ok(vec![a.at(middle - offset), a.at(middle + offset)])
         }
         (Curve::Round(..), Curve::Line(..)) => intersections(b, a),
         (Curve::Round(c, r, ..), Curve::Round(d, s, ..)) => {
@@ -622,7 +626,23 @@ pub(super) fn loops(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
 ) -> Result<Loops, String> {
-    let read = uses(boundary, geometries)?;
+    if geometries.len() > 4096 {
+        return Err("the fragment arrangement exceeds the supported size".into());
+    }
+    let labels = geometries
+        .keys()
+        .enumerate()
+        .map(|(index, id)| (id.clone(), format!("curve {}", index + 1)))
+        .collect();
+    loops_named(boundary, geometries, &labels)
+}
+
+pub(super) fn loops_named(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    labels: &BTreeMap<String, String>,
+) -> Result<Loops, String> {
+    let read = uses_named(boundary, geometries, labels)?;
     match chain(read.rows.clone(), read.duplicates) {
         Ok(ring) => Ok(Loops::One(ring)),
         // Two picks of one piece leave no proof that every loop was meant once.
@@ -640,6 +660,29 @@ struct Uses {
 }
 
 fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, String> {
+    if geometries.len() > 4096 {
+        return Err("the fragment arrangement exceeds the supported size".into());
+    }
+    let labels = geometries
+        .keys()
+        .enumerate()
+        .map(|(index, id)| (id.clone(), format!("curve {}", index + 1)))
+        .collect();
+    uses_named(boundary, geometries, &labels)
+}
+
+fn uses_named(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    labels: &BTreeMap<String, String>,
+) -> Result<Uses, String> {
+    let label = |id: &str| {
+        labels
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or("a selected curve")
+    };
+
     let edges = boundary
         .as_array()
         .ok_or("the fragment boundary is not stated")?;
@@ -668,7 +711,7 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
         .map(|(id, g)| {
             Curve::read(g)
                 .map(|c| (id.clone(), c))
-                .map_err(|e| format!("entity {id}: {e}"))
+                .map_err(|e| format!("{}: {e}", label(id)))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
@@ -678,7 +721,7 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         let c = *curves
             .get(id)
-            .ok_or_else(|| format!("fragment carrier {id} is not stated"))?;
+            .ok_or_else(|| format!("{} has no stated geometry", label(id)))?;
         let (mut a, mut b) = c.bounds();
         if let Some(f) = edge.get("fragment") {
             let k = f
@@ -690,7 +733,10 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
                 .and_then(Value::as_u64)
                 .ok_or("a fragment count is not stated")?;
             if n == 0 || n > 4096 || k >= n {
-                return Err(format!("fragment {id} has an unsupported index or count"));
+                return Err(format!(
+                    "{} has an unsupported fragment number or count",
+                    label(id)
+                ));
             }
             if let Some(ends) = f.get("ends") {
                 (a, b) = stated_span(c, ends)?;
@@ -744,14 +790,14 @@ fn uses(boundary: &Value, geometries: &BTreeMap<String, Value>) -> Result<Uses, 
                         other != id && !c.same_carrier(*d) && c.shares_stretch(*d)
                     }) {
                         return Err(format!(
-                        "{}: fragment {id} states a piece count the overlap does not give: expected {expected} cuts, found {}",
-                        c.coincident_refusal(),
+                        "{}: {} states a piece count the overlap does not give: expected {expected} cuts, found {}",
+                        c.coincident_refusal(), label(id),
                         cuts.len()
                     ));
                     }
                     return Err(format!(
-                        "fragment {id} cut count mismatch: expected {expected}, found {}",
-                        cuts.len()
+                        "{}: the source divides this curve at {expected} points, but {} were found; this profile is not supported yet",
+                        label(id), cuts.len()
                     ));
                 }
                 if c.closed() {
@@ -865,6 +911,73 @@ fn chain(mut uses: Vec<(Value, P, P)>, duplicates: usize) -> Result<Value, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragment_circle_four_crossings_use_stated_ends_and_direction() {
+        let curves = BTreeMap::from([
+            ("round".into(), circle(0.)),
+            ("chord".into(), line((-1., 0.), (1., 0.))),
+            ("crossing".into(), line((0., -2.), (0., 2.))),
+        ]);
+        let mut boundary = json!([
+            {"entity":"round","fragment":{"index":0,"count":2,
+                "ends":[{"u":1.,"v":0.},{"u":-1.,"v":0.}]}},
+            {"entity":"chord","reversed":false}
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., std::f64::consts::PI]));
+        boundary[0]["fragment"]["ends"] = json!([{"u":-1.,"v":0.},{"u":1.,"v":0.}]);
+        // Swapping the ends states the complementary half; use direction must
+        // change on the chord as well to prove a closed traversal.
+        assert!(ring(&boundary, &curves).is_err());
+        boundary[1]["reversed"] = json!(true);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([std::f64::consts::PI, TAU]));
+        boundary[0]["fragment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends");
+        assert!(ring(&boundary, &curves)
+            .unwrap_err()
+            .contains("source divides this curve at 2 points, but 4"));
+    }
+
+    #[test]
+    fn fragment_line_four_crossings_require_valid_ordered_ends() {
+        let mut curves = BTreeMap::from([
+            ("base".into(), line((0., 0.), (6., 0.))),
+            ("side".into(), line((3., 0.), (0., 3.))),
+            ("back".into(), line((0., 3.), (0., 0.))),
+        ]);
+        for x in 1..=4 {
+            curves.insert(
+                format!("crossing {x}"),
+                line((f64::from(x), -1.), (f64::from(x), 1.)),
+            );
+        }
+        let mut boundary = json!([
+            {"entity":"base","fragment":{"index":0,"count":3,
+                "ends":[{"u":0.,"v":0.},{"u":3.,"v":0.}]}},
+            {"entity":"side"}, {"entity":"back"}
+        ]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., 0.5]));
+        for ends in [
+            json!([{"u":0.,"v":1.},{"u":3.,"v":0.}]),
+            json!([{"u":3.,"v":0.},{"u":0.,"v":0.}]),
+            json!([{"u":0.,"v":0.},{"u":0.,"v":0.}]),
+        ] {
+            boundary[0]["fragment"]["ends"] = ends;
+            assert!(ring(&boundary, &curves).is_err());
+        }
+        boundary[0]["fragment"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ends");
+        assert!(ring(&boundary, &curves)
+            .unwrap_err()
+            .contains("source divides this curve at 2 points, but 4"));
+    }
 
     #[test]
     fn explicit_fragment_ends_replace_arrangement_numbering_and_keep_direction() {
@@ -1015,7 +1128,7 @@ mod tests {
         ]);
         assert!(ring(&json!([edge("round", 0, 1)]), &intersected)
             .unwrap_err()
-            .contains("cut count mismatch"));
+            .contains("the source divides this curve"));
         let square = BTreeMap::from([
             ("bottom".into(), line((0., 0.), (1., 0.))),
             ("right".into(), line((1., 0.), (1., 1.))),
@@ -1055,7 +1168,7 @@ mod tests {
         mismatch[1]["fragment"]["count"] = json!(3);
         assert!(ring(&mismatch, &curves)
             .unwrap_err()
-            .contains("cut count mismatch"));
+            .contains("the source divides this curve"));
     }
     #[test]
     fn sketch_points_do_not_poison_fragment_arrangements() {
@@ -1247,6 +1360,87 @@ mod tests {
     }
 
     #[test]
+    fn a_tangent_within_position_tolerance_supplies_one_cut() {
+        let curves = BTreeMap::from([
+            ("round".into(), circle(0.)),
+            ("diameter".into(), line((-2., 0.), (2., 0.))),
+            (
+                "touch".into(),
+                line((-2., 1. + EPS / 100.), (2., 1. + EPS / 100.)),
+            ),
+        ]);
+        // Two diameter intersections and one tangent touch split the circle
+        // into three fragments. The last fragment and diameter close a half disk.
+        let boundary = json!([edge("round", 2, 3), edge("diameter", 1, 3)]);
+        assert!(ring(&boundary, &curves).is_ok());
+        let mut separated = curves.clone();
+        separated.insert(
+            "touch".into(),
+            line((-2., 1. + EPS * 10.), (2., 1. + EPS * 10.)),
+        );
+        assert!(ring(&boundary, &separated)
+            .unwrap_err()
+            .contains("the source divides this curve"));
+    }
+
+    #[test]
+    fn long_tangent_lines_do_not_lose_their_touch_to_cancellation() {
+        let line = Curve::Line((-1e8, 1.), (1e8, 1.));
+        let round = Curve::Round((0., 0.), 1., 0., TAU, true);
+        let points = intersections(line, round).unwrap();
+        assert!(points.iter().all(|p| near(*p, (0., 1.))));
+        // A shallow secant is still two distinct intersections.
+        let points = intersections(Curve::Line((-1e8, 0.5), (1e8, 0.5)), round).unwrap();
+        assert_eq!(points.len(), 2);
+        assert!(!near(points[0], points[1]));
+    }
+
+    #[test]
+    fn tangent_fragment_intersections_keep_bounded_and_symmetric_proofs() {
+        let round = Curve::Round((3., 4.), 2., 0., TAU, true);
+        let tangent = Curve::Line((-5., 6.), (11., 6.));
+        let forward = intersections(tangent, round).unwrap();
+        assert_eq!(forward, intersections(round, tangent).unwrap());
+        assert!(forward.iter().all(|p| near(*p, (3., 6.))));
+        assert!(intersections(Curve::Line((0., 0.), (0., 0.)), round)
+            .unwrap_err()
+            .contains("zero length"));
+        let bounded = Curve::Line((7., 6.), (11., 6.));
+        assert!(intersections(bounded, round)
+            .unwrap()
+            .iter()
+            .all(|p| bounded.parameter(*p).is_none()));
+    }
+
+    #[test]
+    fn coincident_fragment_port_preserves_the_existing_no_cut_cases() {
+        let base = Curve::Line((0., 0.), (4., 0.));
+        for start in [4., 6., 4. - EPS / 2.] {
+            assert!(intersections(base, Curve::Line((start, 0.), (8., 0.)))
+                .unwrap()
+                .is_empty());
+        }
+        assert!(intersections(Curve::Line((0., 0.), (0., 0.)), base).is_err());
+    }
+
+    #[test]
+    fn coincident_fragment_port_keeps_distinct_carrier_retraces_refused() {
+        let curves = BTreeMap::from([
+            ("long".into(), line((0., 0.), (6., 0.))),
+            ("short".into(), line((2., 0.), (6., 0.))),
+            ("right".into(), line((6., 0.), (6., 2.))),
+            ("top".into(), line((6., 2.), (2., 0.))),
+        ]);
+        let reason = ring(
+            &json!([edge("long", 1, 2), edge("short", 0, 1),
+                {"entity":"right"}, {"entity":"top"}]),
+            &curves,
+        )
+        .unwrap_err();
+        assert!(reason.contains("two picked pieces run along one stretch"));
+    }
+
+    #[test]
     fn rectangle_and_circle_on_right_edge() {
         let curves = BTreeMap::from([
             ("bottom".into(), line((-2., -2.), (0., -2.))),
@@ -1259,7 +1453,7 @@ mod tests {
         assert!(ring(&inside, &curves).is_ok());
         assert!(ring(&json!([edge("right", 1, 3), edge("c", 1, 2)]), &curves).is_ok());
         let err = ring(&json!([edge("right", 0, 2)]), &curves).unwrap_err();
-        assert!(err.contains("cut count mismatch"));
+        assert!(err.contains("the source divides this curve"));
     }
 }
 

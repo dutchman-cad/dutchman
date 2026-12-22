@@ -1306,3 +1306,10 @@ Repeated picks that resolve to the same body form one body operand. Different
 resolved bodies remain separate operands; picks with several possible identities
 remain unsupported. An exact stored input position takes precedence when several
 container boundaries share a timeline traversal position.
+
+Fragment split-count refusals identify the sketch by name and the curve by its
+one-based position in the decoded entity list, without archive paths or internal
+identifiers. Line–circle touches within the arrangement's positional tolerance
+count once; distinct crossings still count twice. Bounded carrier checks, stated
+fragment counts, and unique boundary closure remain required. Explicit fragment
+ends continue to select their stated spans and traversal direction.

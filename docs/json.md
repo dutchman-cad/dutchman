@@ -3264,3 +3264,8 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Fragment split-count failures use the existing feature `reason` field. The reason
+names the sketch and the curve's one-based position in its decoded entity list,
+then states the expected and found split-point counts. Internal curve identifiers
+and archive paths are omitted. No report fields are added.
