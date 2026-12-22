@@ -311,6 +311,10 @@ impl Shapes {
                 PmiTarget::Feature { feature } => {
                     self.features.get(feature.as_str()).map(String::as_str)
                 }
+                // The decoder names an object that a part or an assembly holds by its place there.
+                PmiTarget::Occurrence { .. } | PmiTarget::Product { .. } => {
+                    return Err(PLACED_OBJECT)
+                }
                 other => other.unresolved_text().map(tail),
             };
             names.insert(name.ok_or(NOT_FOUND)?);

@@ -46,6 +46,7 @@ for name, x in (("Loose", 60), ("Held", 150)):
     dimension.MeasureType = "Projected"
     dimension.References2D = [(view, ("Edge2",))]
     page.addView(dimension)
+    dimension.EqualTolerance = False
     dimension.OverTolerance = 0.2
     dimension.UnderTolerance = -0.1
     dimension.X, dimension.Y = 0, -25
