@@ -555,8 +555,8 @@ profiles) is not mapped yet either: the source can loft the filled outer loop wh
 read as a ring, so whether an inner loop is a hole is not known.
 A loft section that is an open curve chain (a surface loft through arcs, for example) is not
 supported yet: SolidCraft lofts take closed profiles only.
-An Inventor loft from a polygon to a circle (two sections, no rails) can be slightly smaller in
-SolidCraft, which matches points around a circle differently; see the
+An Inventor loft from a regular polygon to a circle centered on it (two sections, no rails) can
+differ slightly in volume in SolidCraft, which matches points around a circle differently; see the
 [Inventor page](inventor.md).
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.

@@ -84,6 +84,9 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
+    /// Each mapped sketch's frame in model space (origin, x axis, y axis), by the id of its
+    /// feature.
+    pub(crate) frames: BTreeMap<u64, [[f64; 3]; 3]>,
     /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
@@ -891,6 +894,10 @@ impl History {
         self.sketch_sources = std::mem::take(&mut self.sketch_sources)
             .into_iter()
             .filter_map(|(id, source)| Some((id.checked_add(offset)?, source)))
+            .collect();
+        self.frames = std::mem::take(&mut self.frames)
+            .into_iter()
+            .filter_map(|(id, frame)| Some((id.checked_add(offset)?, frame)))
             .collect();
         let mut renamed = BTreeMap::new();
         for param in &self.params {
@@ -2845,6 +2852,11 @@ fn map_into(
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
+    history.frames = ctx
+        .sketches
+        .values()
+        .map(|sketch| (sketch.feature, [sketch.origin, sketch.x_dir, sketch.y_dir]))
+        .collect();
     history.blends = std::mem::take(&mut ctx.blends);
     Ok(history)
 }

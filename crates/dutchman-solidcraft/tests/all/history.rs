@@ -1289,7 +1289,7 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
         let features = document["features"].as_array().unwrap();
         let loft = features.iter().find(|f| f["type"] == "loft");
         let messages = format!("{report:?}");
-        let slightly = messages.contains("this loft can be slightly smaller");
+        let slightly = messages.contains("volume can differ slightly");
         let unlinked = messages.contains("no longer follows");
         if spline_differs {
             assert!(loft.is_none(), "{document}");
@@ -1314,7 +1314,11 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
         assert_eq!(slightly, !circle_differs, "{messages}");
         if circle_differs {
             // SolidCraft itself builds Inventor's volume from the spline section.
-            if let Some(cli) = solidcraft() {
+            let measured = solidcraft().filter(|cli| {
+                dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+                    >= dutchman_solidcraft::SolidCraftVersion::V0_60_0
+            });
+            if let Some(cli) = measured {
                 let built = volumes(&cli, &bytes);
                 assert!(
                     built.iter().any(|v| (v - volume).abs() < volume * 1e-5),

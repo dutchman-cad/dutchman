@@ -1816,10 +1816,10 @@ impl SolidCraftWriter {
         None
     }
 
-    /// [`Self::check`], and when the replay of an Inventor loft from a polygon to a circle
-    /// differs from the original, a second one with the circle written as a spline
-    /// ([`history::spline_loft`]). `history` takes the spline only when that replay matches;
-    /// otherwise it and `report` are as after the first.
+    /// [`Self::check`], and when a history with an Inventor loft from a polygon to a circle
+    /// differs in volume from the original, a second one with the circle written as a spline
+    /// ([`history::spline_loft`]), in the time the first left of the limit. `history` takes the
+    /// spline only when that replay matches; otherwise it and `report` are as after the first.
     fn check_replay(
         &self,
         model: &Model,
@@ -1829,17 +1829,28 @@ impl SolidCraftWriter {
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &mut Report,
     ) -> Result<verify::Outcome, Error> {
+        let started = dutchman_core::time::Instant::now();
         let mut first = Report::default();
         let outcome = self.check(model, history, step, written, progress, &mut first)?;
-        // Releases before this one have not been measured with the spline section.
-        if matches!(outcome, verify::Outcome::Differs(_))
+        let left = self.timeout.saturating_sub(started.elapsed());
+        // The pairing moves a volume and nothing else a check reads. Releases before this one
+        // have not been measured with the spline section.
+        if matches!(&outcome, verify::Outcome::Differs(why) if volume_differs(why))
+            && !left.is_zero()
             && self.resolved_version() >= SolidCraftVersion::V0_60_0
         {
             let lofts = history::spline_loft::circle_lofts(history, model);
             if let Some((splined, notes)) = history::spline_loft::as_splines(history, &lofts) {
                 let written = self.history_design(model, &splined, step, Live::History, false)?;
                 let mut second = Report::default();
-                let retried = self.check(model, &splined, step, &written, progress, &mut second)?;
+                let retried = self.clone().timeout(left).check(
+                    model,
+                    &splined,
+                    step,
+                    &written,
+                    progress,
+                    &mut second,
+                )?;
                 if matches!(retried, verify::Outcome::Matches) {
                     *history = splined;
                     report.append(second);
@@ -2080,6 +2091,12 @@ fn report_sketches(features: &[FeatureOutcome], report: &mut Report) {
             },
         );
     }
+}
+
+/// Whether a replay's difference `why` is in a body's measured volume.
+fn volume_differs(why: &str) -> bool {
+    why.contains(" volume differs:")
+        || (why.starts_with("a body's volume is ") && !why.contains("unknown"))
 }
 
 /// Notes the Inventor lofts that stay editable with a circle section
