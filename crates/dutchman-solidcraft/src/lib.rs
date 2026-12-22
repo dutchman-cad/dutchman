@@ -903,8 +903,13 @@ impl SolidCraftWriter {
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)
             },
-            |history, id, final_state, outside| {
+            |history, id, final_state, check| {
                 use history::infer::{Fit, Measure};
+                let outside = check == history::ResultCheck::Outside;
+                let next_cut = check == history::ResultCheck::NextCut;
+                if next_cut && final_state {
+                    return self.finished_fit(model, history, step, progress);
+                }
                 let cli = self
                     .selected_evaluator(&self.verification)
                     .map_err(|_| "result verification is unavailable".to_owned())?;
@@ -1039,6 +1044,17 @@ impl SolidCraftWriter {
                         deviation: None,
                     }));
                 }
+                if next_cut {
+                    return verify::stored_material_differs(stored, bodies.as_deref()).map(
+                        |difference| match difference {
+                            Some(why) => Fit::Differs(why),
+                            None => Fit::Matches(Measure {
+                                against: dutchman_core::InferredAgainst::StoredBodies,
+                                deviation: None,
+                            }),
+                        },
+                    );
+                }
                 if verify::bodies_match(Some(stored), bodies.as_deref()) {
                     Ok(Fit::Matches(Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
@@ -1118,6 +1134,41 @@ impl SolidCraftWriter {
         let after = edges.next().ok_or(missing)??;
         let bounds = cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?;
         history::second_parts(bounds, &before, &after)
+    }
+
+    /// Compares the whole rebuilt history with the source's finished bodies. Every body needs
+    /// its volume, area, box, and place on both sides, and the evaluator calls are counted.
+    fn finished_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<history::infer::Fit, String> {
+        use history::infer::{Fit, Measure};
+        let evaluator = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let mut writer = self.clone();
+        let bounded = std::sync::Arc::new(evaluator::Budgeted::new(evaluator, self.timeout));
+        writer.evaluator = Some(bounded.clone());
+        let _measuring = progress.map(|p| p.measuring());
+        let design = writer
+            .history_design(model, history, step, Live::History, false)
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let outcome = writer.check_measurements(model, history, step, &design, progress, true);
+        if let Some(why) = bounded.refusal() {
+            return Ok(Fit::Exhausted(why));
+        }
+        match outcome {
+            Ok(verify::Outcome::Matches) => Ok(Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            })),
+            Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
+            Ok(verify::Outcome::Unverified(why)) => Err(why),
+            Err(_) => Err("the final solid could not be prepared for comparison".to_owned()),
+        }
     }
 
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the

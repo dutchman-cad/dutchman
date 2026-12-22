@@ -32,6 +32,7 @@ mod loft;
 mod modify;
 mod move_body;
 mod move_face;
+mod next_end;
 mod open_region;
 pub(crate) mod params;
 mod pattern;
@@ -54,6 +55,7 @@ pub(crate) use extrude::{
     is_open_cut, rebuild_outside, stop_at_first_exit, CUTS_SECOND_PART, OUTSIDE_BOUNDS,
     OUTSIDE_NOTE, OUTSIDE_TARGETS, REACH_UNCHECKED, SEVERAL_RESULT, STOPS_AT_FIRST_EXIT,
 };
+pub(crate) use next_end::NEXT_RESULT;
 pub(crate) use open_region::{second_parts, Stop};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -121,6 +123,9 @@ pub(crate) struct History {
     /// Features whose input edges or faces wait for SolidCraft's replay before them
     /// ([`prove_blends`]); until then each has no body.
     pub(crate) blends: Vec<blend::Pending>,
+    /// Cuts to the next face written as through all, by feature id, with the source feature as
+    /// the report names it. Each stays only when the source's bodies prove it ([`next_end`]).
+    pub(crate) next_ends: BTreeMap<u64, String>,
     /// Ids of sketch features whose source sketch is hidden in the source.
     pub(crate) hidden: Vec<u64>,
     /// Ids of sketch features whose source sketch the source states visible.
@@ -2550,6 +2555,11 @@ fn map_into(
             }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
+                    if fields.remove(NEXT_RESULT).is_some() {
+                        if let Some(id) = fields.get("id").and_then(Value::as_u64) {
+                            history.next_ends.insert(id, describe(feature));
+                        }
+                    }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
                             fields.insert(
@@ -3262,11 +3272,34 @@ fn replay_for(
 /// gives for the history before each blend (`replay(history, after)` with the ids of the
 /// features each blend follows), and names its body. A blend that cannot be proven blocks
 /// the history with the reason; without a replay (`replay` returning `Err`) none can be.
+///
+/// Then proves each cut to the next face that was written as through all ([`next_end`]).
 pub(crate) fn prove_blends(
+    mapping: &mut Mapping,
+    replay: impl FnMut(&History, &[u64], bool) -> Replayed,
+    measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+    mut result: impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
+) {
+    prove_inputs(mapping, replay, measure, &mut result);
+    next_end::prove(mapping, &mut result);
+}
+
+/// What the result of one step is compared for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResultCheck {
+    /// The shape after a reduced to-shape sweep.
+    Shape,
+    /// That an outside cut leaves nothing beyond its region.
+    Outside,
+    /// That a cut to the next face, written as through all, cut nothing behind that face.
+    NextCut,
+}
+
+fn prove_inputs(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    mut result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+    result: &mut impl FnMut(&mut History, u64, bool, ResultCheck) -> Result<infer::Fit, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3612,7 +3645,14 @@ pub(crate) fn prove_blends(
                     .and_then(Value::as_u64);
                 let final_result = final_state && history.stop.is_none();
                 let fit = id
-                    .map(|id| result(history, id, final_result, outside))
+                    .map(|id| {
+                        let check = if outside {
+                            ResultCheck::Outside
+                        } else {
+                            ResultCheck::Shape
+                        };
+                        result(history, id, final_result, check)
+                    })
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
                 let subject = if history
                     .features
@@ -3625,8 +3665,10 @@ pub(crate) fn prove_blends(
                 } else {
                     "an outside cut"
                 };
+                let next = id.is_some_and(|id| history.next_ends.contains_key(&id));
                 let why = if outside {
                     match fit {
+                        Ok(infer::Fit::Differs(why)) if next => Some(next_end::differs(&why, false)),
                         Ok(infer::Fit::Matches(_)) => None,
                         Ok(infer::Fit::Exhausted(why)) => Some(why),
                         Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(

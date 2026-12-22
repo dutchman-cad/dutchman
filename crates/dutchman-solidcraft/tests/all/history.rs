@@ -29931,6 +29931,83 @@ fn through_next_extrudes_replay_the_first_input_face() {
     assert!(!history_line(&report).starts_with("3 of 3 features rebuilt"));
 }
 
+/// A 10 mm cube cut down from a taller box, whose cut ends at the next face and whose design
+/// stores no body before it. With `behind`, the cut starts above a plate on top of the cube and
+/// runs down, so the cube lies behind the first face it meets.
+fn next_ended_cut(behind: bool) -> Model {
+    let mut model = next_ended_extrude(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([]);
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let value = "/definition/value/value";
+    let height = "/extent/side/termination/length";
+    let base = features[1].pointer_mut(value).unwrap();
+    *base.pointer_mut(height).unwrap() = json!(if behind { 10.0 } else { 12.0 });
+    let mut plate = base.clone();
+    let cut = features[2].pointer_mut(value).unwrap();
+    cut["op"] = json!("cut");
+    cut["direction"] = json!({"kind": "profile_normal"});
+    if behind {
+        cut["start"]["offset"] = json!(14.0);
+        cut["direction"] = json!({"kind": "reversed_profile_normal"});
+        plate["op"] = json!("new_body");
+        plate["start"] = json!({"kind": "offset_profile_plane", "offset": 12.0});
+        *plate.pointer_mut(height).unwrap() = json!(2.0);
+        let mut row = features[1].clone();
+        row["id"] = json!("f3d:model:feature#90");
+        row["name"] = json!("Plate");
+        row["outputs"] = json!([]);
+        row["ordinal"] = features[2]["ordinal"].clone();
+        *row.pointer_mut(value).unwrap() = plate;
+        features[2]["ordinal"] = json!(features[2]["ordinal"].as_u64().unwrap() + 1);
+        features.insert(2, row);
+    }
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    without_stored_states(model)
+}
+
+#[test]
+fn a_next_face_cut_without_input_geometry_is_kept_only_on_proof() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert(
+        &next_ended_cut(false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("could not be compared with the source"),
+        "{}",
+        history_line(&report)
+    );
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.60.0".parse().unwrap()
+    {
+        return;
+    }
+    let writer = replaying(&cli).verification(Verification::With(cli));
+    let (document, report) = convert(&next_ended_cut(false), &writer);
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["extent"]["through_all"], true);
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("history/next-end-as-all")
+            && loss.detail.contains("link to the next face is not kept")
+    }));
+
+    // The same cut as through all would also remove the cube behind the plate.
+    let (_, report) = convert(&next_ended_cut(true), &writer);
+    assert_ne!(report.outcome().unwrap().check, Check::Verified);
+    assert!(
+        history_line(&report).contains("its end at the next face is not supported yet here"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn through_next_extrudes_keep_fixture_geometry_without_input_faces() {
     let _integration_test = crate::parallel_test();

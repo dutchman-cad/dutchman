@@ -3,8 +3,8 @@ use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
 use super::{
-    describe, extrude, name, note_earlier_removal, open_region, operation, operation_enum,
-    operation_kind, profile, revolve, Context,
+    describe, extrude, name, next_end, note_earlier_removal, open_region, operation,
+    operation_enum, operation_kind, profile, revolve, Context,
 };
 
 const MAX_SWEEPS: usize = 256;
@@ -185,6 +185,7 @@ impl Proven {
             .ok_or("its sweeps of several sketches are malformed")?;
         let region = fields.contains_key(extrude::OUTSIDE_RESULT);
         if fields.contains_key(extrude::BASE_FACE_RESULT)
+            || fields.contains_key(next_end::NEXT_RESULT)
             || (fields.contains_key(extrude::SHAPE_RESULT) && !region)
         {
             return Err("a sweep of several sketches from a face or to the next face is not supported yet: its result is known only after all of them".into());
