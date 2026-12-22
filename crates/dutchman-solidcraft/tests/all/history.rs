@@ -33268,9 +33268,12 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
 fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
     let _integration_test = crate::parallel_test();
     for outline in ["rectangle", "circle", "divided"] {
+        // The model's saved body is a 10 mm cube. A circle that reached its top face would
+        // rightly be refused, because the areas differ, so the circle ends inside the cube.
+        let height = if outline == "circle" { 5.0 } else { 10.0 };
         let mut model = design_block(design_span(
             json!({"kind":"at_origin"}),
-            design_amount(10.0),
+            design_amount(height),
         ));
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
