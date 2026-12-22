@@ -2176,3 +2176,6 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+Fusion dimension parameter lookup retains member identity when matching encoded stream
+keys or retained native records. Missing or ambiguous bindings stop with a named reason.
