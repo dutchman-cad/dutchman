@@ -31809,6 +31809,8 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
         m["features"][3]["ordinal"] = json!(4);
         m["features"][3]["definition"]["value"]["value"]["extent"] =
             json!({"kind":"blind","length":7.0});
+        // This fixture measures a cylindrical bore with a flat floor.
+        m["features"][3]["definition"]["value"]["value"]["bottom"] = json!({"kind":"flat"});
         m["features"].as_array_mut().unwrap().insert(3, datum);
     }
     let ir = common::legacy::from_value(wire).unwrap();
@@ -31872,7 +31874,9 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
     let model = solidworks_outside_datum_model(false);
     let (document, report) = convert(
         &model,
-        &SolidCraftWriter::new().verification(Verification::Off),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
     );
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -31890,6 +31894,14 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
     assert_eq!(hole["type"], "hole");
     assert_eq!(hole["position"], json!([5.0, 5.0, 13.0]));
     if let Some(cli) = solidcraft() {
+        let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+        if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+            let (bytes, report) = written(&model);
+            assert!(history_line(&report).contains("preserve its end position"));
+            // The mapper-only fixture retains the source unit cube on fallback.
+            assert_eq!(volumes(&cli, &bytes), vec![1000.0]);
+            return;
+        }
         let got = volumes(&cli, &written(&model).0);
         let expected = 6000.0 - std::f64::consts::PI * 4.0 * 4.0;
         assert_eq!(got.len(), 1);
