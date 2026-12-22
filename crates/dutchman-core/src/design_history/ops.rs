@@ -36,6 +36,11 @@ pub(super) fn project(
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
     }
+    if matches!(kind(operation), Some("extrude" | "revolve")) {
+        if let Some(result) = multiple_profiles(operation, feature, plan, sketches, binder) {
+            return result;
+        }
+    }
     match kind(operation) {
         Some("curve") => Err(curve_refusal(payload(operation))),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
@@ -291,6 +296,118 @@ pub(super) fn project(
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
+}
+
+/// Project independent whole sketches as one source row with additional sweep recipes.
+/// Keeping one row preserves source counting, suppression, and parameter ownership.
+fn multiple_profiles(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Option<Projection> {
+    let picks = operation
+        .pointer("/value/profile/picks/value")?
+        .as_array()?;
+    if picks.len() < 2
+        || !picks
+            .iter()
+            .any(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch"))
+    {
+        return None;
+    }
+    Some((|| {
+        if picks.len() > 256 {
+            return Err("its whole-sketch profile exceeds the supported selection count".into());
+        }
+        let mut parts = Vec::new();
+        let mut dependencies = Vec::new();
+        let mut plane = None;
+        for pick in picks {
+            if pick.as_object().is_none_or(|p| p.len() != 1)
+                || pick.pointer("/target/kind").and_then(Value::as_str) != Some("sketch")
+            {
+                return Err(
+                    "mixed whole-sketch and region or entity profiles are not supported yet".into(),
+                );
+            }
+            let mut single = operation.clone();
+            *single
+                .pointer_mut("/value/profile/picks/value")
+                .ok_or("its profile picks are missing")? = json!([pick]);
+            let operands = payload(&single);
+            let (id, _) = profile(operands.get("profile"), feature, plan, sketches)?;
+            let frame = sketches
+                .profile_plane(id)
+                .ok_or("its profile plane is not resolved")?;
+            if plane
+                .as_ref()
+                .is_some_and(|previous| !super::sketch::same_profile_plane(previous, &frame))
+            {
+                return Err(
+                    "its whole-sketch profiles are not coplanar with the same normal".into(),
+                );
+            }
+            plane = Some(frame);
+            if operands
+                .pointer("/output/body/kind")
+                .and_then(Value::as_str)
+                != Some("solid")
+                || operands.get("draft").is_some_and(stated)
+            {
+                return Err(
+                    "thin, sheet, or tapered multiple-sketch sweeps are not supported yet".into(),
+                );
+            }
+            let (mut row, reads) = if kind(operation) == Some("extrude") {
+                extrude(operands, feature, plan, sketches, binder)?
+            } else {
+                revolve(operands, feature, plan, sketches, binder)?
+            };
+            let value = row.get_mut("value").ok_or("its sweep recipe is missing")?;
+            let op = value
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or("its sweep operation is missing")?;
+            if !matches!(op, "join" | "cut" | "new_body") {
+                return Err("intersecting multiple-sketch sweeps are not supported yet".into());
+            }
+            if kind(operation) == Some("extrude") {
+                let extent = value.get("extent").ok_or("its extent is missing")?;
+                let safe_side = |side: &Value| {
+                    matches!(
+                        side.pointer("/termination/kind").and_then(Value::as_str),
+                        Some("blind" | "through_all")
+                    )
+                };
+                let safe = match extent.get("kind").and_then(Value::as_str) {
+                    Some("one_sided" | "symmetric") => extent.get("side").is_some_and(safe_side),
+                    _ => false,
+                };
+                if !safe {
+                    return Err("multiple-sketch sweeps require a blind, symmetric, or through-all extent; next and face limits are not supported yet".into());
+                }
+            }
+            if !parts.is_empty() && op == "new_body" {
+                *value
+                    .get_mut("op")
+                    .ok_or("its sweep operation is missing")? = json!("join");
+            }
+            parts.push(row);
+            dependencies.extend(reads);
+        }
+        let mut rows = parts.into_iter();
+        let mut first = rows.next().ok_or("its profile names no sketch")?;
+        first
+            .get_mut("value")
+            .and_then(Value::as_object_mut)
+            .ok_or("its sweep recipe is missing")?
+            .insert("additional_sweeps".into(), Value::Array(rows.collect()));
+        dependencies.sort();
+        dependencies.dedup();
+        Ok((first, dependencies))
+    })())
 }
 
 /// What a placement states beyond the occurrence it names, each refused by name.
@@ -3565,5 +3682,98 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod multiple_sketch_tests {
+    use super::super::tests::{
+        blind, feature_id, new_body, sketch_id, square_sketch, whole_sketch,
+    };
+    use super::*;
+
+    fn project_case(boolean: Value, span: Value, refusal: Option<&str>) {
+        let (a, mut entities) = square_sketch(1, 1);
+        let (b, mut other) = square_sketch(2, 2);
+        // Synthetic disjoint rectangles in one common plane.
+        for entity in &mut other {
+            for end in ["start", "end"] {
+                let u = &mut entity["definition"]["value"]["value"][end]["u"];
+                *u = json!(u.as_f64().unwrap() + 20.0);
+            }
+        }
+        entities.extend(other);
+        let mut selection = whole_sketch(1);
+        selection["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"target":{"kind":"sketch","value":sketch_id(2)}}));
+        let operation = json!({"kind":"extrude","value":{"profile":selection,
+            "direction":{"kind":"profile_normal"},"origin":{"kind":"profile_plane"},
+            "span":span,"output":{"body":{"kind":"solid"},"boolean":boolean}}});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)},
+                {"kind":"feature","value":feature_id(3)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"sketch","value":sketch_id(2)}}},
+                {"id":feature_id(3),"definition":{"operation":operation}}],
+            "sketches":[a,b],"sketch_entities":entities});
+        let result = project(
+            &operation,
+            &feature_id(3),
+            &Plan::new(&design).unwrap(),
+            &Sketches::new(&design),
+            &Binder::new(&Value::Null),
+        );
+        if let Some(reason) = refusal {
+            assert!(result.unwrap_err().contains(reason));
+        } else {
+            let (row, dependencies) = result.unwrap();
+            assert_eq!(dependencies.len(), 2);
+            assert_eq!(
+                row["value"]["additional_sweeps"].as_array().unwrap().len(),
+                1
+            );
+            let second = &row["value"]["additional_sweeps"][0]["value"];
+            assert_eq!(second["extent"], row["value"]["extent"]);
+            assert_eq!(second["direction"], row["value"]["direction"]);
+            assert_ne!(second["op"], "new_body");
+        }
+    }
+
+    #[test]
+    fn independent_whole_sketches_keep_sweep_limits_and_operations() {
+        for boolean in [
+            new_body(),
+            json!({"kind":"apply","op":{"kind":"join"},"targets":{"kind":"all"}}),
+            json!({"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"all"}}),
+        ] {
+            for span in [
+                blind(3.0),
+                json!({"kind":"symmetric","amount":{"kind":"literal","value":3.0},"measure":"whole"}),
+                json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"through_all"}}),
+            ] {
+                project_case(boolean.clone(), span, None);
+            }
+        }
+    }
+
+    #[test]
+    fn intersection_keeps_a_named_refusal() {
+        project_case(
+            json!({"kind":"apply","op":{"kind":"intersect"},"targets":{"kind":"all"}}),
+            blind(3.0),
+            Some("intersecting"),
+        );
+    }
+
+    #[test]
+    fn separate_planes_are_refused() {
+        assert!(!super::super::sketch::same_profile_plane(
+            &([0.0; 3], [0.0, 0.0, 1.0]),
+            &([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])
+        ));
     }
 }

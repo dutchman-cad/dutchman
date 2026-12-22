@@ -971,3 +971,18 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+### Profiles from several whole sketches
+
+A shared design-layer extrude or revolve can consume several earlier whole sketches
+on one plane with the same normal. Each sketch becomes an independent sweep with the
+same direction and limits. Join and cut retain their operation; for a new body, the
+first sweep creates it and subsequent sweeps join it. Bound depth parameters are
+shared by the generated extrudes. Reporting counts and names the source feature once.
+Feature patterns and mirrors select every generated sweep. Other dependents that
+cannot select the complete group receive a named refusal.
+
+Extrudes require blind, symmetric, or through-all limits. Intersections, thin or sheet
+outputs, tapers, next or face limits, mixed region or entity selections, and sketches
+on different planes retain the original geometry with a reason. This is shared
+history projection and does not add native selection decoding.

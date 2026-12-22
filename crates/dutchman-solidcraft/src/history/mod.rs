@@ -1243,6 +1243,7 @@ pub(crate) struct Context<'a> {
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
     feature_ids: BTreeMap<String, u64>,
+    composite_sweeps: BTreeSet<String>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -1349,6 +1350,7 @@ impl<'a> Context<'a> {
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
+            composite_sweeps: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -2583,6 +2585,22 @@ fn map_into(
                     );
                 }
                 history.features.push(mapped);
+                if operation(feature).get("additional_sweeps").is_some() {
+                    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                        let names = history
+                            .features
+                            .iter()
+                            .skip(before)
+                            .filter(|row| row.get("type").and_then(Value::as_str) != Some("sketch"))
+                            .filter_map(|row| {
+                                row.get("name").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
+                        ctx.pattern_features.insert(id.to_owned(), names);
+                        ctx.composite_sweeps.insert(id.to_owned());
+                    }
+                }
+
                 let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
                 kept.output.ids = history
                     .features
@@ -4620,12 +4638,81 @@ fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Va
     )
 }
 
+fn references_source(value: &Value, id: &str) -> bool {
+    match value {
+        Value::String(text) => text == id,
+        Value::Array(values) => values.iter().any(|value| references_source(value, id)),
+        Value::Object(fields) => fields.values().any(|value| references_source(value, id)),
+        _ => false,
+    }
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    // A consumer must address every generated sweep, never just its final output id.
+    if operation_kind(feature) != Some("pattern")
+        && ctx
+            .composite_sweeps
+            .iter()
+            .any(|id| references_source(operation(feature), id))
+    {
+        return Err("this dependent of a multiple-part feature is not supported yet; all of its parts must be selected together".into());
+    }
+    if let Some(parts) = operation(feature)
+        .get("additional_sweeps")
+        .and_then(Value::as_array)
+    {
+        if parts.is_empty() || parts.len() > 255 {
+            return Err("its additional sweep recipes exceed the supported count".into());
+        }
+        let family = operation_kind(feature).ok_or("its sweep kind is missing")?;
+        if !matches!(family, "extrude" | "revolve") {
+            return Err("additional recipes are supported only for extrudes and revolves".into());
+        }
+        let mut recipes = vec![operation_enum(feature).clone()];
+        if let Some(fields) = recipes
+            .first_mut()
+            .and_then(|r| r.get_mut("value"))
+            .and_then(Value::as_object_mut)
+        {
+            fields.remove("additional_sweeps");
+        }
+        recipes.extend(parts.iter().cloned());
+        let mut built = Vec::new();
+        let mut prefix = preceding.clone();
+        for recipe in recipes {
+            if recipe.get("kind").and_then(Value::as_str) != Some(family) {
+                return Err("its additional sweep has a different operation kind".into());
+            }
+            let definition = recipe
+                .get("value")
+                .ok_or("its additional sweep recipe is missing")?;
+            let mut source = feature.clone();
+            if let Some(target) = source.pointer_mut("/definition/value") {
+                *target = recipe.clone();
+            }
+            let mapped = if family == "extrude" {
+                feature_profile_cap(&source, ctx)?;
+                extrude::map(&source, definition, ctx, &mut prefix)?
+            } else {
+                revolve::map(&source, definition, ctx)?
+            };
+            prefix.push(mapped.clone());
+            built.push(mapped);
+        }
+        let last = built.pop().ok_or("its sweep recipes are missing")?;
+        for part in &mut built {
+            if let Some(fields) = part.as_object_mut() {
+                fields.remove("name");
+            }
+        }
+        ctx.extra.extend(built);
+        return Ok(Mapped::Feature(last));
+    }
     if operation(feature)
         .get("unread_sheet_options")
         .and_then(Value::as_bool)
