@@ -71,6 +71,10 @@ placement also prevents replay. Native profile picks and other evaluation states
 remain unsupported, with a reason in the history report. This shared mapping does
 not enable native Solid Edge decoding before the codec dependency lands.
 
+A sketch with an arc is not rebuilt yet, except when the arc is a full turn. The reader
+does not say which way a Solid Edge arc runs, and the wrong way gives another shape. The
+step stops with "the direction of its arc isn't read yet", and the original geometry stays.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole
