@@ -78,8 +78,8 @@ sketch maps. Thin extrudes map stored thicknesses, sides and directions after pr
 the selected input-body scope. Missing controls retain final STEP geometry with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use solved chord endpoints
 and intersection records; outside-face witnesses recover complete closed loops.
-Tied intersections remain named losses. Asymmetric chamfers need input reference-face
-ordering. Keep final geometry and explain a named loss rather than guessing a side.
+Tied intersections remain named losses. Asymmetric chamfers need a unique face order proven from the source body
+and confirmed by SolidCraft replay. Keep final geometry and explain a named loss rather than guessing a side.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
 `onshape/history.not-supported` before writing, including with verification off.
 Simplify the sketch or split the bundle when the recovery budget is exhausted;

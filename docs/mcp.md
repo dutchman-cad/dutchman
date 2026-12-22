@@ -153,7 +153,8 @@ selected input-body scope. Missing controls retain final STEP geometry with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use intersection
 records and solved chord endpoints; outside-face witnesses recover complete closed
 source loops. All unresolved thin construction retains `onshape/extrude.thin-not-supported`;
-asymmetric chamfers report missing input reference-face ordering.
+asymmetric chamfers require a unique face order proven from the source body and
+confirmed by SolidCraft replay.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
 `onshape/history.not-supported` before writing, including with verification off.
 Simplify the sketch or split the bundle when the recovery budget is exhausted;
