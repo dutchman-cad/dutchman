@@ -24,7 +24,7 @@ or saved report. Nothing is sent without asking. See [desktop usage](desktop.md#
 ## Look into a conversion that went wrong: investigate
 
 ```sh
-dutchman investigate design.f3d [--out FOLDER] [--report FILE] [--no-compare] [--yes | --no-send] [--json]
+dutchman investigate design.f3d --out findings --report design.report.json --no-compare --no-send --json
 ```
 
 One command for the AI a user asks for help. It reads the report the desktop app saved beside
@@ -171,7 +171,7 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 ## Find what breaks in a large file: diagnose
 
 ```sh
-dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
+dutchman diagnose big.f3z --out findings --time-limit 5m --memory-limit 16 --json
 ```
 
 Time options (`--time-limit`, `--step-time-limit`, and `--compare-time-limit`) accept
@@ -190,7 +190,7 @@ share; the key is not. `dutchman convert big.f3z --part N` then converts one par
 [Find what breaks in a large private file](diagnose.md).
 
 ```sh
-dutchman diagnose --narrow big.f3z --out findings [--step-time-limit 2h]
+dutchman diagnose --narrow big.f3z --out findings --step-time-limit 2h
 dutchman diagnose --same-failure small.f3d --out findings
 dutchman diagnose --make-report small.f3d --out findings
 ```
@@ -561,8 +561,8 @@ in place.
 ## Keep designs up to date: sync
 
 ```sh
-dutchman sync FOLDER [--json] [--no-verify] [--timeout SECONDS]
-dutchman sync FOLDER --watch [--interval SECONDS] [--settle SECONDS]
+dutchman sync converted --json --no-verify --timeout 900
+dutchman sync converted --watch --interval 5 --settle 10
 ```
 
 Finds every link record under `FOLDER`, compares its source's SHA-256 with the record, and
@@ -879,3 +879,76 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `-h` | Show help for the command. |
 | `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
 | `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |
+
+## Environment variables
+
+These settings affect conversions, integrations, or where Dutchman keeps its files.
+Defaults describe an unset variable. Command options take precedence where described
+above. Platform directory variables apply only on the corresponding operating system.
+For build metadata and test controls, see
+[Environment variables for development](../CONTRIBUTING.md#environment-variables-for-development).
+
+<!-- environment-reference -->
+| Variable | Effect | Default |
+|---|---|---|
+| `%VAR% (registry expansion)` | Expand any environment name found in a Windows REG_EXPAND_SZ install path. | Unknown names remain written as %VAR%. |
+| `APPDATA` | Windows roaming configuration and Fusion add-in directory base. | Those locations are unavailable when absent. |
+| `APPDIR` | Identify the mounted AppImage directory for update detection. | No mounted AppImage directory. |
+| `APPIMAGE` | Identify the running AppImage for update and login integration. | No AppImage path override. |
+| `DO_NOT_TRACK` | Any nonempty value except 0 or false opts out of telemetry. | Follow local consent and administrator policy. |
+| `DUTCHMAN_ACTIVITY_LOG` | Override the activity log file when recording is enabled. | The program's chosen activity.log beside its logs. |
+| `DUTCHMAN_DESIGN_TIME_LIMIT` | Minutes allowed per active design; 0 removes the limit. | 20 minutes. |
+| `DUTCHMAN_DIAGNOSTICS_HEARTBEAT_MS` | Positive diagnostic heartbeat interval in milliseconds. | 30000 milliseconds. |
+| `DUTCHMAN_LANGUAGE` | de or de-DE selects German app text. | English. |
+| `DUTCHMAN_MODELS_DIR` | Circuit board 3D model search directory; --models-dir takes precedence. | No extra model directory. |
+| `DUTCHMAN_NO_TELEMETRY` | Any nonempty value except 0 or false opts out of telemetry. | Follow local consent and administrator policy. |
+| `DUTCHMAN_NO_TRASH` | Any value keeps replaced outputs beside the new file instead of using Trash. | Try Trash, then keep beside on failure. |
+| `DUTCHMAN_ONSHAPE_BEARER_TOKEN` | Supply an Onshape OAuth bearer token; a selected token file wins. | Use configured credentials. |
+| `DUTCHMAN_ONSHAPE_HOST` | Override the host for environment API keys. | https://cad.onshape.com. |
+| `DUTCHMAN_PARALLEL_ARCHIVE` | 1 enables parallel archive decoding. | Serial decoding. |
+| `DUTCHMAN_SOLIDCRAFT_SEARCH` | none restricts discovery to an explicit SOLIDCRAFT_CLI. | Search installed programs normally. |
+| `DUTCHMAN_SYNC_STATE` | Override the Sync state file path with a nonempty value. | Sync state file in the user configuration folder. |
+| `DUTCHMAN_UPDATE_CHECK` | 0 disables automatic update checks and automatic telemetry sending. | Release builds follow update and consent settings; development builds do not check automatically. |
+| `DUTCHMAN_USER_DIR` | Put configuration, caches, state, logs, and modules under an absolute directory. | Platform user folders; relative values are ignored. |
+| `DUTCHMAN_WEB_BASE_PATH` | Reverse proxy path prefix. | Empty (server root). |
+| `DUTCHMAN_WEB_DATA` | Web upload and job storage directory. | dutchman-web in the system temporary directory. |
+| `DUTCHMAN_WEB_JOBS` | Files converted concurrently within an upload. | Machine core count, capped at 8. |
+| `DUTCHMAN_WEB_KEEP` | Job retention in minutes, at least 1. | 60. |
+| `DUTCHMAN_WEB_LISTEN` | Web server listening address and port. | 127.0.0.1:8080. |
+| `DUTCHMAN_WEB_MAX_DATA` | Refuse jobs above this much saved data in MB. | 10240. |
+| `DUTCHMAN_WEB_MAX_MEMORY` | Per-file memory limit in MB; 0 disables. | 8192. |
+| `DUTCHMAN_WEB_MAX_UNZIPPED` | Maximum expanded ZIP size per upload in MB. | 2048. |
+| `DUTCHMAN_WEB_MAX_UPLOAD` | Maximum upload size in MB. | 200. |
+| `DUTCHMAN_WEB_MIN_FREE` | Minimum free space in MB on Unix. | 1024. |
+| `DUTCHMAN_WEB_OUTPUT` | Additional persistent output directory for converted designs. | No additional directory. |
+| `DUTCHMAN_WEB_PASSWORD` | Password required by the web server. | No password authentication. |
+| `DUTCHMAN_WEB_PUBLIC_ORIGIN` | Comma-separated additional allowed browser origins. | No additional origins. |
+| `DUTCHMAN_WEB_RUNS` | Maximum uploads converted concurrently. | 2. |
+| `DUTCHMAN_WEB_SOLIDCRAFT` | Same-origin path to the SolidCraft web app. | No configured SolidCraft web app. |
+| `DUTCHMAN_WEB_TIMEOUT` | Per-file conversion timeout in seconds. | 900. |
+| `DUTCHMAN_WEB_UPLOADS` | Maximum simultaneous uploads. | 4. |
+| `DUTCHMAN_WEB_USER` | Authentication user name when a password is set. | dutchman. |
+| `FREECAD_CMD` | Select FreeCAD's command program for external conversion. | Discover an installed FreeCAD command program. |
+| `HOME` | Unix home directory for user files and installed-app discovery. | No home-based fallback when absent. |
+| `LOCALAPPDATA` | Windows cache, state, module, and installation directory base. | Those locations are unavailable when absent. |
+| `ONSHAPE_ACCESS_KEY` | Onshape API access key; use with ONSHAPE_SECRET_KEY. | Use saved credentials or OAuth. |
+| `ONSHAPE_SECRET_KEY` | Onshape API secret key; use with ONSHAPE_ACCESS_KEY. | Use saved credentials or OAuth. |
+| `PATH` | Search directories for command programs. | No PATH candidates when absent. |
+| `ProgramData` | Windows administrator telemetry policy directory base. | C:\ProgramData. |
+| `ProgramFiles` | Windows SolidCraft installation search base. | Skip this search base when absent. |
+| `ProgramFiles(x86)` | Windows 32-bit SolidCraft installation search base. | Skip this search base when absent. |
+| `ProgramW6432` | Windows 64-bit SolidCraft installation search base. | Skip this search base when absent. |
+| `SOLIDCRAFT_APP` | Select the SolidCraft app opened by the desktop app. | Discover an installed app or executable. |
+| `SOLIDCRAFT_CLI` | Select the SolidCraft CLI for verification and round trips. | Search PATH, the executable folder, installed apps, and Linux Flatpak. |
+| `SystemRoot` | Locate Windows reg.exe for SolidCraft discovery and portable tests. | Use reg.exe by name for discovery. |
+| `USERPROFILE` | Windows home directory and fallback for user files. | No profile-based fallback when absent. |
+| `XDG_CACHE_HOME` | Linux cache base. | HOME/.cache. |
+| `XDG_CONFIG_HOME` | Linux configuration base. | HOME/.config. |
+| `XDG_DATA_HOME` | Linux installed module data base. | HOME/.local/share. |
+| `XDG_STATE_HOME` | Linux diagnostic state base. | HOME/.local/state. |
+| `DUTCHMAN_MCP_ROOT` | Restrict MCP file arguments to this root folder. | No root restriction. |
+| `DUTCHMAN_FUSION_ADDINS` | Override the Fusion AddIns folder. | Platform Fusion AddIns folder. |
+| `DUTCHMAN_INVENTOR_SETTINGS` | Override the Inventor settings folder. | Platform Inventor settings folder. |
+| `DUTCHMAN_INVENTOR_PROGRAMS` | Override the folder holding Inventor installations. | Platform program files folder. |
+| `DUTCHMAN_FEATURE_ACTIVITY_LOG` | Set to 1 to enable activity recording for folder runs. | Folder activity recording is off. |
+<!-- /environment-reference -->

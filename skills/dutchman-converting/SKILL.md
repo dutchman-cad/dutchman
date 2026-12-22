@@ -121,11 +121,13 @@ terminal or restart the MCP client after installation. MSI copies update from th
 **Install (closes Dutchman)** button; Scoop copies keep **Update with Scoop**, and portable
 ZIP copies offer **Update now**, then **Restart now** after verification and replacement. Uninstall keeps settings and diagnostic logs.
 
+<!-- cli-options: root -->
 The `dutchman` command also dispatches installed Dutchman CAD tools such as `pilot` and
 `fixtures` through `dutchman-<tool>` beside the command or on `PATH`. `dutchman --help`
 lists them. These external commands provide their own interfaces; the conversion MCP tools
 and JSON reports described here retain their existing schemas.
 
+<!-- cli-options: convert -->
 The full CLI also accepts `dutchman part.f3d` (or `dutchman convert part.f3d`) and derives
 the output beside the input from `--to`. An existing file is never replaced: the design is
 written to the next free name (`part (2).sc`), and `--replace` (or `--force`) replaces it.
@@ -153,6 +155,7 @@ SolidWorks parts convert in their saved configuration when its body membership i
 An Info note counts bodies left out from other configurations and names the saved configuration;
 bodies with unknown membership stay.
 
+<!-- cli-options: convert -->
 Dutchman converts native CAD files into SolidCraft designs. Use the `dutchman-mcp` tools when
 they are connected (`inspect`, `contents`, `convert`, `convert_all`, `formats`, `repro`); otherwise run the
 `dutchman` command with `--json`. Both return the same reports, described in Dutchman's
@@ -164,6 +167,7 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
+<!-- cli-options: convert -->
 For `convert`, `convert-all`, `inspect`, and `watch`, progress goes to stderr: stage and
 design updates plus a still-working heartbeat every five seconds with elapsed time.
 `--json` makes these `dutchman.progress/1` JSON lines; parse stdout as the final report
@@ -306,6 +310,7 @@ See the descriptions and examples below for required inputs, defaults, and safet
 
 ## Conversion choices and memory
 
+<!-- cli-options: convert | convert-all | watch -->
 Use `threads: 0` (default) for automatic assembly part concurrency, or
 `threads: 1` for serial preparation; a positive number bounds workers. Part count and
 available memory cap the actual count. The report records `threads: {requested, used}`.
@@ -355,6 +360,7 @@ compatibility field; use `memory_band` and nullable `time_band` for separate cov
 stages and embedded members. It excludes threads inside SolidCraft child processes and does
 not measure simultaneously busy CPU cores. Failed worker tasks can retry serially.
 
+<!-- cli-options: convert | convert-all | watch -->
 Both converting tools refuse an over-budget run with a message naming the estimate,
 free memory, and lighter preset. Prefer that lighter preset. Only use
 `no_memory_check: true` when running despite the estimate is intended; it bypasses the
@@ -364,6 +370,7 @@ The CLI equivalents are `--preset`, `--no-history`, `--no-sketches`, `--no-joint
 switches; `--yes` and `--json` refuse over-budget runs with exit 2 rather than accepting
 extra memory use. Normal JSON reports include `estimate` and effective `choices`.
 
+<!-- cli-options: convert -->
 Keep SolidCraft history checking on by default. The peak estimate includes checking;
 geometry-only conversion also checks its converted shape, using a separate measured
 allowance. The desktop's **Check in SolidCraft** control applies with history on or off.
@@ -400,6 +407,7 @@ workers, reduced for dense parts or a large retained preparation queue.
 
 ## 1. Check the format
 
+<!-- cli-options: convert -->
 Call `formats` for the installed build's formats, status `words` and `converts`.
 Its `level` adds cadmpeg's published headline (`L0`–`L9`), or `null` when none is
 published; reader status still determines whether conversion can be attempted.
@@ -440,6 +448,7 @@ list when unsure.
 
 For anything else, don't try workarounds such as renaming the file. Tell the user plainly:
 
+<!-- cli-options: convert -->
 - **STEP (`.step`, `.stp`)**: converts through the geometry path; SolidCraft also opens STEP directly.
 - **IGES (`.igs`, `.iges`)**: recognized with `input.words: "open it in SolidCraft directly"`
   and refused before decoding: "Dutchman doesn't convert IGES yet: open it in SolidCraft
@@ -571,6 +580,7 @@ A bend without its mapped attached plate remains blocked.
 
 ## 3. Convert
 
+<!-- cli-options: convert | convert-all | watch -->
 - One file: `convert` with `input` and `output` (ending in `.sc`; legacy `.solidcraft`
   and `.solvecraft` names also work). Default names use `.solidcraft` for targets before
   SolidCraft 0.25.1.
@@ -605,6 +615,7 @@ For unreadable archives, suggest downloading or copying again and checking the e
 
 ### Reporting a problem
 
+<!-- cli-options: convert-all -->
 When a file fails, loses something it should not, or looks wrong in SolidCraft, and the
 original opens in its CAD program, point the user to Dutchman's
 [**A file didn't convert**](https://github.com/dutchman-cad/dutchman/issues/new?template=file-did-not-convert.yml)
@@ -623,6 +634,7 @@ Desktop anonymous reports take `versions.solidcraft` and `run.verify` from the s
 conversion report, so changing the installed CLI or verification setting afterward does
 not rewrite what checked that file. No schema fields change.
 
+<!-- cli-options: root -->
 Before drafting any issue, run `dutchman --version` and `solidcraft-cli --version` if
 installed, using its full path or `SOLIDCRAFT_CLI` when needed. Record "none" only when no
 SolidCraft was installed. Copy the anonymous report's `versions` block verbatim, keeping
@@ -642,6 +654,7 @@ asking again; stop early only if a tier fails or needs something from the person
 design rebuilt by hand, or their GitHub login for a pull request).
 Only synthetic files, anonymous reports, and code may be shared after review and permission.
 
+<!-- cli-options: convert | convert-all | watch -->
 When conversion hangs or gets killed, enable a live diagnostic log **before** retrying:
 MCP `convert`/`convert_all` accept `diagnostics: "/abs/run.jsonl"`, or
 `diagnostics_default: true` for an automatically named log. CLI `convert`, `convert-all`,
@@ -687,6 +700,7 @@ Never remove or change the quarantine attribute.
   mapped sketches with resolved planes, hidden for reference with no features built on them.
   An Info `sketches` line counts sketches kept and, when applicable, left out.
 
+<!-- cli-options: external:solidcraft-cli -->
 - Mirrored assembly placements use shared mirrored component geometry, including nested
   reflections. Normal copies keep their original history; mirrored definitions use imported
   geometry only and report history left out. Explain Info `placements` notes as preserved
@@ -745,6 +759,7 @@ informational.
 
 ## 5. Explain the loss report
 
+<!-- cli-options: convert -->
 Repeated stderr notes of the same kind are grouped with a count. `--verbose`, `--log`,
 and JSON retain each individual loss. Fusion’s material warning can also appear for a
 default material: the decoded model does not establish that no source appearance was lost.
@@ -804,6 +819,7 @@ change replay order: the neutral ordinal controls it.
 
 ## Command line equivalents
 
+<!-- cli-options: formats | inspect | contents | convert | convert-all: json; convert-all: out-dir -->
 ```sh
 dutchman formats --json
 dutchman inspect --json /abs/part.f3d
@@ -812,6 +828,7 @@ dutchman convert --json /abs/part.f3d /abs/converted/part.sc
 dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
+<!-- cli-options: convert-all -->
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
 `first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
@@ -860,6 +877,7 @@ such as `.Constraints.width`; their dimensions stay at their evaluated values. O
 references require decoded label identities. Check geometry after editing parameters; see
 [FreeCAD expressions](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#spreadsheet-parameters-and-expressions).
 
+<!-- cli-options: convert -->
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 stored circle with center, axis, radius and a full-turn parameter range. Its stored topology must identify one earlier named owning body;
@@ -906,6 +924,7 @@ The new Split history body imports and input-face tools need SolidCraft 0.40 or 
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
 
+<!-- cli-options: convert -->
 FreeCAD can supply that geometry from an earlier base feature's stored shape, including
 when its intermediate body is hidden. Unproven source membership or an ambiguous replay
 pick stops body-building history before the blend, with the reason reported. Earlier editable
@@ -960,6 +979,7 @@ joints are reported while stored placements are retained.
 
 ### FreeCAD output (experimental)
 
+<!-- cli-options: convert -->
 When FreeCAD is the requested destination, pass `to: "freecad"` to `convert` or
 `convert_all`; use an output path ending in `.FCMacro` for a single conversion. The CLI
 form is `dutchman convert INPUT --to freecad -o OUTPUT.FCMacro`. This does not require the
@@ -978,6 +998,7 @@ placements, and an ungrounded joint chain gets an inferred grounded part (`Info`
 Assembly solve removes the joints, restores stored placements, and warns in FreeCAD.
 `import_only` leaves joints out.
 
+<!-- cli-options: convert -->
 For CLI conversions, `--to fcstd -o OUTPUT.FCStd` runs FreeCAD headlessly, saves the native
 document and verifies every part against embedded STEP. `--to freecad --verify` checks a
 macro without saving a native document. Set `FREECAD_CMD` to one headless executable path (or the Flatpak form)
@@ -992,6 +1013,7 @@ unavailable. Retry after saved jobs expire or adjust the documented server setti
 
 ## Watch an inbox with the CLI
 
+<!-- cli-options: watch -->
 For a local, self-hosted inbox use `dutchman watch INBOX --out-dir OUTPUT --json`.
 Polling defaults to 5 seconds and settling to 10 seconds (`--interval`, `--settle`).
 `--once` handles one scan for cron, and uses the usual bounded batch child workers and
@@ -1002,6 +1024,7 @@ retries of recorded content, including failures, after restart. `--json` is an N
 of `dutchman.watch-event/1`, not a batch report. Ctrl-C/SIGTERM allows running work a
 30-second grace period and saves state. This command has no MCP counterpart.
 
+<!-- cli-options: convert -->
 FreeCAD TechDraw drawing output is available from the CLI:
 `dutchman convert part.FCStd --to dxf [--page NAME]`. It writes one
 `part-PageName.dxf` per page; `-o` accepts an existing directory or a file base
@@ -1055,6 +1078,7 @@ says the retry was not needed. Do not suggest repeating a long decode to bypass 
 
 Use this when a conversion fails and the original file must stay private.
 
+<!-- cli-options: repro -->
 1. Run `dutchman repro FILE --out FRESH_FOLDER`, or MCP `repro` with `input` and `out`.
    A kit with `status: no_failure_to_reproduce` means this conversion succeeded; stop
    and explain that there is no failure to reproduce in this run.
@@ -1097,6 +1121,7 @@ synthetic example and a prompt usable with any chat assistant or MCP client.
 
 ## Project inputs
 
+<!-- cli-options: convert-all -->
 `convert_all` accepts ZIP projects in `inputs`, using private bounded extraction (10,000
 entries, 4 GiB). It reads Inventor and SolidWorks assembly references, converts assemblies
 no other assembly references with their project parts, then converts unused parts. Adjacent same-name
@@ -1148,12 +1173,14 @@ numbers; child holders do not. Solid regions reduced to open sheets add a counte
 Degraded geometry line; intended sheets do not. Doctor includes anonymous placement
 counts and findings for empty placements and solids reduced to sheets.
 
+<!-- cli-options: doctor -->
 For a folder or ZIP, use MCP `doctor` (`input`, `out`, optional `jobs`, total `memory_mb`,
 per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHECKED
 --jobs 2 --memory-mb 8192 --json`. Repeat the same command to resume. Only top-level
 `report.json` is anonymous; checkpoints, the local key and converted designs stay private.
 Findings group signatures locally with counts; broad categories are candidates only.
 
+<!-- cli-options: diagnose -->
 MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
 `time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept positive seconds, including fractions, or strings such as `30s`,
 `1.5m`, or `2h`, with case-insensitive units and optional surrounding spaces. `narrow: true` retains the recipe and known-problem
@@ -1178,6 +1205,7 @@ partial-history outputs with intentionally extra hidden bodies. Private whole-de
 snapshot pairs may accompany flags when SolidCraft supports them; never attach these
 to an anonymous public report. A file check's Target part buttons save a local target.
 
+<!-- cli-options: report -->
 For a converted result with missing features, wrong placement or missing colors, use a
 fresh report folder with `report_preview`, the diagnostic file id, source format and
 `signature: "converted-with-problem"`. Review its `metadata`; submit only summary after
@@ -1214,6 +1242,7 @@ app cannot be inferred. The build version is included alongside this information
 
 When no proven bundle exists choose summary or the private Discord steps.
 
+<!-- cli-options: diagnose -->
 For a check failure, `dutchman diagnose INPUT --bundle --out OUT` or MCP `extract_repro`
 cuts and proves a private local fragment without narrowing. MCP `verify_repro` rechecks
 the saved report folder. Review `report_preview`: it shows only the manifest, roles and
@@ -1227,6 +1256,7 @@ that exceed the fragment byte limit. Offer summary or the private Discord steps.
 
 ### Finding a run's diagnostic log
 
+<!-- cli-options: convert -->
 Automatic diagnostic filenames include UTC date and time, Dutchman version and result.
 They start as `running` and become `converted`, `failed` or `stopped` once writers close;
 a crash or rename failure leaves `running`. Retention keeps 50 logs, including legacy
@@ -1239,6 +1269,7 @@ the summary or bundle reviewed in the consent screen; the log stays local.
 
 ## Start from an existing desktop result
 
+<!-- cli-options: investigate -->
 When the person wants to know what went wrong, start with `dutchman investigate ORIGINAL`
 and follow the procedure in the installed `AGENTS.md`: read the `summary.md` it writes
 (at most 16 KiB, starting with the failure and next step),
@@ -1256,6 +1287,7 @@ lines with the stage reached, timings and loss counts; it has no names or conten
 design. Do not convert the whole file again, and no server installation or connection is
 needed.
 
+<!-- cli-options: inspect | diagnose | convert | repro: json; diagnose: out,time-limit; convert: part,stop-at-feature,no-clobber; repro: out,from-diagnose -->
 Use the `dutchman` executable beside the app, by its full path (`Contents/Helpers/dutchman`
 inside a macOS app bundle), for focused follow-up only when a loss needs more evidence, and
 with `--json`, redirecting each result to a file in a fresh scratch folder next to the
@@ -1280,6 +1312,7 @@ Keep the report and reply local; do not put them in an issue or remote assistant
 
 ### Assembly placements
 
+<!-- cli-options: convert -->
 Part positions defaults to Smart. Use CLI `--part-positions smart|last-shown|first-placed`,
 MCP `part_positions`, or desktop Advanced → Part positions: Smart / As Fusion last showed
 them / As first placed. The desktop remembers the choice. First-placed restores the old
@@ -1335,6 +1368,7 @@ decode.
 
 ## Onshape fetch
 
+<!-- cli-options: onshape fetch -->
 For the user's own Onshape document, `onshape_fetch` or
 `dutchman onshape fetch URL --out FILE --max-calls 50 --json` saves raw API responses
 in a private `.onshape-bundle`; it does not convert CAD. Inputs are `document_url`,
@@ -1437,6 +1471,7 @@ See [the JSON report reference](https://github.com/dutchman-cad/dutchman/blob/ma
 
 ## Counts-only anonymous reports
 
+<!-- cli-options: convert | convert-all -->
 Use `--report-counts --report-anon FILE` with `convert` or `convert-all` to write
 `dutchman.report-counts/1`. For MCP `convert_all`, set `report_counts: true` and
 `report_anon` to the destination. This opt-in profile holds counts and fixed categories;
@@ -1446,6 +1481,7 @@ Review the exact file before sharing. This option writes locally and does not au
 sending; retain the existing user confirmation before sharing a report.
 See the counts-only schema in [JSON reports](https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md).
 
+<!-- cli-options: preflight -->
 For bounded evidence before conversion, run `dutchman preflight <file> --json`.
 The planned tier decodes geometry and history and forecasts the default target
 without writing output. Read `tier`, `stop_reason`, retained feature counts and
@@ -1461,6 +1497,7 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ### Y-up orientation
 
+<!-- cli-options: convert | convert-all -->
 A design is stood up by default when its source states Y-up, or when a SolidWorks
 part or assembly has no recorded axis and uses its Y-up convention; `--keep-axes` never
 rotates. Use `--stand-up` with `convert` or `convert-all` to always rotate a design +90°
@@ -1469,6 +1506,7 @@ about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP `convert` and
 cannot be combined. This changes the saved design's orientation, while history
 checks use the source coordinates.
 
+<!-- cli-options: convert -->
 Parallel directed hole placements on one entry plane can supply complete locations
 without a source sketch. For SolidCraft 0.44.1 or newer, Dutchman writes an editable
 location sketch and a multi-point hole. The hole's form and termination must also
@@ -1537,6 +1575,7 @@ resolved non-construction profile curves; this is not supported yet". The decode
 supply the actual profile curves. An empty profile table can still use the complete bound
 sketch when its non-construction curves are decoded; no loop or contour is guessed.
 
+<!-- cli-options: convert-all -->
 For a whole-folder summary, run `dutchman batch-report <output-folder>` on saved
 `<stem>.report.json` / `<stem>.failed.json` files, or add `--batch-report` to
 `convert-all` for a fresh run. The desktop app offers **Batch report** after a
@@ -1548,15 +1587,19 @@ file. Markdown totals beneath the heading keep all four outcome categories,
 including zeros; CSV contains only the header and one row per file. These local
 summaries contain names and paths; review before sharing.
 
+<!-- cli-options: convert -->
 For circuit boards, `--board-bodies standard|file|none` (MCP `board_bodies`) selects board models (`file`, default), filling only missing models with stand-ins per part, or Dutchman packages (`standard`). The app offers Part bodies under Advanced › Circuit boards. Check the report for a fallback note with older modules.
 
+<!-- cli-options: convert -->
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
+<!-- cli-options: convert -->
 After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
 
 Circuit board results say **Converted** in green and describe the layers and part count listed by the electronics module. They do not offer **Add matching STEP** or a feature-history warning.
 ### SolidWorks orientation behavior change
 
+<!-- cli-options: convert -->
 SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up
 convention: SolidCraft output rotates +90 degrees about +X, taking +Y to +Z.
 A recorded source axis takes precedence when available from cadmpeg. Use
@@ -1567,14 +1610,17 @@ for this fallback. This adds an origin value within the existing JSON schema;
 `mode` and `applied` retain their existing meanings. Inventor defaults are unchanged:
 the available fixtures do not establish an up direction.
 
+<!-- cli-options: convert -->
 For circuit boards, pass `--models-dir DIR` to choose the KiCad model library, or set `DUTCHMAN_MODELS_DIR`. The desktop remembers Advanced > Circuit boards > 3D models folder. New module reports show model sources and missing references; older modules keep their existing cards.
 
+<!-- cli-options: convert -->
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the total number of parts that have 3D models and their nonzero sources; stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because their models were not found, with their reference, footprint and expected model path. Each list shows up to five parts and the number remaining; the report retains the full lists. The library-copy hint and folder chooser appear only when no part used KiCad install models and at least one part is missing.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.
 
 ### Onshape STEP exports
 
+<!-- cli-options: onshape fetch -->
 For an Onshape assembly, fetch accepts opt-in `--assembly-step` (MCP:
 `assembly_step: true`). Explain the 2-to-22-call range before enabling it.
 The resulting STEP is not converted; the bundle remains the conversion input.
@@ -1594,8 +1640,10 @@ reports `alibre/history.not-supported` for feature history, sketches and paramet
 If no usable geometry can be read, export STEP from Alibre Design and convert that
 file instead. See [docs/alibre.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/alibre.md).
 
+<!-- cli-options: external:electronics-module -->
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
 
+<!-- cli-options: layers: json; convert: layer -->
 For board artwork, use `dutchman layers BOARD` to list source names, types, default
 drawing roles, and sides in a table with a mapping example. Gerber sets show
 role sources instead of types. Use `dutchman layers BOARD --json` for the full
@@ -1627,6 +1675,7 @@ parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
 
+<!-- cli-options: diagnose -->
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
@@ -1636,7 +1685,7 @@ Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
 
-
+<!-- cli-options: preflight -->
 Preflight budget stops report observed usage, the ceiling, and the option to
 raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
 reads and the per-decode resource ceiling, `--time-limit <milliseconds>`

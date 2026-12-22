@@ -42,3 +42,4 @@ mod text_report;
 mod windows_paths;
 
 mod inspect_json;
+mod progress_terminal;

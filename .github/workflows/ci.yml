@@ -1018,6 +1018,7 @@ jobs:
           shared-key: test-ubuntu-latest-debug
           save-if: false
       - run: "cargo test --locked -p dutchman --test all readme::"
+      - run: cargo test --locked -p dutchman --lib cli::guide_tests
       - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch

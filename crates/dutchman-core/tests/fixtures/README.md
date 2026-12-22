@@ -762,3 +762,7 @@ and dimensions are invented in code; no additional native file is stored.
 The text report goldens in `crates/dutchman/tests/golden/conversion-losses*.txt`
 come from the report authored in `crates/dutchman/tests/all/report_text.rs` for a
 synthetic two-body design. No CAD file or external design data is used.
+
+The CLI path regression test copies `generated_unit_cube.f3d` unchanged into temporary
+folders with spaces, accented letters, Japanese characters, emoji, and components up to
+250 ASCII bytes. It generates no additional CAD geometry.

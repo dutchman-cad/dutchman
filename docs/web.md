@@ -228,6 +228,9 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
+| `GET /` | The upload page |
+| `POST /convert`, the page's form: the same fields as `/api/convert` | Sends the browser on to `/jobs/<job>`, or shows the refusal on the page |
+| `GET /jobs/<job>` | The results page of a job, while the job is kept |
 | `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
@@ -235,10 +238,11 @@ Scripts can use the same server. Paths are relative to the server's address, und
 | `GET /healthz` | `ok`, without a password, for health checks |
 
 ```sh
-curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://server:8080/api/convert
+curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://127.0.0.1:8080/api/convert
 ```
 
-The page itself posts to `/convert`, which sends the browser on to `/jobs/<job>`.
+The page itself posts to `/convert`. Under `--base-path`, the bare path (`/dutchman`) answers with a
+permanent redirect to `/dutchman/`.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
