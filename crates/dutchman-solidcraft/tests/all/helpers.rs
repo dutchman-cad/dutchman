@@ -138,12 +138,39 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
 }
 
 #[test]
-fn used_point_is_carried_by_the_primitive_it_places() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F14b.FCStd"));
+fn a_datum_point_ordered_after_the_features_around_it_builds_nothing() {
+    let _integration_test = crate::parallel_test();
+    let model = helper_pad(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(common::feature(
+            4,
+            "Unused point",
+            json!({"kind":"datum","value":{
+            "element":{"kind":"points","value":[{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":common::xyz([0.0;3])}]},"native_options":{},"source_settings":{}}}),
+        ));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":common::feature_id(4)}));
+    let model = dutchman_core::Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    };
+    let mut report = Report::default();
+    SolidCraftWriter::new()
+        .verification(dutchman_solidcraft::Verification::Off)
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let helper = report
         .outcome()
         .unwrap()
@@ -151,9 +178,6 @@ fn used_point_is_carried_by_the_primitive_it_places() {
         .iter()
         .find(|f| f.kind == "datum_point")
         .unwrap();
-    // The design layer states the attached box's resolved frame, so the point is not needed to
-    // place it. The point comes after the box in the body's history, so no later feature uses
-    // it and the helper is reported as unused.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
     assert!(report.losses().iter().any(|loss| loss
         .detail
