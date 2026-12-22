@@ -36,6 +36,10 @@ pub fn counted_text(text: &str) -> String {
                 // A following coordinated verb can refer to the same subject.
             }
         }
+        // A new clause has its own subject.
+        if token.ends_with(';') {
+            singular_verb = false;
+        }
         words.push(rendered + whitespace);
     }
     words.concat()
@@ -81,6 +85,10 @@ mod tests {
                 "1 sketch dimension retains native operands",
             ),
             ("1 part(s) and 2 file(s)", "1 part and 2 files"),
+            (
+                "1 appearance asset(s) were reduced to base colors; textures were not written",
+                "1 appearance asset was reduced to base colors; textures were not written",
+            ),
         ] {
             assert_eq!(counted_text(input), expected);
         }
