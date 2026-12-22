@@ -1771,3 +1771,6 @@ pub use english::{join_list, Conjunction};
 
 mod plurals;
 pub use plurals::counted_text;
+
+#[doc(hidden)]
+pub mod spline;
