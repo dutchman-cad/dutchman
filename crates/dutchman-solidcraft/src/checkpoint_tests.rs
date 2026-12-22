@@ -728,7 +728,10 @@ fn one_step_that_cannot_be_measured_costs_the_others_nothing() {
             .evaluator(host.clone())
             .timeout(Duration::from_millis(5))
             .target_version(Some(SolidCraftVersion::default()));
-        let found = writer.state_walk(&model, &history, &step);
+        // So short a timeout would allow no launch at all.
+        let found = work::with_limit("stored state checks", 8, || {
+            writer.state_walk(&model, &history, &step)
+        });
         assert!(found.stop.is_none() && found.confirmed.is_empty());
         assert_eq!(*host.calls.lock().unwrap(), calls);
     }
