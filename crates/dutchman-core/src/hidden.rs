@@ -191,7 +191,7 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let mut document = crate::ir_wire::outline(&model.ir).map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
     let freecad = document.pointer("/native/fcstd").is_some();

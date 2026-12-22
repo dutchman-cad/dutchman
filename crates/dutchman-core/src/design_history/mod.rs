@@ -204,7 +204,7 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
+    let Ok(design) = serde_json::to_value(crate::ir_retain::outline(&ir.design)) else {
         return false;
     };
     let containers: Vec<_> = json::rows(&design, "containers").collect();
@@ -280,7 +280,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 
 /// Zero-based source timeline ordinals for anonymous validation diagnostics.
 pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
-    serde_json::to_value(&ir.design)
+    serde_json::to_value(crate::ir_retain::outline(&ir.design))
         .ok()
         .and_then(|design| timeline::order(&design).ok())
         .map(|order| {
@@ -301,7 +301,8 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
+    // Stored states are read from the typed design.
+    let design = serde_json::to_value(crate::ir_retain::outline(&ir.design)).ok()?;
     project_design(ir, &design, report)
 }
 
