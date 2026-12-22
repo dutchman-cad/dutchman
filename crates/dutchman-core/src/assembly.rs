@@ -3107,6 +3107,9 @@ fn joints(
                 if let Some(changed) = changed {
                     note(changed);
                 }
+                if row.get("limits_omitted").and_then(Value::as_bool) == Some(true) {
+                    note("it is written, but its limits are not carried over, so it can move further than in the original".into());
+                }
                 joints.push(joint);
                 copied.push(copy);
             }
@@ -9758,6 +9761,38 @@ mod tests {
         assert_eq!(world_at(&assembly, &ground.b), Some(world));
         assert_eq!(ground.frame_a, world);
         assert_eq!(ground.frame_b, FACING);
+    }
+
+    #[test]
+    fn written_joint_reports_limits_not_carried_over() {
+        let row = joint(
+            1,
+            json!({"kind":"revolute"}),
+            connector(Some((1, &[]))),
+            connector(Some((2, &[]))),
+        );
+        let model = with_joints(nested(false, None), json!([row]));
+        // The design states a limit that only its native settings hold.
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut stated = 0;
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            let operation = &mut feature["definition"]["operation"];
+            if operation["kind"] == "joint" {
+                operation["value"]["native_options"]["f3d:limit_maximum"] =
+                    json!({"kind": "real", "value": {"kind": "literal", "value": 1.0}});
+                stated += 1;
+            }
+        }
+        assert_eq!(stated, 1);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert_eq!(assembly.joints.len(), 1);
+        assert!(notes.iter().any(
+            |note| note.contains("joint 1: it is written, but its limits are not carried over")
+        ));
     }
 
     #[test]
