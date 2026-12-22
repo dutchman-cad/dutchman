@@ -50,6 +50,7 @@ fn rendered_reports_are_accessible() {
     }
     .render()
     .unwrap();
+    #[allow(clippy::disallowed_methods)] // A test helper; no window can open here.
     let mut parser = Command::new("python3")
         .args(["-c", include_str!("../tests/support/accessibility.py")])
         .stdin(Stdio::piped())
