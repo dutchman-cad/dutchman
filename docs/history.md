@@ -604,7 +604,9 @@ corner that cadmpeg proves leaves its body unchanged (a single flange's corner, 
 relieve) needs no SolidCraft feature and is counted as not needed. Contour flanges map when
 cadmpeg supplies one open chain of sketch lines and arcs, one blind distance along the sketch
 normal, and material on the left or right. Thickness,
-inside bend radius and any supplied K-factor become a separate sheet rule. Centered,
+inside bend radius and any supplied K-factor become a separate sheet rule. A flange that states its
+own bend radius keeps it, whatever its rule says. An edge flange maps only when its rule's K-factor
+is its sheet's, because SolidCraft's edge flange has none of its own. Centered,
 symmetric, two-sided, drafted, object-ended, oblique, and closed-profile contour flanges keep
 the source geometry and report the reason. Unfold/refold history and corner relief that
 changes geometry are not supported yet; sheet rules keep SolidCraft's defaults for relief

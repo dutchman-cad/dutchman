@@ -232,6 +232,11 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
     rule(&data, &mut operands, &plan, &Binder::new(&d)).unwrap();
     assert_eq!(operands["neutral_factor"], 0.4);
+    // The operation's own radius is used in place of the rule's.
+    let mut own = json!({"thickness":2.0,"bend_radius":5.0});
+    rule(&data, &mut own, &plan, &Binder::new(&d)).unwrap();
+    assert_eq!(own["bend_radius"], 5.0);
+    assert_eq!(own["neutral_factor"], 0.4);
     operands["thickness"] = json!(3.0);
     assert!(rule(&data, &mut operands, &plan, &Binder::new(&d))
         .unwrap_err()

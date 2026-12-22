@@ -171,10 +171,12 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
                     "its sheet-metal rule {source} is outside the supported range"
                 ));
             }
-            if row
-                .get(target)
-                .is_some_and(|old| old.as_f64() != Some(value))
-            {
+            let own = row.get(target);
+            // An operation can state a bend radius of its own in place of its rule's.
+            if source == "bend_radius" && own.is_some() {
+                continue;
+            }
+            if own.is_some_and(|old| old.as_f64() != Some(value)) {
                 return Err(format!(
                     "its sheet-metal rule {source} conflicts with the operation"
                 ));
