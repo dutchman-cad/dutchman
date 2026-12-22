@@ -33058,7 +33058,6 @@ fn feature_reason(report: &Report, name: &str) -> Option<String> {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     // The cut keeps the finished design's stored shape, so the last kept feature is never the
     // source's last: the history stops there instead of being compared with that shape.
@@ -33106,10 +33105,10 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     writer
         .write(&stopped, &mut std::io::sink(), &mut cut)
         .unwrap();
-    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
+    // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
     assert_eq!(
         cut.outcome().unwrap().mode,
-        whole.outcome().unwrap().mode,
+        Mode::PartialHistory,
         "{cut:?}"
     );
     let pad = feature_reason(&cut, "Pad");
