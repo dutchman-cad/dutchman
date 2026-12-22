@@ -51,6 +51,15 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .filter(|r| text(r, "sketch") == Some(id))
         .map(|r| constraint_row(r, id, &ids))
         .collect::<Result<Vec<_>, _>>()?;
+    let solved: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| {
+            row.get("geometry")
+                .and_then(kind)
+                .is_some_and(|k| k != "native")
+        })
+        .filter_map(|row| text(row, "id"))
+        .collect();
     for constraint in &constraints {
         if constraint
             .pointer("/definition/kind")
@@ -60,13 +69,7 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
             let target = constraint
                 .pointer("/definition/entity")
                 .and_then(Value::as_str);
-            if !rows.iter().any(|row| {
-                text(row, "id") == target
-                    && row
-                        .get("geometry")
-                        .and_then(kind)
-                        .is_some_and(|k| k != "native")
-            }) {
+            if !target.is_some_and(|id| solved.contains(id)) {
                 return Err("spatial fixed constraint has no stored solved geometry".into());
             }
         }

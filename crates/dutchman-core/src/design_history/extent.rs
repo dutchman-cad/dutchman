@@ -97,10 +97,63 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     }
 }
 
+/// The mode of an Inventor plane taken from a face's surface record.
+fn face_surface_mode(value: &Value) -> bool {
+    value.get("mode")
+        == Some(
+            &json!({"codec":"inventor", "method":{"kind":"text","value":"face_surface"},
+            "native_options":{}, "source_settings":{}}),
+        )
+}
+
+/// Inventor's surface record stores a frame and no face identity, so its one
+/// native pick names the record and the resolved frame is the source geometry.
+fn stored_face_surface(value: &Value) -> Result<bool, String> {
+    let inputs = value.get("inputs").and_then(Value::as_array);
+    let Some([input]) = inputs.map(Vec::as_slice) else {
+        return Ok(false);
+    };
+    let selection = input.pointer("/reference/value").unwrap_or(&Value::Null);
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+    let Some([pick]) = picks.map(Vec::as_slice) else {
+        return Ok(false);
+    };
+    if !face_surface_mode(value)
+        || input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+        || selection.get("at") != Some(&json!({"kind":"input"}))
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || pick.get("target") != Some(&json!({"kind":"native","value":{}}))
+        || pick.pointer("/native/codec").and_then(Value::as_str) != Some("inventor")
+        || pick.pointer("/native/value/kind").and_then(Value::as_str) != Some("text")
+    {
+        return Ok(false);
+    }
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+    Ok(true)
+}
+
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
 pub(super) fn plane(value: &Value) -> Result<Value, String> {
-    super::ops::refuse_stated(value, &["inputs", "after", "resolved_in", "resolved"], &[])?;
+    let stored = stored_face_surface(value)?;
+    super::ops::refuse_stated(
+        value,
+        &["inputs", "after", "resolved_in", "resolved", "mode"],
+        &[],
+    )?;
+    if !stored && value.get("mode").is_some_and(|mode| !mode.is_null()) {
+        return Err(if face_surface_mode(value) {
+            "its limit construction is not supported yet".into()
+        } else {
+            "its limit construction mode is not supported yet".into()
+        });
+    }
     if ["inputs", "after", "resolved_in"].iter().any(|key| {
+        if *key == "inputs" && stored {
+            return false;
+        }
         value.get(key).is_some_and(|v| match v {
             Value::Array(a) => !a.is_empty(),
             Value::Object(o) => !o.is_empty(),
@@ -346,13 +399,15 @@ pub(super) fn extrude_selected(
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
             // configuration-specific results when converting to a model-view endpoint.
-            let face_surface =
-                kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?;
-            if let Some(mode) = construction.get("mode").filter(|mode| !mode.is_null()) {
-                let expected = json!({"codec":"inventor", "method":{"kind":"text","value":"face_surface"},
-                    "native_options":{}, "source_settings":{}});
-                if !face_surface || mode != &expected {
+            let stored = kind(limit) == Some("to_plane") && stored_face_surface(construction)?;
+            let face_surface = stored
+                || (kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?);
+            if construction.get("mode").is_some_and(|mode| !mode.is_null()) {
+                if !face_surface_mode(construction) {
                     return Err("its limit construction mode is not supported yet".into());
+                }
+                if !face_surface {
+                    return Err("its limit construction is not supported yet".into());
                 }
             }
             for field in ["inputs", "after"] {
@@ -373,6 +428,9 @@ pub(super) fn extrude_selected(
                 .is_none_or(|v| !v.is_empty())
             {
                 return Err("its configured limit is not supported yet".into());
+            }
+            if stored {
+                plane(construction)?;
             }
             let resolved = construction.get("resolved").unwrap_or(&Value::Null);
             let mut termination = if kind(limit) == Some("to_plane") {
@@ -488,6 +546,71 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         Ok(json!({"kind":"one_sided","termination":termination(stop)?}))
     } else {
         Ok(json!({"kind":"two_sided","first":termination(stop)?,"second":termination(start)?}))
+    }
+}
+
+#[cfg(test)]
+mod stored_face_surface_tests {
+    use super::*;
+
+    /// The wire form of the Inventor codec: a native pick naming the surface.
+    fn construction() -> Value {
+        json!({"mode":{"codec":"inventor","method":{"kind":"text","value":"face_surface"},
+                "native_options":{},"source_settings":{}},
+            "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},
+                        "native":{"codec":"inventor",
+                            "value":{"kind":"text","value":"synthetic surface"}}}]}}}}],
+            "after":[],"resolved_in":{},
+            "resolved":{"origin":{"x":0.0,"y":0.0,"z":7.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
+                "x_axis":{"x":1.0,"y":0.0,"z":0.0}}})
+    }
+
+    fn span(construction: &Value) -> Value {
+        json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":construction}})
+    }
+
+    #[test]
+    fn a_stored_surface_frame_places_both_the_start_and_the_end() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let value = construction();
+        assert_eq!(plane(&value).unwrap()["origin"]["z"], 7.0);
+        let (mapped, against) = extrude_selected(&span(&value), &binder, |_| {
+            Err("a surface record names no face".into())
+        })
+        .unwrap();
+        assert!(!against);
+        assert_eq!(mapped["side"]["termination"]["source"], "face_surface");
+        assert_eq!(mapped["side"]["termination"]["plane"]["origin"]["z"], 7.0);
+    }
+
+    #[test]
+    fn anything_beside_the_stored_surface_frame_stops() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let pick = "/inputs/0/reference/value/picks/value/0";
+        for (path, field, extra) in [
+            ("/mode/method", "value", json!("work_point")),
+            ("/mode/native_options", "option", json!(true)),
+            (pick, "resolved", json!([{"kind":"face","value":"f"}])),
+            (pick, "witness", json!({"surface":{"kind":"plane"}})),
+            ("", "after", json!([{"kind":"flip"}])),
+            ("", "resolved_in", json!({"c":{}})),
+            ("", "solution", json!(1)),
+            ("", "resolved", Value::Null),
+            ("", "inputs", json!([])),
+        ] {
+            let mut value = construction();
+            value.pointer_mut(path).unwrap()[field] = extra;
+            assert!(plane(&value).is_err(), "{path}/{field}");
+            assert!(
+                extrude_selected(&span(&value), &binder, |_| Ok(Value::Null)).is_err(),
+                "{path}/{field}"
+            );
+        }
     }
 }
 
