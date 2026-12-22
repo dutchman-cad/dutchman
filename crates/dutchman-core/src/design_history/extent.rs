@@ -74,6 +74,19 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
+        (End::Next, End::Next | End::ThroughAll | End::Amount(_))
+        | (End::ThroughAll | End::Amount(_), End::Next) => {
+            let side = |end| match end {
+                End::Next => json!({"termination":{"kind":"through_next"}}),
+                End::ThroughAll => through_all(),
+                End::Amount(n) => blind(n),
+                End::AtOrigin => Value::Null,
+            };
+            Ok((
+                json!({"kind":"two_sided","first":side(stop),"second":side(start)}),
+                false,
+            ))
+        }
         // The first side runs along the direction and the second against it.
         (End::Amount(against), End::Amount(along)) if along > 0.0 => Ok((
             json!({"kind": "two_sided", "first": blind(along), "second": blind(against)}),
@@ -95,6 +108,88 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         )),
         _ => Err("this combination of span ends is not projected yet".to_owned()),
     }
+}
+
+/// Replace a stored vertex endpoint with its distance from the profile plane.
+/// This uses the witness only as a point, never as a topology resolution.
+pub(super) fn vertex_span(
+    span: &Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    reversed: bool,
+) -> Result<(Value, bool), String> {
+    let refused = "its limit construction is not supported yet";
+    let mut span = span.clone();
+    let mut changed = false;
+    for (key, sign) in [("start", -1.0), ("end", 1.0)] {
+        let Some(limit) = span.get(key) else { continue };
+        if kind(limit) != Some("to_point") {
+            continue;
+        }
+        let construction = payload(limit);
+        super::ops::refuse_stated(
+            construction,
+            &["inputs", "after", "resolved", "resolved_in"],
+            &[],
+        )?;
+        let inputs = construction
+            .get("inputs")
+            .and_then(Value::as_array)
+            .ok_or(refused)?;
+        let [input] = inputs.as_slice() else {
+            return Err(refused.into());
+        };
+        super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+        if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+            || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+            || construction.get("after") != Some(&json!([]))
+            || construction.get("resolved_in") != Some(&json!({}))
+        {
+            return Err(refused.into());
+        }
+        let selection = input.pointer("/reference/value").ok_or(refused)?;
+        super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+        if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+            return Err(refused.into());
+        }
+        let picks = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .ok_or(refused)?;
+        let [pick] = picks.as_slice() else {
+            return Err(refused.into());
+        };
+        super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+        let witness = pick.get("witness").ok_or(refused)?;
+        super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
+        if witness.get("curves") != Some(&json!([]))
+            || pick
+                .get("resolved")
+                .is_some_and(|v| !v.is_null() && v != &json!([]))
+        {
+            return Err(refused.into());
+        }
+        let point = witness
+            .get("point")
+            .and_then(super::json::vector)
+            .ok_or(refused)?;
+        let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+        let distance = point
+            .into_iter()
+            .zip(origin)
+            .zip(normal)
+            .map(|((p, o), n)| (p - o) * (n / norm))
+            .sum::<f64>()
+            * sign
+            * if reversed { -1.0 } else { 1.0 };
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(refused.into());
+        }
+        let slot = span.get_mut(key).ok_or(refused)?;
+        *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
+        changed = true;
+    }
+    Ok((span, changed))
 }
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
@@ -891,6 +986,94 @@ mod native_reason_tests {
                     Some(label)
                 )
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod vertex_tests {
+    use super::*;
+
+    fn point(z: f64) -> Value {
+        json!({"kind":"to_point","value":{"inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                    "witness":{"point":{"x":2.0,"y":3.0,"z":z},"curves":[]}}]}}}
+        }],"after":[],"resolved_in":{}}})
+    }
+
+    #[test]
+    fn stored_vertices_require_the_stated_side_of_the_profile_plane() {
+        for (key, z, reversed, accepted) in [
+            ("end", 6.0, false, true),
+            ("end", -6.0, false, false),
+            ("end", -6.0, true, true),
+            ("end", 0.0, false, false),
+            ("start", -6.0, false, true),
+            ("start", 6.0, false, false),
+        ] {
+            let mut span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"at_origin"}});
+            span[key] = point(z);
+            let result = vertex_span(&span, [0.0; 3], [0.0, 0.0, 2.0], reversed);
+            assert_eq!(result.is_ok(), accepted);
+            if let Ok((mapped, changed)) = result {
+                assert!(changed);
+                assert_eq!(mapped[key]["value"]["value"], 6.0);
+            }
+        }
+    }
+
+    #[test]
+    fn vertex_limits_refuse_multiple_picks_and_directional_witnesses() {
+        let mut limit = point(6.0);
+        let pick = limit
+            .pointer("/value/inputs/0/reference/value/picks/value/0")
+            .unwrap()
+            .clone();
+        limit
+            .pointer_mut("/value/inputs/0/reference/value/picks/value")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(pick);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+        assert!(vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).is_err());
+        let mut limit = point(6.0);
+        limit["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"]
+            ["direction"] = json!({"x":0.0,"y":0.0,"z":1.0});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+        assert!(vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).is_err());
+    }
+
+    #[test]
+    fn opposite_vertex_limits_keep_two_sides_and_symmetric_amounts_stay_unchanged() {
+        let span = json!({"kind":"between","start":point(-6.0),"end":point(6.0)});
+        let (mapped, _) = vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).unwrap();
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let (extent, _) = extrude(&mapped, &binder).unwrap();
+        assert_eq!(extent["first"], extent["second"]);
+        let symmetric = json!({"kind":"symmetric","measure":"whole",
+            "amount":{"kind":"literal","value":12.0}});
+        assert_eq!(
+            vertex_span(&symmetric, [0.0; 3], [0.0, 0.0, 1.0], false).unwrap(),
+            (symmetric, false)
+        );
+        for end in [
+            json!({"kind":"next"}),
+            json!({"kind":"through_all"}),
+            json!({"kind":"amount","value":{"kind":"literal","value":4.0}}),
+        ] {
+            for (start, end) in [
+                (json!({"kind":"next"}), end.clone()),
+                (end, json!({"kind":"next"})),
+            ] {
+                let (extent, _) =
+                    extrude(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap();
+                assert_eq!(extent["kind"], "two_sided");
+            }
         }
     }
 }
