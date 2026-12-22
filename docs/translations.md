@@ -25,8 +25,10 @@ Each language also has its own list wording ("A, B und C", "A, B et C", "A, B y 
 separator for Onshape API call counts, and estimate units (French writes Go and Mo). French sets
 a no-break space before `:`, `;`, `?`, and `!`, and inside « ».
 
-Messages supplied by the converter, operating system, external programs, and report
-service retain their supplied language. The Discord bot message also stays English
+The result card's notes and losses follow the language where the
+[note catalog](#the-converters-notes) has the sentence. Other messages supplied by the
+converter, operating system, external programs, and report service retain their supplied
+language. The Discord bot message also stays English
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
@@ -213,6 +215,50 @@ A language stops being a draft when a native speaker has done this, the check li
 it, and we merge the change that sets its status to `reviewed`. From then on it follows the
 same rules as German: every text translated from the current English, and translations only
 from people who speak it.
+
+## The converter's notes
+
+The converter writes each note about what was kept, changed, or lost as an English sentence
+with names and numbers in it. The JSON report, saved logs, exit messages, and problem
+reports keep that English. The desktop result card shows the selected language: loss lines,
+component headings, the assembly line with its causes, parts that are missing or unplaced, errors
+already in the source file, and why a history or a feature was not kept. The plugin's German
+report uses the same sentences.
+
+They are in `crates/dutchman-core/notes`: `en.json` has one English template per sentence,
+and `de.json`, `fr.json`, `es.json`, `pt-BR.json`, and `zh-CN.json` translate them, each entry
+with the English it was made from. All five are drafts, German included: none of these
+sentences has been reviewed by a native speaker. (The short plain sentences that lead many
+notes are older, and are in the app's own catalogs.)
+
+A sentence is translated only when a whole template matches it, so a new or reworded one
+shows in English. Only the notes people meet most have entries; reasons without one stay in
+English inside a translated sentence.
+
+Each entry of `en.json` names the source file that writes its sentence, as `file` in this
+repository or `cadmpeg` in the pinned cadmpeg. Where the code builds the sentence from
+pieces, `anchor` is the string in that file. `python3 scripts/check-note-text.py` fails when
+the file no longer has it. If you reword a note, update the entry's `text` (and `anchor`); you
+do not need to translate it, and the check lists the translations left to do. An entry may
+have a `code`, which limits it to notes with that loss code, and `"clause": true` marks one
+part of a sentence joined with "; ".
+
+In these templates, `{count}`, `{missing}`, `{total}`, `{rebuilt}`, `{placed}`, and `{empty}`
+stand only for numbers, `{kind}` and `{version}` for one word, and `{reason}`, `{why}`,
+`{names}`, and `{components}` are translated in turn.
+
+A translation must keep the exact meaning of "kept", "left out", "flattened", "not
+verified", and "differs". The terms used:
+
+| English | German | French | Spanish | Portuguese (Brazil) | Chinese (Simplified) |
+| --- | --- | --- | --- | --- | --- |
+| kept, retained | beibehalten | conservé | conservado | mantido | 保留 |
+| left out | ausgelassen | omis | omitido | deixado de fora | 略去 |
+| not written | nicht geschrieben | non écrit | no escrito | não gravado | 未写出 |
+| history flattened | ohne Verlauf übernommen | historique aplati | historial aplanado | histórico achatado | 历史已扁平化 |
+| not verified | nicht überprüft | non vérifié | sin verificar | não verificado | 未验证 |
+| differs | weicht ab | diffère | difiere | é diferente | 不一致 |
+| not mapped yet | wird noch nicht übertragen | pas encore transposé | todavía no se traslada | ainda não convertido | 暂未支持映射 |
 
 ## Checks
 

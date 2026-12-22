@@ -542,6 +542,9 @@ Circuit board imports are not supported yet by the SolidCraft plugin. Use the de
 The plugin carries English and German text in `crates/dutchman-plugin/locales/`.
 Its dialog hook selects German for an explicit top-level `locale` language tag
 (`de`, including regional tags such as `de-DE` or `de_AT`) in the host context.
+Whole loss notes in the German report come from the converter's shared
+[note catalog](translations.md#the-converters-notes), which the desktop app uses too.
+
 The import-report catalog (`locales/report-de.tsv`) also prepares English and German
 report wording. It accepts an explicit top-level `locale` in import options; the
 single `report_catalog::host_locale` seam defaults to English and never reads the
