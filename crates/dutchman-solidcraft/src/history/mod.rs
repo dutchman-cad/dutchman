@@ -1370,7 +1370,6 @@ impl<'a> Context<'a> {
             extra: Vec::new(),
             sole_builder: false,
             profile_unverified: false,
-            body_unchecked: false,
             profile_mismatch: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
