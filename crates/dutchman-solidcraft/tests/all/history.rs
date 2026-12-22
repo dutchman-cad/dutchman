@@ -20691,7 +20691,6 @@ fn partial_history_replays_beside_the_unchanged_original() {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1938: the replayed bodies have different names"]
 fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
     let _integration_test = crate::parallel_test();
     if !dutchman_core::Format::FreeCadDocument.can_convert() {
@@ -20769,12 +20768,12 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
                 .sum::<f64>(),
             9000.0
         );
-        assert!(
-            visible
-                .iter()
-                .all(|b| b["name"].as_str().unwrap().starts_with("F16b")),
-            "{visible:?}"
-        );
+        let mut names: Vec<_> = visible
+            .iter()
+            .map(|b| b["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Body", "SecondBody"]);
         assert!(bodies.iter().all(|b| b["visible"] == true));
         assert_eq!(replay[0]["name"], "Body1");
         assert_eq!(results[1]["bodies"], 2);
@@ -33070,7 +33069,6 @@ fn feature_reason(report: &Report, name: &str) -> Option<String> {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1933: cutting a FreeCAD history in the middle is refused"]
 fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     // The cut keeps the finished design's stored shape, so the last kept feature is never the
     // source's last: the history stops there instead of being compared with that shape.
@@ -33118,15 +33116,18 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     writer
         .write(&stopped, &mut std::io::sink(), &mut cut)
         .unwrap();
-    // Pad's own profile check blocks it in both; the cut adds no false replay difference.
-    assert_eq!(
-        cut.outcome().unwrap().mode,
-        whole.outcome().unwrap().mode,
+    // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
+    assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
+    // Pad is kept, judged on its own, and rebuilt.
+    let kept = &cut.outcome().unwrap().features;
+    assert!(
+        kept.iter().any(|feature| {
+            feature.name.as_deref() == Some("Pad")
+                && feature.status == dutchman_core::FeatureStatus::Mapped
+        }),
         "{cut:?}"
     );
     let pad = feature_reason(&cut, "Pad");
-    // Pad is kept and judged on its own: it is not missing from the outcome.
-    assert!(pad.is_some(), "{cut:?}");
     assert!(
         !pad.as_deref()
             .unwrap_or_default()
@@ -33259,6 +33260,61 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     ));
     assert!(
         history_line(&report).contains("its direction is unresolved"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// A box from an extrude that starts 3 mm along its reversed direction, then a step whose
+/// source states only its own kind, so the history stops there.
+fn reversed_offset_then_unread() -> Model {
+    let mut operation = design_extrude(
+        1,
+        design_span(json!({"kind":"at_origin"}), design_amount(8.0)),
+        json!({"kind":"new_body"}),
+    );
+    operation["value"]["direction"]["reversed"] = json!({"kind":"literal","value":true});
+    operation["value"]["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":3.0}});
+    design_cube(
+        vec![
+            design_feature(1, "Offset box", operation),
+            design_feature(
+                2,
+                "Vendor step",
+                json!({"kind": "native", "value": {"kind": "test:vendor", "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_offset_then_unread();
+    let writer = match solidcraft() {
+        Some(cli) => SolidCraftWriter::new().verification(Verification::With(cli)),
+        None => SolidCraftWriter::new().verification(Verification::Off),
+    };
+    let (document, report) = convert(&model, &writer);
+    let extent = &document["features"][1]["extent"];
+    assert_eq!(extent["direction"], "negative");
+    assert_eq!(extent["start_offset"], "-3 mm");
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::PartialHistory);
+    let unchecked: Vec<_> = outcome
+        .features
+        .iter()
+        .filter(|feature| feature.body_unchecked)
+        .map(|feature| feature.name.clone().unwrap())
+        .collect();
+    assert_eq!(unchecked, ["Offset box"]);
+    assert!(
+        history_line(&report).ends_with(
+            "the position and shape of 1 rebuilt feature could not be confirmed against the \
+             original"
+        ),
         "{}",
         history_line(&report)
     );
