@@ -37,9 +37,9 @@ pub(super) fn boolean_targets(
         return Ok(None);
     };
     const REASON: &str = "a Boolean targeting only some input bodies is not supported yet";
-    if ctx.target_version < crate::SolidCraftVersion::V0_59_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
         return Err(format!(
-            "{REASON} before SolidCraft 0.59.0; choose a newer target"
+            "{REASON} before SolidCraft 0.60.0; choose a newer target"
         ));
     }
     if let Some(names) = held_names(feature, selection, ctx) {
@@ -1579,7 +1579,7 @@ mod tests {
         let model = json!({"feature_input_topologies":[
             {"id":"input","input_of":"consumer","bodies":held}]});
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_59_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
         ctx.named_bodies.extend([
             (held[0].into(), "Body A".into()),
             (held[1].into(), "Body B".into()),
@@ -1604,7 +1604,7 @@ mod tests {
             {"id":"seed-b","ordinal":2,"outputs":["b"],"source_properties":{"affected_bodies":"2"}}],
             "feature_input_topologies":[{"id":"input","input_of":"consumer","bodies":["input:1","input:2"]}]});
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_59_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_60_0;
         ctx.named_bodies
             .extend([("a".into(), "Body A".into()), ("b".into(), "Body B".into())]);
         let feature = json!({"id":"consumer","ordinal":3});
@@ -1615,11 +1615,11 @@ mod tests {
                 Some(vec!["Body A".into()])
             );
             assert_eq!(ctx.named_bodies.len(), 2);
-            ctx.target_version = crate::SolidCraftVersion::V0_58_0;
+            ctx.target_version = "0.59.0".parse().unwrap();
             assert!(boolean_targets(&feature, &definition, &ctx)
                 .unwrap_err()
-                .contains("before SolidCraft 0.59.0"));
-            ctx.target_version = crate::SolidCraftVersion::V0_59_0;
+                .contains("before SolidCraft 0.60.0"));
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
             let mut unresolved = definition.clone();
             unresolved["targets"]["value"]["bodies"] = json!(["input:3"]);
             assert!(boolean_targets(&feature, &unresolved, &ctx)

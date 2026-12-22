@@ -941,9 +941,6 @@ impl SolidCraftVersion {
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
-    /// Oldest release of the support window when projected Boolean target lists were added.
-    pub const V0_59_0: Self = Self([0, 59, 0]);
-
     /// The default target when design-layer history was mapped: negative revolve angles, corner
     /// joins and blend edges named by generated faces start here.
     pub const V0_60_0: Self = Self([0, 60, 0]);

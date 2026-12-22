@@ -99,7 +99,7 @@ its outputs. A pick must name one body an earlier feature has named, or the extr
 the history with "its target bodies are not resolved" and the reason. Older targets keep
 the final geometry with "an extrude that combines with only some bodies needs SolidCraft
 0.57 or newer". A pick that also carries the resolved identity of its input body is listed
-from the input state instead where the older rule reaches it, from SolidCraft 0.59. A native
+from the input state instead where the older rule reaches it, from SolidCraft 0.60. A native
 pick with no resolved identity names nothing: unless the picks are proven to be every input
 body, the extrude stops the history.
 
