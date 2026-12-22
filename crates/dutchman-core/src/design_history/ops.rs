@@ -767,11 +767,32 @@ fn timeline_body_without_state(feature: &str, plan: &Plan) -> bool {
         && single_body_proof(feature, plan).unwrap_or(false)
 }
 
+/// One target body that the source names, but that the decoder could not identify.
+/// Several such targets state more than one body, so they are never read as the only one.
+fn one_unidentified_target(targets: Option<&Value>) -> bool {
+    let Some(targets) = targets else {
+        return false;
+    };
+    targets.get("kind").and_then(Value::as_str) == Some("selected")
+        && targets.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+        && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        && targets
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| {
+                matches!(picks.as_slice(), [pick]
+                    if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                        && pick.get("resolved").is_none()
+                        && pick.get("witness").is_none())
+            })
+}
+
 /// The exact unread selection admitted as an existing single body, excluding
 /// the separate empty-part join that starts a new body.
 pub(super) fn inferred_boolean_target(output: &Value, feature: &str, plan: &Plan) -> bool {
-    output.pointer("/boolean/targets")
-        == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+    let targets = output.pointer("/boolean/targets");
+    (targets == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+        || (one_unidentified_target(targets) && timeline_body_without_state(feature, plan)))
         && matches!(
             extrude_op(output, feature, plan),
             Ok("join" | "cut" | "intersect")
@@ -832,11 +853,18 @@ pub(super) fn extrude_op(
             .and_then(Value::as_str)
             == Some("named")
     {
-        all_input_bodies(
-            boolean.get("targets").unwrap_or(&Value::Null),
-            feature,
-            plan,
-        )?;
+        // The only body there is must be the one target the source names.
+        if one_unidentified_target(boolean.get("targets"))
+            && timeline_body_without_state(feature, plan)
+        {
+            refuse_body_count_contradiction(plan)?;
+        } else {
+            all_input_bodies(
+                boolean.get("targets").unwrap_or(&Value::Null),
+                feature,
+                plan,
+            )?;
+        }
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -3771,6 +3799,25 @@ mod timeline_body_tests {
         plan.features.insert("seed".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}}));
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         assert!(sole_body_without_state("consumer", &plan));
+        let unidentified = json!({"target":{"kind":"native","value":{}},"native":{"codec":"test","value":{"kind":"integers","value":[7]}}});
+        let named = |picks: Value| {
+            let mut output = output.clone();
+            output["boolean"]["targets"]["picks"] = json!({"kind":"named","value":picks});
+            output
+        };
+        let one = named(json!([unidentified]));
+        assert_eq!(extrude_op(&one, "consumer", &plan).unwrap(), "cut");
+        assert!(inferred_boolean_target(&one, "consumer", &plan));
+        // Two targets cannot both be the only body, and a second body leaves one target open.
+        let two = named(json!([unidentified, unidentified]));
+        assert!(extrude_op(&two, "consumer", &plan).is_err());
+        assert!(!inferred_boolean_target(&two, "consumer", &plan));
+        let seed = plan.features["seed"].clone();
+        plan.features.insert("second".into(), seed);
+        plan.positions.insert("second".into(), 0);
+        assert!(extrude_op(&one, "consumer", &plan).is_err());
+        plan.features.remove("second");
+        plan.positions.remove("second");
         plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["body-1","body-2"]})];
         assert!(!sole_body_without_state("consumer", &plan));
         assert!(!inferred_boolean_target(&output, "consumer", &plan));
