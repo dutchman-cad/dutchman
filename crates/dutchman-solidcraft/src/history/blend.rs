@@ -167,6 +167,10 @@ impl Pending {
                 .carriers
                 .iter()
                 .any(|carrier| matches!(carrier, Carrier::Circle(_)))
+            || self
+                .face
+                .as_ref()
+                .is_some_and(|face| face.carried.is_some())
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
@@ -1679,8 +1683,28 @@ pub(super) enum Carrier {
 }
 
 impl Carrier {
+    /// The line or circle a witness states.
+    pub(super) fn read(curve: &Value) -> Result<Self, String> {
+        const CARRIER: &str = "its edge witness carrier is incomplete";
+        let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
+        match curve.get("kind").and_then(Value::as_str) {
+            Some("line") => Ok(Self::Line {
+                origin: point("origin")?,
+                direction: unit(point("direction")?).ok_or(CARRIER)?,
+            }),
+            Some("circle") => Ok(Self::Circle(CutCircle {
+                centre: point("center")?,
+                axis: unit(point("axis")?).ok_or(CARRIER)?,
+                radius: number(curve.get("radius"))
+                    .filter(|radius| *radius > TOLERANCE)
+                    .ok_or(CARRIER)?,
+            })),
+            _ => Err(CARRIER.to_owned()),
+        }
+    }
+
     /// Whether the whole rebuilt `edge` lies on this carrier.
-    fn holds(&self, edge: &ReplayedEdge) -> bool {
+    pub(super) fn holds(&self, edge: &ReplayedEdge) -> bool {
         match *self {
             Self::Line { origin, direction } => {
                 straight(edge)
@@ -1709,7 +1733,6 @@ impl Carrier {
 }
 
 fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, String> {
-    const CARRIER: &str = "its edge witness carrier is incomplete";
     let rows = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)
@@ -1724,22 +1747,7 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                     );
                 }
             }
-            let curve = row.get("curve").ok_or(CARRIER)?;
-            let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
-            match curve.get("kind").and_then(Value::as_str) {
-                Some("line") => Ok(Carrier::Line {
-                    origin: point("origin")?,
-                    direction: unit(point("direction")?).ok_or(CARRIER)?,
-                }),
-                Some("circle") => Ok(Carrier::Circle(CutCircle {
-                    centre: point("center")?,
-                    axis: unit(point("axis")?).ok_or(CARRIER)?,
-                    radius: number(curve.get("radius"))
-                        .filter(|radius| *radius > TOLERANCE)
-                        .ok_or(CARRIER)?,
-                })),
-                _ => Err(CARRIER.to_owned()),
-            }
+            Carrier::read(row.get("curve").unwrap_or(&Value::Null))
         })
         .collect()
 }

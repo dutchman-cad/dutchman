@@ -66,7 +66,7 @@ pub(super) fn project(
             payload(operation),
             feature,
             &plan.input_topologies,
-            plan.unevaluated_blends.contains(feature),
+            plan.unevaluated.contains(feature),
             binder,
         ),
         Some("hole") => {
@@ -122,6 +122,7 @@ pub(super) fn project(
             payload(operation),
             feature,
             &plan.input_topologies,
+            plan.unevaluated.contains(feature),
             binder,
         ),
         Some("sheet_metal") => {
@@ -1100,7 +1101,26 @@ fn extrude(
         {
             (json!({"kind": "unresolved"}), Vec::new())
         }
-        profile => swept_profile(profile, feature, plan, sketches)?,
+        profile => match profile
+            .filter(|_| plan.unevaluated.contains(feature))
+            .and_then(super::carrier::faces)
+            .transpose()?
+        {
+            Some(face) => {
+                if face
+                    .pointer("/value/faces")
+                    .and_then(Value::as_array)
+                    .is_none_or(|faces| faces.len() != 1)
+                {
+                    return Err(
+                        "an extrude of several faces the design states only by their planes is not supported yet"
+                            .to_owned(),
+                    );
+                }
+                (face, Vec::new())
+            }
+            None => swept_profile(profile, feature, plan, sketches)?,
+        },
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();

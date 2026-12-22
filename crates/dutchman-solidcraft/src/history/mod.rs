@@ -3200,6 +3200,8 @@ enum Proven {
     /// A hole axis signed to enter the proven face.
     Hole(sketch::V3),
     InferredHole(String),
+    /// Fields of a step on faces found by their planes: the face points and their body.
+    Faces(Vec<(&'static str, Value)>),
 }
 
 /// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
@@ -3322,6 +3324,7 @@ fn prove_blend_inputs(
     let mut step = 0usize;
     let mut first = None;
     let mut inserted = 0usize;
+    let mut unproven = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
         let outside = history
             .features
@@ -3390,6 +3393,21 @@ fn prove_blend_inputs(
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),
+                        Some(
+                            face @ face_profile::Proof {
+                                carried: Some(carried),
+                                ..
+                            },
+                        ) => face_profile::carried::find(face, carried, before).map(|found| {
+                            match found {
+                                face_profile::carried::Found::Sketch(sketch) => {
+                                    Proven::Sketch(Some(sketch))
+                                }
+                                face_profile::carried::Found::Fields(fields) => {
+                                    Proven::Faces(fields)
+                                }
+                            }
+                        }),
                         Some(face) if face.inferred_target => {
                             face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
                         }
@@ -3479,6 +3497,9 @@ fn prove_blend_inputs(
             }
         }
         let admitted = proven.is_ok();
+        if !admitted {
+            unproven.push(pending.clone());
+        }
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
                 let (added, changed) = match proven {
@@ -3567,6 +3588,29 @@ fn prove_blend_inputs(
                     "its target face is not stated in the file; Dutchman used the one face at the hole positions"
                 };
                 mapping.notes.push(Severity::Info, &pending.subject, note);
+            }
+            Ok(Proven::Faces(found)) => {
+                if let Some(fields) = history
+                    .features
+                    .get_mut(pending.feature.saturating_add(inserted))
+                    .and_then(Value::as_object_mut)
+                {
+                    for (key, value) in found {
+                        fields.insert(key.to_owned(), value);
+                    }
+                }
+                if index.saturating_add(1) < blends.len() {
+                    // Later proofs need the bodies this step leaves, now that it has its faces.
+                    let remaining: Vec<u64> = after
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
+                    step = 0;
+                }
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -3696,6 +3740,7 @@ fn prove_blend_inputs(
         }
     }
     if let Some((source, reason)) = first {
+        history.blends = unproven;
         shorten(mapping, source, reason);
     }
 }
@@ -3806,8 +3851,18 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let Ok(history) = &mut mapping.result else {
         return;
     };
+    let unfound: BTreeSet<u64> = history
+        .blends
+        .iter()
+        .filter_map(|pending| pending.face.as_ref()?.unfound_sketch())
+        .collect();
     history.features.retain(|feature| {
-        feature.get("type").and_then(Value::as_str) == Some("sketch")
+        // A sketch still waiting for its face has no curves to keep for reference.
+        (feature.get("type").and_then(Value::as_str) == Some("sketch")
+            && feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_none_or(|id| !unfound.contains(&id)))
             || feature
                 .get("id")
                 .and_then(Value::as_u64)

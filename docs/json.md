@@ -3037,6 +3037,11 @@ Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carr
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
 
+In the same scopes, the faces of a face offset, move, or deletion, the faces a shell removes, and
+the planar `profile` of an extrude may be `kind: "carrier_face"`: `value.faces` lists each pick's
+`plane` (`origin` and `normal` in model coordinates) and, where the source states them, the
+`curves` around the face, its outward `side`, and the producing `feature`.
+
 Neutral design validation emits `history/validation-issue` informational losses
 before attempting feature-local recovery. Their `message` is a JSON object with
 `phase` (`initial` or `candidate`), `kind` (the check), `code` (the validator rule),

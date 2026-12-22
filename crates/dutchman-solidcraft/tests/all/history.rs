@@ -2592,6 +2592,78 @@ fn solidcraft() -> Option<PathBuf> {
     cli
 }
 
+/// A design that stores no evaluated state: the block's top face is offset and its +X face
+/// extruded, each pick stating only the plane of its face.
+fn steps_on_faces_stated_by_their_planes() -> Model {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evaluations");
+    let picked = |origin: [f64; 3], normal: [f64; 3], u_axis: [f64; 3]| {
+        let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native"},
+            "witness": {"curves": [], "surface": {"kind": "plane", "origin": xyz(origin),
+                "normal": xyz(normal), "u_axis": xyz(u_axis)}}}]}})
+    };
+    let block = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap()["definition"]["operation"]
+        .clone();
+    let mut raised = block;
+    raised["value"]["profile"] = picked([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let offset = json!({"kind": "offset", "value": {"sets": [{
+        "faces": picked([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        "distance": {"kind": "literal", "value": 2.0}}], "result": {"kind": "move"}}});
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    for (id, name, operation) in [
+        ("f3d:model:feature#3", "Lift", offset),
+        ("f3d:model:feature#4", "Wing", raised),
+    ] {
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|container| container["value"]["id"] == root)
+            .unwrap()["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "feature", "value": id}));
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": id, "name": name, "definition": {"operation": operation}}));
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// Both steps are unfinished rows when SolidCraft first replays the history, so this also
+/// shows that the replay opens a design that still holds them.
+#[test]
+fn faces_stated_by_their_planes_are_found_on_solidcrafts_replay() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, report) = written_with(&steps_on_faces_stated_by_their_planes(), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    // The block, 2 mm taller, and its 10 by 12 mm face extruded 10 mm as a second body.
+    let volume = volumes(&cli, &bytes);
+    assert_eq!(volume.len(), 2, "{volume:?}");
+    assert!(
+        volume.iter().all(|v| (v - 1200.0).abs() < 1e-3),
+        "{volume:?}"
+    );
+}
+
 const PLANE_CUT: &str = "f3d:model:sketch#3";
 
 /// The example cube with a 4 mm square cut from its top face, sketched on a work plane

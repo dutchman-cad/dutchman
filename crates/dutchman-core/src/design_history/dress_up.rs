@@ -10,6 +10,7 @@ pub(super) fn project(
     op: &Value,
     feature: &str,
     topologies: &[Value],
+    unevaluated: bool,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let faces = match family {
@@ -29,15 +30,34 @@ pub(super) fn project(
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next().ok_or_else(|| match family {
-        "draft" => "a draft requires faces from its own input topology".to_owned(),
-        "shell" => "shell requires faces from its own input topology".to_owned(),
-        _ => "its dress-up input state is missing".to_owned(),
-    })?;
+    // A design that stores no state may still state each face's plane, for the writer to find
+    // the face by. A draft also needs its neutral face's outward side, which only a state gives.
+    let carried = |selection: Option<&Value>| super::carrier::faces(selection?);
+    let by_plane = unevaluated
+        && match family {
+            "shell" => carried(op.get("removed")).is_some(),
+            "offset" => carried(op.pointer("/sets/0/faces")).is_some(),
+            _ => false,
+        };
+    let state = match states.next() {
+        Some(state) => state,
+        None if by_plane => &Value::Null,
+        None => {
+            return Err(match family {
+                "draft" => "a draft requires faces from its own input topology",
+                "shell" => "shell requires faces from its own input topology",
+                _ => "its dress-up input state is missing",
+            }
+            .to_owned())
+        }
+    };
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
     let select = |selection: Option<&Value>| {
+        if let Some(faces) = by_plane.then(|| carried(selection)).flatten() {
+            return faces;
+        }
         selection_ids(
             selection.ok_or("its input faces are not given")?,
             "face",

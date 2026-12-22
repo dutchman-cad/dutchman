@@ -509,6 +509,36 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
+### Faces stated only by their planes
+
+Some designs store no evaluation for any step, so a picked face has no input state to be looked
+up in: the pick states only the plane the face lies on. For these designs Dutchman finds the face
+on the body SolidCraft rebuilds just before the step. Exactly one rebuilt flat face must lie on
+the plane, within the same position and angle limits as other face checks. When the pick also
+states curves around the face or its outward side, the face must have them. A plane's own normal is
+not taken as the outward side, as it belongs to the surface.
+
+This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
+one flat body face: the profile is that whole face with its holes, and the extrude runs along its
+outward side. The target must be SolidCraft 0.60 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
+than one does, when the face looks the other way or has another boundary, when two picks find the
+same face, or when the faces of one step belong to several bodies. The nearest or largest face is
+never chosen instead. Offset Face, Move Face, and Shell name the body the face was found on. Delete
+Face cannot name one yet, so it stops when faces of several bodies share the plane.
+
+A face that SolidCraft rebuilds flat but does not report as a plane also stops the step, rather
+than being left out of the count.
+
+The plane alone does not say which part of it the source meant. If SolidCraft rebuilt one face where
+the source had two on the same plane, or the source's face is missing and another lies on its plane,
+the step takes that face. The comparison of the finished shape with the source is what catches this.
+
+Not supported yet for these designs: picks that state only a curved surface, a Shell that also
+names its bodies, an extrude of several faces, an extrude of a face that starts at a plane or has
+two sides with an end that is not a set distance, and a Draft, which needs the outward side of its
+neutral face from a stored state. A design that stores states keeps using them: a pick they do not
+resolve is still refused. The finished shape is compared with the source as for any other history.
+
 ### Draft history
 
 A Fusion fixed-plane Draft keeps editable history when its drafted faces and its one neutral
