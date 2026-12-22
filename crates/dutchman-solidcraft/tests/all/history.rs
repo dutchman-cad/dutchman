@@ -20181,6 +20181,197 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
     assert!(document["visibility"]["hidden_occurrences"].is_null());
 }
 
+/// Numbers the bodies a design leaves unnamed through the whole design, and refuses a feature
+/// on a body the design does not hold, as SolidCraft does. Every body is the cube.
+#[derive(Debug)]
+struct WholeDesignNumbers;
+
+impl WholeDesignNumbers {
+    fn bodies_and_errors(design: &[u8]) -> (Vec<String>, Vec<Value>) {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let (mut bodies, mut errors, mut made) = (Vec::<String>::new(), Vec::new(), 0);
+        for feature in document["features"].as_array().unwrap() {
+            if feature["suppressed"] == true {
+                continue;
+            }
+            if feature["operation"] == "new_body" || feature["type"] == "import" {
+                made += 1;
+                bodies.push(
+                    feature["body_names"][0]
+                        .as_str()
+                        .map_or_else(|| format!("Body{made}"), str::to_owned),
+                );
+            }
+            let removed = feature["bodies"]
+                .as_array()
+                .filter(|_| feature["type"] == "remove");
+            let used = removed.into_iter().flatten().chain(feature.get("body"));
+            for body in used.map(|body| body.as_str().unwrap()) {
+                if !bodies.iter().any(|known| known == body) {
+                    errors.push(json!({"id": feature["id"], "name": feature["name"],
+                        "error": format!("unknown body {body}")}));
+                } else if removed.is_some() {
+                    bodies.retain(|known| known != body);
+                }
+            }
+        }
+        (bodies, errors)
+    }
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for WholeDesignNumbers {
+    fn evaluate(&self, design: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        let (bodies, errors) = Self::bodies_and_errors(design);
+        let bodies: Vec<Value> = bodies
+            .iter()
+            .map(|name| {
+                json!({"name": name, "volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
+                    "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}})
+            })
+            .collect();
+        Ok(json!({"total": {"faces": 6 * bodies.len()}, "bodies": bodies, "timeline": errors}))
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        let (bodies, errors) = Self::bodies_and_errors(design);
+        commands
+            .iter()
+            .map(|command| {
+                Ok(match command["command"].as_str().unwrap() {
+                    "timeline.roll_to" => json!({"marker": command["params"]["feature"]}),
+                    "document.inspect" => json!({"timeline": errors, "bodies":
+                        bodies.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()}),
+                    "model.edges" => json!({"body": command["params"]["body"], "edges": [{
+                        "name": "front|left", "start": [0, 0, 0], "end": [0, 0, 10],
+                        "mid": [0, 0, 5], "length": 10.0
+                    }]}),
+                    other => return Err(format!("Unexpected command: {other}")),
+                })
+            })
+            .collect()
+    }
+}
+
+/// [`assembly_of_histories`] with a part whose history stops and a part with a proven fillet.
+/// Neither source says which body its extrude makes, so neither body has a stated name.
+fn assembly_of_a_stopped_and_a_filleted_part(stopped_first: bool) -> Model {
+    let unnamed = |model: Model, extrude: &str| {
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        feature_row(&mut wire, extrude)["outputs"] = json!([]);
+        common::legacy::from_str(&wire.to_string()).unwrap()
+    };
+    let stopped = unnamed(partial_history_model(), "f3d:model:feature#4");
+    let radius = json!({"kind": "constant", "radius": 1.0});
+    let filleted = unnamed(input_blend("fillet", radius, false), "f3d:model:feature#2");
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    let (at_stopped, at_filleted) = if stopped_first { (0, 1) } else { (1, 0) };
+    for (at, name, ir) in [
+        (at_stopped, "Stopped", stopped),
+        (at_filleted, "Filleted", filleted),
+    ] {
+        parts[at].name = name.to_owned();
+        parts[at].source_file = Some(format!("{name}.par"));
+        parts[at].ir = ir;
+    }
+    model
+}
+
+#[test]
+fn a_proven_part_keeps_its_fillet_beside_a_part_that_stops() {
+    let _integration_test = crate::parallel_test();
+    for stopped_first in [true, false] {
+        let model = assembly_of_a_stopped_and_a_filleted_part(stopped_first);
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(WholeDesignNumbers));
+        let (document, report) = convert(&model, &writer);
+        let steps: Vec<_> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|f| f.name.as_deref().unwrap().starts_with("Filleted.par: "))
+            .collect();
+        assert_eq!(steps.len(), 3);
+        assert!(
+            steps
+                .iter()
+                .all(|f| f.status == dutchman_core::FeatureStatus::Mapped),
+            "{steps:?}"
+        );
+        assert!(
+            !report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/rebuild-failed")),
+            "{:?}",
+            report.losses()
+        );
+        // Each part's features, and the cleanup of the stopped one, name its own body.
+        let own = |part: &str, kind: &str| {
+            let component = &document["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == part)
+                .unwrap()["id"];
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == kind && &f["component"] == component)
+                .unwrap()
+                .clone()
+        };
+        let filleted = own("Filleted", "extrude")["body_names"].clone();
+        let stopped = own("Stopped", "extrude")["body_names"].clone();
+        assert_eq!(own("Filleted", "fillet")["body"], filleted[0]);
+        assert_eq!(own("Stopped", "remove")["bodies"], stopped);
+        assert_ne!(filleted, stopped);
+        let (_, errors) = {
+            let mut bytes = Vec::new();
+            writer
+                .write(&model, &mut bytes, &mut Report::default())
+                .unwrap();
+            WholeDesignNumbers::bodies_and_errors(&bytes)
+        };
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[test]
+fn solidcraft_opens_a_filleted_part_beside_a_part_that_stops() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for stopped_first in [true, false] {
+        let model = assembly_of_a_stopped_and_a_filleted_part(stopped_first);
+        let writer = replaying(&cli).verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &writer);
+        assert!(
+            !report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some("history/rebuild-failed")),
+            "{:?}",
+            report.losses()
+        );
+        // The second part is placed twice; the fillet is on every placement of its own part.
+        let rounded = 1000.0 - 10.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+        let filleted = volumes(&cli, &bytes)
+            .iter()
+            .filter(|volume| (**volume - rounded).abs() < 0.05)
+            .count();
+        assert_eq!(filleted, if stopped_first { 2 } else { 1 });
+    }
+}
+
 #[test]
 fn a_partial_assembly_part_without_named_bodies_keeps_the_hidden_history() {
     let _integration_test = crate::parallel_test();

@@ -713,6 +713,15 @@ failed feature, leaves out its dependent suffix, and checks the remaining design
 The report names the omitted features and the rebuild reason. Conversion stops only if
 no usable history remains or the remaining design cannot be made to open.
 
+SolidCraft numbers the bodies a design leaves unnamed through the whole design. A part whose
+source does not name a body can still hold a round, a chamfer, or another step on it, proven
+on a replay of the part alone. Before such a part joins an assembly, Dutchman replays the part
+up to the feature that makes the body, writes the name on that feature (`Body 1`, `Body 2`,
+...), and makes every later step use it. So one part's steps never depend on the parts before
+it, and the cleanup of a part whose history stops removes only that part's bodies. When a
+replay does not show which feature makes the body, the history stays as it was, and the final
+opening check decides.
+
 When SolidCraft reports a feature that fails to rebuild, conversion removes that feature and
 its dependent body history and keeps the final source shape with the editable prefix before the
 failure. The report names the feature and SolidCraft's reason, even when the source shape could

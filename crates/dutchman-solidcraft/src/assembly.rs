@@ -985,12 +985,57 @@ fn prepare_history(
             writer.check_import(part, &original, &mut part_report, progress, None);
         }
     }
+    if let Ok(history) = &mut mapping.result {
+        state_body_names(writer, part, history, step);
+    }
     Ok(PreparedHistory {
         mapping,
         report: part_report,
         checked,
         partial_check,
     })
+}
+
+/// States the names of the bodies `history` knows only by SolidCraft's automatic names, which
+/// count the bodies of the whole design and so change when the part joins an assembly.
+fn state_body_names(
+    writer: &SolidCraftWriter,
+    part: &Model,
+    history: &mut history::History,
+    step: &str,
+) {
+    if writer.memory_refusal().is_some() {
+        return;
+    }
+    // The proof of a blend may be the only check that runs, and is what names its body.
+    let Ok(cli) = writer
+        .selected_evaluator(&writer.verification)
+        .or_else(|_| writer.selected_evaluator(&writer.replay))
+    else {
+        return;
+    };
+    let work = crate::work::Budget::calls(writer.timeout, "assembly body names");
+    let counted = crate::evaluator::Counted {
+        evaluator: cli.as_ref(),
+        work: &work,
+    };
+    let replay = |history: &history::History| {
+        let design = writer
+            .history_design(part, history, step, Live::History, false)
+            .ok()?;
+        match verify::replay_named(&counted, writer.timeout, &design) {
+            (verify::Outcome::Matches, Some(bodies), Some(names)) => {
+                Some(names.into_iter().zip(bodies).collect())
+            }
+            _ => None,
+        }
+    };
+    // An automatic suffix follows the name it is put after, so it must be measured again.
+    if history.state_automatic_names(replay) && history.unstated_cleanup() {
+        history.replayed_bodies = replay(history).map(|bodies: history::automatic::NamedBodies| {
+            bodies.into_iter().map(|(name, _)| name).collect()
+        });
+    }
 }
 
 fn prepare_part(
