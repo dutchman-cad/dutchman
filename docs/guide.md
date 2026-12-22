@@ -2190,3 +2190,8 @@ saved full text log. See [Desktop activity](desktop-app.md) for storage and priv
 
 Fusion dimension parameter lookup retains member identity when matching encoded stream
 keys or retained native records. Missing or ambiguous bindings stop with a named reason.
+
+Profile sketch references prefer exact identities, then a unique match after decoding one
+percent-encoding layer or removing a member qualifier. Complete reference sketches outside
+the timeline are carried once before their first consumer; forward timeline references remain
+unsupported. Unsupported profile targets name their target kind without exposing identities.
