@@ -58,7 +58,19 @@ fn missing_or_ambiguous_input_never_uses_final_geometry() {
     let design = json!({});
     let binder = Binder::new(&design);
     for family in ["shell", "draft", "offset"] {
-        assert!(project(family, &operands(family), "f", &[], &binder).is_err());
+        let missing_state = project(family, &operands(family), "f", &[], &binder);
+        if family != "offset" {
+            assert!(missing_state.is_err());
+        } else {
+            let (row, _) = missing_state.unwrap();
+            let operand = if family == "shell" {
+                "removed_faces"
+            } else {
+                "faces"
+            };
+            assert_eq!(row["value"][operand]["kind"], "unresolved");
+            assert_eq!(row["value"][operand]["value"]["source"], pick());
+        }
         assert!(project(family, &operands(family), "f", &[state(), state()], &binder).is_err());
         let mut missing = state();
         missing["faces"] = json!([]);
@@ -168,4 +180,18 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     assert_eq!(row["value"]["mode"], "both_sides");
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
+}
+
+#[test]
+fn offset_missing_input_topology_keeps_distance_and_operand() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let (row, _) = project("offset", &operands("offset"), "f", &[], &binder).unwrap();
+    assert_eq!(row["kind"], "move_face");
+    assert_eq!(
+        row["value"]["motion"],
+        json!({"kind":"offset","distance":2.0})
+    );
+    assert_eq!(row["value"]["faces"]["kind"], "unresolved");
+    assert_eq!(row["value"]["faces"]["value"]["source"], pick());
 }
