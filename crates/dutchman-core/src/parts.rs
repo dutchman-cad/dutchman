@@ -13,12 +13,15 @@
 //! A part's history can be cut short too: [`stop_at_feature`] keeps its first N features and
 //! leaves its stored shape alone, so writing it again tries the history up to feature N. N
 //! counts the features in timeline order, leaving out those the source suppresses
-//! ([`history_length`] says how many there are).
+//! ([`history_length`] says how many there are). A later spreadsheet stays too when a kept
+//! dimension reads one of its cells: it shapes nothing.
 //!
 //! Part names are private. [`PartInfo::name`] is for the key that stays on the user's
 //! machine, never for anything shared.
 
+use cadmpeg_ir::design::edit::EditError;
 use cadmpeg_ir::design::evaluation::{StateBase, StateContent, StateDelta};
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::refs::Member;
 use cadmpeg_ir::report::strictness::Strictness;
 use serde_json::Value;
@@ -291,6 +294,7 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
     };
     let mut ir = model.ir.clone();
     let mut doomed = Vec::new();
+    let mut sheets = Vec::new();
     for id in order.iter().skip(last.saturating_add(1)) {
         let Some(feature) = ir
             .design
@@ -302,19 +306,51 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
                 "the timeline names {id}, which is not stated"
             )));
         };
-        doomed.push(Member::Feature(feature.id.clone()));
+        let member = Member::Feature(feature.id.clone());
+        if matches!(
+            feature.definition.operation,
+            FeatureOperation::Spreadsheet(_)
+        ) {
+            sheets.push(member.clone());
+        }
+        doomed.push(member);
     }
     release_finished_shape(&mut ir, &definition).map_err(&refuse)?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
-    for member in doomed.iter().rev() {
-        editor
-            .remove_member(member)
-            .map_err(|why| refuse(why.to_string()))?;
+    // A spreadsheet shapes nothing, and a kept dimension may read a cell of one that comes later
+    // in the timeline, so such a sheet stays. What reads a sheet may itself be on its way out:
+    // try again until every sheet left is one that something kept reads.
+    let mut pending: Vec<Member> = doomed.into_iter().rev().collect();
+    loop {
+        let before = pending.len();
+        let mut read = Vec::new();
+        for member in pending {
+            match editor.remove_member(&member) {
+                Ok(()) => {}
+                Err(EditError::Referenced(_)) if sheets.contains(&member) => read.push(member),
+                Err(why) => return Err(refuse(edit_refusal(&why))),
+            }
+        }
+        pending = read;
+        if pending.is_empty() || pending.len() == before {
+            break;
+        }
     }
     model.ir = ir;
     Ok(())
+}
+
+/// Why cadmpeg refused an edit, with the first problem named where it only counts them.
+fn edit_refusal(why: &EditError) -> String {
+    match why {
+        EditError::Invalid(findings) => match findings.first() {
+            Some(first) => format!("{why}; the first is: {}", first.message),
+            None => why.to_string(),
+        },
+        _ => why.to_string(),
+    }
 }
 
 /// States that no feature of the scope `definition` makes the finished shape, so features can
@@ -799,6 +835,33 @@ mod tests {
             delta,
         };
         cuts_everywhere(&chained);
+    }
+
+    #[test]
+    #[cfg(feature = "freecad")]
+    fn a_cut_keeps_a_later_spreadsheet_that_a_kept_dimension_reads() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/spreadsheet_dimension.FCStd");
+        let model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let part = select(&model, 1, false).unwrap();
+        // The sketch's width is the cell Dimensions.w, and the sheet is last in the timeline.
+        assert_eq!(names(&part), ["Sketch", "Pad", "Dimensions"]);
+        let before = errors(&part.ir);
+        for (number, kept) in [
+            (1, &["Sketch", "Dimensions"][..]),
+            (2, &["Sketch", "Pad", "Dimensions"][..]),
+        ] {
+            let cut =
+                stop_at_feature(&part, number).unwrap_or_else(|why| panic!("cut {number}: {why}"));
+            assert_eq!(names(&cut), kept);
+            assert_eq!(cut.ir.geometry, part.ir.geometry);
+            assert!(errors(&cut.ir) <= before, "cut {number} adds an error");
+        }
     }
 
     #[test]
