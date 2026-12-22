@@ -3107,8 +3107,9 @@ fn joints(
                 if let Some(changed) = changed {
                     note(changed);
                 }
-                if row.get("limits_omitted").and_then(Value::as_bool) == Some(true) {
-                    note("it is written, but its limits are not carried over, so it can move further than in the original".into());
+                let kept = row.get("written_notes").and_then(Value::as_array);
+                for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
+                    note(kept.to_owned());
                 }
                 joints.push(joint);
                 copied.push(copy);

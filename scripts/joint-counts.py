@@ -14,7 +14,7 @@ import sys
 
 NOTE = re.compile(r"^joint \d+: ")
 # These joints are written: the note says how.
-KEPT = ("it is kept suppressed", "it is written, but its limits are not carried over")
+KEPT = ("it is kept suppressed", "it is written, but ")
 
 
 def read_report(path):

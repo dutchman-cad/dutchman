@@ -765,7 +765,10 @@ fn export_classifies_native_options_without_losing_normal_limits() {
                 .contains("native settings"));
         } else {
             assert!(row.get("frame_projection_error").is_none(), "{key}");
-            assert_eq!(row.get("limits_omitted").is_some(), key.contains("limit"));
+            let notes = row["written_notes"].to_string();
+            assert_eq!(notes.contains("second range"), key.contains("limit"));
+            assert_eq!(notes.contains("rest position"), key.contains("rest"));
+            assert!(!notes.contains("can move further"));
             assert_eq!(
                 row["operands"]["value"]["kind"]["angular_limits"]["minimum"],
                 -1.
@@ -815,4 +818,55 @@ fn a_limit_with_a_rest_position_keeps_its_range() {
             .unwrap()
             .contains("limit axis")
     );
+}
+
+#[test]
+fn a_rest_position_never_leaves_a_joint_out_and_is_reported() {
+    let rest = json!({"kind":"literal","value":0.25});
+    let range = json!({"min":{"kind":"literal","value":-1.},"max":{"kind":"literal","value":1.}});
+    let read = |limits: Value, native: &[&str], settings: &[&str], motion: Value| {
+        let mut source = joint(motion);
+        source["kind"]["value"]["limits"] = limits;
+        for key in native {
+            source["native_options"][*key] = json!({"value":{"kind":"literal","value":1.}});
+        }
+        for key in settings {
+            source["source_settings"][*key] = json!({"value":{"kind":"literal","value":1.}});
+        }
+        let view = ReadView::from_test_document(document(vec![feature("rest", source)]));
+        let row = read_for_export(&view, "assembly").rows[0].clone();
+        assert!(row.get("frame_projection_error").is_none(), "{row}");
+        let limits = row["operands"]["value"]["kind"]["angular_limits"].clone();
+        (limits, row["written_notes"].to_string())
+    };
+    let turning = || json!({"kind":"revolute","value":{"axis":"z"}});
+    let limit = |parts: &[(&str, &Value)]| {
+        let mut row = json!({"kind":"rotation","axis":"z"});
+        for (key, value) in parts {
+            row[*key] = (*value).clone();
+        }
+        json!([row])
+    };
+    let (limits, notes) = read(
+        limit(&[("rest", &rest), ("limits", &range)]),
+        &[],
+        &[],
+        turning(),
+    );
+    assert_eq!(limits["minimum"], -1.);
+    assert!(notes.contains("rest position") && !notes.contains("limits"));
+    let (limits, notes) = read(limit(&[("rest", &rest)]), &[], &[], turning());
+    assert!(limits.is_null());
+    assert!(notes.contains("rest position") && !notes.contains("limits"));
+    let (_, notes) = read(json!([]), &["f3d:limit_maximum"], &[], turning());
+    assert!(notes.contains("can move further"));
+    let (_, notes) = read(json!([]), &[], &["f3d:rest_value_disabled"], turning());
+    assert_eq!(notes, "null");
+    let (_, notes) = read(
+        json!([]),
+        &["f3d:scope_limit_maximum", "f3d:rest_value"],
+        &[],
+        json!({"kind":"rigid"}),
+    );
+    assert_eq!(notes, "null");
 }

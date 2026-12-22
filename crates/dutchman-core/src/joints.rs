@@ -926,14 +926,13 @@ fn export_joint(
     occurrences: &BTreeMap<&str, &Value>,
 ) -> Result<Value, String> {
     let native = joint.get("native_options").and_then(Value::as_object);
-    let mut limits_omitted = false;
+    let mut native_range = false;
+    let mut rest = false;
     if let Some(options) = native {
         for key in options.keys() {
             match key.as_str() {
-                "dutchman:legacy_tangent_contact"
-                | "f3d:joint_mode"
-                | "f3d:rest_value"
-                | "f3d:rest_flag" => {}
+                "dutchman:legacy_tangent_contact" | "f3d:joint_mode" => {}
+                "f3d:rest_value" | "f3d:rest_flag" => rest = true,
                 "f3d:limit_first_flag"
                 | "f3d:limit_second_flag"
                 | "f3d:limit_minimum"
@@ -941,9 +940,7 @@ fn export_joint(
                 | "f3d:zero_lane_limit_minimum"
                 | "f3d:zero_lane_limit_maximum"
                 | "f3d:scope_limit_minimum"
-                | "f3d:scope_limit_maximum" => {
-                    limits_omitted = true;
-                }
+                | "f3d:scope_limit_maximum" => native_range = true,
                 _ => return Err("part of the joint's native settings can't be read yet".into()),
             }
         }
@@ -997,7 +994,14 @@ fn export_joint(
                     "translation" => "linear_limits",
                     _ => return Err("joint limit kind is not supported yet".into()),
                 };
-                bounds.push((key, field(limit, "limits")?));
+                let resting = limit.get("rest").is_some();
+                rest |= resting;
+                match limit.get("limits") {
+                    Some(range) => bounds.push((key, range)),
+                    // Only a rest position: the joint moves freely.
+                    None if resting => {}
+                    None => return Err("joint limits is not stated".into()),
+                }
             }
         }
         "distance" | "angle" => {
@@ -1050,6 +1054,22 @@ fn export_joint(
     {
         *slot(&mut legacy, "contact")? = field(field(contact, "value")?, "value")?.clone();
     }
+    // A joint that is written, but not with everything the file states about it.
+    let mut written_notes = Vec::new();
+    if legacy.get("kind").and_then(Value::as_str) != Some("fixed") {
+        if native_range && bounds.is_empty() {
+            written_notes.push(
+                "it is written, but its limits are not carried over, so it can move further than in the original",
+            );
+        } else if native_range {
+            written_notes.push(
+                "it is written, but the file states a second range for its limits, which is not used",
+            );
+        }
+        if rest {
+            written_notes.push("it is written, but its rest position is not carried over");
+        }
+    }
     for (key, range) in bounds {
         let mut out = json!({});
         for (design, legacy) in [("min", "minimum"), ("max", "maximum")] {
@@ -1061,6 +1081,10 @@ fn export_joint(
     }
     if let Some(settings) = joint.get("source_settings").and_then(Value::as_object) {
         for (key, value) in settings {
+            // A rest position the design has switched off does nothing.
+            if key == "f3d:rest_value_disabled" {
+                continue;
+            }
             let Some(suffix) = key.strip_prefix("dutchman:") else {
                 return Err("joint source_settings are not supported yet".into());
             };
@@ -1087,8 +1111,8 @@ fn export_joint(
     }
     let mut row = json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
         "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}});
-    if limits_omitted {
-        *slot(&mut row, "limits_omitted")? = json!(true);
+    if !written_notes.is_empty() {
+        *slot(&mut row, "written_notes")? = json!(written_notes);
     }
     Ok(row)
 }
