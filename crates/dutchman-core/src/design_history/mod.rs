@@ -332,23 +332,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
-    // A sketch or datum of another component builds no body, so it does not hide whose the
-    // saved bodies are.
-    let builders: BTreeSet<_> = plan
-        .owners
-        .iter()
-        .filter(|(id, _)| {
-            !matches!(
-                plan.features
-                    .get(*id)
-                    .and_then(|feature| feature.pointer("/definition/operation"))
-                    .and_then(kind),
-                Some("sketch" | "datum")
-            )
-        })
-        .map(|(_, owner)| owner)
-        .collect();
-    if plan.order.scopes.len() == 1 && builders.len() <= 1 {
+    if plan.order.scopes.len() == 1 && plan.owners.values().collect::<BTreeSet<_>>().len() <= 1 {
         plan.final_body_count = Some(
             ir.geometry
                 .bodies
