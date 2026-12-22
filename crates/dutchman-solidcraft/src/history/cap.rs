@@ -50,6 +50,96 @@ pub(super) fn check(profile: Option<&Value>, ctx: &Context, end: &End) -> Result
     Ok(true)
 }
 
+/// A fresh planar cap in this feature's own stored body, never a later/final body.
+/// Area agreement distinguishes the swept cap from an unrelated planar face. The
+/// caller still requires the input carrier and a positive source-result replay.
+pub(super) fn stored_axial_cap(
+    feature: &Value,
+    ctx: &Context,
+    profile: Option<&Value>,
+    end: &End,
+    rims: [f64; 2],
+) -> Option<f64> {
+    let id = feature.get("id")?.as_str()?;
+    let swept = super::profile::swept_area(profile, ctx)?;
+    let states = ctx.arena("history_bodies");
+    if states.len() > 10_000 {
+        return None;
+    }
+    let mut states = states
+        .iter()
+        .filter(|s| s.get("produced_by").and_then(Value::as_str) == Some(id));
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let topology = state.get("topology")?;
+    if topology
+        .as_object()?
+        .values()
+        .any(|rows| rows.as_array().is_some_and(|rows| rows.len() > 100_000))
+    {
+        return None;
+    }
+    let faces = topology.get("faces")?.as_array()?;
+    if faces.len() > 4096 {
+        return None;
+    }
+    let stored = Context::new(ctx.model).with_geometry(topology);
+    let inputs = ctx.arena("feature_input_topologies");
+    if inputs.len() > 10_000 {
+        return None;
+    }
+    let mut inputs = inputs
+        .iter()
+        .filter(|s| s.get("input_of") == feature.get("id"));
+    let input = inputs.next()?;
+    if inputs.next().is_some() {
+        return None;
+    }
+    let old = input.get("faces")?.as_array()?;
+    if old.len() > 10_000 {
+        return None;
+    }
+    let mut matched = None;
+    for face in faces {
+        if old.contains(face.get("id")?) {
+            continue;
+        }
+        let surface = stored.row("surfaces", face.get("surface")?.as_str()?)?;
+        let geometry = surface.pointer("/geometry/value")?;
+        if geometry.get("kind")?.as_str()? != "plane" {
+            continue;
+        }
+        let normal = v3(geometry.get("normal")).and_then(unit)?;
+        if dot(normal, end.normal).abs() < 1.0 - 1e-9 {
+            continue;
+        }
+        let height = dot(sub(v3(geometry.get("origin"))?, end.origin), end.normal);
+        if (height - end.height) * end.travel <= PLANE {
+            continue;
+        }
+        let near = (height - rims[0]).abs() <= PLANE;
+        let far = (height - rims[1]).abs() <= PLANE;
+        if near == far {
+            continue;
+        }
+        let area = face_area(&stored, face, end)?;
+        if (swept - area).abs()
+            > crate::tolerances::CAP_AREA
+                .0
+                .max(crate::tolerances::CAP_AREA.1 * area)
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return None;
+        }
+        matched = Some(if near { rims[0] } else { rims[1] });
+    }
+    matched
+}
+
 /// The area of the final model's outward faces on the end plane, or `None` when there is none
 /// or one cannot be measured.
 fn cap_area(ctx: &Context, end: &End) -> Option<f64> {
