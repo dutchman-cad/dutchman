@@ -947,8 +947,9 @@ impl History {
                     *sketch = Value::from(id.saturating_add(offset));
                 }
             }
-            // A loft names the sketch of each section, and a sweep that of each rail.
-            for key in ["sections", "rails"] {
+            // A loft names the sketch of each section, and a sweep that of each rail and of
+            // each path curve outside its path sketch.
+            for key in ["sections", "rails", "path"] {
                 let Some(Value::Array(rows)) = fields.get_mut(key) else {
                     continue;
                 };
@@ -1013,7 +1014,7 @@ impl History {
                     used.insert(id);
                 }
             }
-            for key in ["sections", "rails"] {
+            for key in ["sections", "rails", "path"] {
                 for row in feature
                     .get(key)
                     .and_then(Value::as_array)
