@@ -4117,3 +4117,37 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn a_spreadsheet_in_a_group_beside_the_body_timeline_builds_nothing_and_keeps_the_history() {
+    let ir = timeline_beside_section_group(Vec::new());
+    let mut wire = serde_json::to_value(ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(feature(
+            3,
+            "Sheet rules",
+            json!({"kind": "spreadsheet", "value": "test:design:spreadsheet#1"}),
+        ));
+    let group = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == SECTIONS)
+        .unwrap();
+    group["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(3)}));
+    wire["design"]["scopes"][0]["roots"] = json!([SECTIONS, TIMELINE]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    let rows = rows["features"].as_array().unwrap();
+    let sheet = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+    assert_eq!(sheet["definition"]["value"]["kind"], "tree_node");
+    assert!(operation(sheet)["value"]["projection_reason"].is_null());
+    assert!(rows
+        .iter()
+        .all(|row| operation(row)["value"]["projection_reason"].is_null()));
+}
