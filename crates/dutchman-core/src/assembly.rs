@@ -6459,12 +6459,11 @@ mod tests {
             .iter()
             .any(|row| row.id.as_str() == design::feature_id(1)));
         assert!(!feature_ids(&part).contains(&builder));
-        assert!(!part
-            .ir
-            .design
-            .sketches
-            .iter()
-            .any(|sketch| sketch.id.as_str() == design::sketch_id(2)));
+        // The row still names the sketch, so the sketch stays, where its own component puts it.
+        let frame = |wire: &Value| wire["model"]["sketches"][0]["placement"]["frame"].clone();
+        let kept = crate::ir_wire::to_value(&part.ir).unwrap();
+        assert!(frame(&kept).is_object());
+        assert_eq!(frame(&kept), frame(&document));
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
