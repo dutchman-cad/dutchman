@@ -3261,3 +3261,12 @@ Fragment split-count failures use the existing feature `reason` field. The reaso
 names the sketch and the curve's one-based position in its decoded entity list,
 then states the expected and found split-point counts. Internal curve identifiers
 and archive paths are omitted. No report fields are added.
+
+Sheet profile picks can retain proven sketch regions rather than expanding to the
+whole sketch. Unproven sheet boundaries produce a `blocked` feature with a reason;
+earlier editable sketches remain in partial history even when no earlier feature
+builds a solid. This adds no report fields.
+
+Decoded geometric sheet boundaries retain trimmed parameter ranges after bounded
+line/arc carrier and loop closure proofs. Failure remains a blocked feature with
+its reason; no report schema fields change.
