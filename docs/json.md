@@ -63,6 +63,10 @@ downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
+<a id="loss-onshape-assembly-part-not-supported"></a>
+
+<a id="loss-onshape-assembly-mates-not-supported"></a>
+
 Onshape assembly conversion uses the existing `completeness` and per-part `history`
 reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
 codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a

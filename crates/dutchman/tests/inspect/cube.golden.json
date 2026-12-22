@@ -15,7 +15,8 @@
     "needing": 0,
     "reapplied": 0,
     "rebuilt": 0,
-    "total": 0
+    "total": 0,
+    "unchecked": 0
   },
   "input": {
     "extension": "step",

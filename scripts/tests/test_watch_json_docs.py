@@ -41,7 +41,7 @@ class WatchJsonDocsTests(unittest.TestCase):
         self.assertEqual(kinds, set(re.findall(r'`"([^"]+)"`', event_row)))
 
         examples = []
-        for block in re.findall(r'```json\n(.*?)\n```', section, re.S):
+        for block in re.findall(r'```jsonl?\n(.*?)\n```', section, re.S):
             for line in block.splitlines():
                 example = json.loads(line)
                 self.assertEqual(example['schema'], schema)

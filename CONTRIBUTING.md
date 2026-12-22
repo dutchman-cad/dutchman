@@ -607,7 +607,6 @@ setting them when launching a binary has no effect. Defaults describe unset valu
 | `DUTCHMAN_DXF_CHECK_OUTPUT` | Set the DXF inspection output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
 | `DUTCHMAN_E2E_ENDPOINT` | Set the end-to-end test server. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
 | `DUTCHMAN_FIT_CHILD` | Internal screenshot test child marker for fit. | Unset; the parent test launches its isolated child. |
-| `DUTCHMAN_FREECAD_BLESS` | Rewrite FreeCAD test expectations when present. | Compare existing expectations. |
 | `DUTCHMAN_FUSION_SHOT_LANGUAGE` | Select the language for fusion screenshot tests. | Skip the optional language screenshot test. |
 | `DUTCHMAN_GUI_MISSING_CLI_PREVIEW` | Isolate the missing-CLI preview test subprocess. | Parent test launches the isolated child. |
 | `DUTCHMAN_GUI_OPTION_ONLY` | Limit Onshape screenshots to the option view when present. | Capture all views. |
@@ -662,7 +661,6 @@ setting them when launching a binary has no effect. Defaults describe unset valu
 | `DUTCHMAN_SETTINGS_SHOTS_CHILD` | Internal screenshot test child marker for settings shots. | Unset; the parent test launches its isolated child. |
 | `DUTCHMAN_SHOT_PREFIX` | Prefix for screenshot output names. | after. |
 | `DUTCHMAN_SIGNAL_TEST_DIR` | Set the signal test synchronization directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
-| `DUTCHMAN_SOLIDWORKS_BLESS` | Rewrite SolidWorks test expectations when present. | Compare existing expectations. |
 | `DUTCHMAN_SYNC_SHOTS_CHILD` | Internal screenshot test child marker for sync shots. | Unset; the parent test launches its isolated child. |
 | `DUTCHMAN_SYNC_TEST_PROGRAM` | Set the Sync restart test program. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
 | `DUTCHMAN_SYNTHETIC_BUNDLE_OUT` | Set the synthetic diagnosis bundle output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
@@ -686,7 +684,6 @@ setting them when launching a binary has no effect. Defaults describe unset valu
 | `GITHUB_SHA` | Build-time fallback commit identity. | No commit identity. |
 | `LOFT_792_REPRO_DIR` | Save loft reproduction test artifacts to this directory. | Do not save artifacts. |
 | `TARGET` | Cargo-provided build target triple. | Build script uses an empty string if absent. |
-| `UPDATE_GOLDEN` | Rewrite golden expectations in supporting tests when present. | Compare existing expectations. |
 | `USERNAME` | Windows credential-store test account name. | Required by that test. |
 | `CARGO_BIN_EXE_dutchman-web` | Cargo-provided web test executable path. | Provided by Cargo for integration tests. |
 | `DUTCHMAN_TEST_SLOW_OUTPUT` | Debug injection: delay output at this path. | No injected delay. |
