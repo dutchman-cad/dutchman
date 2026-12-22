@@ -113,12 +113,8 @@ mod tests {
     #[test]
     fn only_a_stored_result_after_the_feature_is_read() {
         let mut start = evaluation("current");
-        start["of"]["value"] = json!({"kind": "start"});
-        for evaluations in [
-            json!([]),
-            json!([start]),
-            json!([evaluation("current")]),
-        ] {
+        start["of"]["value"] = json!({"kind": "start", "value": "test:part:definition#root"});
+        for evaluations in [json!([]), json!([start]), json!([evaluation("current")])] {
             assert!(
                 matches!(
                     state_after(&model(evaluations), "test:part:feature#1"),
