@@ -752,3 +752,16 @@ and dimensions are invented in code; no additional native file is stored.
 STEP length-unit tests in `dutchman-solidcraft/src/step.rs` generate a cube with
 cadmpeg and replace only its unit declaration with meters, inches, or a synthetic
 context-dependent unit. No external designs are used.
+
+
+The leading non-geometric history regression in `dutchman-solidcraft/tests/all/history.rs`
+constructs CADIR in code from `cadmpeg_ir::examples::unit_cube`, with two native
+`Canvas` reference items before the synthetic square sketch and extrusion. It uses
+the existing `not_needed` path without introducing light or camera state. No native
+file or private design is used.
+
+The STEP curve report regression in `tests/all/decode.rs` adds an authored point,
+direction, vector, and line to the existing synthetic `empty_export.step` text in memory.
+The format-family batch regression in `crates/dutchman/tests/all/cli.rs` copies the existing
+synthetic Fusion, Inventor, and SolidWorks cubes documented here and authors short signature
+or refusal inputs in code. No external designs or new fixture files are used.
