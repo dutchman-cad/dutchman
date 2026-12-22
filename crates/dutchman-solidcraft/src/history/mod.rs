@@ -1235,6 +1235,18 @@ impl FromIterator<String> for BodyNames {
 type RowIndex<'a> = OnceCell<HashMap<&'a str, &'a Value>>;
 type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
+/// How a history uses the body a part copy starts from when only its linked file holds it.
+#[derive(Clone, Copy)]
+pub(crate) enum Linked<'a> {
+    /// Nothing is checked, so the copy stays blocked.
+    Planned,
+    /// The body is imported. The history counts only once the whole rebuilt part matches the
+    /// part the file stores.
+    Trial,
+    /// The body is not used, for this reason.
+    Refused(&'a str),
+}
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
@@ -1294,6 +1306,8 @@ pub(crate) struct Context<'a> {
     generated_bodies: Vec<((String, String), String)>,
     /// Trial names that must be discarded unless the complete source body check passes.
     confirming_consumed_bodies: bool,
+    /// The bodies part copies start from in their linked files, and how to use them.
+    linked: Option<(&'a BTreeMap<String, dutchman_core::LinkedCopy>, Linked<'a>)>,
     default_bodies: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
@@ -1389,6 +1403,7 @@ impl<'a> Context<'a> {
             unnamed_bodies: false,
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
+            linked: None,
             default_bodies: BTreeMap::new(),
             imported_regions: BTreeMap::new(),
             unwritten_bodies: BTreeSet::new(),
@@ -1784,10 +1799,13 @@ pub(crate) fn map_with_profile_check(
         check,
         progress,
         &[],
+        Linked::Planned,
     )
 }
 
 /// Decode losses are read-only evidence, separate from the history losses being written.
+/// `linked` says how to use the bodies of linked files.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn map_with_source_profile_check(
     model: &Model,
     report: &mut Report,
@@ -1796,6 +1814,7 @@ pub(crate) fn map_with_source_profile_check(
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
+    linked: Linked<'_>,
 ) -> Mapping {
     map_checked_until(
         model,
@@ -1806,6 +1825,7 @@ pub(crate) fn map_with_source_profile_check(
         progress,
         source_losses,
         None,
+        linked,
     )
 }
 
@@ -1826,6 +1846,7 @@ pub(crate) fn map_until(
         None,
         source_losses,
         deadline,
+        Linked::Planned,
     )
 }
 
@@ -1839,6 +1860,7 @@ fn map_checked_until(
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
     deadline: Option<dutchman_core::time::Instant>,
+    linked: Linked<'_>,
 ) -> Mapping {
     let mut features_out = Vec::new();
     let mut references = History::default();
@@ -1851,6 +1873,7 @@ fn map_checked_until(
         target_version,
         keep_sketches,
         false,
+        linked,
         check,
         progress,
         source_losses,
@@ -1876,6 +1899,7 @@ fn map_checked_until(
             target_version,
             keep_sketches,
             true,
+            linked,
             check,
             progress,
             source_losses,
@@ -2139,6 +2163,7 @@ fn map_into(
     target_version: crate::SolidCraftVersion,
     keep_sketches: bool,
     confirming_consumed_bodies: bool,
+    linked: Linked<'_>,
     check: &mut infer::Check<'_>,
     progress: Option<&dutchman_core::Progress<'_>>,
     source_losses: &[dutchman_core::Loss],
@@ -2177,6 +2202,7 @@ fn map_into(
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
+    ctx.linked = Some((&model.linked_copies, linked));
     ctx.params = param_names;
     let modern_spatial = target_version >= crate::SolidCraftVersion::V0_44_0;
     let is_sketch = |feature: &Value| {

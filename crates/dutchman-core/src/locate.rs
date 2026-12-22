@@ -5,7 +5,7 @@
 //! workgroup, library and imported-components folders its Inventor project file (`.ipj`)
 //! names.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +81,12 @@ pub(crate) struct Finder<'a> {
     project: OnceCell<Project>,
     index: OnceCell<Index>,
     also: Vec<(PathBuf, OnceCell<Index>)>,
+    /// The files that part copies link to, by full path, each read once.
+    pub(crate) linked: RefCell<BTreeMap<PathBuf, LinkedRead>>,
 }
+
+/// A linked file's geometry, or why it gives none.
+pub(crate) type LinkedRead = Result<std::sync::Arc<crate::Model>, String>;
 
 /// The project an assembly's files are searched in.
 struct Project {

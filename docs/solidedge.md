@@ -80,6 +80,32 @@ A reference plane keeps its stored position. When the file also names how the pl
 is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
 to what it was made from is not kept. Any other source option on a plane is refused by name.
 
+## Part copies
+
+A part copy brings in the body of another part and keeps a link to that part's file. When later
+features change the body, the part no longer stores it as it was copied, so Dutchman looks for
+the linked file the way it looks for the parts of an assembly: beside the part first, then at the
+stored path and in the search folders. The body found there becomes an Import named after the
+copy, and the later features rebuild on it.
+
+The body is used only when all of these hold:
+
+- The linked file is a Solid Edge part or sheet-metal part with one solid body, or the link names
+  the body.
+- Every later feature converts.
+- SolidCraft (0.40 or newer) confirms that the rebuilt part matches the one stored in the file.
+
+A stated placement and scale of the copy are applied; when the file states neither, the body
+stays where the linked file has it. A link that no longer updates is not a reason to refuse.
+The Info code `history/linked-body` says that the first body came from the linked file and that
+later edits of that file are not followed.
+
+Otherwise the result stays as it is without the linked file, and the copy's reason in the history
+report says why: for example, the file was not found, it holds several bodies, or it changed
+since the copy. The reason never gives the file's name. Each linked file is read once, and its
+own links are not followed. It counts against the input size limit together with the part, and is
+not read when there is not enough free memory.
+
 ## Resolved hole history
 
 When cadmpeg supplies holes in shared model history, Dutchman uses the same hole

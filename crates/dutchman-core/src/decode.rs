@@ -502,6 +502,7 @@ pub(crate) fn onshape_step(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     })
@@ -1267,6 +1268,7 @@ fn decode_native(
         assembly: None,
         source_step,
         configuration_geometry,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
@@ -1612,6 +1614,7 @@ pub fn repro_members(
                         assembly: None,
                         source_step: None,
                         configuration_geometry: Default::default(),
+                        linked_copies: Default::default(),
                         merge_bodies: false,
                         openscad: None,
                     })
