@@ -607,6 +607,9 @@ still need additional decoding in cadmpeg.
 Reference sketches are mapped from the sketch, feature, and parameter data alone, built once per
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
 
+To find the parts of an assembly, Dutchman reads an outline of the design that leaves out the
+stored shape of every history step. The stored shapes are read once, from the design itself.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
