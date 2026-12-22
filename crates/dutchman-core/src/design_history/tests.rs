@@ -708,6 +708,12 @@ fn an_operand_outside_the_allowlist_is_refused_naming_the_key() {
     // Unstated extras (null or empty) and the known keys do not refuse.
     let operation = json!({"profile": {}, "axis": {}, "twist": null, "tags": [], "note": ""});
     assert!(refuse_stated(&operation, REVOLVE_KEYS, &[]).is_ok());
+    // The source's own record name for the feature has no design effect.
+    let native = json!({"codec": "test", "value": {"kind": "integers", "value": [320]}});
+    for keys in [EXTRUDE_KEYS, REVOLVE_KEYS] {
+        let operation = json!({"profile": {}, "native": native});
+        assert!(refuse_stated(&operation, keys, &[]).is_ok());
+    }
     // A named operand keeps its own description.
     let operation = json!({"profile": {}, "draft": {"angle": 1.0}});
     let refusal = refuse_stated(&operation, EXTRUDE_KEYS, &[("draft", "a draft")]).unwrap_err();
@@ -3667,6 +3673,19 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
                 "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
     let mut ir = design_only(
         vec![plane.clone(), feature(2, "Split", split.clone())],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
+
+    // The source's own settings have no design effect, so stating some does not stop the split.
+    let mut settled = split.clone();
+    settled["value"]["source_settings"] =
+        json!({"test:setting":{"kind":"bool","value":{"kind":"literal","value":true}}});
+    let mut ir = design_only(
+        vec![plane.clone(), feature(2, "Split", settled)],
         vec![],
         None,
     );

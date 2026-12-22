@@ -310,7 +310,7 @@ impl Selections<'_> {
         let mut curves = Vec::new();
         let mut spatial = false;
         for pick in picks {
-            if pick.as_object().is_none_or(|p| p.len() != 1) {
+            if !super::pick::states_only(pick, super::pick::WITH_RESOLVED) {
                 return Err(format!(
                     "its {what} occurrence or orientation is not supported yet"
                 ));

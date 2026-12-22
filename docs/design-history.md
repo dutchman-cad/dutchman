@@ -268,6 +268,9 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+Profile picks naming one feature result retain that producer identity when they also carry
+native names or geometry witnesses. Picks with context, domain restrictions, or resolved
+targets still require their own proof.
 
 Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
 cannot establish global model-space curve equivalence and direction. Core maps

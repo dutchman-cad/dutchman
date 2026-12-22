@@ -475,12 +475,8 @@ pub(super) fn profile<'a>(
             }
             _ => false,
         };
-        if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
-        {
+        // A pick's own native name and witnessed geometry do not change the entity it names.
+        if !same || !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -582,7 +578,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut inputs = plan
         .input_topologies
         .iter()
-        .filter(|state| text(state, "input_of") == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     if let (Some(input), None) = (inputs.next(), inputs.next()) {
         if let Some(bodies) = input
             .get("bodies")
@@ -610,7 +606,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     let mut states = plan
         .input_topologies
         .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        .filter(|state| super::implicit_input_of(state, feature));
     let state = states
         .next()
         .ok_or("its Boolean input topology is missing")?;
@@ -635,6 +631,14 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
         return Err("a Boolean targeting only some input bodies is not supported yet".into());
     }
     Ok(())
+}
+
+// Keep proof collection and its sole reader on the same exact output contract.
+pub(super) fn reads_join_proof(output: &Value) -> bool {
+    output
+        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"unread"}}}})
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -673,7 +677,7 @@ pub(super) fn extrude_op(
                 let mut inputs = plan
                     .input_topologies
                     .iter()
-                    .filter(|state| text(state, "input_of") == Some(feature));
+                    .filter(|state| super::implicit_input_of(state, feature));
                 if let (Some(input), None) = (inputs.next(), inputs.next()) {
                     if input
                         .get("bodies")
@@ -701,12 +705,7 @@ pub(super) fn extrude_op(
     {
         return required_op(output);
     }
-    if output
-        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
-        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
-        "picks":{"kind":"unread"}}}})
-        && plan.proven_joins.contains_key(feature)
-    {
+    if reads_join_proof(output) && plan.proven_joins.contains_key(feature) {
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
@@ -805,6 +804,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "native_options",
     "source_settings",
     "outside",
+    "native",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -815,6 +815,7 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "native",
 ];
 
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
@@ -883,7 +884,7 @@ fn feature_profile(selection: &Value) -> Option<&str> {
     let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
         return None;
     };
-    if pick.as_object()?.len() != 1 {
+    if !super::pick::states_only(pick, super::pick::NAME_AND_WITNESS) {
         return None;
     }
     let target = pick.get("target")?;
@@ -3242,6 +3243,8 @@ mod face_extent_tests {
         let mut plan = Plan::new(&d).unwrap();
         plan.input_topologies =
             vec![json!({"id":"input","input_of":feature_id(2),"faces":["test:brep:face#1"]})];
+        plan.input_topologies_by_feature
+            .insert(feature_id(2), vec![0]);
         let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":feature_id(1),"index":0}}},"resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
         let operation = json!({"profile":super::super::tests::whole_sketch(1),
             "direction":{"kind":"profile_normal"},
@@ -3421,6 +3424,38 @@ mod boolean_target_tests {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod feature_profile_tests {
     use super::*;
+    #[test]
+    fn annotated_feature_profiles_keep_the_producer_and_dependency() {
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#producer"},
+            "native":{"codec":"f3d","integers":[17]},
+            "witness":{"curve":{"kind":"line"}}}]}});
+        assert_eq!(
+            feature_profile(&source),
+            Some("test:design:feature#producer")
+        );
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let (profile, dependencies) = swept_profile(
+            Some(&source),
+            "test:design:feature#consumer",
+            &plan,
+            &Sketches::new(&design),
+        )
+        .unwrap();
+        assert_eq!(
+            profile,
+            json!({"kind":"feature","value":"test:design:feature#producer"})
+        );
+        assert_eq!(dependencies, vec!["test:design:feature#producer"]);
+        for field in ["context", "domain", "resolved", "unknown"] {
+            let mut selection = source.clone();
+            selection["picks"]["value"][0][field] = json!({});
+            assert_eq!(feature_profile(&selection), None, "{field}");
+        }
+    }
+
     #[test]
     fn bare_feature_results_keep_identity_and_contextual_picks_do_not_collapse() {
         let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
