@@ -616,7 +616,12 @@ mod curved_tests {
         let circle = json!({"kind":"circle","center":point(0.,0.),
             "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
         for (curve, far) in [(circle, 4.), (ellipse(), 4.)] {
-            let mut ir = model(curve.clone(), Value::Null, [point(4., 0.), point(4., 0.)]);
+            let mut ir = model(
+                curve.clone(),
+                json!([0., std::f64::consts::TAU]),
+                [point(4., 0.), point(4., 0.)],
+            );
+            ir.geometry.edges[0].set_param_range(None);
             assert!(sampled(&ir).is_none(), "two vertices need an interval");
             ir.geometry.edges[0].ends = None;
             let sample = sampled(&ir).unwrap();
@@ -633,9 +638,10 @@ mod curved_tests {
         }
         let mut ir = model(
             spline(false, true),
-            Value::Null,
+            json!([0., 1.]),
             [point(0., 0.), point(0., 0.)],
         );
+        ir.geometry.edges[0].set_param_range(None);
         ir.geometry.edges[0].ends = None;
         assert!(sampled(&ir).is_none(), "a spline's interval is not assumed");
     }
