@@ -1446,7 +1446,9 @@ impl SolidCraftWriter {
         let cli = &counted;
         let batch = self.checkpoint_batch(model, history, step, cli, budget);
         for feature in &history.features {
-            if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+            if feature.get("type").and_then(Value::as_str) == Some("sketch")
+                || history::is_suppressed(feature)
+            {
                 continue;
             }
             let id = feature.get("id")?.as_u64()?;
@@ -1458,7 +1460,10 @@ impl SolidCraftWriter {
                 .iter()
                 .skip_while(|other| other.get("id").and_then(Value::as_u64) != Some(id))
                 .skip(1)
-                .filter(|other| other.get("type").and_then(Value::as_str) != Some("sketch"))
+                .filter(|other| {
+                    other.get("type").and_then(Value::as_str) != Some("sketch")
+                        && !history::is_suppressed(other)
+                })
                 .find_map(|other| history.sources.get(&other.get("id")?.as_u64()?))
                 .is_some_and(|next| *next == source);
             if helper {
@@ -1566,7 +1571,9 @@ impl SolidCraftWriter {
         let budget = budget.min(Duration::from_secs(30));
         let mut ids = Vec::new();
         for feature in &history.features {
-            if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+            if feature.get("type").and_then(Value::as_str) == Some("sketch")
+                || history::is_suppressed(feature)
+            {
                 continue;
             }
             let Some(id) = feature.get("id").and_then(Value::as_u64) else {
@@ -1580,7 +1587,10 @@ impl SolidCraftWriter {
                 .iter()
                 .skip_while(|other| other.get("id").and_then(Value::as_u64) != Some(id))
                 .skip(1)
-                .filter(|other| other.get("type").and_then(Value::as_str) != Some("sketch"))
+                .filter(|other| {
+                    other.get("type").and_then(Value::as_str) != Some("sketch")
+                        && !history::is_suppressed(other)
+                })
                 .find_map(|other| history.sources.get(&other.get("id")?.as_u64()?))
                 == Some(source);
             if helper {
@@ -1654,14 +1664,17 @@ impl SolidCraftWriter {
                     if matches!(
                         feature.get("type").and_then(Value::as_str),
                         Some("sketch" | "import")
-                    ) {
+                    ) || history::is_suppressed(feature)
+                    {
                         return None;
                     }
                     history.sources.get(&feature.get("id")?.as_u64()?).copied()
                 })
                 .or_else(|| {
                     history.features.iter().find_map(|feature| {
-                        if feature.get("type").and_then(Value::as_str) == Some("sketch") {
+                        if feature.get("type").and_then(Value::as_str) == Some("sketch")
+                            || history::is_suppressed(feature)
+                        {
                             return None;
                         }
                         history.sources.get(&feature.get("id")?.as_u64()?).copied()

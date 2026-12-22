@@ -31653,15 +31653,21 @@ fn a_source_without_a_rollback_writes_no_marker() {
 
 #[test]
 fn a_suppressed_feature_and_the_rollback_bar_are_distinct_states() {
-    // Boss A is suppressed in the source (left out); the bar sits before Boss B.
+    // Boss A is suppressed in the source (written suppressed); the bar sits before Boss B.
     let (document, report) = convert(
         &rolled_back_history(Some("Boss B"), &["Boss A"]),
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    let names = timeline_names(&document);
-    assert!(!names.iter().any(|name| name == "Boss A"), "{names:?}");
-    // The suppressed feature takes no row; the bar is after the sketch and Block.
-    assert_eq!(document["marker"], 2, "{document}");
+    let suppressed = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == "Boss A")
+        .unwrap();
+    assert_eq!(suppressed["suppressed"], true);
+    // The bar is after the sketch, Block and the suppressed boss.
+    assert_eq!(document["marker"], 3, "{document}");
+    assert_eq!(timeline_names(&document)[2], "Boss A");
     let after = document["features"]
         .as_array()
         .unwrap()
@@ -31672,7 +31678,7 @@ fn a_suppressed_feature_and_the_rollback_bar_are_distinct_states() {
     assert!(report
         .losses()
         .iter()
-        .any(|loss| loss.detail.contains("suppressed in the source")));
+        .any(|loss| loss.detail.contains("written suppressed")));
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub(super) fn pick(
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
         Some("resolved") => selection.pointer("/value/faces"),
-        other => return Err(super::unsupported_selection("face", other)),
+        _ => return Err(super::refused_selection("face", selection)),
     }
     .and_then(Value::as_array)
     .ok_or("its face selection is malformed")?;

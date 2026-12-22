@@ -17,9 +17,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             selection.get("value").unwrap_or(&Value::Null),
             ctx,
         )?,
-        found @ Some("native" | "unresolved") => {
-            return Err(super::unsupported_selection("face", found))
-        }
+        Some("native" | "unresolved") => return Err(super::refused_selection("face", selection)),
         Some("historical_partial") => {
             return Err("some of its faces are not resolved in its input topology".to_owned())
         }
@@ -45,4 +43,21 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .unwrap_or_else(|| format!("DeleteFace{id}"))),
     );
     Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unresolved_selection_is_refused_with_its_own_reason() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let definition = json!({"faces":{"kind":"unresolved","value":{
+            "reason":"its input topology is missing"}}});
+        assert_eq!(
+            map(&json!({}), &definition, &mut ctx),
+            Err("its input topology is missing".to_owned())
+        );
+    }
 }

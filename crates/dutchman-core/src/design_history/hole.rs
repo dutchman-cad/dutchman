@@ -403,7 +403,7 @@ fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut faces = Vec::new();
     for pick in picks {
-        if pick.get("resolution").is_some_and(|v| !v.is_null()) {
+        if pick.pointer("/resolution/kind").and_then(Value::as_str) == Some("unresolved") {
             return None;
         }
 
@@ -1178,6 +1178,9 @@ mod unresolved_pick_tests {
             resolved_faces(&selection),
             Some(vec!["test:brep:face#1".to_owned()])
         );
+        // An alias names another pick's element; its stated face still stands.
+        selection["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+        assert!(resolved_faces(&selection).is_some());
         selection["picks"]["value"][0]["resolution"] =
             json!({"kind":"unresolved","reason":"different_evaluation"});
         assert!(resolved_faces(&selection).is_none());

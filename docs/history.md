@@ -113,9 +113,11 @@ SolidCraft's timeline marker. The features after the rollback bar are written un
 the marker, so they stay editable, and the replay is compared with the body at the marker. A
 suppressed feature is written with SolidCraft’s suppressed flag when its recipe and operands
 map without deferred replay proof. Its report says “written suppressed, not checked against
-the source”; target acceptance is still required. Suppressed rows do not advance the live
-body state or store result checkpoints. A refused row stays left out with its mapping reason,
-and later active rows continue. Suppressed fillets and chamfers are left out by name because
+the source”; no replay evaluates a suppressed feature. Suppressed rows do not advance the live
+body state or store result checkpoints, and no active feature reads them. The report does not
+count them as rebuilt. A refused row stays left out with its mapping reason, and later active
+rows continue. A suppressed row after the first blocking feature is left out, and so is every
+suppressed row of a design whose bodies no active feature builds. Suppressed fillets and chamfers are left out by name because
 their input-edge proof is not supported yet. The
 marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
 or `unverified` result writes none.

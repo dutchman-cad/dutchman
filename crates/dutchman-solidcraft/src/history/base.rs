@@ -714,7 +714,7 @@ pub(crate) fn only_stored(history: &History) -> bool {
 /// body of the model, and sketches. The original would repeat those Imports.
 pub(crate) fn whole(history: &History, model: &Model) -> bool {
     let mut held = BTreeSet::new();
-    for feature in &history.features {
+    for feature in history.features.iter().filter(|f| !super::is_suppressed(f)) {
         match feature.get("type").and_then(Value::as_str) {
             Some("sketch") => {}
             Some("import") => {

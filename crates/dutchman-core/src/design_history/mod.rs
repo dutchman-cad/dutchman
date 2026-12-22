@@ -1805,6 +1805,10 @@ pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Valu
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
 }
 
+/// The refusal of a pick whose identity belongs to another evaluation than its input state.
+const OTHER_EVALUATION: &str =
+    "one of its edge picks resolved in a different evaluation than its input state";
+
 /// Preserve a typed operation when only its stored input topology is absent.
 /// The source selection is provenance, never a substitute topology identity.
 fn unresolved_topology(
@@ -1818,6 +1822,7 @@ fn unresolved_topology(
                 reason.as_str(),
                 "its input topology is missing"
                     | "its resolved historical input topology is missing"
+                    | OTHER_EVALUATION
             ) =>
         {
             Ok(serde_json::json!({"kind":"unresolved", "value":{

@@ -733,7 +733,7 @@ fn plan_parts(
 fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> PartHistory {
     let counted = features
         .iter()
-        .filter(|f| f.status != FeatureStatus::LeftOut);
+        .filter(|f| f.status != FeatureStatus::LeftOut && !history::written_suppressed(f));
     PartHistory {
         name: part.name.clone(),
         check,

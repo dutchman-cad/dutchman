@@ -65,6 +65,74 @@ pub(crate) const AFTER_BLOCKER: &str =
 /// Where a history cut short on request stops, read as "history stopped at ...".
 const CUT_STOP: &str = "the feature where its history was cut on request";
 
+/// The reason of a suppressed source step that the timeline holds.
+pub(crate) const WRITTEN_SUPPRESSED: &str = "written suppressed, not checked against the source";
+
+/// Whether `row` is a suppressed source step the timeline holds: it rebuilds nothing.
+pub(crate) fn written_suppressed(row: &FeatureOutcome) -> bool {
+    row.status == FeatureStatus::Mapped && row.reason.as_deref() == Some(WRITTEN_SUPPRESSED)
+}
+
+/// Whether a written feature is suppressed.
+pub(crate) fn is_suppressed(feature: &Value) -> bool {
+    feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+}
+
+/// A mapped suppressed step, held out of the timeline until mapping ends so that no active
+/// feature can read its features or identities.
+struct Suppressed {
+    /// Its place among the active features.
+    at: usize,
+    /// Its source row.
+    row: usize,
+    /// The source ids a later suppressed step may name it by.
+    keys: BTreeSet<String>,
+    /// The strings its own source row holds, which name what it builds on.
+    uses: Vec<String>,
+    features: Vec<Value>,
+    feature_names: Vec<(String, String)>,
+    feature_ids: Vec<(String, u64)>,
+    pattern_features: Vec<(String, Vec<String>)>,
+    sketches: Vec<(String, sketch::Mapped)>,
+    consumed_bends: BTreeSet<String>,
+}
+
+/// Puts each held step at its place in the timeline and moves the indexes into it along.
+/// `rollback` is the source row at the rollback bar.
+fn splice_suppressed(
+    history: &mut History,
+    blends: &mut [blend::Pending],
+    held: &[Suppressed],
+    rollback: Option<usize>,
+) {
+    for blend in blends {
+        let before: usize = held
+            .iter()
+            .filter(|step| step.at <= blend.feature)
+            .map(|step| step.features.len())
+            .sum();
+        blend.feature = blend.feature.saturating_add(before);
+    }
+    if let (Some(marker), Some(rollback)) = (history.marker.as_mut(), rollback) {
+        let before: usize = held
+            .iter()
+            .filter(|step| step.row < rollback)
+            .map(|step| step.features.len())
+            .sum();
+        *marker = marker.saturating_add(before);
+    }
+    // From the last place to the first, so that earlier places still hold.
+    for step in held.iter().rev() {
+        let at = step.at.min(history.features.len());
+        history
+            .features
+            .splice(at..at, step.features.iter().cloned());
+        for id in step.features.iter().filter_map(|f| f.get("id")?.as_u64()) {
+            history.sources.insert(id, step.row);
+        }
+    }
+}
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -673,6 +741,7 @@ impl History {
             .live_features()
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            .filter(|feature| !is_suppressed(feature))
             .filter_map(|feature| self.sources.get(&feature.get("id")?.as_u64()?))
             .max()
             .copied()?;
@@ -686,11 +755,9 @@ impl History {
     /// Where the source stores the bodies at the point this history ends, when its last
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
-        let last = self
-            .live_features()
-            .iter()
-            .rev()
-            .find(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))?;
+        let last = self.live_features().iter().rev().find(|feature| {
+            feature.get("type").and_then(Value::as_str) != Some("sketch") && !is_suppressed(feature)
+        })?;
         self.stored_bodies
             .get(&last.get("id").and_then(Value::as_u64)?)
             .map(Vec::as_slice)
@@ -1242,6 +1309,8 @@ pub(crate) struct Context<'a> {
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
+    /// The names of held suppressed features, which no later feature may take.
+    reserved_names: BTreeSet<String>,
     feature_ids: BTreeMap<String, u64>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
@@ -1348,6 +1417,7 @@ impl<'a> Context<'a> {
             spatial: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
+            reserved_names: BTreeSet::new(),
             feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
@@ -1393,6 +1463,7 @@ impl<'a> Context<'a> {
             .to_owned();
         let taken = |name: &str| {
             self.feature_names.values().any(|known| known == name)
+                || self.reserved_names.contains(name)
                 || preceding
                     .clone()
                     .any(|feature| feature.get("name").and_then(Value::as_str) == Some(name))
@@ -1956,6 +2027,7 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .features
         .iter()
         .filter(|f| matches!(f.status, FeatureStatus::Mapped | FeatureStatus::NotNeeded))
+        .filter(|f| !written_suppressed(f))
         .count();
     history.not_needed = mapping
         .features
@@ -1970,7 +2042,7 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
     history.total = mapping
         .features
         .iter()
-        .filter(|f| f.status != FeatureStatus::LeftOut)
+        .filter(|f| f.status != FeatureStatus::LeftOut && !written_suppressed(f))
         .count();
 }
 
@@ -2172,6 +2244,7 @@ fn map_into(
         == 1;
 
     let mut history = History::default();
+    let mut held: Vec<Suppressed> = Vec::new();
     let mut blocked: Option<String> = None;
     // A history cut short on request (`--stop-at-feature`) still carries the finished design's
     // stored shape. No feature it keeps is the source's last, so none is checked against it:
@@ -2284,18 +2357,31 @@ fn map_into(
             out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
             continue;
         }
-        if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
-            match map_suppressed(feature, &mut ctx, &mut history, report) {
-                Ok(ids) => {
-                    let reason = "written suppressed, not checked against the source";
-                    report.push(Severity::Info, describe(feature), reason);
-                    let mut kept = outcome(FeatureStatus::Mapped, Some(reason.to_owned()));
-                    kept.output.ids = ids;
-                    for id in &kept.output.ids {
-                        history.sources.insert(*id, out.len());
-                    }
-                    history.total += 1;
-                    history.mapped += 1;
+        if is_suppressed(feature) {
+            // After a blocker the state the step reads is not rebuilt.
+            let mapped = if blocked.is_some() {
+                Err(
+                    "it follows the first blocking feature, so the state before it is not rebuilt"
+                        .to_owned(),
+                )
+            } else {
+                map_suppressed(
+                    feature,
+                    &mut ctx,
+                    &mut history,
+                    &mut held,
+                    out.len(),
+                    report,
+                )
+            };
+            match mapped {
+                Ok(written) => {
+                    report.push(Severity::Info, describe(feature), WRITTEN_SUPPRESSED);
+                    let mut kept =
+                        outcome(FeatureStatus::Mapped, Some(WRITTEN_SUPPRESSED.to_owned()));
+                    kept.output.ids = written.ids;
+                    kept.profile_unverified = written.profile_unverified;
+                    kept.inferred = written.inferred;
                     out.push(kept);
                 }
                 Err(reason) => {
@@ -2718,6 +2804,7 @@ fn map_into(
             }
         }
     }
+    splice_suppressed(&mut history, &mut ctx.blends, &held, rollback);
     history.growth = growth;
     history.reapplied = out
         .iter()
@@ -2813,13 +2900,18 @@ fn map_into(
     // timeline operations remain blocked. Other histories still need a body builder.
     let complete_sketches =
         keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
-    if !ctx.builds
-        && !complete_sketches
-        && !history
-            .features
-            .iter()
-            .any(|f| f.get("suppressed").and_then(Value::as_bool) == Some(true))
-    {
+    // A design with no bodies of its own may hold nothing but suppressed steps. With bodies,
+    // a history that builds none would be written in place of them.
+    let only_suppressed =
+        !held.is_empty() && blocked.is_none() && model.ir.geometry.bodies.is_empty();
+    if !ctx.builds && !complete_sketches && !only_suppressed {
+        for row in out.iter_mut().filter(|row| written_suppressed(row)) {
+            row.status = FeatureStatus::LeftOut;
+            row.reason = Some(
+                "suppressed in the source; left out: no active feature builds a body, so no history is written"
+                    .to_owned(),
+            );
+        }
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
                 if dutchman_core::design_history::without_design_history(&model.ir) {
@@ -2854,6 +2946,11 @@ fn map_into(
     history.sketch_sources = ctx
         .sketches
         .iter()
+        .chain(
+            held.iter()
+                .flat_map(|step| &step.sketches)
+                .map(|pair| (&pair.0, &pair.1)),
+        )
         .map(|(source, mapped)| (mapped.feature, source.clone()))
         .collect();
     history.next_id = ctx.next_id;
@@ -3216,10 +3313,10 @@ pub(crate) fn prove_blends(
         .blends
         .iter()
         .map(|pending| {
-            pending
-                .feature
-                .checked_sub(1)
-                .and_then(|before| history.features.get(before))
+            history
+                .features
+                .get(..pending.feature)
+                .and_then(|before| before.iter().rev().find(|feature| !is_suppressed(feature)))
                 .and_then(|feature| feature.get("id"))
                 .and_then(Value::as_u64)
         })
@@ -3720,7 +3817,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
             matches!(
                 feature.status,
                 FeatureStatus::Mapped | FeatureStatus::NotNeeded
-            )
+            ) && !written_suppressed(feature)
         })
         .count();
     history.not_needed = mapping
@@ -4636,76 +4733,214 @@ fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Va
     )
 }
 
-/// Map on disposable input state. Only emitted identities survive; body state and
-/// deferred proofs must never escape this transaction.
+/// What a suppressed step left for its report row.
+#[derive(Debug)]
+struct SuppressedOutput {
+    ids: Vec<u64>,
+    profile_unverified: bool,
+    inferred: Option<dutchman_core::Inferred>,
+}
+
+/// Map on disposable input state: the active features, and the held suppressed steps the row
+/// names. Only what it writes is kept, in `held`; body state and deferred proofs never escape.
 fn map_suppressed(
     feature: &Value,
     ctx: &mut Context,
     history: &mut History,
+    held: &mut Vec<Suppressed>,
+    row: usize,
     report: &mut Report,
-) -> Result<Vec<u64>, String> {
+) -> Result<SuppressedOutput, String> {
     if matches!(operation_kind(feature), Some("fillet" | "chamfer")) {
         return Err(format!(
             "suppressed {} input-edge proof is not supported yet",
             operation_kind(feature).unwrap_or("blend")
         ));
     }
+    // Rows that never make a target feature, before any state is copied for them.
+    if matches!(
+        operation_kind(feature),
+        Some("datum_principal_plane" | "tree_node" | "reference_image" | "sketch_block_definition")
+    ) || is_assembly_feature(feature)
+    {
+        return Err("it needs no target feature".to_owned());
+    }
+    let mut uses = Vec::new();
+    collect_strings(feature, &mut uses);
+    let mut wanted: BTreeSet<&str> = uses.iter().map(String::as_str).collect();
+    let mut named = vec![false; held.len()];
+    for (step, named) in held.iter().zip(&mut named).rev() {
+        if step.keys.iter().any(|key| wanted.contains(key.as_str())) {
+            *named = true;
+            wanted.extend(step.uses.iter().map(String::as_str));
+        }
+    }
+    drop(wanted);
     let mut trial = ctx.clone();
     trial.extra.clear();
     // The final source body cannot prove the result of a suppressed recipe.
     trial.sole_builder = false;
-    let mut preceding = history.features.clone();
+    trial.profile_unverified = false;
+    trial.profile_mismatch = false;
+    trial.inferred = None;
+    trial.measured = None;
+    trial.pattern_replay_required = false;
+    trial.native_loft_replay_required = false;
+    trial.topological_replay_required = false;
+    for step in held.iter() {
+        // A bend written with any held plate is not a command of its own.
+        trial
+            .consumed_bends
+            .extend(step.consumed_bends.iter().cloned());
+    }
+    let mut input = history.features.clone();
+    for (step, _) in held.iter().zip(&named).rev().filter(|(_, named)| **named) {
+        let at = step.at.min(input.len());
+        input.splice(at..at, step.features.iter().cloned());
+        trial
+            .feature_names
+            .extend(step.feature_names.iter().cloned());
+        trial.feature_ids.extend(step.feature_ids.iter().cloned());
+        trial
+            .pattern_features
+            .extend(step.pattern_features.iter().cloned());
+        trial.sketches.extend(step.sketches.iter().cloned());
+    }
+    let mut preceding = input.clone();
     let mut notes = Report::default();
     let mapped =
         map_feature(feature, &mut trial, &mut notes, &mut preceding).map_err(|reason| {
             operation(feature)
                 .get("projection_reason")
                 .and_then(Value::as_str)
+                .filter(|projection| !reason.contains(projection))
                 .map(|projection| format!("{reason}; {projection}"))
                 .unwrap_or(reason)
         })?;
+    let mut mapped = match mapped {
+        Mapped::Feature(mapped) => mapped,
+        Mapped::Nothing => return Err("it needs no target feature".to_owned()),
+        Mapped::Consumed => {
+            return Err("it is written with its plate, not as a feature of its own".to_owned())
+        }
+    };
+    // A mapper may also move an earlier sketch in place; a suppressed step may not.
+    if preceding.get(..input.len()) != Some(input.as_slice()) {
+        return Err(
+            "it would rewrite an earlier feature, which a suppressed step may not do".to_owned(),
+        );
+    }
+    let mut emitted = preceding.split_off(input.len());
+    for mut extra in std::mem::take(&mut trial.extra) {
+        let name = trial.unique_name(&extra, history.features.iter().chain(emitted.iter()));
+        if let Some(fields) = extra.as_object_mut() {
+            fields.insert("name".to_owned(), json!(name));
+        }
+        emitted.push(extra);
+    }
+    let deferred = [
+        extrude::OUTSIDE_RESULT,
+        extrude::OUTSIDE_BOUNDS,
+        extrude::SHAPE_RESULT,
+        extrude::BASE_FACE_RESULT,
+        revolve::FACE_SIDE,
+    ];
     if trial.blends.len() != ctx.blends.len()
         || trial.terminal_faces.len() != ctx.terminal_faces.len()
         || trial.profile_mismatch
+        || trial.measured.is_some()
+        || trial.pattern_replay_required
+        || trial.native_loft_replay_required
+        || trial.topological_replay_required
+        || whole_of_several(feature, &trial)
+        || emitted
+            .iter()
+            .chain(std::iter::once(&mapped))
+            .any(|item| deferred.iter().any(|key| item.get(key).is_some()))
     {
         return Err(
             "its suppressed operands need replay proof that is not supported yet".to_owned(),
         );
     }
-    let Mapped::Feature(mut mapped) = mapped else {
-        return Err("it has no writable suppressed feature".to_owned());
-    };
-    let mut emitted = std::mem::take(&mut trial.extra);
     let name = trial.unique_name(&mapped, history.features.iter().chain(emitted.iter()));
     if let Some(fields) = mapped.as_object_mut() {
         fields.insert("name".to_owned(), json!(name));
     }
     let output = mapped.get("id").and_then(Value::as_u64);
+    let source_id = feature.get("id").and_then(Value::as_str);
+    let mut keys = BTreeSet::new();
+    keys.extend(source_id.map(str::to_owned));
+    if mapped.get("type").and_then(Value::as_str) == Some("sketch") {
+        let binding = operation(feature).get("sketch");
+        let sketch = binding.and_then(|binding| {
+            binding
+                .as_str()
+                .or_else(|| binding.get("sketch").and_then(Value::as_str))
+        });
+        keys.extend(sketch.map(str::to_owned));
+        let source = sketch.and_then(|id| {
+            ctx.row("sketches", id)
+                .or_else(|| ctx.row("spatial_sketches", id))
+        });
+        if let (Some(source), Some(id)) = (source, output) {
+            note_visibility(history, source, id);
+        }
+    }
     emitted.push(mapped);
     for item in &mut emitted {
         if let Some(fields) = item.as_object_mut() {
             fields.insert("suppressed".to_owned(), Value::Bool(true));
         }
     }
-    if let Some(id) = feature.get("id").and_then(Value::as_str) {
-        if let Some(output) = output {
-            ctx.feature_ids.insert(id.to_owned(), output);
-        }
-        ctx.feature_names.insert(id.to_owned(), name);
-        if let Some(links) = trial.pattern_features.get(id) {
-            ctx.pattern_features.insert(id.to_owned(), links.clone());
-        }
-    }
+    ctx.reserved_names.extend(
+        emitted
+            .iter()
+            .filter_map(|item| item.get("name").and_then(Value::as_str))
+            .map(str::to_owned),
+    );
     ctx.next_id = trial.next_id;
-    // Acceptance is required even though no source result exists for this row.
-    ctx.topological_replay_required = true;
+    // A sheet feature names its rule, which the document must then hold.
+    ctx.sheet_rules = std::mem::take(&mut trial.sheet_rules);
     let ids = emitted
         .iter()
         .filter_map(|item| item.get("id").and_then(Value::as_u64))
         .collect();
-    history.features.extend(emitted);
+    held.push(Suppressed {
+        at: history.features.len(),
+        row,
+        keys,
+        features: emitted,
+        feature_names: source_id
+            .map(|id| (id.to_owned(), name))
+            .into_iter()
+            .collect(),
+        feature_ids: source_id
+            .zip(output)
+            .map(|(id, output)| (id.to_owned(), output))
+            .into_iter()
+            .collect(),
+        pattern_features: source_id
+            .and_then(|id| Some((id.to_owned(), trial.pattern_features.remove(id)?)))
+            .into_iter()
+            .collect(),
+        sketches: trial
+            .sketches
+            .into_iter()
+            .filter(|(id, _)| !ctx.sketches.contains_key(id))
+            .collect(),
+        consumed_bends: trial
+            .consumed_bends
+            .difference(&ctx.consumed_bends)
+            .cloned()
+            .collect(),
+        uses,
+    });
     report.append(notes);
-    Ok(ids)
+    Ok(SuppressedOutput {
+        ids,
+        profile_unverified: trial.profile_unverified,
+        inferred: trial.inferred,
+    })
 }
 
 fn map_feature(
@@ -5085,6 +5320,16 @@ pub(crate) fn unsupported_selection(noun: &str, kind: Option<&str>) -> String {
         Some(other) => format!("a {noun} selection of kind {other} is not supported yet"),
         None => format!("a {noun} selection with no kind is not supported yet"),
     }
+}
+
+/// [`unsupported_selection`], or the reason an unresolved selection states itself.
+pub(crate) fn refused_selection(noun: &str, selection: &Value) -> String {
+    let kind = selection.get("kind").and_then(Value::as_str);
+    selection
+        .pointer("/value/reason")
+        .and_then(Value::as_str)
+        .filter(|_| kind == Some("unresolved"))
+        .map_or_else(|| unsupported_selection(noun, kind), str::to_owned)
 }
 
 /// A short description of a feature's form, from its extent, start, hole form or group
@@ -6573,63 +6818,165 @@ mod tests {
         row
     }
 
+    /// Maps one suppressed row and splices what it wrote, as the end of mapping does.
+    fn held_step(
+        row: &Value,
+        ctx: &mut Context,
+        history: &mut History,
+        held: &mut Vec<Suppressed>,
+    ) -> Result<Vec<u64>, String> {
+        let at = held.len();
+        let written = map_suppressed(row, ctx, history, held, at, &mut Report::default())?;
+        Ok(written.ids)
+    }
+
+    fn circle_sketch() -> Value {
+        json!({"sketches":[{"id":"s", "profiles":[[]]}], "sketch_entities":[{"id":"circle",
+            "sketch":"s", "geometry":{"kind":"circle",
+            "value":{"center":{"x":0.0,"y":0.0},"radius":0.002}}}]})
+    }
+
     #[test]
     fn suppressed_extrude_preserves_live_input_and_has_no_checkpoint() {
-        let model = json!({"sketches":[{"id":"s", "profiles":[[]]}], "sketch_entities":[{"id":"circle", "sketch":"s", "geometry":{"kind":"circle", "value":{"center":{"x":0.0,"y":0.0},"radius":0.002}}}]});
+        let model = circle_sketch();
         let mut ctx = suppressed_extrude_context(&model);
         let mut history = History::default();
-        let mut report = Report::default();
-        let ids =
-            map_suppressed(&suppressed_extrude(), &mut ctx, &mut history, &mut report).unwrap();
+        let mut held = Vec::new();
+        let ids = held_step(&suppressed_extrude(), &mut ctx, &mut history, &mut held).unwrap();
         assert_eq!(ids.len(), 1);
-        assert_eq!(history.features[0]["suppressed"], true);
+        // Nothing of it is visible to an active feature until mapping ends.
+        assert!(history.features.is_empty());
+        assert!(ctx.feature_names.is_empty());
+        assert!(ctx.feature_ids.is_empty());
         assert!(!ctx.builds);
         assert!(ctx.named_bodies.is_empty());
         assert!(ctx.blends.is_empty());
-        assert!(history.stored_bodies.is_empty());
         let mut active = suppressed_extrude();
         active["id"] = json!("active");
         active["suppressed"] = json!(false);
         let mut baseline = suppressed_extrude_context(&model);
-        // Compare mapping results, including refusal, without allowing the suppressed row
-        // to supply an active body's input or change its geometry recipe.
         let before = map_feature(
             &active,
             &mut baseline,
             &mut Report::default(),
             &mut Vec::new(),
         );
-        let after = map_feature(&active, &mut ctx, &mut report, &mut history.features);
+        let after = map_feature(&active, &mut ctx, &mut Report::default(), &mut Vec::new());
         match (before, after) {
             (Ok(Mapped::Feature(mut a)), Ok(Mapped::Feature(mut b))) => {
                 a.as_object_mut().unwrap().remove("id");
                 b.as_object_mut().unwrap().remove("id");
                 assert_eq!(a, b);
             }
-
             _ => panic!("suppressed row changed active mapping"),
         }
+        // A later active feature of the same source name takes another one.
+        let name = ctx.unique_name(&json!({"name":"Optional extrusion"}), std::iter::empty());
+        assert_ne!(name, "Optional extrusion");
+        splice_suppressed(&mut history, &mut ctx.blends, &held, None);
+        assert_eq!(history.features[0]["suppressed"], true);
+        assert!(history.stored_bodies.is_empty());
     }
 
     #[test]
-    fn only_suppressed_recipes_leave_an_empty_live_design() {
-        let model = json!({"sketches":[{"id":"s", "profiles":[[]]}],
-            "sketch_entities":[{"id":"circle", "sketch":"s", "geometry":{"kind":"circle"}}]});
+    fn held_steps_are_spliced_at_their_places_and_move_the_marker() {
+        let model = circle_sketch();
         let mut ctx = suppressed_extrude_context(&model);
-        let mut history = History::default();
-        let mut report = Report::default();
-        let first = suppressed_extrude();
-        let mut second = first.clone();
+        let mut history = History {
+            features: vec![json!({"id":50, "type":"extrude"})],
+            ..History::default()
+        };
+        let mut held = Vec::new();
+        let first = held_step(&suppressed_extrude(), &mut ctx, &mut history, &mut held).unwrap();
+        let mut second = suppressed_extrude();
         second["id"] = json!("second");
-        second["name"] = json!("Another optional extrusion");
-        for row in [&first, &second] {
-            map_suppressed(row, &mut ctx, &mut history, &mut report).unwrap();
+        let second = held_step(&second, &mut ctx, &mut history, &mut held).unwrap();
+        history.features.push(json!({"id":60, "type":"extrude"}));
+        history.marker = Some(1);
+        splice_suppressed(&mut history, &mut ctx.blends, &held, Some(2));
+        let ids: Vec<u64> = history
+            .features
+            .iter()
+            .filter_map(|feature| feature["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [50, first[0], second[0], 60]);
+        assert_eq!(history.marker, Some(3));
+        assert_eq!(history.sources.get(&second[0]), Some(&1));
+    }
+
+    #[test]
+    fn a_suppressed_row_is_not_the_end_state_of_a_history() {
+        let mut history = History {
+            features: vec![
+                json!({"id":1, "type":"extrude"}),
+                json!({"id":2, "type":"extrude", "suppressed": true}),
+            ],
+            ..History::default()
+        };
+        history.stored_bodies.insert(1, Vec::new());
+        assert!(history.stored_bodies_at_end().is_some());
+    }
+
+    #[test]
+    fn a_suppressed_loft_keeps_the_apex_sketches_it_names() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let mut history = History::default();
+        let mut held = Vec::new();
+        let point = |z: f64| json!({"value":{"kind":"point","value":{"x":0.0,"y":0.0,"z":z}}});
+        let loft = feature(
+            1,
+            0,
+            "Loft",
+            json!({"kind":"loft", "value":{"sections":[point(0.0), point(5.0)], "op":"new_body"}}),
+        );
+        let ids = held_step(&loft, &mut ctx, &mut history, &mut held).unwrap();
+        splice_suppressed(&mut history, &mut ctx.blends, &held, None);
+        assert_eq!(ids.len(), 3);
+        for section in history.features[2]["sections"].as_array().unwrap() {
+            assert!(history
+                .features
+                .iter()
+                .any(|f| f["id"] == section["sketch"]));
         }
-        assert_eq!(history.features.len(), 2);
         assert!(history.features.iter().all(|f| f["suppressed"] == true));
-        assert!(!ctx.builds);
-        assert!(history.stored_bodies.is_empty());
-        assert!(ctx.blends.is_empty());
+    }
+
+    #[test]
+    fn a_suppressed_flange_keeps_the_sheet_rule_it_names() {
+        let model = circle_sketch();
+        let mut ctx = suppressed_extrude_context(&model);
+        let flange = feature(
+            1,
+            0,
+            "Flange",
+            json!({"kind":"sheet_metal_base_flange", "value":{
+                "profile":{"kind":"sketch", "value":"s"}, "thickness":2.0}}),
+        );
+        held_step(&flange, &mut ctx, &mut History::default(), &mut Vec::new()).unwrap();
+        assert_eq!(ctx.sheet_rules.len(), 1);
+    }
+
+    #[test]
+    fn a_suppressed_whole_sketch_of_several_profiles_is_refused() {
+        let circle = |id: &str, x: f64| {
+            json!({"id":id, "sketch":"s", "geometry":{"kind":"circle",
+                "value":{"center":{"x":x,"y":0.0},"radius":0.002}}})
+        };
+        let model = json!({"sketches":[{"id":"s", "profiles":[
+            [{"entity":"a","reversed":false}], [{"entity":"b","reversed":false}]]}],
+            "sketch_entities":[circle("a", 0.0), circle("b", 10.0)]});
+        let mut ctx = suppressed_extrude_context(&model);
+        let mut held = Vec::new();
+        let reason = held_step(
+            &suppressed_extrude(),
+            &mut ctx,
+            &mut History::default(),
+            &mut held,
+        )
+        .unwrap_err();
+        assert!(reason.contains("need replay proof"), "{reason}");
+        assert!(held.is_empty());
     }
 
     #[test]
@@ -6637,9 +6984,9 @@ mod tests {
         let model = json!({});
         let mut ctx = Context::testing(&model);
         let mut history = History::default();
-        let mut report = Report::default();
+        let mut held = Vec::new();
         let reason =
-            map_suppressed(&suppressed_extrude(), &mut ctx, &mut history, &mut report).unwrap_err();
+            held_step(&suppressed_extrude(), &mut ctx, &mut history, &mut held).unwrap_err();
         assert!(reason.contains("sketch"), "{reason}");
         let native = feature(
             2,
@@ -6649,26 +6996,22 @@ mod tests {
                 "kind":"example", "projection_reason":"its selected operand is unresolved"
             }}),
         );
-        let reason = map_suppressed(&native, &mut ctx, &mut history, &mut report).unwrap_err();
-        assert!(
-            reason.contains("its selected operand is unresolved"),
-            "{reason}"
-        );
+        let reason = held_step(&native, &mut ctx, &mut history, &mut held).unwrap_err();
+        assert_eq!(reason, "its selected operand is unresolved");
         let blend = feature(3, 2, "Round", json!({"kind":"fillet", "value":{}}));
-        let reason = map_suppressed(&blend, &mut ctx, &mut history, &mut report).unwrap_err();
+        let reason = held_step(&blend, &mut ctx, &mut history, &mut held).unwrap_err();
         assert!(reason.contains("suppressed fillet"));
         assert!(ctx.blends.is_empty());
-        assert!(history.features.is_empty());
+        assert!(held.is_empty());
     }
 
     #[test]
     fn suppressed_dependency_keeps_written_identity_without_a_body() {
-        let model = json!({"sketches":[{"id":"s", "profiles":[[]]}], "sketch_entities":[{"id":"circle", "sketch":"s", "geometry":{"kind":"circle", "value":{"center":{"x":0.0,"y":0.0},"radius":0.002}}}]});
+        let model = circle_sketch();
         let mut ctx = suppressed_extrude_context(&model);
         let mut history = History::default();
-        let mut report = Report::default();
-        map_suppressed(&suppressed_extrude(), &mut ctx, &mut history, &mut report).unwrap();
-        assert!(ctx.feature_ids.contains_key("f3d:model:feature#1"));
+        let mut held = Vec::new();
+        held_step(&suppressed_extrude(), &mut ctx, &mut history, &mut held).unwrap();
         let dependent = feature(
             2,
             1,
@@ -6679,14 +7022,72 @@ mod tests {
                 "plane_normal":{"x":1.0,"y":0.0,"z":0.0}}
             }}),
         );
-        // A feature pick must either resolve to the retained identity or explain its
-        // unsupported selection form; never invent a body for the suppressed seed.
-        match map_suppressed(&dependent, &mut ctx, &mut history, &mut report) {
-            Ok(ids) => assert!(!ids.is_empty()),
-            Err(reason) => panic!("suppressed feature seed did not map: {reason}"),
-        }
+        held_step(&dependent, &mut ctx, &mut history, &mut held).unwrap();
+        splice_suppressed(&mut history, &mut ctx.blends, &held, None);
+        assert_eq!(
+            history.features[1]["features"],
+            json!(["Optional extrusion"])
+        );
         assert!(!ctx.builds);
         assert!(ctx.named_bodies.is_empty());
+    }
+
+    /// A suppressed sphere in the design layer.
+    fn suppressed_ball() -> Value {
+        let mut row = crate::testing::design_feature(
+            2,
+            "Ball",
+            json!({"kind":"primitive", "value":{
+                "shape":{"kind":"sphere", "value":{"radius":{"kind":"radius",
+                    "value":design::lit(json!(5.0))}}},
+                "output":{"body":{"kind":"solid"}, "boolean":{"kind":"new_body"}},
+                "native_options":{}, "source_settings":{}}}),
+        );
+        row["suppressed"] = design::lit(json!(true));
+        row
+    }
+
+    #[test]
+    fn suppressed_steps_alone_never_replace_the_bodies_of_a_design() {
+        let mut model =
+            crate::testing::designed(cube(), vec![suppressed_ball()], Vec::new(), Vec::new());
+        let version = crate::SolidCraftVersion::default();
+        let mapping = map(&model, &mut Report::default(), version);
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "no feature in the history builds geometry"
+        );
+        assert_eq!(mapping.features[0].status, FeatureStatus::LeftOut);
+        let reason = mapping.features[0].reason.as_deref().unwrap();
+        assert!(reason.contains("no history is written"), "{reason}");
+        // A design with no bodies of its own holds them in an empty live timeline.
+        model.ir.geometry.bodies.clear();
+        let mapping = map(&model, &mut Report::default(), version);
+        let history = mapping.result.unwrap();
+        assert_eq!(history.features.len(), 1);
+        assert_eq!(history.features[0]["suppressed"], true);
+        assert!(written_suppressed(&mapping.features[0]));
+        assert_eq!((history.rebuilt(), history.needing()), (0, 0));
+    }
+
+    #[test]
+    fn a_suppressed_step_after_a_blocker_is_left_out() {
+        let unknown =
+            crate::testing::design_feature(1, "Unknown", crate::testing::native_operation());
+        let model = crate::testing::designed(
+            cube(),
+            vec![unknown, suppressed_ball()],
+            Vec::new(),
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(mapping.features[1].status, FeatureStatus::LeftOut);
+        let reason = mapping.features[1].reason.as_deref().unwrap();
+        assert!(reason.contains("first blocking feature"), "{reason}");
     }
 
     #[test]
