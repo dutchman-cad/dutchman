@@ -21,7 +21,7 @@ enum Names {
     Inferred,
     /// Features with no state, though they may change bodies.
     Missing,
-    /// Features before which bodies exist that no step accounts for.
+    /// Features before which a stored history holds a body that no step accounts for.
     Unborn,
     /// The feature named after ` of feature `, whose state may lack its last changes: its history
     /// stores later states that no step accounts for.
@@ -181,6 +181,26 @@ fn reading(code: &str) -> Option<Reading> {
     })
 }
 
+/// A feature and the stored history of a loss that is about that history alone, as the ids of
+/// its bodies name it. `None` when the loss can't be tied to one: any body may then be meant.
+pub(super) type At = (String, Option<String>);
+
+/// The stored history a body belongs to. cadmpeg names it in the ids of a design that stores
+/// several.
+pub(super) fn history_of(body: &str) -> Option<&str> {
+    body.strip_prefix("f3d:brep/")?
+        .split_once('/')
+        .map(|(name, _)| name)
+}
+
+/// The history stored in the stream `text` names after ` of `, up to `until`: a stream
+/// `<folder>/BREP.<name>` holds the bodies `f3d:brep/<name>/`.
+fn stream_history(text: &str, until: &str) -> Option<String> {
+    let (_, stream) = text.split_once(until)?.0.split_once(" of ")?;
+    let (_, file) = stream.rsplit_once('/')?;
+    file.strip_prefix("BREP.").map(str::to_owned)
+}
+
 /// What is assumed about the states of one scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Assumed {
@@ -188,15 +208,15 @@ pub(super) struct Assumed {
     pub inferred: BTreeSet<String>,
     /// Some features that may change bodies have no state.
     pub missing: bool,
-    /// The features before which bodies exist that no step accounts for.
-    pub unborn: BTreeSet<String>,
+    /// The features before which a history holds a body that no step accounts for.
+    pub unborn: BTreeSet<At>,
     /// The bodies whose presence or owner is assumed, in every state.
     pub bodies: BTreeSet<String>,
     /// The states leave bodies out, so their number is no evidence.
     pub too_few: bool,
-    /// The features whose state may be short of their last changes, which are in the current
-    /// state and in no step's.
-    pub short: BTreeSet<String>,
+    /// The features whose state may be short of a history's last changes, which are in the
+    /// current state and in no step's.
+    pub short: BTreeSet<At>,
     /// None of the scope's states is evidence.
     pub unusable: bool,
 }
@@ -349,8 +369,16 @@ impl Assumed {
         match names {
             Names::Inferred => self.inferred.extend(owned(ids)),
             Names::Missing => self.missing = true,
-            Names::Unborn => self.unborn.extend(owned(ids)),
-            Names::Short => self.short.extend(owned(ids)),
+            Names::Unborn => {
+                let history = stream_history(text, " holds a body");
+                let at = owned(ids).into_iter().map(|id| (id, history.clone()));
+                self.unborn.extend(at);
+            }
+            Names::Short => {
+                let history = stream_history(text, ", which it stores");
+                let at = owned(ids).into_iter().map(|id| (id, history.clone()));
+                self.short.extend(at);
+            }
             Names::Bodies | Names::BodiesOfStream => self.bodies.extend(owned(ids)),
             Names::TooFew => self.too_few = true,
             Names::NoStates => self.unusable = true,

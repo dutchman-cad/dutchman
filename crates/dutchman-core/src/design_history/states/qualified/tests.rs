@@ -222,16 +222,27 @@ fn unread_states_say_what_is_missing() {
         assert_eq!(found, Assumed { missing: true, ..Assumed::default() }, "{text}");
     }
     let before = format!("the state before feature {one} is not stated: state 3 of {STREAM} holds a body, and no earlier timeline item has a state of that history.");
-    assert_eq!(of(code, &before).unwrap().unborn, set(&[one.as_str()]));
+    let at = |history: Option<&str>| BTreeSet::from([(one.clone(), history.map(str::to_owned))]);
+    // A stream whose name can't be tied to the ids of its bodies names no history.
+    let other = before.replace(STREAM, "x.smbh");
+    assert_eq!(of(code, &other).unwrap().unborn, at(None));
+    assert_eq!(of(code, &before).unwrap().unborn, at(Some("1.smbh")));
     let tail = format!("no timeline position joins the states 8, 9 of {STREAM}, which it stores after state 7 of feature {one}. They are the states of scopes that the timeline does not list, or of items whose scope tail is not read; the current state is taken to hold their change.");
     let code = "f3d/history.state-tail-assumed";
     assert_eq!(
         of(code, &tail).unwrap(),
         Assumed {
-            short: set(&[one.as_str()]),
+            short: at(Some("1.smbh")),
             ..Assumed::default()
         }
     );
+    let other = tail.replace(STREAM, "x.smbh");
+    assert_eq!(of(code, &other).unwrap().short, at(None));
+    assert_eq!(
+        history_of("f3d:brep/0-1.smbh/brep:entity#2"),
+        Some("0-1.smbh")
+    );
+    assert_eq!(history_of("f3d:brep:entity#2"), None);
     let unknown = tail.replace(&one, "test:design:feature#77");
     assert_eq!(of(code, &unknown), None);
 }

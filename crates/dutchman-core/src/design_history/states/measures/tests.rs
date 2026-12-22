@@ -594,6 +594,55 @@ fn steps_before_a_body_nothing_accounts_for_are_unknown() {
 }
 
 #[test]
+fn a_loss_about_one_history_leaves_the_bodies_of_the_others() {
+    // The first step holds the cube of one history and the second cube of another.
+    let (own, other) = ("f3d:brep/a.smbh/cube:", "f3d:brep/b.smbh/cube:");
+    let mut wire = crate::ir_wire::to_value(&design(|cube, nothing| {
+        vec![
+            state(3, nothing, &current()),
+            state(2, nothing, &after(3)),
+            state(1, &moved(cube, "synthetic:second:", 100.0), &after(2)),
+        ]
+    }))
+    .unwrap()
+    .to_string();
+    wire = wire
+        .replace("synthetic:cube:", own)
+        .replace("synthetic:second:", other);
+    let part = model(crate::ir_wire::from_str(&wire).unwrap());
+    let (first, second) = (format!("{own}body#0"), format!("{other}body#0"));
+    let at_one = |code: &str, text: &str| {
+        let states = states(&part, &[(code, text)]);
+        states.after(&part, &feature_id(1)).map(|step| {
+            assert!(!step.counted);
+            ids(&step)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    let unborn = |file: &str| {
+        let text = format!("the state before feature {} is not stated: state 3 of x/BREP.{file} holds a body, and no earlier timeline item has a state of that history.", feature_id(2));
+        at_one("history.state-unread", &text)
+    };
+    let short = |file: &str| {
+        at_one(
+            "history.state-tail-assumed",
+            &tail(&feature_id(1)).replace("x.smbh", &format!("x/BREP.{file}")),
+        )
+    };
+    for found in [unborn("a.smbh"), short("a.smbh")] {
+        assert_eq!(found, Some(vec![second.clone()]));
+    }
+    for found in [unborn("b.smbh"), short("b.smbh")] {
+        assert_eq!(found, Some(vec![first.clone()]));
+    }
+    // A history no body is of was not understood: every body may be meant.
+    assert_eq!(unborn("c.smbh"), None);
+    assert_eq!(short("c.smbh"), None);
+}
+
+#[test]
 fn stored_geometry_is_awaited_until_one_state_holds_all_of_it() {
     // cadmpeg shows one of the two bodies a Base Feature brought in one state too late.
     let second = "synthetic:second:body#0";

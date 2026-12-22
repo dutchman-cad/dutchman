@@ -26,7 +26,7 @@ use cadmpeg_measure::value::{BoxKind, BoxValue, Quantity, Reading};
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkProfile};
 use serde_json::Value;
 
-use super::qualified::{Assumed, Qualifiers};
+use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
 use crate::{Loss, Model};
 
@@ -393,6 +393,8 @@ struct Timeline {
     late: BTreeSet<String>,
     /// The features that can store several states and name an earlier one ([`stores_several`]).
     several: BTreeSet<String>,
+    /// The stored histories the ids of the bodies name.
+    histories: BTreeSet<String>,
 }
 
 impl Timeline {
@@ -419,7 +421,15 @@ impl Timeline {
             })
             .collect();
         order.sort_by_key(|(rank, ..)| *rank);
-        let mut timeline = Self::default();
+        let mut timeline = Self {
+            histories: present
+                .values()
+                .flatten()
+                .filter_map(|body| history_of(body))
+                .map(str::to_owned)
+                .collect(),
+            ..Self::default()
+        };
         // Bodies stored-geometry features brought in, until one state holds them all: cadmpeg
         // 0.7.11 can show some of them one state too late.
         let mut awaited: BTreeSet<&str> = BTreeSet::new();
@@ -476,29 +486,38 @@ impl Timeline {
     /// Takes from `step`, the state after `feature`, what isn't evidence. False when nothing in
     /// it is.
     fn settle(&self, ir: &CadIr, feature: &str, step: &mut Step, assumed: &Assumed) -> bool {
-        // Before such a feature, a state holds bodies that may not exist yet.
-        let unborn = assumed
-            .unborn
-            .iter()
-            .any(|later| self.ranks.get(later).is_none_or(|later| step.rank < *later));
-        if unborn
-            || assumed.inferred.contains(feature)
-            || self.late.contains(feature)
-            || assumed.short.contains(feature)
-            || !assumed.short.is_empty() && step.as_current
-        {
+        if assumed.inferred.contains(feature) || self.late.contains(feature) {
             return false;
         }
-        // Every state after such a feature holds that history as the short state left it. A body
-        // it shares with the finished design was not touched by the changes it lacks.
-        let after_short = assumed
+        // Before such a feature, a state holds bodies of its history that may not exist yet.
+        let unborn: Vec<&AssumedAt> = assumed
+            .unborn
+            .iter()
+            .filter(|(later, _)| self.ranks.get(later).is_none_or(|later| step.rank < *later))
+            .collect();
+        // The state of such a feature may lack its history's last changes, and so may one that
+        // only stands for the end.
+        let short: Vec<&AssumedAt> = assumed
             .short
             .iter()
-            .any(|short| self.ranks.get(short).is_none_or(|short| step.rank > *short));
+            .filter(|(short, _)| short == feature || step.as_current)
+            .collect();
+        // Every state after such a feature holds that history as the short state left it. A body
+        // it shares with the finished design was not touched by the changes it lacks.
+        let after_short: Vec<&AssumedAt> = assumed
+            .short
+            .iter()
+            .filter(|(short, _)| self.ranks.get(short).is_none_or(|short| step.rank > *short))
+            .collect();
         // A feature without a state may have deleted a body that the later states still hold.
         // One the design ends with was not.
         let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap);
-        step.counted = !assumed.too_few && assumed.bodies.is_empty() && !after_gap && !after_short;
+        step.counted = !assumed.too_few
+            && assumed.bodies.is_empty()
+            && !after_gap
+            && unborn.is_empty()
+            && short.is_empty()
+            && after_short.is_empty();
         step.may_be_short = self.several.contains(feature);
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
@@ -506,10 +525,20 @@ impl Timeline {
             held.born = self.born.get(id).cloned().flatten();
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
+                && !unborn.iter().chain(&short).any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
-                && (!after_short || held.body.as_it_ends)
+                && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
-        true
+        !step.bodies.is_empty() || unborn.is_empty() && short.is_empty()
+    }
+
+    /// Whether a loss about one history may be about `body`: it is of that history, or one of
+    /// the two can't be told.
+    fn concerns(&self, (_, history): &AssumedAt, body: &str) -> bool {
+        match (history, history_of(body)) {
+            (Some(history), Some(own)) => history == own || !self.histories.contains(history),
+            _ => true,
+        }
     }
 }
 
