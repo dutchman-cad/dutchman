@@ -33310,3 +33310,53 @@ fn native_sketch_loft_sections_match_stated_regions_and_verify() {
         "{report:?}"
     );
 }
+
+/// Two coincident synthetic cubes stay separate when the loft joins only one.
+#[test]
+fn scoped_loft_join_replays_without_combining_the_other_body() {
+    let _integration_test = crate::parallel_test();
+    let (bytes, _) = written_with(
+        &loft_history(10.0, |_| {}),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let path = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if path == "document.json" {
+            let mut document: Value = serde_json::from_slice(&data).unwrap();
+            let features = document["features"].as_array_mut().unwrap();
+            let loft = features
+                .iter()
+                .find(|f| f["type"] == "loft")
+                .unwrap()
+                .clone();
+            let mut other = loft.clone();
+            other["id"] = json!(1001);
+            other["name"] = json!("Other cube");
+            other["body_names"] = json!(["Other cube"]);
+            features.push(other);
+            let mut join = loft;
+            join["id"] = json!(1002);
+            join["name"] = json!("Scoped join");
+            join["operation"] = json!("join");
+            join.as_object_mut().unwrap().remove("body_names");
+            join["targets"] = json!(["unit cube"]);
+            features.push(join);
+            data = serde_json::to_vec(&document).unwrap();
+        }
+        out.start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut out, &data).unwrap();
+    }
+    let bytes = out.finish().unwrap().into_inner();
+    let Some(cli) = solidcraft() else { return };
+    let volumes = volumes(&cli, &bytes);
+    assert_eq!(volumes.len(), 2);
+    for volume in volumes {
+        assert!((volume - 1000.0).abs() < 1e-6);
+    }
+}

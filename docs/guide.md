@@ -2181,3 +2181,7 @@ Profile sketch references prefer exact identities, then a unique match after dec
 percent-encoding layer or removing a member qualifier. Complete reference sketches outside
 the timeline are carried once before their first consumer; forward timeline references remain
 unsupported. Unsupported profile targets name their target kind without exposing identities.
+
+Loft joins and cuts can select one resolved body from their own input state.
+Parts with several input bodies require SolidCraft 0.44 or newer for this scoped
+target; unread or ambiguous selections keep the original geometry and a reason.

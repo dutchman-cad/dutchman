@@ -279,3 +279,60 @@ fn native_sketch_sections_use_the_shared_region_proof_before_faces() {
     design["sketch_entities"] = json!([circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]);
     assert!(run(&design, &selection).unwrap_err().contains("holes"));
 }
+
+#[test]
+fn named_combinations_require_one_resolved_input_body() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"loft","bodies":["body-a","body-b"]})];
+    let pick = json!({"target":{"kind":"native","value":{}},"native":{},
+        "resolved":[{"kind":"body","value":"body-a"}]});
+    for op in ["join", "cut"] {
+        let operation = json!({"output":{"boolean":{"kind":"apply","op":{"kind":op},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[pick.clone()]}}}}});
+        assert_eq!(
+            combination_targets(&operation, "loft", &plan).unwrap(),
+            Some(json!({"kind":"historical","value":{"state":"input","bodies":["body-a"]}}))
+        );
+        for (replacement, reason) in [
+            (
+                json!({"target":{"kind":"native","value":{}}}),
+                "no resolved body",
+            ),
+            (
+                json!({"target":{"kind":"native","value":{}},"resolved":[]}),
+                "exactly one body",
+            ),
+            (
+                json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"body-a"},{"kind":"body","value":"body-b"}]}),
+                "exactly one body",
+            ),
+            (
+                json!({"target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"missing"}]}),
+                "not resolved",
+            ),
+        ] {
+            let mut bad = operation.clone();
+            bad["output"]["boolean"]["targets"]["picks"]["value"] = json!([replacement]);
+            assert!(combination_targets(&bad, "loft", &plan)
+                .unwrap_err()
+                .contains(reason));
+        }
+        let mut unread = operation.clone();
+        unread["output"]["boolean"]["targets"]["picks"] = json!({"kind":"unread"});
+        assert!(combination_targets(&unread, "loft", &plan)
+            .unwrap_err()
+            .contains("unread"));
+    }
+    assert_eq!(
+        combination_targets(
+            &json!({"output":{"boolean":{"kind":"new_body"}}}),
+            "loft",
+            &plan
+        )
+        .unwrap(),
+        None
+    );
+}

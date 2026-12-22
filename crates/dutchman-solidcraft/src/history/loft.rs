@@ -71,6 +71,38 @@ fn split_spline(sketch: &Mapped, ids: Option<&[&str]>) -> bool {
     })
 }
 
+fn scoped_targets(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(selection) = definition.get("targets") else {
+        return Ok(None);
+    };
+    let state = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .ok_or("its loft input body state is missing")?;
+    let names = super::modify::body_names(feature, selection, ctx)?;
+    if names.len() != 1 {
+        return Err("its loft targets must name exactly one body".into());
+    }
+    if state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .is_some_and(|b| b.len() == 1)
+    {
+        return Ok(None);
+    }
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return Err(
+            "named loft combination targets are not supported yet before SolidCraft 0.44.0".into(),
+        );
+    }
+    Ok(Some(names))
+}
+
 /// Maps a loft feature whose operation is `definition`, appending any apex sketches
 /// to `preceding` only once the complete loft has mapped.
 pub(crate) fn map(
@@ -253,6 +285,7 @@ pub(crate) fn map(
     } else {
         operation(definition.get("op"))?
     };
+    let targets = scoped_targets(feature, definition, ctx)?;
     let body_names = body_names(feature, ctx, operation);
 
     let id = ctx.id();
@@ -266,6 +299,9 @@ pub(crate) fn map(
         "operation": operation,
     });
     if let Some(fields) = out.as_object_mut() {
+        if let Some(targets) = targets {
+            fields.insert("targets".into(), json!(targets));
+        }
         if surface {
             fields.remove("operation");
         }
@@ -371,5 +407,38 @@ mod tests {
         assert!(!super::split_spline(&mapped, Some(&["l1"])));
         let plain = sketch(vec![("one", curve("s1", vec![]))]);
         assert!(!super::split_spline(&plain, None));
+    }
+}
+
+#[cfg(test)]
+mod named_target_tests {
+    use super::*;
+    #[test]
+    fn scoped_loft_targets_keep_the_version_gate_and_single_body_output() {
+        let mut model = json!({
+            "features":[{"id":"base","ordinal":0,"outputs":["body-a"],
+                "source_properties":{"affected_bodies":"1"}}],
+            "feature_input_topologies":[{"id":"input","input_of":"loft","bodies":["held:1","held:2"]}]
+        });
+        let source = json!({"id":"loft","ordinal":1});
+        let definition =
+            json!({"targets":{"kind":"historical","value":{"state":"input","bodies":["held:1"]}}});
+        {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("body-a".into(), "Base".into()));
+            assert_eq!(
+                scoped_targets(&source, &definition, &ctx).unwrap(),
+                Some(vec!["Base".into()])
+            );
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            assert!(scoped_targets(&source, &definition, &ctx)
+                .unwrap_err()
+                .contains("0.44.0"));
+        }
+        model["feature_input_topologies"][0]["bodies"] = json!(["held:1"]);
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body-a".into(), "Base".into()));
+        ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+        assert_eq!(scoped_targets(&source, &definition, &ctx).unwrap(), None);
     }
 }

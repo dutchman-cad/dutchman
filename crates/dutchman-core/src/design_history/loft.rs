@@ -49,10 +49,88 @@ pub(super) fn project(
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
     };
-    let row = normalize(operation, &selections)?;
+    let mut unscoped = operation.clone();
+    let targets = combination_targets(operation, feature, plan)?;
+    if targets.is_some() {
+        if let Some(boolean) = unscoped
+            .pointer_mut("/output/boolean")
+            .and_then(Value::as_object_mut)
+        {
+            boolean.remove("targets");
+        }
+    }
+    let mut row = normalize(&unscoped, &selections)?;
+    if let Some(targets) = targets {
+        row.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("targets".into(), targets);
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
+/// Keep the shared input-body resolver authoritative; lofts require an explicit
+/// single resolved body rather than inferring ownership from a face or witness.
+fn combination_targets(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
+    let Some(boolean) = operation
+        .pointer("/output/boolean")
+        .filter(|b| kind(b) == Some("apply"))
+    else {
+        return Ok(None);
+    };
+    let Some(targets) = boolean.get("targets") else {
+        return Ok(None);
+    };
+    if !matches!(boolean.get("op").and_then(kind), Some("join" | "cut")) {
+        return Err("named loft targets for this combination are not supported yet".into());
+    }
+    if kind(targets) != Some("selected")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Err(
+            "unread loft combination targets are not supported yet; name one resolved input body"
+                .into(),
+        );
+    }
+    let picks = targets
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|p| p.len() == 1)
+        .ok_or("loft combination targets must name exactly one body")?;
+    for pick in picks {
+        let resolved = pick
+            .get("resolved")
+            .and_then(Value::as_array)
+            .ok_or("loft combination target has no resolved body")?;
+        if resolved.len() != 1 || resolved.first().and_then(kind) != Some("body") {
+            return Err("loft combination target must resolve to exactly one body".into());
+        }
+    }
+    let mut selection = targets.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        fields.remove("kind");
+    }
+    let bodies = super::body::input_bodies(&selection, feature, plan)?;
+    let stated = picks
+        .first()
+        .and_then(|pick| pick.pointer("/resolved/0/value"))
+        .and_then(Value::as_str);
+    if bodies.first().map(String::as_str) != stated {
+        return Err("loft combination target is not a body in its own input state".into());
+    }
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|s| text(s, "input_of") == Some(feature))
+        .ok_or("loft input topology is missing")?;
+    Ok(Some(
+        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+    ))
+}
+
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {

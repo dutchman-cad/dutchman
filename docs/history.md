@@ -977,5 +977,12 @@ geometry proof as an extrude profile when exactly one closed region is possible.
 stays a sketch section even when a body face shares its plane, unless the source itself
 states the selected face. Multiple possible regions,
 open or unread curves, text, and regions with holes remain unsupported for these picks;
-the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
-restrictions.
+the refusal explains the missing proof. Loft holes keep their existing restrictions.
+
+
+A loft join or cut can name exactly one resolved body in its own input state.
+The same input-body resolver used by other body operations checks the selection;
+missing, unread, multiple, or unknown resolved bodies retain a named refusal.
+With several input bodies, the loft writes a scoped target on SolidCraft 0.44
+or newer. Older targets retain the original geometry with a version reason.
+A selection of the only input body keeps the existing unscoped output.
