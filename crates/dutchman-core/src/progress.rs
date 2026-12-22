@@ -332,7 +332,7 @@ pub fn elapsed_ms(ms: u64) -> String {
         return elapsed(ms / 1000);
     }
     let tenths = ms.saturating_add(50) / 100;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         elapsed(tenths / 10)
     } else {
         format!("{}.{} s", tenths / 10, tenths % 10)

@@ -372,7 +372,13 @@ fn report_durations_match_console_and_preserve_json_numbers() {
         );
         let parsed: Value = serde_json::from_str(&original).unwrap();
         assert_eq!(parsed["read"]["time_ms"], ms);
-        assert_eq!(parsed["parts"][0]["time_ms"], ms);
+        let part = parsed["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["part"] == 1)
+            .unwrap();
+        assert_eq!(part["time_ms"], ms);
         assert_eq!(serde_json::to_string(&report).unwrap(), original);
     }
 }

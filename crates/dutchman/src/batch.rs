@@ -634,10 +634,6 @@ pub fn text(report: &Value, verbose: bool) -> String {
     if cut {
         out.push_str(&format!("({})\n", report::CUT_NOTE));
     }
-    if let Some(next) = report::loss_next_step(report) {
-        out.push_str(next);
-        out.push('\n');
-    }
     crate::human_paths::text(&out)
 }
 

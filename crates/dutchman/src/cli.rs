@@ -1378,6 +1378,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     print_json(&report);
                 } else {
                     print!("{}", batch::text(&report, verbose));
+                    if !quiet {
+                        if let Some(next) = json::loss_next_step(&report) {
+                            println!("{next}");
+                        }
+                    }
                 }
                 let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
                 if let Err(err) =
@@ -1612,6 +1617,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 print_json(&report);
             } else {
                 print!("{}", batch::text(&report, verbose));
+                if !quiet {
+                    if let Some(next) = json::loss_next_step(&report) {
+                        println!("{next}");
+                    }
+                }
                 if !quiet {
                     if let Some(pitch) = json::fixtures_pitch(
                         report

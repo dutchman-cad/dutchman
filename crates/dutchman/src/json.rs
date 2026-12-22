@@ -2844,7 +2844,8 @@ mod tests {
         assert!(!log.contains('�'));
         assert!(log.lines().nth(1).unwrap().ends_with(&format!("{path} -> {path}.sc")));
         for line in log.lines().skip(2) {
-            if line.chars().count() > 80 {
+            // The closing line holds a link, so it stays whole.
+            if line.chars().count() > 80 && !line.starts_with("Next: ") {
                 assert_eq!(line.split_whitespace().count(), 1, "{line}");
             }
         }
