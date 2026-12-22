@@ -16515,12 +16515,18 @@ fn fusion_splits(
         assert_eq!(got.len(), bodies.len(), "{file}: {result}");
         for (name, volume, low) in bodies {
             let near = |value: &Value, want: f64| (value.as_f64().unwrap() - want).abs() < 1e-3;
-            let body = got
+            let found: Vec<&Value> = got
                 .iter()
-                .find(|body| {
+                .filter(|body| {
                     near(&body["volume_mm3"], *volume) && near(&body["bbox"]["min"][0], *low)
                 })
-                .unwrap_or_else(|| panic!("{file}: no body of {volume} mm³ at {low}: {result}"));
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "{file}: bodies of {volume} mm³ at {low}: {result}"
+            );
+            let body = found[0];
             if let Some(name) = name {
                 assert_eq!(body["name"], *name, "{file}: {body}");
             }
