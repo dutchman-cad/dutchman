@@ -6984,8 +6984,6 @@ mod tests {
         }
     }
 
-    /// One timeline of two components: Block's step, Other's step, then a second step of Block.
-    /// The states run back from the current bodies of both, as a Fusion design stores them.
     /// A cut that one component owns can change the other's body. The part split out of the
     /// design holds one body and no trace of the other, so it must not take its own.
     #[test]
@@ -7053,6 +7051,8 @@ mod tests {
         assert!(inferred(&part.ir));
     }
 
+    /// One timeline of two components: Block's step, Other's step, then a second step of Block.
+    /// The states run back from the current bodies of both, as a Fusion design stores them.
     #[test]
     fn a_component_slice_restates_a_shared_timeline_over_its_own_bodies() {
         use crate::design_history::tests as design;
