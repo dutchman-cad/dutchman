@@ -297,13 +297,15 @@ from another direction kind. For another kind, it lists the kind and the directi
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
 
-Through-all bore holes with placed positions and an unread target can use the one
-rebuilt input face containing every resolved position and facing against the
-stated drilling direction. Planar faces are considered first; a cylindrical face
-needs unique matching positions and two complete measured rims. Missing or
-ambiguous matches stop the feature. Parameter-bound placements use their stated
-resolved positions. A successful inference adds an informational report note:
-"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+Through-all bore holes with placed positions and an unread target can use the
+one rebuilt input face containing every resolved position and facing against the
+stated drilling direction. A single hole that points out of the material
+(SolidCraft 0.54 or newer, see below) can use a face that faces along it. Planar
+faces are considered first; a cylindrical face needs unique matching positions
+and two complete measured rims. Missing or ambiguous matches stop the feature.
+Parameter-bound placements use their stated resolved positions. A successful
+inference adds an informational report note: "its target face is not stated in
+the file; Dutchman used the one face at the hole positions".
 
 If the hole's body target is unread and its stored input state has one body,
 Dutchman uses that body only after replay confirms exactly one body still exists
@@ -391,3 +393,12 @@ mapping for extrusion and base-flange edges. The generating sketch entity and
 edge role must resolve, and exactly one edge must pass the existing proof on the
 replayed input body. Opaque names, unsupported roles, and qualified picks remain
 unsupported; geometry verification still applies.
+
+An inferred single placed entry can point out of the material. SolidCraft 0.54 or
+newer keeps that side with a one-point helper sketch when the only earlier body
+operation, a box or a blind extrusion, proves where the material lies. Such a hole
+removes nothing and the report says so. Other entries, and older targets, keep the
+signed-entry path. When the outward hole is the last feature that changes a body,
+it must also reproduce the stored source result. If it does not, that hole is
+refused and the prior editable history is retained. An outward hole that a later
+body operation follows is not compared.
