@@ -161,7 +161,8 @@ over sampled points. More replayed bodies than the source lists is not a differe
 | Face count, with adjacent pieces of one surface counted once | A different count alone is no difference, because two kernels can cut one shape into faces in their own ways. The step then isn't confirmed. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
 
 A step is confirmed when every stored body has a replayed one that agrees in its box, volume and
-center of mass, and in its face count where both are known. A stored body of several separate
+center of mass, and in its face count where both are known, and the replay has no other body. An
+extra body in the replay is no difference, because the source's list can leave one out. A stored body of several separate
 pieces can't show a difference: STEP brings each piece in as a body of its own.
 
 Not every step can be compared. A state is unknown, neither a match nor a difference, where the

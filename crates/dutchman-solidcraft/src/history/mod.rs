@@ -6567,6 +6567,14 @@ mod tests {
             why.contains("its starting face was inferred by measurement"),
             "{why}"
         );
+        // Only the step's own agreement confirms it, not a later step's.
+        let first = |rows: &[usize]| {
+            let rows = rows.iter().copied().collect();
+            history.first_unconfirmed(&rows).map(|(source, _)| source)
+        };
+        assert_eq!(first(&[2]), Some(1));
+        assert_eq!(first(&[1]), Some(2));
+        assert_eq!(first(&[1, 2]), None);
     }
 
     #[test]

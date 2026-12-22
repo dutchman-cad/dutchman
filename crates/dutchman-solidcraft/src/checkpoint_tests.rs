@@ -734,6 +734,44 @@ fn a_difference_after_unknown_steps_stops_after_the_last_step_compared() {
 }
 
 #[test]
+fn a_whole_replay_that_differs_keeps_the_steps_that_were_confirmed() {
+    let (model, _, history) = stated_fixture();
+    let stopped = |rows: &[usize]| {
+        let version = SolidCraftVersion::default();
+        let mut mapping = history::map(&model, &mut Report::default(), version);
+        mapping.result = Ok(history.clone());
+        let walk = StateWalk {
+            confirmed: rows.iter().copied().collect(),
+            ..StateWalk::default()
+        };
+        let stopped = SolidCraftWriter::stop_after_confirmed(&mut mapping, Some(&walk), "Whole");
+        let history = mapping.result.unwrap();
+        let left: Vec<usize> = history::stored_states::steps(&history)
+            .iter()
+            .map(|(_, row)| *row)
+            .collect();
+        (stopped, left, history.stop)
+    };
+    let (stops, left, why) = stopped(&[0, 1]);
+    assert!(stops);
+    assert_eq!(left, [0, 1]);
+    assert!(
+        why.as_deref()
+            .is_some_and(|why| why
+                .contains("Whole; Synthetic edit 3 is the last step that matches the bodies")),
+        "{why:?}"
+    );
+    // A step between that nothing confirmed stays before a later one that was.
+    assert_eq!(stopped(&[1]).1, [0, 1]);
+    // Nothing to go by, or nothing after the last confirmed step: the caller decides.
+    for rows in [&[][..], &[2], &[0, 1, 2]] {
+        let (stops, left, _) = stopped(rows);
+        assert!(!stops);
+        assert_eq!(left, [0, 1, 2]);
+    }
+}
+
+#[test]
 fn material_lost_in_the_middle_of_a_history_stops_it_there() {
     let (model, step, mut history) = stated_fixture();
     // The replay keeps the box and loses material in the third edit, as a fillet that deletes

@@ -29,9 +29,9 @@ pub(crate) enum Agreement {
     /// Something was compared and nothing conflicts, but not every body is known well enough to
     /// say that they are the same.
     Compatible,
-    /// Every stored body has a replayed body of its own in the same place. `shape`: each of them
-    /// agrees in its volume and center of mass as well, and in its face count where both are
-    /// known. A box alone says nothing about a pocket's depth or place.
+    /// Every stored body has a replayed body of its own in the same place. `shape`: the replay has
+    /// no other body, and each agrees in its volume and center of mass as well, and in its face
+    /// count where both are known. A box alone says nothing about a pocket's depth or place.
     Matches { shape: bool },
     /// What tells the two apart.
     Differs(String),
@@ -385,11 +385,14 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     if !boxes.all(|bounds| bounds.is_some_and(|bounds| exact_box(bounds).is_some())) {
         return Agreement::Compatible;
     }
-    let shape = taken
-        .iter()
-        .zip(replayed)
-        .filter_map(|(index, got)| Some((bodies.get((*index)?)?, got)))
-        .all(|(want, got)| same_shape(want, got));
+    // A replayed body the source's list doesn't have may be one it leaves out, or one the step
+    // should not have made.
+    let shape = bodies.len() == replayed.len()
+        && taken
+            .iter()
+            .zip(replayed)
+            .filter_map(|(index, got)| Some((bodies.get((*index)?)?, got)))
+            .all(|(want, got)| same_shape(want, got));
     Agreement::Matches { shape }
 }
 
@@ -532,10 +535,10 @@ mod tests {
     }
 
     #[test]
-    fn more_replayed_bodies_than_stored_ones_are_no_difference() {
+    fn more_replayed_bodies_than_stored_ones_neither_differ_nor_confirm() {
         let (want, got) = cube_at(0.0);
         let (_, far) = cube_at(50.0);
-        assert_eq!(against(&[want], &[far, got]), SHAPE);
+        assert_eq!(against(&[want], &[far, got]), PLACE);
         assert_eq!(against(&[], &[got]), Agreement::Unknown);
     }
 
