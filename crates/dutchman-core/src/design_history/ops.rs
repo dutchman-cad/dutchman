@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, payload, text, vector, xyz};
+use super::json::{kind, literal, payload, rows, text, vector, xyz};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
@@ -1090,6 +1090,7 @@ fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
+    let operation = &with_sole_region(operation, sketches)?;
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
     // absent from its design.
@@ -1269,6 +1270,7 @@ fn revolve(
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
     )?;
+    let operation = &with_sole_region(operation, sketches)?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
@@ -1327,31 +1329,19 @@ fn revolve(
                         let selection = input
                             .pointer("/reference/value")
                             .ok_or("its axis selection is missing")?;
-                        let (sketch, carrier) = profile(Some(selection), feature, plan, sketches)
-                            .map_err(|reason| {
+                        let (sketch, carrier, curves) = axis_curves(
+                            selection,
+                            (origin, direction),
+                            feature,
+                            plan,
+                            sketches,
+                        )
+                        .map_err(|reason| {
                             format!("its revolve axis sketch reference is not projected: {reason}")
                         })?;
                         if !dependencies.iter().any(|id| id == carrier) {
                             dependencies.push(carrier.to_owned());
                         }
-                        let picks = selection
-                            .pointer("/picks/value")
-                            .and_then(Value::as_array)
-                            .ok_or("its axis curves are missing")?;
-                        let curves: Result<Vec<_>, _> = picks
-                            .iter()
-                            .map(|pick| {
-                                if pick.pointer("/target/kind").and_then(Value::as_str)
-                                    != Some("sketch_entity")
-                                {
-                                    return Err("its axis does not name sketch curves");
-                                }
-                                pick.pointer("/target/value")
-                                    .cloned()
-                                    .ok_or("its axis curve is missing")
-                            })
-                            .collect();
-                        let curves = curves?;
                         if let Some(object) = projected.as_object_mut() {
                             object.insert(
                                 "reference".to_owned(),
@@ -1384,6 +1374,133 @@ fn revolve(
     );
     row.insert("op".to_owned(), json!(required_op(output)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
+}
+
+/// The sketch curves a revolve's axis names, with their sketch and the row that carries it.
+///
+/// A pick may also state the source's name for the curve, or cached geometry. The curve then
+/// has to lie on the axis line the design states, or the reference is refused.
+fn axis_curves<'a>(
+    selection: &Value,
+    (origin, direction): ([f64; 3], [f64; 3]),
+    feature: &str,
+    plan: &'a Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(&'a str, &'a str, Vec<Value>), String> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("its axis is read in a state other than its input".to_owned());
+    }
+    if selection.get("native").is_some() {
+        return Err("its axis has a native selection, which is not projected yet".to_owned());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its axis curves are missing")?;
+    let mut curves = Vec::new();
+    let mut named = std::collections::BTreeSet::new();
+    let mut annotated = false;
+    for pick in picks {
+        let fields = pick.as_object().ok_or("its axis pick is malformed")?;
+        if fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "target" | "native" | "witness" | "resolved" | "resolution"
+            )
+        }) {
+            return Err(
+                "its axis pick is restricted to a part or lies in another component, which is not supported yet"
+                    .to_owned(),
+            );
+        }
+        if pick
+            .get("resolution")
+            .is_some_and(|value| kind(value) != Some("alias"))
+        {
+            return Err("the design does not resolve its axis pick".to_owned());
+        }
+        annotated |= fields.len() > 1;
+        let curve = pick
+            .pointer("/target/value")
+            .and_then(Value::as_str)
+            .ok_or("its axis curve is missing")?;
+        named.insert(
+            sketches
+                .sketch_of(curve)
+                .ok_or("its axis curve does not resolve to one sketch")?,
+        );
+        curves.push(json!(curve));
+    }
+    let mut named = named.into_iter();
+    let (Some(sketch), None) = (named.next(), named.next()) else {
+        return Err("its axis picks name curves of several sketches".to_owned());
+    };
+    if annotated
+        && !curves
+            .iter()
+            .filter_map(Value::as_str)
+            .all(|curve| sketches.curve_on_line(curve, origin, direction))
+    {
+        return Err("the sketch curve it names does not lie on the axis it states".to_owned());
+    }
+    let carrier = carrier(sketch, feature, plan, sketches)?;
+    let (sketch, _) = plan
+        .sketch_features
+        .get_key_value(sketch)
+        .ok_or("its axis sketch is not part of the history")?;
+    Ok((sketch.as_str(), carrier, curves))
+}
+
+/// Restates a profile that picks a part of a sketch without saying which region, where the
+/// sketch holds only one: the whole sketch is then the only thing the pick can mean.
+fn with_sole_region(operation: &Value, sketches: &Sketches<'_>) -> Result<Value, String> {
+    let mut restated = operation.clone();
+    let Some(selection) = operation.get("profile") else {
+        return Ok(restated);
+    };
+    // A single bare named part already reaches the mapper as the source's own selection.
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.get("native").is_some()
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || native_profile(selection).is_some()
+    {
+        return Ok(restated);
+    }
+    let mut named = std::collections::BTreeSet::new();
+    for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+        let within = pick
+            .pointer("/target/value/within")
+            .filter(|_| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
+            .filter(|within| kind(within) == Some("sketch"))
+            .and_then(|within| payload(within).as_str());
+        let plain = pick.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "target" | "native" | "witness"))
+        });
+        match within {
+            Some(sketch) if plain => named.insert(sketch),
+            _ => return Ok(restated),
+        };
+    }
+    let mut named = named.into_iter();
+    let sketch = match (named.next(), named.next()) {
+        (Some(sketch), None) => sketch,
+        (Some(_), Some(_)) => {
+            return Err("its profile picks name parts of several sketches".to_owned())
+        }
+        (None, _) => return Ok(restated),
+    };
+    if !sketches.has_one_region(sketch) {
+        return Err(
+            "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region"
+                .to_owned(),
+        );
+    }
+    if let Some(picks) = restated.pointer_mut("/profile/picks/value") {
+        *picks = json!([{"target":{"kind":"sketch","value":sketch}}]);
+    }
+    Ok(restated)
 }
 
 /// Every blend container uses the same corner semantics, including controls, sets,

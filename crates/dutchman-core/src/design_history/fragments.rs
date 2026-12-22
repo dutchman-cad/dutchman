@@ -381,6 +381,80 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
         }
     }
 }
+/// Whether `curves` bound exactly one region: one closed curve alone, or one chain of curves
+/// that closes and meets itself nowhere else. Every other arrangement may hold a second
+/// region, or cannot be judged.
+pub(super) fn one_region(curves: &[&Value]) -> bool {
+    if curves.is_empty() || curves.len() > 256 {
+        return false;
+    }
+    let Ok(curves) = curves
+        .iter()
+        .map(|v| Curve::read(v))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    if let [only] = curves.as_slice() {
+        return only.closed();
+    }
+    if curves.iter().any(|c| c.closed()) {
+        return false;
+    }
+    let ends: Vec<[P; 2]> = curves
+        .iter()
+        .map(|c| {
+            let (a, b) = c.bounds();
+            [c.at(a), c.at(b)]
+        })
+        .collect();
+    // Every end meets exactly one other end, and no curve closes on itself.
+    let meets = |p: P| ends.iter().flatten().filter(|end| near(**end, p)).count();
+    if ends
+        .iter()
+        .any(|[a, b]| near(*a, *b) || meets(*a) != 2 || meets(*b) != 2)
+    {
+        return false;
+    }
+    // One chain: every curve is reachable from the first.
+    let mut reached = vec![false; ends.len()];
+    let mut pending = vec![0];
+    while let Some(at) = pending.pop() {
+        let (Some(seen), Some(from)) = (reached.get_mut(at), ends.get(at)) else {
+            return false;
+        };
+        if std::mem::replace(seen, true) {
+            continue;
+        }
+        for (next, to) in ends.iter().enumerate() {
+            if from.iter().any(|a| to.iter().any(|b| near(*a, *b))) {
+                pending.push(next);
+            }
+        }
+    }
+    if reached.contains(&false) {
+        return false;
+    }
+    // No two curves meet away from their ends: a crossing would make a second region.
+    for (i, (a, a_ends)) in curves.iter().zip(&ends).enumerate() {
+        for (b, b_ends) in curves.iter().zip(&ends).skip(i + 1) {
+            let Ok(points) = intersections(*a, *b) else {
+                return false;
+            };
+            let crossed = points.into_iter().any(|p| {
+                a.parameter(p).is_some()
+                    && b.parameter(p).is_some()
+                    && !(a_ends.iter().any(|end| near(*end, p))
+                        && b_ends.iter().any(|end| near(*end, p)))
+            });
+            if crossed {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
 /// without turning whole carriers into trimmed operands or considering unpicked
 /// curves. Other curve families retain their existing whole-loop representation.
@@ -731,6 +805,33 @@ mod tests {
             ring(&json!([{"entity":"a"}]), &missing).unwrap_err(),
             "fragment boundary has fragments with missing ends=1"
         );
+    }
+
+    #[test]
+    fn one_region_needs_one_closed_chain_without_crossings() {
+        let region = |curves: &[Value]| one_region(&curves.iter().collect::<Vec<_>>());
+        let chain =
+            |points: &[P]| -> Vec<Value> { points.windows(2).map(|w| line(w[0], w[1])).collect() };
+        let square = chain(&[(0., 0.), (4., 0.), (4., 4.), (0., 4.), (0., 0.)]);
+        assert!(region(&square));
+        assert!(region(&[circle(0.)]));
+        assert!(!region(&[]));
+        assert!(!region(&square[..3]));
+        assert!(!region(&[circle(0.), circle(9.)]));
+        // A bow tie closes, but its two sides cross.
+        assert!(!region(&chain(&[
+            (0., 0.),
+            (4., 4.),
+            (4., 0.),
+            (0., 4.),
+            (0., 0.)
+        ])));
+        let mut split = square.clone();
+        split.push(line((0., 0.), (4., 4.)));
+        assert!(!region(&split));
+        let mut apart = square;
+        apart.extend(chain(&[(9., 0.), (11., 0.), (10., 2.), (9., 0.)]));
+        assert!(!region(&apart));
     }
 
     #[test]

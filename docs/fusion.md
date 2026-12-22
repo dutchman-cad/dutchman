@@ -719,6 +719,19 @@ and the complete replay compared with the original final shape. Blends before th
 refused: the bodies the source stores after them barely move with a fillet, so they cannot tell
 candidate edges apart.
 
+## Profiles and axes picked by part
+
+A Fusion extrude or revolve can pick a part of a sketch without the file saying which region.
+Dutchman rebuilds it only when the sketch holds exactly one closed region: one closed curve, or
+one loop of lines and arcs that doesn't cross itself, with no other curves apart from
+construction ones. Any other sketch could mean a different region, so the feature is named as
+not rebuilt.
+
+A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
+link when all the named curves are in one sketch and lie on the axis the file states. Picks in
+several sketches, in another component, or off the stated axis are not rebuilt, and each says
+why. The axis itself must still lie in the plane of the profile.
+
 ## Coordinate orientation
 
 Fusion 360 models in a right-handed coordinate system that defaults to Y-up in older versions
