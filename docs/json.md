@@ -2510,6 +2510,11 @@ timeline Import exactly as for `history/body-fallback-imported`, the feature row
 `mapped`, and `detail` keeps the refusal reason. Joins, cuts, and extrudes with no stored
 result keep their usual refusal.
 
+`history/adjust-pattern-imported` is a `Degraded` loss naming an Adjust pattern in
+`subject`. Its row has status `mapped`: the resolved input bodies are removed and
+its complete retained result is imported. Later history continues on those bodies.
+Missing stored geometry or ambiguous input body names keep the named refusal.
+
 ### History output links (additive to version 1)
 
 History feature rows optionally include `source_id`, the source feature's string id

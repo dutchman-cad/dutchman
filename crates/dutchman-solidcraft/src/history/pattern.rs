@@ -19,6 +19,18 @@ const MAX_INSTANCES: u64 = 10_000;
 /// Bound feature/body seed lists, including blends expanded after replay.
 pub(super) const MAX_SEEDS: usize = 10_000;
 
+/// A one-slot rectangular pattern makes no copies, regardless of compute mode.
+pub(super) fn adjust_is_identity(definition: &Value) -> bool {
+    definition.get("pattern").is_some_and(|pattern| {
+        pattern.get("kind").and_then(Value::as_str) == Some("linear")
+            && pattern.get("count").and_then(Value::as_u64) == Some(1)
+            && pattern
+                .get("second")
+                .filter(|v| !v.is_null())
+                .is_none_or(|second| second.get("count").and_then(Value::as_u64) == Some(1))
+    })
+}
+
 /// Maps a pattern feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -675,6 +687,41 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjust_pattern_keeps_native_output_only_without_copies() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let mut definition = json!({"compute":"adjust", "seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":1,"spacing":7.0}});
+        assert!(adjust_is_identity(&definition));
+        let adjusted = map(
+            &json!({"name":"Grid"}),
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        definition.as_object_mut().unwrap().remove("compute");
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        assert_eq!(
+            adjusted,
+            map(
+                &json!({"name":"Grid"}),
+                &definition,
+                &mut ctx,
+                &mut Vec::new()
+            )
+            .unwrap()
+        );
+        definition["pattern"]["count"] = json!(3);
+        assert!(!adjust_is_identity(&definition));
+        definition["pattern"]["count"] = json!(1);
+        definition["pattern"]["second"] = json!({"count":2});
+        assert!(!adjust_is_identity(&definition));
+    }
 
     #[test]
     fn malformed_or_oversized_chains_do_not_emit_partial_features() {
