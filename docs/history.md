@@ -978,8 +978,13 @@ Projection retains that representation for replay; a native name alone without
 that resolved form does not establish an edge.
 
 Native picks from any design reader first pass through the shared input-state
-resolver. A single resolved edge, face, or body must belong to the consuming
+resolver. Every resolved edge, face, or body must belong to the consuming
 feature's own input state. Witnesses must match unique input geometry; a body
 witness also needs a unique recorded owner. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+An unevaluated blend can also state a straight segment using two finite,
+distinct endpoints and a parallel direction. The replay proof requires exactly
+one straight input edge with those endpoints, in either order. Longer collinear
+edges, curved edges, and ambiguous matches remain refused.

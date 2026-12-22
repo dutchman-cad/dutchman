@@ -398,11 +398,11 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
     let mut only_later = wire.clone();
     only_later["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
     only_later["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
-    assert_eq!(projected_blend(only_later)["kind"], "native");
+    assert_unresolved_blend(projected_blend(only_later));
     let mut missing_ids = wire.clone();
     missing_ids["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
         ["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#missing");
-    assert_eq!(projected_blend(missing_ids)["kind"], "native");
+    assert_unresolved_blend(projected_blend(missing_ids));
     // A newer evaluated boundary supersedes the old one. Never search farther
     // back just to find ids that are absent from the nearest state.
     let mut nearer = wire;
@@ -414,7 +414,7 @@ fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
         .as_array_mut()
         .unwrap()
         .push(evaluation);
-    assert_eq!(projected_blend(nearer)["kind"], "native");
+    assert_unresolved_blend(projected_blend(nearer));
 }
 
 #[test]
@@ -463,10 +463,10 @@ fn pinned_blend_input_honors_the_exact_position_without_fallback() {
     // The pin exists, but its geometry has none of the requested ids.
     wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"]
         ["value"]["value"]["value"] = json!(feature_id(2));
-    assert_eq!(projected_blend(wire.clone())["kind"], "native");
+    assert_unresolved_blend(projected_blend(wire.clone()));
     // Removing the pinned evaluation must not fall back to the older Base Feature.
     wire["design"]["evaluations"].as_array_mut().unwrap().pop();
-    assert_eq!(projected_blend(wire)["kind"], "native");
+    assert_unresolved_blend(projected_blend(wire));
 }
 
 #[test]
@@ -479,12 +479,12 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
         .as_array_mut()
         .unwrap()
         .push(duplicate);
-    assert_eq!(projected_blend(ambiguous.clone())["kind"], "native");
+    assert_unresolved_blend(projected_blend(ambiguous.clone()));
 
     let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
     ambiguous["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
         ["at"] = at.clone();
-    assert_eq!(projected_blend(ambiguous)["kind"], "native");
+    assert_unresolved_blend(projected_blend(ambiguous));
 
     let mut future = wire;
     future["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"] =
@@ -493,7 +493,7 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
         ["value"]["value"]["value"] = json!(feature_id(3));
     future["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
-    assert_eq!(projected_blend(future)["kind"], "native");
+    assert_unresolved_blend(projected_blend(future));
 }
 
 #[test]
@@ -892,4 +892,16 @@ fn design_history_duplicate_evaluation_ids_keep_first_record() {
         )
         .unwrap();
     assert_eq!(*duplicate.state, original);
+}
+
+// A missing input now retains the fillet recipe with an unresolved operand;
+// neither that form nor an earlier refusal may claim a proven edge selection.
+fn assert_unresolved_blend(operation: Value) {
+    if operation["kind"] != "native" {
+        assert_eq!(operation["kind"], "fillet");
+        assert_eq!(
+            operation["value"]["groups"][0]["edges"]["kind"],
+            "unresolved"
+        );
+    }
 }
