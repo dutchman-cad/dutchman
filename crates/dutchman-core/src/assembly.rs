@@ -1029,8 +1029,10 @@ fn local_components_with_threads(
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     let packed = crate::ir_wire::outline_string(&model.ir).map_err(|err| err.to_string())?;
+    crate::rss_mark(&format!("outline text of {} MB", packed.len() / 1_000_000));
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    crate::rss_mark("outline tables");
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
@@ -1358,6 +1360,7 @@ fn local_components_in_document(
         .filter_map(|row| row.get("id")?.as_str())
         .filter(|id| !owned.contains(id))
         .collect();
+    crate::rss_mark("before the parts are cut");
     let prepared = prepare_slices(
         model,
         &slices,
@@ -1367,6 +1370,7 @@ fn local_components_in_document(
         threads,
         report,
     );
+    crate::rss_mark("after the parts are cut");
     let mut layouts = Layouts::default();
     for occurrence in &occurrences {
         layouts.classify(occurrence, &children, external, 0);

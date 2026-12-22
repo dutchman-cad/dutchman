@@ -611,6 +611,18 @@ fn record_up_axis(model: &Model, input: &Path, search: &PartSearch, report: &mut
     report.record_up_axis(root, disagreement);
 }
 
+/// Profiling only: resident memory at a stage of the conversion, on standard error.
+pub fn rss_mark(stage: &str) {
+    let pages = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+        .unwrap_or(0);
+    eprintln!(
+        "rss {:>6} MB  {stage}",
+        pages.saturating_mul(4096) / 1_000_000
+    );
+}
+
 /// Gathers the components a single file places itself into `model.assembly`, and records the
 /// assembly's completeness.
 fn local_components(
@@ -638,7 +650,10 @@ fn local_components_with(
     report: &mut Report,
 ) {
     if model.assembly.is_none() {
-        match assembly::local(model, inserted, threads, positions, report) {
+        rss_mark("decoded, before the split");
+        let split = assembly::local(model, inserted, threads, positions, report);
+        rss_mark("after the split");
+        match split {
             assembly::Components::None => {}
             // The writer reports the assembly's joint notes: what it leaves out depends on
             // what it can build.
