@@ -798,6 +798,33 @@ pub(super) fn other_components_may_build(plan: &Plan) -> bool {
     plan.split_out || !one_component_builds(plan)
 }
 
+/// Whether the Boolean of `output` takes its body from the timeline: the source leaves the
+/// targets unread and only one body exists. A sheet result is never taken this way.
+pub(super) fn takes_sole_body(output: &Value, feature: &str, plan: &Plan) -> bool {
+    output
+        .get("body")
+        .is_none_or(|body| kind(body) == Some("solid"))
+        && output.get("boolean").is_some_and(|boolean| {
+            kind(boolean) == Some("apply")
+                && boolean
+                    .get("targets")
+                    .is_some_and(super::hole::unread_input)
+        })
+        && sole_body_without_state(feature, plan)
+}
+
+/// `output` as an extrude, revolve, sweep, or loft reads it: where the only body is the
+/// target, the unread target list is dropped, so the Boolean applies to every body there is.
+pub(super) fn settle_sole_body(output: &Value, feature: &str, plan: &Plan) -> Value {
+    let mut settled = output.clone();
+    if takes_sole_body(output, feature, plan) {
+        if let Some(boolean) = settled.get_mut("boolean").and_then(Value::as_object_mut) {
+            boolean.remove("targets");
+        }
+    }
+    settled
+}
+
 /// Whether the timeline alone proves one body before a feature whose source stores no input
 /// state. A stored state always decides over the timeline.
 ///
@@ -805,7 +832,8 @@ pub(super) fn other_components_may_build(plan: &Plan) -> bool {
 /// later. The feature itself may remove a piece: it then took that piece as a target, and the
 /// writer still requires exactly one rebuilt body before a hole. A later hole may remove a
 /// piece that a cut or join left. Where only holes could have split the body, this assumes
-/// that no later hole removes one of the pieces completely.
+/// that no later hole removes one of the pieces completely. A join, sweep, or loft has no such
+/// body check in the writer; the comparison with the saved geometry is what catches it there.
 pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     let Some(position) = plan.positions.get(feature) else {
         return false;
@@ -837,7 +865,9 @@ pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
     let general = plan.saved_general_count;
     match (plan.final_body_count, all) {
         (Some(saved), Some(all)) if before.may_split => {
-            general == 0
+            // A cut or intersection can itself remove a whole piece.
+            !matches!(own_boolean(feature, plan), Some("cut" | "intersect"))
+                && general == 0
                 && saved == all.count
                 && later_steps_keep_pieces(*position, !before.split_by_boolean, plan)
         }
@@ -856,6 +886,13 @@ fn every_result_states_solid(plan: &Plan) -> bool {
                 || operation.pointer("/value/output/body").and_then(kind) == Some("solid")
         })
     })
+}
+
+/// The Boolean that a feature applies to the bodies before it.
+fn own_boolean<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
+    step_operation(feature, plan)?
+        .pointer("/value/output/boolean/op")
+        .and_then(kind)
 }
 
 /// Whether no step after `position` can join two pieces of a body or remove a whole piece, so
@@ -878,7 +915,7 @@ fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bo
                             .get(id)
                             .is_some_and(|row| matches!(super::suppressed(row), Ok(Some(true))))
                 }
-                Some("extrude" | "revolve") => {
+                Some("extrude" | "revolve" | "sweep" | "loft") => {
                     operation.pointer("/value/output/boolean").and_then(kind) == Some("new_body")
                         || plan
                             .features
@@ -922,9 +959,15 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
         if super::suppressed(plan.features.get(id)?).ok()?? {
             continue;
         }
+        let builder = match kind(operation)? {
+            "extrude" | "revolve" => Some("/value/profile"),
+            "sweep" => Some("/value/section"),
+            "loft" => Some("/value/sections"),
+            _ => None,
+        };
         match kind(operation)? {
-            "extrude" | "revolve" if operation.pointer("/value/profile").is_some() => {
-                // A sheet is not a body that a solid cut or a hole can take, and the saved
+            _ if builder.is_some_and(|profile| operation.pointer(profile).is_some()) => {
+                // A sheet is not a body that a solid Boolean or a hole can take, and the saved
                 // count holds solids only.
                 if operation
                     .pointer("/value/output/body")
@@ -1430,7 +1473,12 @@ fn extrude(
         }
         profile => swept_profile(profile, feature, plan, sketches)?,
     };
-    let output = operation.get("output").unwrap_or(&Value::Null);
+    let output = settle_sole_body(
+        operation.get("output").unwrap_or(&Value::Null),
+        feature,
+        plan,
+    );
+    let output = &output;
     let mut row = Map::new();
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
@@ -1711,7 +1759,8 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    let output = settle_first_body(output, feature, plan);
+    let first = settle_first_body(output, feature, plan);
+    let output = settle_sole_body(&first, feature, plan);
     row.insert("op".to_owned(), json!(required_op(&output)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
@@ -4143,6 +4192,77 @@ mod timeline_body_tests {
         let mut inactive = apply("join");
         inactive["suppressed"]["value"] = json!(true);
         assert!(behind(vec![block(), apply("cut")], inactive));
+    }
+
+    fn unread(op: &str) -> Value {
+        json!({"kind":"apply","op":{"kind":op},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}})
+    }
+
+    /// A plan of `earlier` steps and `own` after them, with `saved` solids in the source.
+    fn consumer(earlier: Vec<Value>, own: &Value, saved: usize) -> Plan {
+        let mut design = plan(earlier);
+        design.features.insert("hole".to_owned(), own.clone());
+        design.final_body_count = Some(saved);
+        design
+    }
+
+    fn takes(design: &Plan) -> bool {
+        let output = design.features["hole"]
+            .pointer("/definition/operation/value/output")
+            .unwrap();
+        takes_sole_body(output, "hole", design)
+    }
+
+    #[test]
+    fn an_unread_boolean_takes_the_only_body() {
+        for op in ["join", "cut", "intersect"] {
+            let own = extrude(unread(op));
+            assert!(takes(&consumer(vec![block()], &own, 1)), "{op}");
+            assert!(!takes(&consumer(vec![block(), block()], &own, 2)), "{op}");
+            assert!(!takes(&consumer(Vec::new(), &own, 1)), "{op}");
+            let mut stored = consumer(vec![block()], &own, 1);
+            stored.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b"]})];
+            assert!(!takes(&stored), "{op}");
+        }
+        let join = extrude(unread("join"));
+        let design = consumer(vec![block()], &join, 1);
+        let output = json!({"boolean": unread("join")});
+        assert_eq!(
+            settle_sole_body(&output, "hole", &design),
+            json!({"boolean":{"kind":"apply","op":{"kind":"join"}}})
+        );
+        let sheet = json!({"body":{"kind":"sheet"},"boolean": unread("join")});
+        assert_eq!(settle_sole_body(&sheet, "hole", &design), sheet);
+    }
+
+    #[test]
+    fn after_a_possible_split_a_join_needs_the_saved_count_and_a_cut_stays_unread() {
+        let boss = extrude(unread("join"));
+        let earlier = vec![block(), boss.clone()];
+        assert!(takes(&consumer(earlier.clone(), &boss, 1)));
+        assert!(!takes(&consumer(earlier.clone(), &boss, 2)));
+        for op in ["cut", "intersect"] {
+            assert!(!takes(&consumer(earlier.clone(), &extrude(unread(op)), 1)));
+        }
+    }
+
+    #[test]
+    fn sweeps_and_lofts_count_like_extrudes_and_a_sheet_step_proves_nothing() {
+        let join = extrude(unread("join"));
+        for (kind, key) in [("sweep", "section"), ("loft", "sections")] {
+            let step_of = |boolean: Value| {
+                step(json!({"kind":kind,"value":{key:{},"output":{"boolean":boolean}}}))
+            };
+            let first = step_of(json!({"kind":"new_body"}));
+            assert!(takes(&consumer(vec![first], &join, 1)), "{kind}");
+            let own = step_of(unread("join"));
+            assert!(takes(&consumer(vec![block()], &own, 1)), "{kind}");
+            assert!(!takes(&consumer(vec![block()], &own, 2)), "{kind}");
+        }
+        let mut sheet = block();
+        sheet["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+        assert!(!takes(&consumer(vec![sheet], &join, 1)));
     }
 
     #[test]

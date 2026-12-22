@@ -3066,17 +3066,19 @@ records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
 
-When a hole's target body isn't stated and the source stores no bodies for that point in the
-history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an
-`Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
-The schema is unchanged. The hole stops with a reason when the earlier steps leave several
-bodies, when one of them doesn't say whether it is active, or when another component builds a
-body. A step that states a surface result ends the proof. So does a saved sheet body after a
-possible split, unless every step that starts a body states a solid. A saved body that is not
-proven to be a solid or a sheet counts as a possible solid, and after a possible split it keeps
-the target unread. A later hole also keeps the target unread when a join, cut, or intersection
-could have split the body. Where only holes could have split it, Dutchman assumes that no later
-hole removes one of the pieces completely.
+When the target body of a hole, or of an extrude, revolution, sweep, or loft that joins, cuts,
+or intersects, isn't stated and the source stores no bodies for that point in the history, the
+step takes the only body that the earlier steps leave. `losses[]` then holds an
+`Info` note with code `design-history/target-body-inferred` and the step's name in `subject`.
+The schema is unchanged. The step stops with a reason when the earlier steps leave several
+bodies or a sheet, when one of them doesn't say whether it is active, or when another component
+builds a body. After a join, cut, or hole that may have left separate pieces, the saved bodies
+must show that one piece is left, and a cut or intersection stays unread. A saved sheet body
+also keeps the target unread there, unless every step that starts a body states a solid. A
+saved body that is not proven to be a solid or a sheet counts as a possible solid, and after a
+possible split it keeps the target unread. A later hole also keeps it unread when a join, cut,
+or intersection could have split the body. Where only holes could have split it, Dutchman
+assumes that no later hole removes one of the pieces completely.
 
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.

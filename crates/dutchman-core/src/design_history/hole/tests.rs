@@ -825,3 +825,19 @@ fn an_unread_target_stops_when_another_component_builds_a_body() {
         .iter()
         .any(|loss| loss.subject == "Hole" && loss.detail.contains("a body of another component")));
 }
+
+#[test]
+fn an_unread_join_takes_the_only_body_and_says_so() {
+    let (row, report) = unread_target(|features| {
+        let mut boss = features[0].clone();
+        boss["id"] = json!(feature_id(2));
+        boss["name"] = json!("Hole");
+        boss["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind": "apply",
+            "op": {"kind": "join"}, "targets": {"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "unread"}}});
+        features[1] = boss;
+    });
+    assert_eq!(row["kind"], "extrude", "{report:?}");
+    assert_eq!(row["value"]["op"], "join");
+    assert!(inferred(&report));
+}

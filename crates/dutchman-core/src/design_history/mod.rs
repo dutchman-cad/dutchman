@@ -1190,7 +1190,14 @@ impl Plan {
         }
         if built.is_ok() {
             header.bound = bound;
-            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
+            let inferred_target = match kind(operation) {
+                Some("hole") => hole::takes_timeline_body(operation, id, self),
+                Some("extrude" | "revolve" | "sweep" | "loft") => operation
+                    .pointer("/value/output")
+                    .is_some_and(|output| ops::takes_sole_body(output, id, self)),
+                _ => false,
+            };
+            if inferred_target {
                 report.push_coded(
                     Severity::Info,
                     &header.name,

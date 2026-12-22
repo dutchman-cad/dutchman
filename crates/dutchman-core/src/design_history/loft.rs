@@ -47,11 +47,12 @@ pub(super) fn project(
         input_after: plan.input_after(feature),
         own: plan.owned.get(feature).map_or(&[][..], Vec::as_slice),
     };
-    let mut operation = operation.clone();
-    if let Some(output) = operation.get_mut("output") {
-        *output = super::ops::settle_first_body(output, feature, plan);
+    let mut settled = operation.clone();
+    if let Some(output) = settled.get_mut("output") {
+        let first = super::ops::settle_first_body(output, feature, plan);
+        *output = super::ops::settle_sole_body(&first, feature, plan);
     }
-    let row = normalize(&operation, &selections)?;
+    let row = normalize(&settled, &selections)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
