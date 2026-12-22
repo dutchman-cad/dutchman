@@ -1295,3 +1295,9 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+An extrude starting on a historical planar input face with a nonzero offset uses a
+start offset measured along the profile normal: the signed distance to the input
+plane plus the stated offset in the extrusion's travel direction. Opposite face
+normals do not change that sign. Curved input faces and planes not parallel to the
+profile keep the original geometry with a named reason.
