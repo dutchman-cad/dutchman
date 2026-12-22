@@ -1387,6 +1387,15 @@ pub(super) fn axial_cylinder_end(
             "{why}: the stored result is not a unique independent capture"
         ));
     }
+    // A stale result predates an edit, and a failed one was never computed.
+    if !matches!(
+        &capture.status,
+        cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+    ) {
+        return Err(format!(
+            "{why}: the body stored after the step is not current"
+        ));
+    }
     let content = capture.content.as_ref().ok_or(why)?;
     if !matches!(
         &content.base,

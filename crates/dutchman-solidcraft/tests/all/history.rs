@@ -13725,6 +13725,237 @@ fn a_new_body_extrude_to_a_historical_curved_face_imports_its_result_and_later_f
     assert!(curved_end_import(&report).is_none());
 }
 
+/// A 10 mm block with a round boss from z = 10 to z = 16, then a join of the block's square along
+/// the boss's axis, from `start` above the sketch to the boss's side face. The step's input holds
+/// planes at z = 0, 10, and 16. `stored` is the status and the top heights of the body stored
+/// right after the step: the first height is the body's top, any other a step in it.
+fn axial_cylinder_join(start: f64, stored: Option<(&str, &[f64])>) -> Model {
+    const STATE: &str = "test:boss:feature-input#3";
+    const WALL: &str = "test:boss:historical-face#wall";
+    const BOSS_TOP: &str = "test:boss:historical-face#boss-top";
+    const BLOCK_TOP: &str = "test:boss:historical-face#block-top";
+    const BOTTOM: &str = "synthetic:cube:face#bottom";
+    let base = face_ended_extrude(false, 0.0, false);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+
+    // The finished body is the cube stretched to the first stored height.
+    let top = stored.map_or(16.0, |(_, heights)| heights[0]);
+    let g = &mut wire["geometry"];
+    for (arena, path) in [
+        ("points", "/position/z"),
+        ("curves", "/geometry/value/origin/z"),
+        ("surfaces", "/geometry/value/origin/z"),
+    ] {
+        for row in g[arena].as_array_mut().unwrap() {
+            let z = row.pointer_mut(path).unwrap();
+            *z = json!(z.as_f64().unwrap() * top / 10.0);
+        }
+    }
+    let upright: Vec<Value> = g["curves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|curve| curve["geometry"]["value"]["direction"]["z"] == 1.0)
+        .map(|curve| curve["id"].clone())
+        .collect();
+    assert_eq!(upright.len(), 4);
+    for edge in g["edges"].as_array_mut().unwrap() {
+        if upright.contains(&edge["carrier"]["curve"]) {
+            edge["carrier"]["param_range"] = json!([0.0, top]);
+        }
+    }
+    let bottom = g["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|surface| surface["id"] == "synthetic:cube:surface#bottom")
+        .unwrap()["geometry"]["value"]
+        .clone();
+
+    let step = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    step["op"] = json!("join");
+    step["direction"] = json!({"kind": "profile_normal"});
+    step["start"] = if start == 0.0 {
+        json!({"kind": "profile_plane"})
+    } else {
+        json!({"kind": "offset_profile_plane", "offset": start})
+    };
+    step["extent"] = json!({"kind": "one_sided", "side": {"termination": {"kind": "to_face",
+        "face": {"kind": "historical",
+            "value": {"state": STATE, "faces": [WALL], "native": "synthetic boss"}}}}});
+
+    let plane = |z: f64| {
+        json!({"kind": "plane", "origin": xyz([0.0, 0.0, z]),
+        "normal": xyz([0.0, 0.0, 1.0]), "u_axis": xyz([1.0, 0.0, 0.0])})
+    };
+    let rim = |edge: &str, z: f64, beside: &str| {
+        json!({"edge": edge, "faces": [WALL, beside], "start": xyz([8.0, 5.0, z]),
+            "end": xyz([8.0, 5.0, z]), "interior": xyz([2.0, 5.0, z]),
+            "tangent": xyz([0.0, 1.0, 0.0])})
+    };
+    let edges = [
+        "test:boss:historical-edge#low",
+        "test:boss:historical-edge#high",
+        "test:boss:historical-edge#seam",
+    ];
+    wire["model"]["feature_input_topologies"] = json!([{"id": STATE,
+        "input_of": "f3d:model:feature#3", "bodies": [], "vertices": [],
+        "faces": [WALL, BOSS_TOP, BLOCK_TOP, BOTTOM], "edges": edges,
+        "face_owners": [], "body_writers": [],
+        "edge_geometry": [rim(edges[0], 10.0, BLOCK_TOP), rim(edges[1], 16.0, BOSS_TOP),
+            {"edge": edges[2], "faces": [WALL], "start": xyz([8.0, 5.0, 10.0]),
+             "end": xyz([8.0, 5.0, 16.0]), "interior": xyz([8.0, 5.0, 13.0]),
+             "tangent": xyz([0.0, 0.0, 1.0])}],
+        "face_geometry": [
+            {"face": WALL, "reversed": false, "surface": {"kind": "cylinder",
+                "origin": xyz([5.0, 5.0, 10.0]), "axis": xyz([0.0, 0.0, 1.0]),
+                "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 3.0}},
+            {"face": BOSS_TOP, "reversed": false, "surface": plane(16.0)},
+            {"face": BLOCK_TOP, "reversed": false, "surface": plane(10.0)},
+            // The join leaves this face as it is, so the stored result still holds it.
+            {"face": BOTTOM, "reversed": false, "surface": bottom}]}]);
+    let model = cube_model(&wire);
+
+    // State the result as its own complete capture, like the checkpoints above it.
+    let mut design = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let after = json!({"kind": "state", "value": {"kind": "after",
+        "value": {"kind": "feature", "value": "f3d:model:feature#3"}}});
+    let scope = design["design"]["scopes"][0]["definition"].clone();
+    let mut records = design["geometry"].clone();
+    let evaluations = design["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.retain(|evaluation| evaluation["of"] != after);
+    if let Some((status, heights)) = stored {
+        for (n, height) in heights.iter().enumerate().skip(1) {
+            let surface = format!("synthetic:cube:surface#step-{n}");
+            records["surfaces"].as_array_mut().unwrap().push(
+                json!({"id": surface, "geometry": {"kind": "solved", "value": plane(*height)}}),
+            );
+            records["faces"].as_array_mut().unwrap().push(json!({
+                "id": format!("synthetic:cube:face#step-{n}"),
+                "shell": "synthetic:cube:shell#0", "surface": surface, "sense": "forward",
+                "loops": {"kind": "partial_unspecified", "loops": []}}));
+        }
+        for arena in ["surfaces", "faces"] {
+            records[arena]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        }
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = records;
+        delta["owners"]["synthetic:cube:body#0"] = scope.clone();
+        evaluations.push(json!({"id": "test:checkpoint:evaluation#3", "scope": scope,
+            "status": status, "of": after,
+            "content": {"base": {"kind": "empty"}, "delta": delta}}));
+        evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
+        ..model
+    }
+}
+
+/// The written extent of a join along its terminal cylinder that ends at a plane.
+fn axial_cylinder_extent(start: f64) -> Value {
+    let (document, report) = convert(
+        &axial_cylinder_join(start, Some(("current", &[16.0][..]))),
+        &trim_extent_writer(),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let step = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "Face extent")
+        .unwrap();
+    assert_eq!(step["type"], "extrude");
+    assert_eq!(step["operation"], "join");
+    let extent = step["extent"].clone();
+    assert_eq!(extent["direction"], "positive", "{extent}");
+    // The end is a plane at a fixed height, never a pick of the cylinder.
+    assert!(extent.get("to").is_none(), "{extent}");
+    assert!(extent.get("through_all").is_none(), "{extent}");
+    assert!(extent.get("_plane_end").is_none(), "{extent}");
+    extent
+}
+
+#[test]
+fn an_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
+    let _integration_test = crate::parallel_test();
+    let extent = axial_cylinder_extent(0.0);
+    assert_eq!(extent["distance"], "16 mm", "{extent}");
+    assert!(extent.get("start_offset").is_none(), "{extent}");
+}
+
+#[test]
+fn an_offset_extrude_along_its_terminal_cylinder_ends_at_the_stored_plane() {
+    let _integration_test = crate::parallel_test();
+    // 4 mm above the sketch plus 12 mm of travel is the same plane at z = 16.
+    let extent = axial_cylinder_extent(4.0);
+    assert_eq!(extent["start_offset"], "4 mm", "{extent}");
+    assert_eq!(extent["distance"], "12 mm", "{extent}");
+}
+
+#[test]
+fn an_extrude_along_its_terminal_cylinder_without_a_proven_end_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let two_heights: &[f64] = &[16.0, 10.0];
+    for (stored, reason) in [
+        (None, "no body is stored immediately after the step"),
+        // The input has a plane at each of these heights, so only their number is in question.
+        (
+            Some(("current", two_heights)),
+            "the new caps do not prove one forward end plane",
+        ),
+        (
+            Some(("current", &[14.0][..])),
+            "the cap plane agrees with no stated input plane or distance",
+        ),
+        (
+            Some(("stale", &[16.0][..])),
+            "the body stored after the step is not current",
+        ),
+        (
+            Some(("failed", &[16.0][..])),
+            "the body stored after the step is not current",
+        ),
+    ] {
+        for start in [0.0, 4.0] {
+            let (document, report) =
+                convert(&axial_cylinder_join(start, stored), &trim_extent_writer());
+            let row = &report.outcome().unwrap().features[2];
+            assert_eq!(
+                row.status,
+                dutchman_core::FeatureStatus::Blocked,
+                "{stored:?} from {start}: {report:?}"
+            );
+            let expected = format!(
+                "an extrude along its terminal cylinder axis is not supported yet: {reason}"
+            );
+            assert!(
+                row.reason
+                    .as_deref()
+                    .is_some_and(|why| why.contains(&expected)),
+                "{stored:?} from {start}: {:?}",
+                row.reason
+            );
+            assert!(
+                document["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|f| f["name"] != "Face extent" || f["type"] != "extrude"),
+                "{stored:?} from {start}"
+            );
+        }
+    }
+}
+
 /// A SolidCraft host that never answers, like a machine without SolidCraft.
 #[derive(Debug)]
 struct NoEngine;
