@@ -303,3 +303,5 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+A sketch with unread SolidWorks text stays editable without the text; extrudes, cuts, and revolves taking the whole sketch keep the original shape and report the unread outline instead of using only the helper lines.

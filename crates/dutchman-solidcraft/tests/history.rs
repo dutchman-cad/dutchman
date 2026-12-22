@@ -29188,3 +29188,144 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+const UNREAD_SKETCH_TEXT_REASON: &str =
+    "its sketch contains text whose outline is not read; extruding only the other lines would build a different shape";
+
+/// Synthetic helper square plus an unread native entity; no native file is involved.
+fn with_unread_sketch_entity(mut model: Model, native_kind: &str, construction: bool) -> Model {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut text = entity(99, json!({"kind": "native", "native_kind": native_kind}));
+    text["construction"] = json!(construction);
+    wire["model"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(text);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn unread_sketch_text_stops_whole_profiles_but_keeps_the_sketch_and_original() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for profile in [
+        whole_sketch(),
+        json!({"kind": "feature", "value": "f3d:model:feature#1"}),
+        json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
+            "selections": ["synthetic:native:selection#one"]}}),
+    ] {
+        let plain = cube_with_history(10.0, profile, None);
+        let (_, plain_report) = convert(&plain, &writer);
+        assert_eq!(plain_report.outcome().unwrap().mode, Mode::History);
+        let model = with_unread_sketch_entity(plain, "sldprt:sketch-text", false);
+        let (document, report) = convert(&model, &writer);
+        assert!(types(&document).contains(&("sketch".to_owned(), false)));
+        assert!(types(&document).contains(&("import".to_owned(), false)));
+        assert!(!types(&document).iter().any(|(kind, _)| kind == "extrude"));
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(UNREAD_SKETCH_TEXT_REASON)),
+            "{report:?}"
+        );
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.detail == "a sketch text is left out: its outline is not read")
+            .collect();
+        assert_eq!(notes.len(), 1, "{report:?}");
+        assert_eq!(notes[0].severity, Severity::Degraded);
+        // The visible import is the same original geometry as import-only conversion.
+        let (original, _) = convert(&model, &SolidCraftWriter::new().import_only(true));
+        let blob = |doc: &Value| {
+            doc["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "import")
+                .unwrap()["step_blob"]
+                .clone()
+        };
+        assert_eq!(blob(&document), blob(&original));
+    }
+}
+
+#[test]
+fn unread_sketch_text_keeps_explicit_loop_picks_and_construction_text() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (profile, construction) in [(first_profile(), false), (whole_sketch(), true)] {
+        let plain = cube_with_history(10.0, profile, None);
+        let (expected, _) = convert(&plain, &writer);
+        let model = with_unread_sketch_entity(plain, "sldprt:sketch-text", construction);
+        let (document, report) = convert(&model, &writer);
+        assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+        assert_eq!(document, expected);
+    }
+}
+
+#[test]
+fn another_native_kind_still_stops_the_sketch() {
+    let model = with_unread_sketch_entity(
+        cube_with_history(10.0, whole_sketch(), None),
+        "sldprt:other",
+        false,
+    );
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(!types(&document)
+        .iter()
+        .any(|(kind, _)| kind == "sketch" || kind == "extrude"));
+    assert!(types(&document).contains(&("import".to_owned(), false)));
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("source-native sketch geometry has no resolved neutral curve")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn unread_sketch_text_cannot_be_bypassed_by_region_inference_or_other_sweeps() {
+    let native_pick = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
+        "selections": ["synthetic:native:selection#one"]}});
+    let mut cut = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&cut.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["op"] = json!("cut");
+    cut.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut empty_profiles = cube_with_history(
+        10.0,
+        json!({"kind": "feature", "value": "f3d:model:feature#1"}),
+        None,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&empty_profiles.ir).unwrap();
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    empty_profiles.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    for model in [
+        whole_and_trimmed_history_with(native_pick),
+        cut,
+        empty_profiles,
+        ring_history(json!({"kind": "one_sided", "termination": {
+            "kind": "angle", "angle": std::f64::consts::TAU}})),
+    ] {
+        let model = with_unread_sketch_entity(model, "sldprt:sketch-text", false);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(types(&document).contains(&("sketch".to_owned(), false)));
+        assert!(types(&document).contains(&("import".to_owned(), false)));
+        assert!(!types(&document)
+            .iter()
+            .any(|(kind, _)| kind == "extrude" || kind == "revolve"));
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(UNREAD_SKETCH_TEXT_REASON)),
+            "{report:?}"
+        );
+    }
+}
