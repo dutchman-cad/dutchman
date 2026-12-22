@@ -744,6 +744,28 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Complete retained output inventory, without substituting final geometry.
+    pub fn result_bodies(&self, feature: &str) -> Option<Vec<StateBody>> {
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, held, records) = bodies(self, place.scope, &place.after)?;
+        if held.is_empty()
+            || held.len() > 10_000
+            || held.keys().any(|id| records.faces(id).is_empty())
+        {
+            return None;
+        }
+        Some(
+            held.into_iter()
+                .map(|(id, name)| StateBody {
+                    state_of: Some(id.clone()),
+                    id,
+                    name,
+                    evaluation: evaluation.clone(),
+                })
+                .collect(),
+        )
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

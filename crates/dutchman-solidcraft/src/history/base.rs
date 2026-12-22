@@ -720,6 +720,58 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
+/// Replace an exactly resolved input inventory with the retained Adjust result.
+pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let minimum: crate::SolidCraftVersion = "0.58.0".parse()?;
+    if ctx.target_version < minimum {
+        return Err("Adjust pattern result imports need SolidCraft 0.58 or newer; keep the original geometry for this target".into());
+    }
+    require_history_version(ctx)?;
+    let feature_id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("its feature identity is missing")?;
+    let states = ctx.states().ok_or("its stored states are missing")?;
+    let input = states
+        .input_topology(feature_id)
+        .ok_or("its stored input is missing")?;
+    let results = states
+        .result_bodies(feature_id)
+        .ok_or("its complete stored pattern result is missing")?;
+    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
+    let names = super::modify::body_names(feature, &selection, ctx)?;
+    // Restate everything before changing the mapping context.
+    let mut imports = Vec::new();
+    for nest in &results {
+        imports.push(nest_step(
+            "adjusting pattern",
+            name(feature).unwrap_or("Pattern"),
+            nest,
+            ctx,
+        )?);
+    }
+    let remove_id = ctx.id();
+    ctx.extra.push(
+        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
+        "type":"remove","suppressed":false,"bodies":names}),
+    );
+    ctx.named_bodies.retain(|(_, name)| !names.contains(name));
+    ctx.generated_bodies
+        .retain(|(_, name)| !names.contains(name));
+    let mut mapped = Vec::new();
+    for (nest, text) in results.iter().zip(imports) {
+        let id = ctx.id();
+        let body = unique_name(nest, ctx);
+        ctx.named_bodies.push((nest.id.clone(), body.clone()));
+        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
+            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+    }
+    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
+    ctx.extra.extend(mapped);
+    ctx.builds = true;
+    Ok(last)
+}
+
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
@@ -812,7 +864,74 @@ pub(crate) fn store(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn adjust_pattern_without_retained_geometry_does_not_guess_a_result() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let result = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx);
+        assert!(result.is_err());
+        assert!(ctx.extra.is_empty());
+        assert!(ctx.named_bodies.is_empty());
+        ctx.target_version = "0.18.2".parse().unwrap();
+        assert!(adjusted_pattern(&json!({"id":"grid"}), &mut ctx)
+            .unwrap_err()
+            .contains("need SolidCraft"));
+        assert!(ctx.extra.is_empty());
+    }
+
+    #[test]
+    fn adjust_pattern_import_replaces_the_input_before_continuing() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies":[input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        let mapped = adjusted_pattern(
+            &json!({"id":"test:design:feature#2","name":"Grid"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "remove");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+        assert_eq!(mapped["type"], "import");
+        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(ctx.named_bodies.len(), 1);
+
+        // An unnamed live body makes replacement ambiguous; no removal is emitted.
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.unnamed_bodies = true;
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        assert!(adjusted_pattern(&json!({"id":"test:design:feature#2"}), &mut ctx).is_err());
+        assert!(ctx.extra.is_empty());
+        assert_eq!(ctx.named_bodies.len(), 1);
+    }
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})

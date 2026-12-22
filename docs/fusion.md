@@ -1310,3 +1310,14 @@ identifiers. Line–circle touches within the arrangement's positional tolerance
 count once; distinct crossings still count twice. Bounded carrier checks, stated
 fragment counts, and unique boundary closure remain required. Explicit fragment
 ends continue to select their stated spans and traversal direction.
+Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
+0.58.0 and newer when every section has one material region and the same hole count.
+Inner loops correspond in boundary order. Different hole counts stop the history with
+a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
+
+Fusion feature patterns using Adjust compute retain their stored result when identical
+copies cannot be proven. The import replaces the resolved input bodies at that point in
+the timeline, and later history continues on the retained bodies. This requires SolidCraft
+0.58 or newer and complete stored input and output states. A rectangular pattern with
+only its original slot keeps the native pattern because it makes no adjusted copies.
+Patterns using identical compute keep their existing output.
