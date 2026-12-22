@@ -50,6 +50,7 @@ mod pattern;
 mod pick;
 mod plane;
 mod primitive;
+mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
@@ -734,6 +735,8 @@ struct Plan {
     sketch_features: BTreeMap<String, String>,
     /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
     owned: BTreeMap<String, Vec<String>>,
+    /// Complete reference sketches absent from history, emitted at their first consumer.
+    borrowed: BTreeSet<String>,
     /// Timeline position of each feature, for input-state selection checks.
     positions: BTreeMap<String, usize>,
     /// The product definition that owns each timeline feature: the component the design states,
@@ -787,9 +790,14 @@ impl Plan {
             }
         }
         let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
+        let sketch_index = sketch::Sketches::new(design);
         let mut sketch_features = BTreeMap::new();
         for id in &order.members {
-            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+            if let Some(sketch) = features
+                .get(id)
+                .and_then(sketch_of)
+                .and_then(|id| sketch_index.resolve(id))
+            {
                 sketch_features.insert(sketch.to_owned(), id.clone());
             }
         }
@@ -818,6 +826,67 @@ impl Plan {
                 .or_default()
                 .push(sketch.to_owned());
         }
+        // A resolved design sketch need not have a timeline feature (for example a
+        // linked reference). Carry its stated content once, immediately before the
+        // first consumer. Existing timeline carriers retain their input-state checks.
+        let mut borrowed = BTreeSet::new();
+        for consumer in &order.members {
+            let Some(operation) = features
+                .get(consumer)
+                .and_then(|f| f.pointer("/definition/operation/value"))
+            else {
+                continue;
+            };
+            let selections = operation
+                .get("profile")
+                .into_iter()
+                .chain(json::rows(operation, "sections").filter_map(|section| section.get("form")));
+            for selection in selections {
+                let normalized = profile_reference::resolve(selection).ok().flatten();
+                let selection = match &normalized {
+                    Some(profile_reference::Resolved::Sketch(selection)) => selection,
+                    None => selection,
+                };
+                if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                    || selection.get("native").is_some()
+                {
+                    continue;
+                }
+                for pick in json::rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+                    let target = pick.get("target").unwrap_or(&Value::Null);
+                    let sketch = match kind(target) {
+                        Some("sketch") => payload(target)
+                            .as_str()
+                            .and_then(|s| sketch_index.resolve(s)),
+                        Some("sketch_region") => {
+                            text(payload(target), "sketch").and_then(|s| sketch_index.resolve(s))
+                        }
+                        Some("sketch_entity") => payload(target)
+                            .as_str()
+                            .and_then(|s| sketch_index.sketch_of(s)),
+                        _ => None,
+                    };
+                    let Some(sketch) = sketch else { continue };
+                    if sketch_features.contains_key(sketch) {
+                        continue;
+                    }
+                    let complete = sketch_index.build(sketch).is_ok_and(|(row, entities, _)| {
+                        row.pointer("/placement/kind").and_then(Value::as_str) == Some("resolved")
+                            && !entities.is_empty()
+                            && sketch::unsolved_entities(&sketch_index, sketch).is_empty()
+                    });
+                    if !complete {
+                        continue;
+                    }
+                    sketch_features.insert(sketch.to_owned(), synthetic(consumer, sketch));
+                    owned
+                        .entry(consumer.clone())
+                        .or_default()
+                        .push(sketch.to_owned());
+                    borrowed.insert(sketch.to_owned());
+                }
+            }
+        }
         let positions = order
             .members
             .iter()
@@ -840,6 +909,7 @@ impl Plan {
             features,
             sketch_features,
             owned,
+            borrowed,
             owners,
         })
     }
@@ -947,11 +1017,25 @@ impl Plan {
                 Header {
                     id: row_id,
                     name: label,
-                    suppressed: Some(owner_state),
-                    rolled_back,
+                    suppressed: Some(!self.borrowed.contains(sketch) && owner_state),
+                    rolled_back: !self.borrowed.contains(sketch) && rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
-                    owner: self.owners.get(id).cloned().flatten(),
+                    owner: json::rows(&self.design, "sketches")
+                        .find(|row| text(row, "id") == Some(sketch))
+                        .and_then(|row| {
+                            text(row, "component").map(str::to_owned).or_else(|| {
+                                text(row, "owner").and_then(|owner| {
+                                    self.owners.get(owner).cloned().flatten().or_else(|| {
+                                        self.features
+                                            .get(owner)
+                                            .and_then(|feature| text(feature, "component"))
+                                            .map(str::to_owned)
+                                    })
+                                })
+                            })
+                        })
+                        .or_else(|| self.owners.get(id).cloned().flatten()),
                 },
                 built,
                 report,
@@ -1068,7 +1152,7 @@ impl Plan {
             }
             return;
         }
-        if let Some(sketch) = sketch_of(feature) {
+        if let Some(sketch) = sketch_of(feature).and_then(|s| sketches.resolve(s)) {
             let built = match refusal {
                 Some(reason) => Err(reason),
                 None => {
@@ -1205,12 +1289,17 @@ fn sort_scopes(
     }
     // The scope that builds each sketch: the one whose timeline holds the sketch's feature, or
     // its owner.
+    let sketches = sketch::Sketches::new(design);
     let mut builder: BTreeMap<&str, usize> = BTreeMap::new();
     let mut scope_of: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             scope_of.insert(id, index);
-            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+            if let Some(sketch) = features
+                .get(id)
+                .and_then(sketch_of)
+                .and_then(|id| sketches.resolve(id))
+            {
                 builder.insert(sketch, index);
             }
         }
@@ -1233,6 +1322,7 @@ fn sort_scopes(
             if let Some(need) = needs.get_mut(index) {
                 need.extend(
                     refs.into_iter()
+                        .filter_map(|id| sketches.resolve(id).or_else(|| sketches.sketch_of(id)))
                         .filter_map(|id| builder.get(id).copied())
                         .filter(|there| *there != index),
                 );

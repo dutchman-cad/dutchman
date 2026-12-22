@@ -995,3 +995,11 @@ creates a new body only when the shared extrusion timeline proof rules out every
 earlier possible body producer and every stored input body. Earlier shape,
 unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
 their existing handling. Section and path support and replay verification still apply.
+
+A loft section that names a sketch through an opaque native pick can use the same complete
+geometry proof as an extrude profile when exactly one closed region is possible. The pick
+stays a sketch section even when a body face shares its plane, unless the source itself
+states the selected face. Multiple possible regions,
+open or unread curves, text, and regions with holes remain unsupported for these picks;
+the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
+restrictions.
