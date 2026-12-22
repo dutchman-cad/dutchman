@@ -865,8 +865,16 @@ fn combine_selection(
     // Preserve every operand accepted before named-body support was added.
     // In particular, final IDs and pinned producer selections keep their original
     // tool naming, retention and version gates in the SolidCraft mapper.
-    if let Ok(bodies) = selection(Some(value)) {
-        return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+    // A pick with a witness states geometry of the input state, so only the input state can
+    // prove its body. Without that proof it stays refused, like before witnesses were read.
+    let witnessed = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| picks.iter().any(|pick| pick.get("witness").is_some()));
+    if !witnessed {
+        if let Ok(bodies) = selection(Some(value)) {
+            return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+        }
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
@@ -880,6 +888,11 @@ fn combine_selection(
             json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
             Vec::new(),
         ));
+    }
+    if witnessed {
+        return Err(
+            "its body pick states a witness, but the body is not in this step's input".into(),
+        );
     }
     let bodies = named_with_resolved_native(Some(value), "body", true, None)
         .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;

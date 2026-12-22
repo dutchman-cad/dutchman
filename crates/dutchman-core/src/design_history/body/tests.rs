@@ -346,6 +346,48 @@ fn split_face_normalization_preserves_sketch_tools() {
 }
 
 #[test]
+fn a_witnessed_combine_pick_needs_its_body_in_the_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.positions.insert("maker".into(), 0);
+    plan.positions.insert("consumer".into(), 1);
+    plan.result_topologies =
+        vec![json!({"output_of":"maker","members":[{"kind":"body","id":"test:model:body#a"}]})];
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#b"]})];
+    let pick = |target: Value, witness: bool| {
+        let mut one =
+            json!({"target":target,"resolved":[{"kind":"body","value":"test:model:body#a"}]});
+        if witness {
+            one["witness"] = json!({"point":{"x":0,"y":0,"z":0}});
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[one]}})
+    };
+    let native = json!({"kind":"native","value":{}});
+    let result = json!({"kind":"feature_result","value":"test:design:feature#1"});
+    // An earlier step made the body, but the Combine's own input does not hold it.
+    for target in [&native, &result] {
+        assert!(
+            combine_selection(Some(&pick(target.clone(), true)), "consumer", &plan)
+                .unwrap_err()
+                .contains("not in this step's input")
+        );
+        assert!(combine_selection(Some(&pick(target.clone(), false)), "consumer", &plan).is_ok());
+    }
+    // Once the input holds it, the witness changes nothing.
+    plan.input_topologies =
+        vec![json!({"id":"before","input_of":"consumer","bodies":["test:model:body#a"]})];
+    for target in [native, result] {
+        let (row, _) = combine_selection(Some(&pick(target, true)), "consumer", &plan).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"historical","value":{"state":"before","bodies":["test:model:body#a"]}})
+        );
+    }
+}
+
+#[test]
 fn repeated_resolved_body_picks_form_one_operand() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
