@@ -982,7 +982,9 @@ extensions and helper boundary lines to close one chain of lines and arcs, or th
 overlap of two noncrossing chains. Extension and boundary lines are helper lines.
 The helper region is rebuilt when the input body grows, with the same containment
 check as an outside cut. Ambiguous chains retain the original geometry with a reason;
-open profile joins and new bodies still need the body surface as a boundary.
+open profile joins and new bodies still need the body surface as a boundary. A cut whose
+target is unread uses the only body at that step, by the same rule as a closed profile;
+with several possible bodies it is refused.
 
 An extrusion that ends at a vertex becomes a fixed length, measured from the
 profile plane to the stored point, and the report says so. It is not rebuilt
@@ -1009,8 +1011,9 @@ A plane limit with a complete resolved frame can use that frame even when it als
 records construction inputs or placement steps. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
 Configuration overrides still stop
-mapping. A resolved datum plane keeps its placement when a native option only names
-its construction method; the report notes that method.
+mapping. A resolved datum plane keeps its placement when its native options only name
+its construction method or the objects it was made from; the report says that the link
+to them is not kept.
 
 When the two tangent extensions of one open chain meet, their meeting point can
 close the cut. The stated material side selects the enclosed region or its

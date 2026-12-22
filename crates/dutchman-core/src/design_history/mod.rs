@@ -1124,13 +1124,9 @@ impl Plan {
                 report.push_coded(Severity::Info, header.name.clone(), CODE_INFERRED_TARGET, "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history");
             }
 
-            if kind(operation) == Some("datum")
-                && operation
-                    .pointer("/value/native_options/solidedge:plane-construction-kind")
-                    .is_some()
-            {
+            if kind(operation) == Some("datum") && datum::fixes_a_constructed_plane(operation) {
                 report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
-                    "the plane construction method is kept as a note; its resolved placement is used");
+                    "the plane keeps its stored position; the link to what the plane was made from isn't kept");
             }
 
             if kind(operation) == Some("extrude")

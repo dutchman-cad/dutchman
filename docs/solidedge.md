@@ -139,6 +139,13 @@ a step the target stays unread unless the source saves one solid body, or no mor
 bodies than its complete timeline states. Inferred targets receive the Info code
 `design-history/target-body-inferred`. Replay verification still applies.
 
+A cut with an open profile and a stated material side follows the same target rule.
+
+A reference plane keeps its stored position. When the file also names how the plane was made
+(the construction method, the object that selects it, or up to three parent objects), the plane
+is written as a fixed plane and the Info code `design-history/option-ignored` says that the link
+to what it was made from is not kept. Any other source option on a plane is refused by name.
+
 An extrusion that ends at a vertex becomes a fixed length, measured from the
 profile plane to the stored point, and the report says so. It is not rebuilt
 when the point lies on the profile plane or on the other side of it, when the

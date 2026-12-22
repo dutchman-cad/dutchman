@@ -3045,8 +3045,9 @@ The Info code `design-history/option-ignored`, with the feature name as subject,
 records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
-It also records a Solid Edge datum plane's construction method: the plane keeps its
-stored placement.
+It also records a Solid Edge reference plane that names how it was made (its construction
+method, the object that selects the method, or its parent objects): the plane keeps its
+stored position, and the link to what it was made from is not kept.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject,
 says that an extrude ends at a plane made from other geometry or placement steps.

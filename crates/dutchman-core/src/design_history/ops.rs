@@ -1429,7 +1429,12 @@ fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
 const OPEN_PROFILE_SIDE: &str = "solidedge:open-profile-side";
 
 /// Never discard a stated material side while mapping an extrusion as closed loops.
-fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
+/// The cut's target follows the shared body rules, as for a closed profile.
+fn open_profile_side<'a>(
+    operation: &'a Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<&'a str>, String> {
     let Some(side) = operation
         .get("native_options")
         .and_then(|options| options.get(OPEN_PROFILE_SIDE))
@@ -1446,9 +1451,12 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
         );
     }
     let output = operation.get("output").unwrap_or(&Value::Null);
-    if operation_of(output)? != Some("cut") {
+    let cuts = output.pointer("/boolean/kind").and_then(Value::as_str) == Some("apply")
+        && output.pointer("/boolean/op").and_then(kind) == Some("cut");
+    if !cuts {
         return Err("an open profile join or new body is not supported yet: it needs the body surface as a boundary; keep the original geometry".into());
     }
+    extrude_op(output, feature, plan)?;
     Ok(side)
 }
 
@@ -1459,7 +1467,7 @@ fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    let open_side = open_profile_side(operation)?.map(str::to_owned);
+    let open_side = open_profile_side(operation, feature, plan)?.map(str::to_owned);
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
     if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
@@ -4299,8 +4307,61 @@ mod open_profile_side_tests {
         serde_json::to_value(NativeOption::Text(Dimension::Literal(text))).unwrap()
     }
 
+    /// A timeline of extrusions with these Booleans, then the feature `consumer`.
+    fn plan(booleans: &[Value], saved: Option<usize>) -> Plan {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+        for (at, boolean) in booleans.iter().enumerate() {
+            let id = format!("step-{at}");
+            plan.positions.insert(id.clone(), at);
+            plan.features.insert(
+                id,
+                json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{
+                    "kind":"extrude","value":{"profile":{},"output":{"boolean":boolean}}}}}),
+            );
+        }
+        plan.positions.insert("consumer".into(), booleans.len());
+        plan.final_body_count = saved;
+        plan
+    }
+
+    #[test]
+    fn an_open_cut_uses_the_shared_one_body_rule_for_an_unread_target() {
+        let mut options = Map::new();
+        options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
+        let cut = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+        let operation = json!({"output":{"body":{"kind":"solid"},"boolean":cut},
+            "native_options":options});
+        let new_body = json!({"kind":"new_body"});
+
+        let one = plan(&[new_body.clone(), cut.clone()], Some(1));
+        assert_eq!(
+            open_profile_side(&operation, "consumer", &one).unwrap(),
+            Some("left")
+        );
+        assert!(inferred_boolean_target(
+            &operation["output"],
+            "consumer",
+            &one
+        ));
+
+        // With two bodies, or a cut that can have split the only one, the target stays unread.
+        for several in [
+            plan(&[new_body.clone(), new_body.clone()], Some(2)),
+            plan(&[new_body, cut], None),
+        ] {
+            assert_eq!(
+                open_profile_side(&operation, "consumer", &several).unwrap_err(),
+                "its named Boolean targets are not supported yet for this operation"
+            );
+        }
+    }
+
     #[test]
     fn stated_cut_sides_are_never_silently_discarded() {
+        let plan = plan(&[], None);
         for side in ["left", "right"] {
             let mut operation = json!({"output":{"boolean":{
                 "kind":"apply","op":{"kind":"cut"}}}});
@@ -4310,12 +4371,16 @@ mod open_profile_side_tests {
                 .as_object_mut()
                 .unwrap()
                 .insert("native_options".into(), json!(options));
-            assert_eq!(open_profile_side(&operation).unwrap(), Some(side));
+            assert_eq!(
+                open_profile_side(&operation, "consumer", &plan).unwrap(),
+                Some(side)
+            );
         }
     }
 
     #[test]
     fn joins_and_new_bodies_need_a_surface_boundary() {
+        let plan = plan(&[], None);
         for boolean in [
             json!({"kind":"new_body"}),
             json!({"kind":"apply","op":{"kind":"join"}}),
@@ -4323,7 +4388,7 @@ mod open_profile_side_tests {
             let mut options = Map::new();
             options.insert(OPEN_PROFILE_SIDE.into(), stated("left"));
             let operation = json!({"output":{"boolean":boolean},"native_options":options});
-            assert!(open_profile_side(&operation)
+            assert!(open_profile_side(&operation, "consumer", &plan)
                 .unwrap_err()
                 .contains("body surface"));
         }
@@ -4331,6 +4396,7 @@ mod open_profile_side_tests {
 
     #[test]
     fn unresolved_material_sides_are_refused() {
+        let plan = plan(&[], None);
         for side in [
             json!(null),
             json!("left"),
@@ -4339,7 +4405,7 @@ mod open_profile_side_tests {
             json!({"kind":"text","value":{"kind":"parameter","value":"left"}}),
         ] {
             let operation = json!({"native_options":{OPEN_PROFILE_SIDE:side}});
-            assert!(open_profile_side(&operation)
+            assert!(open_profile_side(&operation, "consumer", &plan)
                 .unwrap_err()
                 .contains("not resolved"));
         }
@@ -4347,6 +4413,6 @@ mod open_profile_side_tests {
 
     #[test]
     fn ordinary_profiles_keep_the_existing_mapping() {
-        assert!(open_profile_side(&json!({})).is_ok());
+        assert!(open_profile_side(&json!({}), "consumer", &plan(&[], None)).is_ok());
     }
 }
