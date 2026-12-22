@@ -3,12 +3,15 @@
 - Y-up Fusion designs now stand upright, without an export manifest: the up axis is read from
   the design file itself. The SolidCraft plug-in follows the same rule, also for SolidWorks
   files, which it used to leave lying down. `--keep-axes` keeps the file's axes.
-- A file you converted earlier stays as it is, also when it is linked and updated. To stand it
-  up, convert it again: `dutchman convert SOURCE OUTPUT --stand-up --replace`, or **Convert
-  again** in the desktop app. An update that leaves a Y-up design lying down says so, and for a
-  design that `watch` published it says how to stand it up with `watch`.
-- A new conversion over an earlier one follows today's rule, so it can stand a design up that
-  was lying down. The report says so, and `--keep-axes` keeps it lying.
+- An update does not turn a design you converted earlier: `sync`, the desktop app's update,
+  Dutchman Sync, and `watch` keep the orientation it has, unless you give `--stand-up` or
+  `--keep-axes`. The SolidCraft plug-in does not change designs that it imported earlier. An
+  update that leaves a Y-up design lying down says so, and how to stand it up.
+- A new conversion follows today's rule, also over an earlier output: `dutchman convert
+  SOURCE OUTPUT --replace`, **Convert again** in the desktop app, a new import with the
+  plug-in, or `watch` on a source whose published design you removed. It can stand up a design
+  that was lying down. `convert` and the desktop app say so when the link record shows that,
+  and `--keep-axes` keeps the design lying.
 - Joints to the design itself, and an assembly's own sketches, now turn with the parts.
 - A circuit board no longer stands up because one of its part models is a SolidWorks file. An
   update keeps a board that was stood up this way standing, and a new conversion of it says

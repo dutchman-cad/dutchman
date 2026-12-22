@@ -3895,8 +3895,11 @@ fn placement_of(document: &Value, id: &Value) -> [[f64; 4]; 4] {
 #[test]
 fn standing_up_turns_an_assembly_as_a_whole() {
     let _integration_test = crate::parallel_test();
-    // Read as core reads a Fusion design, the designs it inserts stating the other axis
-    // than the root's: the root's alone decides.
+    // Recorded as core records a Fusion design, from the root's statement. It never reads the
+    // inserted designs' axes, set to the other one here, so they cannot matter to this test.
+    // That core names an inserted design which disagrees with the root is covered by
+    // `an_inserted_design_that_states_another_up_axis_is_named` in dutchman-core's
+    // assembly/export.rs.
     let read_as = |root: UpAxis, inserted: UpAxis| {
         let mut model = nested();
         model.ir.up_axis = Some(root);

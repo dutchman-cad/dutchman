@@ -102,11 +102,13 @@ output with `--stand-up --replace`.
 Do not do that to a design that `watch` published: `watch` then finds a file that it did not
 write, and no longer replaces it. Instead:
 
-1. Stop `watch`.
-2. Run `watch` once on the same folders with `--once --settle 0 --stand-up`. The source does
-   not have to be saved again: this run also converts a source whose published design is lying
-   down. It stands up every design that it converts.
-3. Start `watch` as before.
+1. Move the published design file of that design out of the output folder. Keep it if you
+   changed the design: the new one does not have your changes.
+2. Then save the source again, so that its contents change. `watch` converts it anew, which
+   stands a Y-up design up. It does not have to be stopped, and no other design is affected.
+
+Do not use `watch --stand-up` for this: it turns every design that it converts, also a Z-up
+one.
 
 `watch` notes the orientation in its own state as well as in the link record, so it also keeps
 it with `--no-link-record`.

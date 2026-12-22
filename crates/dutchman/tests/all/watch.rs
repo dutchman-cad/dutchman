@@ -582,12 +582,13 @@ fn watch_keeps_an_orientation_without_a_record_and_says_how_to_change_it() {
     let inbox = root.path().join("in");
     let out = root.path().join("out");
     std::fs::create_dir_all(&inbox).unwrap();
-    let input = inbox.join("cube.f3d");
-    cube(&input);
-    let run = |extra: &[&str]| {
-        let mut args = vec!["--no-link-record"];
-        args.extend(extra);
-        let result = watch_with(&inbox, &out, "0", &args);
+    // A design that will turn out to be Y-up, and one that is Z-up.
+    let y_up = inbox.join("cube.f3d");
+    let z_up = inbox.join("flat.f3d");
+    cube(&y_up);
+    cube(&z_up);
+    let run = || {
+        let result = watch_with(&inbox, &out, "0", &["--no-link-record"]);
         assert!(
             result.status.success(),
             "{}",
@@ -596,37 +597,47 @@ fn watch_keeps_an_orientation_without_a_record_and_says_how_to_change_it() {
         assert!(!out.join("cube.link.json").exists());
         crate::sync::root_transform(&out.join("cube.sc"))
     };
-    let save_again = |entry: &str| {
+    let save_again = |input: &Path, entry: &str| {
         let saved = root.path().join("saved.f3d");
-        crate::sync::resave_adding(&input, &saved, entry);
-        std::fs::rename(saved, &input).unwrap();
+        crate::sync::resave_adding(input, &saved, entry);
+        std::fs::rename(saved, input).unwrap();
     };
-    let lying = run(&[]);
-    // Now the source states Y-up, as one read by an earlier Dutchman does today.
+    let lying = run();
+    // Now the sources state their axes, as one read by an earlier Dutchman does today.
+    let entry = |name: &str, axis: &str| {
+        serde_json::json!({
+            "id": format!("urn:x:{name}"), "name": name, "version": 1, "up_axis": axis,
+            "files": [{"path": format!("{name}.f3d")}], "references": [],
+        })
+    };
     std::fs::write(
         inbox.join("manifest.json"),
-        serde_json::to_vec(&serde_json::json!({"entries": [{
-            "id": "urn:x:cube", "name": "cube", "version": 1, "up_axis": "y",
-            "files": [{"path": "cube.f3d"}], "references": [],
-        }]}))
+        serde_json::to_vec(&serde_json::json!({
+            "entries": [entry("cube", "y"), entry("flat", "z")],
+        }))
         .unwrap(),
     )
     .unwrap();
-    save_again("zz-second.txt");
-    assert_eq!(run(&[]), lying);
+    save_again(&y_up, "zz-second.txt");
+    save_again(&z_up, "zz-second.txt");
+    assert_eq!(run(), lying);
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join("cube.report.json")).unwrap()).unwrap();
     let summary = report["up_axis"]["summary"].as_str().unwrap();
     assert!(
-        summary.contains("--once --settle 0 --stand-up"),
+        summary.contains("move its published design out of the output folder"),
         "{summary}"
     );
-    // The advised run stands it up, though the source was not saved again, and later saves
-    // keep it standing.
-    let upright = run(&["--stand-up"]);
+    // Follow the advice for the Y-up design: it stands up, and the Z-up one is not touched.
+    let flat = std::fs::read(out.join("flat.sc")).unwrap();
+    std::fs::rename(out.join("cube.sc"), root.path().join("moved.sc")).unwrap();
+    save_again(&y_up, "zz-third.txt");
+    let upright = run();
     assert_ne!(upright, lying);
-    save_again("zz-third.txt");
-    assert_eq!(run(&[]), upright);
+    assert_eq!(std::fs::read(out.join("flat.sc")).unwrap(), flat);
+    // Later saves keep it standing.
+    save_again(&y_up, "zz-fourth.txt");
+    assert_eq!(run(), upright);
 }
 
 // These inputs are built here; no external CAD files are needed for inbox lifecycle tests.
