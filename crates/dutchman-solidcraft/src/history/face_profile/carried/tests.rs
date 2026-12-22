@@ -168,6 +168,7 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
         .map(|(at, row)| (row["id"].as_u64().unwrap(), at.min(1)))
         .collect();
     let outcome = |kind: &str| FeatureOutcome {
+        body_unchecked: false,
         source_id: None,
         selected_face_ids: Vec::new(),
         fillet_order_evidence: None,

@@ -2294,6 +2294,7 @@ fn retain_unassigned_rows(model: &Model, rows: &Value, reported: &mut Vec<Featur
         };
         unproven |= status == FeatureStatus::Blocked;
         reported.push(FeatureOutcome {
+            body_unchecked: false,
             source_id: Some(id.to_owned()),
             selected_face_ids: Vec::new(),
             fillet_order_evidence: None,
