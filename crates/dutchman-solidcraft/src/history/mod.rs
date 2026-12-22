@@ -45,6 +45,7 @@ mod spatial;
 mod sweep;
 mod thin;
 mod thread;
+mod touching;
 mod wire;
 
 pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
@@ -2511,6 +2512,13 @@ fn map_into(
                             );
                         }
                     }
+                }
+                if let Some(reason) = mapped
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("_region_steps"))
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                {
+                    report.push(Severity::Info, describe(feature), reason);
                 }
                 history.mapped += 1;
                 let mut extras = Vec::new();

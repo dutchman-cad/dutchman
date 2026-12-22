@@ -971,3 +971,11 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+New-body extrusions of several resolved straight-sided sketch profiles group regions
+that overlap or share a boundary of positive length. Point contact leaves separate
+bodies. Each group starts a body and joins its remaining regions with the same
+length expression; later selections retain the group's result body name. The report
+states when one source extrusion becomes several target extrusions. Conflicting
+result body counts or unavailable result names stop this mapping. Curved, trimmed,
+unresolved, or nested region boundaries retain the existing representation.

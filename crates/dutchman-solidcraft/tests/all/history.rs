@@ -33263,3 +33263,71 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Two independently named synthetic rectangles covering the example cube's base.
+fn touching_rectangle_history() -> Model {
+    let mut wire = cube_wire_with_history(
+        10.0,
+        json!({"kind":"sketch_profiles","value":{"sketch":SKETCH,"profiles":[0,1]}}),
+        None,
+    );
+    let rectangles = [
+        [[0., 0.], [5., 0.], [5., 10.], [0., 10.]],
+        [[5., 0.], [10., 0.], [10., 10.], [5., 10.]],
+    ];
+    let mut entities = Vec::new();
+    let mut profiles = Vec::new();
+    for (region, points) in rectangles.iter().enumerate() {
+        let mut members = Vec::new();
+        for (edge, (a, b)) in points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .take(4)
+            .enumerate()
+        {
+            let key = u32::try_from(region * 4 + edge + 1).unwrap();
+            entities.push(line(key, *a, *b));
+            members
+                .push(json!({"entity":format!("f3d:model:sketch-entity#{key}"),"reversed":false}));
+        }
+        profiles.push(members);
+    }
+    wire["model"]["sketch_entities"] = json!(entities);
+    wire["model"]["sketches"][0]["profiles"] = json!(profiles);
+    wire["model"]["sketch_constraints"] = json!([]);
+    cube_model(&wire)
+}
+
+#[test]
+fn touching_regions_keep_the_same_length_expression() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &touching_rectangle_history(),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let extrusions: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .collect();
+    assert_eq!(extrusions.len(), 2, "{report:?}");
+    assert_eq!(extrusions[0]["operation"], "new_body");
+    assert_eq!(extrusions[1]["operation"], "join");
+    assert_eq!(extrusions[0]["extent"], extrusions[1]["extent"]);
+    assert_eq!(extrusions[1]["targets"], extrusions[0]["body_names"]);
+}
+
+#[test]
+fn solidcraft_verifies_touching_regions_as_one_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let (_, report) = convert(
+        &touching_rectangle_history(),
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    assert!(
+        matches!(report.outcome().unwrap().check, Check::Verified),
+        "{report:?}"
+    );
+}

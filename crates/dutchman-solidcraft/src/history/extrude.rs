@@ -521,7 +521,10 @@ pub(crate) fn map(
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
-            ("new_body", Some(end)) if ctx.sole_builder => {
+            ("new_body", Some(end))
+                if ctx.sole_builder
+                    && !super::touching::has_contact(reference, &sketch_id, ctx) =>
+            {
                 match super::cap::check(reference, ctx, &end) {
                     Ok(proven) => proven,
                     Err(reason) => {
@@ -640,6 +643,14 @@ pub(crate) fn map(
     }
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
+    }
+    if operation == "new_body"
+        && !surface
+        && !face_profile
+        && !spatial_profile
+        && out.get("thin").is_none()
+    {
+        super::touching::split(feature, reference, &sketch_id, &mut out, ctx)?;
     }
     Ok(out)
 }
