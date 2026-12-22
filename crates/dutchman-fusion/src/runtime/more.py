@@ -226,7 +226,8 @@ def _more_participants(ctx, row):
     """The bodies the step is limited to, or None for Fusion's own choice."""
     names = row.get('participants') or []
     if '*' in names:
-        return None
+        # Every body, including any Fusion would skip on its own.
+        return [body for body in ctx.root.bRepBodies if body.isSolid] or None
     if names:
         return [ctx.body(name) for name in names]
     return ctx.participants(row)
@@ -474,39 +475,117 @@ _MORE_HOLE_KINDS = {
 }
 
 
-def _more_hole_side(ctx, row, spots, normal, radius, blind):
-    """SolidCraft drills sketch points into the material: below the sketch if any is there."""
-    bodies = _more_participants(ctx, row)
-    if bodies is None:
-        bodies = [b for b in ctx.root.bRepBodies if b.isSolid]
-    inside = ctx.adsk.fusion.PointContainment.PointInsidePointContainment
-    helper = (1.0, 0.0, 0.0) if abs(normal[0]) < 0.9 else (0.0, 1.0, 0.0)
-    u = _more_unit(_more_cross(normal, helper))
-    v = _more_cross(normal, u)
+# Holes at sketch points, placed as SolidCraft places them: the side from the material at the
+# points, and each start moved along the axis onto the face it drills.
 
-    def material(spot, side):
-        probes = [spot]
-        for scale in (0.99, 1.01):
+def _more_contains(ctx, body, point):
+    # BRepBody.pointContainment is unverified.
+    return body.pointContainment(ctx.point(list(point)))
+
+
+def _more_ahead(ctx, bodies, spot, direction):
+    """(distance in mm, body token) of each face of `bodies` along `direction` from `spot`."""
+    tokens = set(body.entityToken for body in bodies)
+    hits = ctx.adsk.core.ObjectCollection.create()
+    # findBRepUsingRay is unverified.
+    faces = ctx.root.findBRepUsingRay(
+        ctx.point(list(spot)), ctx.vector(list(direction)),
+        ctx.adsk.fusion.BRepEntityTypes.BRepFaceEntityType, -1.0, False, hits)
+    found = []
+    for face, hit in zip(faces, hits):
+        along = _more_dot(_more_add3(_more_mm(hit), spot, -1.0), direction)
+        if face.body.entityToken in tokens and along > 1e-4:
+            found.append((along, face.body.entityToken))
+    return found
+
+
+def _more_drill_side(ctx, bodies, spots, normal):
+    """The side the holes drill to, whatever direction the row saved."""
+    inside = ctx.adsk.fusion.PointContainment.PointInsidePointContainment
+    down = tuple(-c for c in normal)
+    # Material that touches a point wins over material further away, the side below first.
+    for side in (down, normal):
+        for spot in spots:
+            beside = _more_add3(spot, side, 0.01)
+            if any(_more_contains(ctx, body, beside) == inside for body in bodies):
+                return side
+
+    def ahead(side):
+        return any(_more_ahead(ctx, bodies, spot, side) for spot in spots)
+    return down if ahead(down) or not ahead(normal) else normal
+
+
+def _more_from_inside(row, sketch_row):
+    """Whether a point inside a body moves back to its surface."""
+    if row.get('old_surface_start'):
+        return True
+    plane = sketch_row.get('plane') or {'type': 'origin'}
+    while plane.get('type') == 'flipped':
+        plane = plane['base']
+    return plane.get('type') in ('origin', 'face', 'custom', 'placed')
+
+
+def _more_hole_start(ctx, bodies, spot, direction, from_inside):
+    """How far along `direction` from its sketch point a hole starts, or None with no material."""
+    types = ctx.adsk.fusion.PointContainment
+    back = tuple(-c for c in direction)
+    places = [_more_contains(ctx, body, spot) for body in bodies]
+    within, outside = types.PointInsidePointContainment, types.PointOutsidePointContainment
+    # A point that is neither inside nor outside a body lies on it.
+    if (any(place not in (within, outside) for place in places)
+            or (not from_inside and within in places)):
+        return 0.0
+    best, material = None, False
+    for body, where in zip(bodies, places):
+        inside = where == within
+        hits = _more_ahead(ctx, [body], spot, back if inside else direction)
+        material = material or inside or bool(hits)
+        for distance, _ in hits:
+            if best is None or distance < abs(best):
+                best = -distance if inside else distance
+    if best is None:
+        return 0.0 if material else None
+    return best
+
+
+def _more_hole_gap(ctx, row, form, bodies, spots, direction, radius):
+    """The air between the sketch points and where the holes start, 0 when they start there."""
+    info = _more_sketch(ctx, row['points']['sketch'])[0]
+    from_inside = _more_from_inside(row, info.row)
+    starts = [_more_hole_start(ctx, bodies, spot, direction, from_inside) for spot in spots]
+    if row.get('depth') is not None and None in starts:
+        raise Unsupported('a blind hole has no material at one of its sketch points')
+    starts = [start for start in starts if start is not None]
+    if not starts:
+        raise Unsupported('no material was found at the hole sketch points')
+    if all(abs(start) <= 1e-4 for start in starts):
+        return 0.0
+    if min(starts) < 0:
+        raise Unsupported('a hole whose sketch point lies inside the body it starts on is not '
+                          'supported yet')
+    if max(starts) - min(starts) > 1e-4:
+        raise Unsupported('holes that start at different distances from their sketch are not '
+                          'supported yet')
+    if form.get('type') in ('counterbore', 'countersink'):
+        raise Unsupported('a counterbore or countersink hole from a sketch off its face is not '
+                          'supported yet')
+    # Fusion drills from the sketch, so nothing may stand in the bore on the way.
+    gap = starts[0]
+    helper = (1.0, 0.0, 0.0) if abs(direction[0]) < 0.9 else (0.0, 1.0, 0.0)
+    u = _more_unit(_more_cross(direction, helper))
+    v = _more_cross(direction, u)
+    inside = ctx.adsk.fusion.PointContainment.PointInsidePointContainment
+    for spot in spots:
+        for share in (0.1, 0.3, 0.5, 0.7, 0.9):
             for k in range(8):
                 turn = math.pi * k / 4
-                probes.append(_more_add3(
-                    _more_add3(spot, u, radius * scale * math.cos(turn)),
-                    v, radius * scale * math.sin(turn)))
-        for probe in probes:
-            point = ctx.point(list(_more_add3(probe, normal, side * 0.01)))
-            # BRepBody.pointContainment is unverified.
-            if any(body.pointContainment(point) == inside for body in bodies):
-                return True
-        return False
-
-    for side in (-1.0, 1.0):
-        found = [material(spot, side) for spot in spots]
-        if any(found):
-            # A blind hole that starts in the air is not the hole SolidCraft drilled.
-            if blind and not all(found):
-                raise Unsupported('a blind hole has no material at one of its sketch points')
-            return tuple(side * c for c in normal)
-    raise Unsupported('no material was found on either side of the hole sketch')
+                probe = _more_add3(_more_add3(spot, direction, gap * share),
+                                   u, radius * 0.99 * math.cos(turn))
+                probe = _more_add3(probe, v, radius * 0.99 * math.sin(turn))
+                if any(_more_contains(ctx, body, probe) == inside for body in bodies):
+                    raise Unsupported('something stands between the hole sketch and the face '
+                                      'the holes start on')
+    return gap
 
 
 @_more_checked('hole', ('position', 'direction', 'diameter', 'depth', 'hole', 'points', 'to',
@@ -514,8 +593,8 @@ def _more_hole_side(ctx, row, spots, normal, radius, blind):
                         'position_in_component', 'participants', 'clearance', 'hardware'),
                {'at': (None,), 'from_position': (False,), 'modeled': (False,),
                 'auto_thread_diameter': (False,), 'to_ref': (None,), 'references': ([],),
-                'measure_from': ('entry_face',), 'far': (None,), 'old_surface_start': (False,),
-                'mirror_outward': (False,)})
+                'measure_from': ('entry_face',), 'far': (None,),
+                'old_surface_start': (False, True), 'mirror_outward': (False,)})
 def step_hole(ctx, row):
     form = row.get('hole') or {'type': 'simple'}
     kind = form.get('type')
@@ -545,6 +624,7 @@ def step_hole(ctx, row):
     else:
         inp = features.createSimpleInput(diameter)
     selection = row.get('points')
+    gap = 0.0
     if selection is not None:
         # As in SolidCraft, holes at sketch points take their places and side from the sketch, so
         # the saved "position" and "direction" are not read.
@@ -561,10 +641,13 @@ def step_hole(ctx, row):
             raise Unsupported('the hole has no sketch points')
         normal = tuple(info.normal)
         radius = ctx.number(row['diameter'], 'mm') / 2
-        blind = row.get('depth') is not None
-        direction = _more_hole_side(ctx, row, spots, normal, radius, blind)
+        bodies = _more_participants(ctx, row)
+        if bodies is None:
+            bodies = [b for b in ctx.root.bRepBodies if b.isSolid]
+        direction = _more_drill_side(ctx, bodies, spots, normal)
         if selection.get('flip'):
             direction = tuple(-c for c in direction)
+        gap = _more_hole_gap(ctx, row, form, bodies, spots, direction, radius)
         _more_ok(inp.setPositionBySketchPoints(ctx.collection(points)))
         # Fusion drills against the sketch normal unless told otherwise (isDefaultDirection and
         # the sketch's xDirection and yDirection are unverified).
@@ -573,8 +656,8 @@ def step_hole(ctx, row):
         if _more_dot(direction, fusion_normal) > 0:
             inp.isDefaultDirection = False
     else:
-        # The start must be on a face of the design as built, so "position_in_component" changes
-        # nothing here.
+        # The start must be on a face of the design as built, so "position_in_component" and
+        # "old_surface_start", which say how a start off a face moves, change nothing here.
         position = row['position']
         direction = _more_unit([ctx.number(c, '') for c in row['direction']])
         face = ctx.face_at(position)
@@ -592,6 +675,9 @@ def step_hole(ctx, row):
     elif depth is not None:
         # SolidCraft's holes have a flat bottom unless a tip angle is saved.
         inp.tipAngle = ctx.value(form.get('tip_angle') or '180', 'deg')
+        if gap:
+            # The depth counts from the face, and Fusion counts from the sketch.
+            depth = '(%s) + %r mm' % (_more_source(ctx, depth), round(gap, 6))
         _more_ok(inp.setDistanceExtent(ctx.value(depth, 'mm')))
     else:
         _more_ok(inp.setAllExtent(ctx.adsk.fusion.ExtentDirections.PositiveExtentDirection))
@@ -1348,7 +1434,8 @@ def step_loft(ctx, row):
         inp.centerLineOrRails.addCenterLine(
             _more_sketch_path(ctx, centerline['sketch'], centerline['curves']))
     inp.isSolid = True
-    bodies = _more_participants(ctx, row)
+    new = (row.get('operation') or 'new_body') == 'new_body'
+    bodies = None if new else _more_participants(ctx, row)
     if bodies is not None:
         inp.participantBodies = bodies  # unverified on lofts
     return _more_add(ctx, features, inp)
@@ -1385,7 +1472,8 @@ def step_sweep(ctx, row):
     for rail in rails:
         _more_walk('rail', rail, ('sketch', 'curves'))
         inp.guideRail = _more_sketch_path(ctx, rail['sketch'], rail['curves'])  # unverified
-    bodies = _more_participants(ctx, row)
+    new = (row.get('operation') or 'new_body') == 'new_body'
+    bodies = None if new else _more_participants(ctx, row)
     if bodies is not None:
         inp.participantBodies = bodies  # unverified on sweeps
     return _more_add(ctx, features, inp)

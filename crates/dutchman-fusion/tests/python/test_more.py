@@ -73,6 +73,7 @@ class Body:
         self.isSolid = True
         self.inside = inside or (lambda p: False)
         self.center, self.volume, self.name = center, volume, name
+        self.box = None
         self.preciseBoundingBox = NS(minPoint=cm([c - 1 for c in center]),
                                      maxPoint=cm([c + 1 for c in center]))
 
@@ -80,7 +81,46 @@ class Body:
         return NS(centerOfMass=cm(self.center), volume=self.volume)
 
     def pointContainment(self, point):
-        return 'in' if self.inside((point.x * 10, point.y * 10, point.z * 10)) else 'out'
+        at = (point.x * 10, point.y * 10, point.z * 10)
+        if self.box:
+            low, high = self.box
+            if not all(low[i] - 1e-6 <= at[i] <= high[i] + 1e-6 for i in range(3)):
+                return 'out'
+            on = any(min(abs(at[i] - low[i]), abs(at[i] - high[i])) < 1e-6 for i in range(3))
+            return 'on' if on else 'in'
+        return 'in' if self.inside(at) else 'out'
+
+
+def block(low, high):
+    """A box body in mm, which rays can hit."""
+    body = Body()
+    body.box = (low, high)
+    return body
+
+
+class Hits(list):
+    def add(self, item):
+        self.append(item)
+
+
+def cast(bodies, point, vector, hits):
+    """The faces of the box bodies that a ray along a world axis meets."""
+    start = (point.x * 10, point.y * 10, point.z * 10)
+    way = (vector.x, vector.y, vector.z)
+    axis = max(range(3), key=lambda i: abs(way[i]))
+    faces = []
+    for body in bodies:
+        if not body.box:
+            continue
+        low, high = body.box
+        if not all(low[i] <= start[i] <= high[i] for i in range(3) if i != axis):
+            continue
+        for level in (low[axis], high[axis]):
+            along = (level - start[axis]) * way[axis]
+            if along >= 0:
+                faces.append(NS(body=body))
+                hits.add(cm([start[i] + way[i] * along for i in range(3)]))
+    return faces
 
 
 class Features:
@@ -236,11 +276,16 @@ class Context:
                        xConstructionAxis=NS(direction=(1, 0, 0)),
                        yConstructionAxis=NS(direction=(0, 1, 0)),
                        zConstructionAxis=NS(direction=(0, 0, 1)))
+        self.root.findBRepUsingRay = (
+            lambda point, way, kind, tolerance, visible, hits:
+            cast(self.root.bRepBodies, point, way, hits))
         fusion = ENUM(
             FeatureHealthStates=NS(HealthyFeatureHealthState=HEALTHY),
             DesignTypes=NS(DirectDesignType='direct'),
             PointContainment=NS(PointInsidePointContainment='in',
-                                PointOutsidePointContainment='out'),
+                                PointOutsidePointContainment='out',
+                                PointOnPointContainment='on'),
+            BRepEntityTypes=NS(BRepFaceEntityType='face'),
             PatternDistanceType=NS(SpacingPatternDistanceType='spacing',
                                    ExtentPatternDistanceType='extent'),
             SurfaceContinuityTypes=NS(CurvatureSurfaceContinuityType='g2'),
@@ -249,6 +294,7 @@ class Context:
             CalculationAccuracy=NS(VeryHighCalculationAccuracy='very high'),
             ChamferCornerTypes=NS(MiterChamferCornerType='miter'))
         self.adsk = NS(fusion=fusion, core=NS(SurfaceTypes=NS(CylinderSurfaceType='cylinder'),
+                                              ObjectCollection=NS(create=Hits),
                                               Curve3DTypes=NS(Line3DCurveType='line')))
         self.design = NS(designType='parametric', findEntityByToken=lambda t: [self.tokens[t]])
         self.app = NS()
@@ -283,6 +329,9 @@ class Context:
 
     def point(self, xyz):
         return cm(xyz)
+
+    def vector(self, xyz):
+        return Point(*xyz)
 
     def edge_at(self, xyz, ref=None):
         self.refs.append(ref)
@@ -546,7 +595,9 @@ class Hole(Case):
         self.assertEqual(self.holes.inputs[-1].named('setOneSideToExtent'), [('floor', False)])
 
     def points(self, below, **extra):
-        self.ctx.add_body('Body1', lambda p: p[2] < 0 if below else p[2] > 0)
+        # The sketch is on XY, and the plate is on one side of it.
+        low, high = (-10, -10, -10 if below else 0), (20, 20, 0 if below else 10)
+        self.ctx.root.bRepBodies.append(block(low, high))
         self.ctx.add_sketch(3, points=[{'id': 'p1', 'pos': [5, 5]}])
         row = hole_row(points=dict({'sketch': 3, 'ids': ['p1']}, **extra))
         run(self.ctx, 'hole', **row)
@@ -558,6 +609,7 @@ class Hole(Case):
         self.assertTrue(self.points(below=True))
 
     def test_sketch_points_drill_up_when_the_material_is_above(self):
+        # The saved direction points down, and SolidCraft does not read it.
         self.assertFalse(self.points(below=False))
 
     def test_sketch_points_flip(self):
@@ -841,6 +893,83 @@ def shift(x, y=0, z=0):
     return lambda p: (p[0] + x, p[1] + y, p[2] + z)
 
 
+class SketchHoles(Case):
+    """Holes at points of a sketch on XY, starting where SolidCraft starts them."""
+
+    def drill(self, *bodies, plane=None, **extra):
+        self.ctx.root.bRepBodies.extend(bodies)
+        self.ctx.add_sketch(3, points=[{'id': 'p1', 'pos': [0, 0]}])
+        if plane:
+            self.ctx.sketches[3].row['plane'] = plane
+        row = hole_row(points={'sketch': 3, 'ids': ['p1']})
+        row.update(extra)
+        run(self.ctx, 'hole', **{k: v for k, v in row.items() if v is not None})
+        return self.ctx.features.holeFeatures.inputs[-1]
+
+    def plate(self, low, high):
+        return block((-10, -10, low), (10, 10, high))
+
+    def test_a_depth_counts_from_the_face_below_the_sketch(self):
+        inp = self.drill(self.plate(-12, -2))
+        self.assertEqual(inp.named('setDistanceExtent')[0][0][1], '(6 mm) + 2.0 mm')
+
+    def test_a_through_hole_from_above_needs_no_change(self):
+        inp = self.drill(self.plate(-12, -2), depth=None)
+        self.assertTrue(inp.named('setAllExtent'))
+
+    def test_a_point_on_the_face_keeps_its_depth(self):
+        inp = self.drill(self.plate(-10, 0))
+        self.assertEqual(inp.named('setDistanceExtent')[0][0][1], '6 mm')
+
+    def test_a_point_inside_a_body_moves_back_and_is_refused(self):
+        self.refused_drill('inside the body', self.plate(-5, 5))
+
+    def test_a_point_inside_stays_on_an_offset_plane(self):
+        inp = self.drill(self.plate(-5, 5), plane={'type': 'offset'})
+        self.assertEqual(inp.named('setDistanceExtent')[0][0][1], '6 mm')
+
+    def test_old_surface_start_moves_it_on_any_plane(self):
+        self.refused_drill('inside the body', self.plate(-5, 5), plane={'type': 'offset'},
+                           old_surface_start=True)
+
+    def test_recessed_forms_off_the_face_are_refused(self):
+        self.refused_drill('off its face', self.plate(-12, -2),
+                           hole={'type': 'counterbore', 'cb_diameter': '9', 'cb_depth': '2'})
+
+    def test_something_in_the_gap_is_refused(self):
+        # A lip beside the bore, which the ray from the point passes.
+        self.refused_drill('stands between', self.plate(-12, -4),
+                           block((1, -10, -2), (10, 10, -1)))
+
+    def test_participants_choose_the_side_and_every_body(self):
+        above, below = self.plate(0, 10), self.plate(-10, 0)
+        self.ctx.bodies.update(Top=above)
+        inp = self.drill(above, below, participants=['Top'])
+        self.assertEqual(inp.participantBodies, [above])
+        self.assertFalse(inp.isDefaultDirection)
+        self.setUp()
+        inp = self.drill(above, below, participants=['*'])
+        self.assertEqual(inp.participantBodies, [above, below])
+
+    def refused_drill(self, message, *bodies, **extra):
+        with self.assertRaisesRegex(Unsupported, message):
+            self.drill(*bodies, **extra)
+
+
+class ResavedDesigns(Case):
+    def test_piece_order_settings_only_name_things(self):
+        self.ctx.edges[tuple(A)] = Edge('a')
+        run(self.ctx, 'fillet', edges=[A], radius='1 mm', shell_piece_order=True,
+            kernel_piece_order=True, least_face_piece_order=True, plain_face_names=True,
+            pattern_names_in_order=True)
+
+    def test_other_settings_are_refused_by_name(self):
+        self.ctx.faces[(0, 0, 10)] = Face((0, 0, 1))
+        self.refused('hole', 'mirror_outward', **hole_row(mirror_outward=True))
+        self.refused('hole', 'measure_from', **hole_row(measure_from='position'))
+        self.refused('fillet', 'participants', edges=[A], radius='1', participants=['*'])
+
+
 class BodyNamesByPlace(Case):
     def row(self, count='3', **extra):
         return dict(dict(features=[], bodies=['Body1'], body_names=['Body1 (2)', 'Body1 (3)'],
@@ -995,8 +1124,8 @@ class PathPattern(Case):
 
 class Findings(Case):
     def hole_at(self, **extra):
-        # Material only below x = 0, so the second sketch point is over air.
-        self.ctx.add_body('Body1', lambda p: p[2] < 0 and p[0] < 7)
+        # The second sketch point is over air.
+        self.ctx.root.bRepBodies.append(block((-7, -7, -10), (7, 7, 0)))
         self.ctx.add_sketch(3, points=[{'id': 'p1', 'pos': [0, 0]}, {'id': 'p2', 'pos': [20, 0]}])
         return hole_row(points={'sketch': 3, 'ids': ['p1', 'p2']}, **extra)
 
