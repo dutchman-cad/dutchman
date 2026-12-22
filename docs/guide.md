@@ -810,9 +810,6 @@ This page used to hold everything. Each part now has its own page:
 If an upload exceeds the server’s limit, the message names the limit and gives a local
 conversion command. See [upload limits](web.md#uploads).
 
-If an upload exceeds the server’s limit, the message names the limit and gives a local
-conversion command. See [upload limits](web.md#uploads).
-
 ### SolidCraft (optional, recommended)
 
 [SolidCraft (optional, recommended)](install.md#solidcraft-optional-recommended)
