@@ -1047,6 +1047,22 @@ impl Plan {
             }
             return;
         }
+        // A Fusion Sketch item that places no sketch has no plane or curves to read. It
+        // stays a sketch row, so it does not stop the history.
+        if refusal.is_none()
+            && id.starts_with("f3d:")
+            && kind(operation) == Some("unresolved")
+            && payload(operation).get("family").and_then(Value::as_str) == Some("sketch")
+        {
+            let mut row = out.row(&header);
+            set_operation(
+                &mut row,
+                json!({"kind":"sketch","value":{"sketch":{"kind":"unresolved"}}}),
+            );
+            out.rolled_back += usize::from(header.rolled_back);
+            out.features.push(row);
+            return;
+        }
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
                 Some(reason) => Err(reason),

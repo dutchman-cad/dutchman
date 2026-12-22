@@ -103,6 +103,8 @@ pub(crate) fn map(
 
     let mut builder = Builder::default();
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    // Curves and points written that no longer follow the model geometry they came from.
+    let (mut frozen_curves, mut frozen_points) = (0_usize, 0_usize);
     for entity in ctx
         .arena("spatial_sketch_entities")
         .iter()
@@ -120,6 +122,15 @@ pub(crate) fn map(
             }
         }
         if builder.wires.len() > before
+            && entity.get("frozen").and_then(Value::as_bool) == Some(true)
+        {
+            if geometry.get("kind").and_then(Value::as_str) == Some("point") {
+                frozen_points += 1;
+            } else {
+                frozen_curves += 1;
+            }
+        }
+        if builder.wires.len() > before
             && entity.get("construction").and_then(Value::as_bool) == Some(true)
         {
             builder.construction += 1;
@@ -132,6 +143,29 @@ pub(crate) fn map(
             format!(
                 "{count} {} left out: {why}",
                 if *count == 1 { "curve" } else { "curves" }
+            ),
+        );
+    }
+    let frozen = frozen_curves + frozen_points;
+    if frozen > 0 {
+        let what = match (frozen_curves, frozen_points) {
+            (1, 0) => "curve",
+            (_, 0) => "curves",
+            (0, 1) => "point",
+            (0, _) => "points",
+            _ => "curves and points",
+        };
+        let after = if frozen == 1 {
+            "it; it does"
+        } else {
+            "them; they do"
+        };
+        report.push(
+            Severity::Info,
+            subject.clone(),
+            format!(
+                "{frozen} 3D sketch {what} made from model geometry kept where the source last \
+                 solved {after} not follow model changes"
             ),
         );
     }

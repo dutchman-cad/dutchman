@@ -2444,15 +2444,29 @@ fn map_into(
             // The source states no plane or 3D curves for this sketch (a Fusion sketch on a
             // non-planar face reads this way). Later features name the curves they use
             // directly, so they still map; only this sketch is a loss.
-            let reason =
-                "a sketch whose plane or 3D curves the source does not state is not supported yet";
+            // A Fusion item that places no sketch reads the same whether the source or
+            // the reader lacks it, and leaves later features no curves of its own.
+            let unread = !missing_plane
+                && feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("f3d:"));
+            let (reason, after) = if unread {
+                (
+                    "a sketch with no plane or curves that could be read is not supported yet",
+                    "",
+                )
+            } else {
+                (
+                    "a sketch whose plane or 3D curves the source does not state is not supported yet",
+                    "; later features that use its curves continue with them",
+                )
+            };
             report.push_coded(
                 Severity::Degraded,
                 describe(feature),
                 "history/sketch-unresolved",
-                format!(
-                    "sketch left out: {reason}; later features that use its curves continue with them"
-                ),
+                format!("sketch left out: {reason}{after}"),
             );
             out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             unresolved_sketches = true;

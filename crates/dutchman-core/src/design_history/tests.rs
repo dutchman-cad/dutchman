@@ -3860,6 +3860,26 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
 }
 
 #[test]
+fn only_a_fusion_sketch_item_that_places_no_sketch_stays_a_sketch_row() {
+    let operation = json!({"kind":"unresolved",
+        "value":{"family":"sketch","native_options":{},"source_settings":{}}});
+    for (id, unprojected, kind) in [
+        ("f3d:design:feature#1", 0, "sketch"),
+        ("test:design:feature#1", 1, "native"),
+    ] {
+        let item = json!({"id":id,"name":"Sketch","definition":{"operation":operation}});
+        let ir = design_only(vec![item], Vec::new(), None);
+        let mut report = Report::default();
+        let (projected, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(counts.unprojected, unprojected, "{id}: {report:?}");
+        assert_eq!(
+            projected["features"][0]["definition"]["value"]["kind"], kind,
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn refused_operations_name_only_the_typed_kind_or_family() {
     for (operation, expected) in [
         (

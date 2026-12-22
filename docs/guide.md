@@ -1522,8 +1522,8 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
-A sketch whose plane or 3D curves the source does not state (a Fusion sketch on a non-planar
-face can read this way) is left out with the Degraded loss `history/sketch-unresolved` instead
+A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
+plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Later features that name the sketch's curves directly still map with
 them; one that needs curves the source does not give stops with its own reason.
 This also applies to planar sketch records with unresolved attachments. With reference sketches
