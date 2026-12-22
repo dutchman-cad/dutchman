@@ -129,7 +129,7 @@ fn written(
             report.push(
                 Severity::Degraded,
                 "finished shape",
-                format!("{why}. Without it, steps that cannot be rebuilt cannot come in as the finished shape"),
+                format!("{why}. Without it, steps that cannot be rebuilt cannot come in as the finished shape, and nothing that is rebuilt is compared with it"),
             );
             None
         }

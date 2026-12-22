@@ -1,17 +1,19 @@
 //! The macro for a history read from a saved design, where there is no decoded model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use dutchman_core::{Check, Error, FeatureStatus, Mode, Outcome, Report, Severity};
+use dutchman_core::{Check, Error, FeatureOutcome, FeatureStatus, Mode, Outcome, Report, Severity};
 use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, run, FreeCadWriter, SHOW};
+use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
-const RUN_ALONE: &str =
-    "run the macro in FreeCAD; there is no finished shape to compare the rebuild with";
+const RUN_ALONE: &str = concat!(
+    "nothing was compared, because there is no finished shape; ",
+    "run the macro in FreeCAD and check the model yourself"
+);
 
 impl FreeCadWriter {
     /// Writes the macro for `mapping`. With `finished`, its STEP is embedded, the rebuild is
@@ -40,7 +42,10 @@ impl FreeCadWriter {
                 .features
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|rows| prepared(rows, parameters))
+                .and_then(|rows| {
+                    let bounds = finished.map(|finished| finished.bbox_mm);
+                    prepared(rows, parameters, bounds, &mapping.outcomes)
+                })
                 .and_then(|rows| {
                     multi = rows
                         .iter()
@@ -108,6 +113,13 @@ impl FreeCadWriter {
             script.push_str(&run::record(name)?);
         }
         script.push_str(SHOW);
+        if finished.is_none() {
+            script.push_str("App.Console.PrintWarning(");
+            script.push_str(&generate::quoted(
+                "Nothing was compared: there is no finished shape. Check the model yourself.\n",
+            )?);
+            script.push_str(")\n");
+        }
 
         let mut features = mapping.outcomes.clone();
         if let Err(reason) = &generated {
@@ -149,10 +161,18 @@ impl FreeCadWriter {
     }
 }
 
-/// The rows as the generator takes them: expressions as values, symmetric distances as totals,
+/// The rows as the generator takes them: boxes and cylinders as sketches and extrudes,
+/// expressions as values, symmetric distances as totals,
 /// patterned features by name, axes as lines, and offset planes as custom ones. Refuses what
-/// the generator would silently get wrong.
-fn prepared(rows: &[Value], parameters: &[SavedParameter]) -> Result<Vec<Value>, String> {
+/// the generator would silently get wrong. `bounds` is the finished shape's box, when there is
+/// a finished shape to compare the rebuild with. `outcomes` names every step of the design, so
+/// that a new sketch takes an id none of them has.
+fn prepared(
+    rows: &[Value],
+    parameters: &[SavedParameter],
+    bounds: Option<Bounds>,
+    outcomes: &[FeatureOutcome],
+) -> Result<Vec<Value>, String> {
     let names: HashMap<u64, String> = rows
         .iter()
         .filter_map(|row| {
@@ -165,22 +185,131 @@ fn prepared(rows: &[Value], parameters: &[SavedParameter]) -> Result<Vec<Value>,
     if rows.iter().all(|row| kind_of(row) == "sketch") {
         return Err("the part has no feature to rebuild".to_owned());
     }
-    let mut rows = evaluated_rows(rows, parameters)?;
+    let mut taken: HashSet<String> = names.values().cloned().collect();
+    // A step left out, or one already deleted, may still be named by a later one.
+    let mut last = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.source_id.as_deref()?.parse::<u64>().ok())
+        .chain(rows.iter().map(|row| named_ids(row, false)))
+        .max()
+        .unwrap_or(0);
     let mut sketches: HashMap<u64, Value> = HashMap::new();
-    for row in &mut rows {
+    let mut ready = Vec::new();
+    // What a hole placed by position is placed by.
+    let mut solids = Vec::new();
+    let mut cut = false;
+    for row in evaluated_rows(rows, parameters)? {
         let name = row
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("feature")
             .to_owned();
-        adapt(row, &names, &sketches).map_err(|why| format!("feature {name:?}: {why}"))?;
-        if kind_of(row) == "sketch" {
-            if let Some(id) = row.get("id").and_then(Value::as_u64) {
-                sketches.insert(id, row.clone());
+        let named = |why: String| format!("feature {name:?}: {why}");
+        let kind = kind_of(&row).to_owned();
+        let takes = matches!(
+            row.get("operation").and_then(Value::as_str),
+            Some("cut" | "intersect")
+        );
+        let placed = kind == "hole" && row.get("points").is_none();
+        // Each new step, and whether it still has to be adapted.
+        let steps = if matches!(kind.as_str(), "box" | "cylinder") || placed {
+            let keys = if placed {
+                PLACED_HOLE
+            } else {
+                used(&kind).unwrap_or_default()
+            };
+            only(&row, keys, NEUTRAL).map_err(named)?;
+            last = last
+                .checked_add(1)
+                .ok_or_else(|| named("the design has no id left".to_owned()))?;
+            let mut label = format!("{name} sketch");
+            while !taken.insert(label.clone()) {
+                label.push('_');
             }
+            if placed {
+                if let Some(hole) = row.get("hole") {
+                    only(hole, &HOLE_FORM, &[]).map_err(named)?;
+                }
+                let before = holes::Before {
+                    solids: &solids,
+                    cut,
+                    bounds,
+                };
+                let [sketch, hole] = holes::split(&row, last, &label, &before).map_err(named)?;
+                vec![(sketch, true), (hole, false)]
+            } else {
+                let [sketch, extrude] = primitives::split(&row, last, &label).map_err(named)?;
+                if !takes {
+                    solids.push(row);
+                }
+                vec![(sketch, true), (extrude, true)]
+            }
+        } else {
+            vec![(row, true)]
+        };
+        cut |= takes;
+        for (mut row, adapted) in steps {
+            if adapted {
+                adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
+            }
+            if kind_of(&row) == "sketch" {
+                if let Some(id) = row.get("id").and_then(Value::as_u64) {
+                    sketches.insert(id, row.clone());
+                }
+            }
+            ready.push(row);
         }
     }
-    Ok(rows)
+    Ok(ready)
+}
+
+/// The settings of a hole placed by position that the sketch point it becomes stands for, or
+/// that only record how it was sized.
+const PLACED_HOLE: &[&str] = &[
+    "position",
+    "at",
+    "from_position",
+    "position_in_component",
+    "diameter",
+    "depth",
+    "direction",
+    "hole",
+    "operation",
+    "clearance",
+];
+
+/// What the form of a placed hole may say, counterbores and countersinks included, so that they
+/// are refused by their own names.
+const HOLE_FORM: [&str; 8] = [
+    "type",
+    "tip_angle",
+    "cb_diameter",
+    "cb_depth",
+    "cs_diameter",
+    "cs_angle",
+    "bridge",
+    "head_clearance",
+];
+
+/// The largest step id `value` has or refers to. `naming` says it stands where a step is named.
+fn named_ids(value: &Value, naming: bool) -> u64 {
+    match value {
+        Value::Number(id) if naming => id.as_u64().unwrap_or(0),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| named_ids(item, naming))
+            .max()
+            .unwrap_or(0),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                let names = matches!(key.as_str(), "id" | "sketch" | "path_sketch" | "features");
+                named_ids(value, names)
+            })
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    }
 }
 
 fn kind_of(row: &Value) -> &str {
@@ -210,6 +339,16 @@ const NEUTRAL: &[&str] = &[
 fn used(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
         "sketch" => &["plane", "sketch"],
+        "box" => &[
+            "corner",
+            "length",
+            "width",
+            "height",
+            "operation",
+            "centred",
+            "turn",
+        ],
+        "cylinder" => &["base", "axis", "radius", "height", "operation"],
         "extrude" => &["sketch", "profiles", "extent", "operation"],
         "revolve" => &[
             "sketch",
@@ -272,11 +411,15 @@ fn only(value: &Value, keys: &[&str], neutral: &[&str]) -> Result<(), String> {
         Value::String(s) => s.is_empty(),
         _ => false,
     };
-    match fields.iter().find(|(key, v)| {
-        !keys.contains(&key.as_str()) && !neutral.contains(&key.as_str()) && !unset(v)
-    }) {
+    let refused = fields.iter().find(|(key, v)| {
         // What format 5 gave old features: every body, which is what they did.
-        Some((key, v)) if key == "participants" && *v == json!(["*"]) => Ok(()),
+        let every_body = *key == "participants" && **v == json!(["*"]);
+        !keys.contains(&key.as_str())
+            && !neutral.contains(&key.as_str())
+            && !unset(v)
+            && !every_body
+    });
+    match refused {
         Some((key, _)) => Err(format!("its {key} setting is not supported yet")),
         None => Ok(()),
     }
@@ -286,6 +429,7 @@ fn adapt(
     row: &mut Value,
     names: &HashMap<u64, String>,
     sketches: &HashMap<u64, Value>,
+    bounds: Option<Bounds>,
 ) -> Result<(), String> {
     let kind = kind_of(row).to_owned();
     // The generator names any other kind it does not write.
@@ -301,16 +445,34 @@ fn adapt(
                 *plane = json!({"type": "custom", "plane":
                     {"origin": frame.origin, "x_dir": frame.x, "y_dir": frame.y}});
             }
-        }
-        "extrude" => extrude(row.get_mut("extent").ok_or("it has no extent")?)?,
-        "revolve" => revolve(row, sketches)?,
-        "hole" => {
-            if row.get("points").is_none() {
-                return Err("holes placed without a sketch point are not supported yet".to_owned());
+            if let Some(sketch) = row.get_mut("sketch") {
+                loops::join_ends(sketch);
+                loops::drop_joined_tangents(sketch);
             }
+        }
+        "extrude" => {
+            profiles(row, sketches)?;
+            let cut = row.get("operation").and_then(Value::as_str) == Some("cut");
+            let extent = row.get_mut("extent").ok_or("it has no extent")?;
+            // How far a through-all join reaches, which says nothing about a cut.
+            if let Some(fields) = extent.as_object_mut().filter(|_| cut) {
+                fields.remove("through_all_to_corner");
+            }
+            extrude(extent)?;
+        }
+        "revolve" => {
+            profiles(row, sketches)?;
+            // The rows hold values already, so the axis needs none to be looked up.
+            if !revolve::aim(row, sketches, &BTreeMap::new())? {
+                return Err("its profile does not lie on one side of the axis".to_owned());
+            }
+        }
+        "sweep" => profiles(row, sketches)?,
+        "hole" => {
             if let Some(hole) = row.get("hole") {
                 only(hole, &["type", "tip_angle"], &[])?;
             }
+            drill(row, sketches, bounds)?;
         }
         "pattern" => {
             let layout = row.get("pattern").ok_or("it has no layout")?;
@@ -388,13 +550,96 @@ fn millimeters(value: &Value) -> Option<f64> {
     value.as_str()?.strip_suffix(" mm")?.parse().ok()
 }
 
-type Vector = [f64; 3];
-
-fn minus(a: Vector, b: Vector) -> Vector {
-    let [a0, a1, a2] = a;
-    let [b0, b1, b2] = b;
-    [a0 - b0, a1 - b1, a2 - b2]
+/// Writes the profile choice the way the macro takes it. SolidCraft's "every profile" fills a
+/// loop inside another, and its drawn material keeps it as a hole, which is what FreeCAD makes
+/// of a whole sketch. Neither is taken where the loops cannot be told apart.
+fn profiles(row: &mut Value, sketches: &HashMap<u64, Value>) -> Result<(), String> {
+    let chosen = row.pointer("/profiles/type").and_then(Value::as_str);
+    let drawn = match chosen {
+        Some("drawn_material") => true,
+        Some("all") | None => false,
+        _ => return Ok(()),
+    };
+    let filled = row
+        .get("sketch")
+        .and_then(Value::as_u64)
+        .and_then(|id| sketches.get(&id)?.get("sketch"))
+        .map(|sketch| loops::outermost(sketch, drawn))
+        .transpose()?
+        .flatten();
+    let choice = match filled {
+        Some(loops) => json!({"type": "curves", "loops": loops}),
+        None if drawn => json!({"type": "all"}),
+        None => return Ok(()),
+    };
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("profiles".into(), choice);
+    }
+    Ok(())
 }
+
+/// How near (mm) a sketch plane must be to a side of the finished box to count as on it.
+const ON_BOUNDS: f64 = 1e-3;
+
+/// Sets the way a hole at sketch points drills, which SolidCraft takes from the material and not
+/// from the saved direction, unless it is a single hole snapped to its point. Without solids here,
+/// the finished box says which side of the sketch plane can hold material, and the comparison
+/// in the macro checks the result.
+fn drill(
+    row: &mut Value,
+    sketches: &HashMap<u64, Value>,
+    bounds: Option<Bounds>,
+) -> Result<(), String> {
+    let [low, high] = bounds.ok_or(
+        "holes at sketch points without a finished shape to check them are not supported yet",
+    )?;
+    let points = row.get("points").ok_or("it has no points")?;
+    let set = |key: &str| points.get(key).and_then(Value::as_bool) == Some(true);
+    let plane = points
+        .get("sketch")
+        .and_then(Value::as_u64)
+        .and_then(|id| sketches.get(&id)?.get("plane"))
+        .ok_or("its sketch is missing")?;
+    let frame = Frame::of(plane)?;
+    let normal = frame.normal();
+    let length = dot(normal, normal).sqrt();
+    if length < 1e-9 {
+        return Err("sketches on this kind of plane are not supported yet".to_owned());
+    }
+    let normal = normal.map(|n| n / length);
+    // The least and the most of the box along `axis`.
+    let reach = |axis: Vector| {
+        let mut ends = (0.0, 0.0);
+        for ((a, l), h) in axis.into_iter().zip(low).zip(high) {
+            ends.0 += (a * l).min(a * h);
+            ends.1 += (a * l).max(a * h);
+        }
+        ends
+    };
+    let direction = if set("single") {
+        vector(row.get("direction")).ok_or("it has no direction")?
+    } else {
+        // Into the material below the plane first, as SolidCraft looks, unless there is none.
+        let under = dot(frame.origin, normal) > reach(normal).0 + ON_BOUNDS;
+        let toward = if under != set("flip") { -1.0 } else { 1.0 };
+        normal.map(|n| n * toward)
+    };
+    // SolidCraft moves a start in the air on to the first face and counts the depth from there.
+    let back = direction.map(|d| -d);
+    let blind = row.get("depth").is_some_and(|depth| !depth.is_null());
+    if blind && dot(frame.origin, back) > reach(back).1 + ON_BOUNDS {
+        return Err("blind holes that start off the part are not supported yet".to_owned());
+    }
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("direction".into(), json!(direction));
+    }
+    Ok(())
+}
+
+/// The least and the greatest corner of a box in model space, in millimeters.
+type Bounds = [Vector; 2];
+
+type Vector = [f64; 3];
 
 fn along(a: Vector, x: Vector, u: f64, y: Vector, v: f64) -> Vector {
     let [a0, a1, a2] = a;
@@ -475,183 +720,6 @@ impl Frame {
     fn normal(&self) -> Vector {
         cross(self.x, self.y)
     }
-
-    fn world(&self, u: f64, v: f64) -> Vector {
-        along(self.origin, self.x, u, self.y, v)
-    }
-}
-
-/// Points on the profile curves of a sketch, in its own coordinates.
-fn outline(sketch: &Value, profiles: Option<&Value>) -> Vec<(f64, f64)> {
-    let list = |key: &str| {
-        sketch
-            .get(key)
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    };
-    let points: Vec<Option<(f64, f64)>> = list("points")
-        .iter()
-        .map(|p| {
-            let pos = p.get("pos")?;
-            Some((pos.get(0)?.as_f64()?, pos.get(1)?.as_f64()?))
-        })
-        .collect();
-    let point = |curve: &Value, key: &str| {
-        let index = usize::try_from(curve.get(key)?.as_u64()?).ok()?;
-        points.get(index).copied().flatten()
-    };
-    // Only the chosen loops, when the feature names them.
-    let chosen: Option<HashSet<&str>> = profiles
-        .filter(|p| p.get("type").and_then(Value::as_str) == Some("curves"))
-        .and_then(|p| p.get("loops")?.as_array())
-        .map(|loops| {
-            loops
-                .iter()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect()
-        });
-    let mut out = Vec::new();
-    for curve in list("curves") {
-        let skipped = match &chosen {
-            Some(ids) => !curve
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| ids.contains(id)),
-            None => curve.get("construction").and_then(Value::as_bool) == Some(true),
-        };
-        if skipped {
-            continue;
-        }
-        out.extend(["a", "b"].into_iter().filter_map(|key| point(curve, key)));
-        let center = point(curve, "c");
-        let kind = curve.get("type").and_then(Value::as_str);
-        if matches!(kind, Some("circle" | "ellipse")) {
-            out.extend(center);
-        }
-        // The middle of an arc, which may reach away from an axis its ends lie on.
-        if let (Some("arc"), Some((cx, cy)), Some((ax, ay)), Some((bx, by))) =
-            (kind, center, point(curve, "a"), point(curve, "b"))
-        {
-            let start = (ay - cy).atan2(ax - cx);
-            let mut end = (by - cy).atan2(bx - cx);
-            while end <= start {
-                end += std::f64::consts::TAU;
-            }
-            let (sin, cos) = ((start + end) / 2.0).sin_cos();
-            let radius = (ax - cx).hypot(ay - cy);
-            out.push((cx + radius * cos, cy + radius * sin));
-        }
-        if let Some(poles) = curve.get("pts").and_then(Value::as_array) {
-            out.extend(poles.iter().filter_map(|i| {
-                let index = usize::try_from(i.as_u64()?).ok()?;
-                points.get(index).copied().flatten()
-            }));
-        }
-    }
-    out
-}
-
-/// Turns the axis into a line whose right-hand rotation is the way SolidCraft turns: a positive
-/// angle goes toward the sketch normal, whatever the sign of the axis.
-fn revolve(row: &mut Value, sketches: &HashMap<u64, Value>) -> Result<(), String> {
-    let unsupported = || "revolves about this kind of axis are not supported yet".to_owned();
-    let sketch = |id: Option<&Value>| {
-        id.and_then(Value::as_u64)
-            .and_then(|id| sketches.get(&id))
-            .ok_or_else(|| "its sketch is missing".to_owned())
-    };
-    let profile = sketch(row.get("sketch"))?;
-    let frame = Frame::of(profile.get("plane").ok_or_else(unsupported)?)?;
-    let axis = row.get("axis").ok_or_else(unsupported)?;
-    let named = |key: &str| {
-        axis.get(key)
-            .and_then(Value::as_str)
-            .map(str::to_ascii_lowercase)
-    };
-    let (origin, mut dir) = match axis.get("type").and_then(Value::as_str) {
-        Some("line") => (
-            vector(axis.get("origin")).ok_or_else(unsupported)?,
-            vector(axis.get("dir")).ok_or_else(unsupported)?,
-        ),
-        Some("world") => (
-            [0.0; 3],
-            match named("axis").as_deref() {
-                Some("x") => [1.0, 0.0, 0.0],
-                Some("y") => [0.0, 1.0, 0.0],
-                Some("z") => [0.0, 0.0, 1.0],
-                _ => return Err(unsupported()),
-            },
-        ),
-        Some("sketch_axis") => (
-            frame.origin,
-            match named("axis").as_deref() {
-                Some("x") => frame.x,
-                Some("y") => frame.y,
-                _ => return Err(unsupported()),
-            },
-        ),
-        Some("sketch_line") => {
-            let owner = match axis.get("sketch") {
-                Some(id) if !id.is_null() => sketch(Some(id))?,
-                _ => profile,
-            };
-            let plane = Frame::of(owner.get("plane").ok_or_else(unsupported)?)?;
-            let data = owner.get("sketch").ok_or_else(unsupported)?;
-            let line = data
-                .get("curves")
-                .and_then(Value::as_array)
-                .and_then(|curves| curves.iter().find(|c| c.get("id") == axis.get("curve")))
-                .filter(|c| c.get("type").and_then(Value::as_str) == Some("line"))
-                .ok_or_else(unsupported)?;
-            let end = |key: &str| {
-                let index = usize::try_from(line.get(key)?.as_u64()?).ok()?;
-                let pos = data.get("points")?.get(index)?.get("pos")?;
-                Some(plane.world(pos.get(0)?.as_f64()?, pos.get(1)?.as_f64()?))
-            };
-            let start = end("a").ok_or_else(unsupported)?;
-            (start, minus(end("b").ok_or_else(unsupported)?, start))
-        }
-        _ => return Err(unsupported()),
-    };
-    let data = profile.get("sketch").ok_or_else(unsupported)?;
-    let normal = frame.normal();
-    let length = dot(dir, dir).sqrt();
-    if length < 1e-9 {
-        return Err(unsupported());
-    }
-    let (mut low, mut high) = (0.0_f64, 0.0_f64);
-    for (u, v) in outline(data, row.get("profiles")) {
-        let side = dot(cross(dir, minus(frame.world(u, v), origin)), normal) / length;
-        low = low.min(side);
-        high = high.max(side);
-    }
-    let mut flip = match (low < -1e-6, high > 1e-6) {
-        (false, true) => false,
-        (true, false) => true,
-        _ => return Err("its profile does not lie on one side of the axis".to_owned()),
-    };
-    // A negative angle turns the other way; FreeCAD takes the size alone.
-    let angle = row
-        .get("angle")
-        .and_then(Value::as_str)
-        .and_then(|a| a.strip_suffix(" deg"))
-        .and_then(|a| a.parse::<f64>().ok())
-        .ok_or("it has no angle")?;
-    flip ^= angle < 0.0;
-    if flip {
-        dir = minus([0.0; 3], dir);
-    }
-    if let Some(fields) = row.as_object_mut() {
-        fields.insert(
-            "axis".into(),
-            json!({"type": "line", "origin": origin, "dir": dir}),
-        );
-        fields.insert("angle".into(), Value::from(format!("{} deg", angle.abs())));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -712,7 +780,7 @@ mod tests {
             json!({"id": 2, "name": "Row", "type": "pattern", "features": [1], "pattern":
                 {"type": "rectangular", "dir1": [1, 0, 0], "count1": "2", "spacing1": "5 mm"}}),
         ];
-        let rows = prepared(&rows, &[]).unwrap();
+        let rows = prepared(&rows, &[], None, &[]).unwrap();
         assert_eq!(rows[0]["extent"]["distance"], "4 mm");
         assert_eq!(rows[1]["features"], json!(["Pad"]));
     }
@@ -733,15 +801,139 @@ mod tests {
     fn a_positive_angle_turns_toward_the_sketch_normal() {
         // Z cross X is +Y, the normal: right-handed already.
         let world = json!({"type": "world", "axis": "Z"});
-        let rows = prepared(&turned(world.clone(), "90 deg"), &[]).unwrap();
+        let rows = prepared(&turned(world.clone(), "90 deg"), &[], None, &[]).unwrap();
         assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
         assert_eq!(rows[1]["axis"]["type"], "line");
         let down = json!({"type": "line", "origin": [0, 0, 0], "dir": [0, 0, -1]});
-        let rows = prepared(&turned(down, "90 deg"), &[]).unwrap();
+        let rows = prepared(&turned(down, "90 deg"), &[], None, &[]).unwrap();
         assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
-        let rows = prepared(&turned(world, "-90 deg"), &[]).unwrap();
-        assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, -1.0]));
-        assert_eq!(rows[1]["angle"], "90 deg");
+        let rows = prepared(&turned(world, "-90 deg"), &[], None, &[]).unwrap();
+        assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(rows[1]["angle"], "-90 deg");
+    }
+
+    #[test]
+    fn an_axis_line_may_belong_to_another_sketch() {
+        let [profile, mut turn] = turned(
+            json!({"type": "sketch_line", "sketch": 3, "curve": "l1"}),
+            "90 deg",
+        );
+        // On the YZ plane, pointing down the model's Z.
+        let other = json!({"id": 3, "name": "A", "type": "sketch",
+            "plane": {"type": "origin", "name": "YZ"},
+            "sketch": {"points": [{"pos": [0, 1]}, {"pos": [0, 0]}],
+                "curves": [{"id": "l1", "type": "line", "a": 0, "b": 1}]}});
+        turn["id"] = json!(4);
+        let rows = prepared(&[profile, other, turn], &[], None, &[]).unwrap();
+        assert_eq!(rows[2]["axis"]["origin"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(rows[2]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn a_profile_on_both_sides_of_the_axis_is_refused() {
+        let mut rows = turned(json!({"type": "world", "axis": "Z"}), "90 deg");
+        rows[0]["sketch"]["points"][0]["pos"] = json!([-5, 0]);
+        let why = prepared(&rows, &[], None, &[]).unwrap_err();
+        assert!(why.contains("one side of the axis"), "{why}");
+    }
+
+    const BOX: Option<Bounds> = Some([[-20.0, -15.0, 0.0], [20.0, 15.0, 10.0]]);
+
+    /// Two holes at points of a sketch on XY, `up` millimeters along its normal.
+    fn drilled(up: &str, hole: &Value) -> [Value; 2] {
+        let mut row = json!({"id": 2, "name": "Bore", "type": "hole", "diameter": "5",
+            "direction": [0, 0, 1], "hole": {"type": "simple"},
+            "points": {"sketch": 1, "ids": ["p1"]}});
+        for (key, value) in hole.as_object().unwrap() {
+            row[key.as_str()] = value.clone();
+        }
+        [
+            json!({"id": 1, "name": "Spots", "type": "sketch", "plane": {"type": "offset",
+                "base": {"type": "origin", "name": "XY"}, "distance": up},
+                "sketch": {"points": [{"id": "p1", "pos": [1, 2]}], "curves": []}}),
+            row,
+        ]
+    }
+
+    #[test]
+    fn a_hole_at_sketch_points_drills_toward_the_material() {
+        let way = |up: &str, hole: Value| {
+            prepared(&drilled(up, &hole), &[], BOX, &[]).unwrap()[1]["direction"].clone()
+        };
+        let down = json!([0.0, 0.0, -1.0]);
+        let up = json!([0.0, 0.0, 1.0]);
+        // The saved direction points up, out of the part, and is not what SolidCraft uses.
+        assert_eq!(way("10", json!({})), down);
+        // A through hole stays one.
+        let rows = prepared(&drilled("10", &json!({})), &[], BOX, &[]).unwrap();
+        assert!(rows[1].get("depth").is_none());
+        assert_eq!(way("5", json!({"depth": "4"})), down);
+        assert_eq!(way("0", json!({"direction": [0, 0, -1]})), up);
+        let flip = json!({"points": {"sketch": 1, "ids": ["p1"], "flip": true}});
+        assert_eq!(way("5", flip), up);
+        let single = json!({"points": {"sketch": 1, "ids": ["p1"], "single": true}});
+        assert_eq!(way("0", single), up);
+    }
+
+    #[test]
+    fn holes_that_cannot_be_placed_are_refused() {
+        let why = |up: &str, hole: Value, bounds: Option<Bounds>| {
+            prepared(&drilled(up, &hole), &[], bounds, &[]).unwrap_err()
+        };
+        assert!(why("10", json!({}), None).contains("without a finished shape"));
+        for off in ["14", "-3"] {
+            assert!(why(off, json!({"depth": "4"}), BOX).contains("start off the part"));
+            assert!(prepared(&drilled(off, &json!({})), &[], BOX, &[]).is_ok());
+        }
+        for (key, value) in [
+            ("mirror_outward", json!(true)),
+            ("old_surface_start", json!(true)),
+            ("measure_from", json!("position")),
+            ("references", json!([{"distance": "1"}])),
+            ("targets", json!(["Body1"])),
+            ("participants", json!(["Body1"])),
+        ] {
+            let mut hole = json!({});
+            hole[key] = value;
+            assert!(why("10", hole, BOX).contains(key), "{key}");
+        }
+        assert!(prepared(
+            &drilled("10", &json!({"participants": ["*"]})),
+            &[],
+            BOX,
+            &[]
+        )
+        .is_ok());
+        let both = json!({"participants": ["*"], "references": [{"distance": "1"}]});
+        assert!(why("10", both, BOX).contains("references"));
+    }
+
+    #[test]
+    fn every_profile_fills_nested_loops_and_drawn_material_keeps_them() {
+        let finished = Finished {
+            step: "ISO-10303-21;".to_owned(),
+            volume_mm3: 1.0,
+            area_mm2: 6.0,
+            bbox_mm: [[0.0; 3], [1.0; 3]],
+            center_mm: [0.0; 3],
+            bodies: 1,
+            faces: 6,
+            steps: Vec::new(),
+        };
+        let rows = |profiles: &str| {
+            json!([
+                {"id": 1, "name": "S", "type": "sketch",
+                    "plane": {"type": "origin", "name": "XY"},
+                    "sketch": {"points": [{"pos": [0, 0]}], "constraints": [], "curves": [
+                        {"id": "c1", "type": "circle", "c": 0, "r": 10},
+                        {"id": "c2", "type": "circle", "c": 0, "r": 4}]}},
+                {"id": 2, "name": "E", "type": "extrude", "sketch": 1,
+                    "profiles": {"type": profiles}, "operation": "new_body",
+                    "extent": {"distance": "5", "direction": "positive"}}])
+        };
+        let script = |profiles: &str| written(rows(profiles), Some(&finished)).0.unwrap();
+        assert!(script("all").contains(r#"\"loops\":[[\"c1\"]]"#));
+        assert!(!script("drawn_material").contains("drawn_material"));
     }
 
     #[test]
@@ -751,14 +943,14 @@ mod tests {
                 "base": {"type": "origin", "name": "XZ"}, "distance": "8"}}),
             json!({"id": 2, "name": "Ball", "type": "sphere", "radius": "1 mm"}),
         ];
-        let rows = prepared(&rows, &[]).unwrap();
+        let rows = prepared(&rows, &[], None, &[]).unwrap();
         assert_eq!(rows[0]["plane"]["type"], "custom");
         assert_eq!(rows[0]["plane"]["plane"]["origin"], json!([0.0, 8.0, 0.0]));
     }
 
     #[test]
     fn settings_the_generator_ignores_are_refused_by_name() {
-        let refused = |row: Value| prepared(&[row], &[]).unwrap_err();
+        let refused = |row: Value| prepared(&[row], &[], None, &[]).unwrap_err();
         let pattern = |key: &str, value: Value| {
             let mut layout = json!({"type": "rectangular", "dir1": [1, 0, 0], "count1": "2",
                 "spacing1": "5 mm"});
@@ -790,5 +982,293 @@ mod tests {
             row[key] = json!("45 deg");
             assert!(refused(row).contains(key), "{key}");
         }
+    }
+
+    fn solid(row: Value) -> (Value, Value) {
+        let mut rows = prepared(&[row], &[], None, &[]).unwrap();
+        let extrude = rows.pop().unwrap();
+        (rows.pop().unwrap(), extrude)
+    }
+
+    fn block(extra: &Value) -> Value {
+        let mut row = json!({"id": 1, "name": "Stock", "type": "box", "corner": [1, 2, 3],
+            "length": "10", "width": "20", "height": "5", "operation": "new_body",
+            "body_names": ["Base"]});
+        for (key, value) in extra.as_object().unwrap() {
+            row[key.as_str()] = value.clone();
+        }
+        row
+    }
+
+    #[test]
+    fn a_box_becomes_its_base_rectangle_and_an_extrude_with_its_name() {
+        let origin = |extra: Value| solid(block(&extra)).0["plane"]["plane"]["origin"].clone();
+        assert_eq!(origin(json!({})), json!([1.0, 2.0, 3.0]));
+        assert_eq!(origin(json!({"centred": true})), json!([-4.0, -8.0, 0.5]));
+        assert_eq!(
+            origin(json!({"length": "-10", "height": "-5"})),
+            json!([-9.0, 2.0, -2.0])
+        );
+        let (sketch, extrude) = solid(block(&json!({})));
+        assert_eq!(sketch["name"], "Stock sketch");
+        assert_eq!(sketch["sketch"]["points"][2]["pos"], json!([10.0, 20.0]));
+        assert_eq!(extrude["name"], "Stock");
+        assert_eq!(extrude["id"], 1);
+        assert_eq!(extrude["sketch"], sketch["id"]);
+        assert_eq!(extrude["extent"]["distance"], "5 mm");
+        assert_eq!(extrude["body_names"], json!(["Base"]));
+        // A quarter turn about Z: the box's X is the model's Y.
+        let turn = json!({"turn": [[0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]});
+        let (sketch, _) = solid(block(&turn));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(sketch["plane"]["plane"]["y_dir"], json!([-1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_cylinder_becomes_its_base_circle_and_a_negative_height_turns_it_over() {
+        let row = |height: &str| {
+            json!({"id": 1, "name": "Pin", "type": "cylinder", "base": [1, 2, 3],
+                "radius": "3", "height": height, "operation": "cut"})
+        };
+        let (sketch, extrude) = solid(row("5"));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(sketch["plane"]["plane"]["y_dir"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(sketch["sketch"]["curves"][0]["r"], 3.0);
+        assert_eq!(extrude["operation"], "cut");
+        let (sketch, extrude) = solid(row("-5"));
+        assert_eq!(sketch["plane"]["plane"]["x_dir"], json!([-1.0, 0.0, 0.0]));
+        assert_eq!(extrude["extent"]["distance"], "5 mm");
+    }
+
+    #[test]
+    fn a_box_that_cannot_be_placed_is_refused_by_name() {
+        let why = |extra: Value| prepared(&[block(&extra)], &[], None, &[]).unwrap_err();
+        assert!(why(json!({"height": "0"})).contains("height"));
+        assert!(
+            why(json!({"turn": [[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}))
+                .contains("rotation")
+        );
+        assert!(why(json!({"keep_removed": true})).contains("keep_removed"));
+    }
+
+    #[test]
+    fn a_pattern_finds_a_box_and_the_report_shows_one_step() {
+        let rows = json!([
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Row", "type": "pattern", "features": [1], "pattern":
+                {"type": "rectangular", "dir1": [1, 0, 0], "count1": "2", "spacing1": "10"}}]);
+        let (script, report) = written(rows, None);
+        let script = script.unwrap();
+        assert!(script.contains(r#"\"features\":[\"Stock\"]"#));
+        let steps = &report.outcome().unwrap().features;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].kind, "box");
+    }
+
+    #[test]
+    fn a_through_all_cut_is_taken_whatever_its_join_reach() {
+        let row = |operation: &str| {
+            json!({"id": 1, "name": "E", "type": "extrude", "operation": operation,
+                "extent": {"distance": "1 mm", "direction": "positive", "through_all": true,
+                    "through_all_to_corner": true}})
+        };
+        assert!(prepared(&[row("cut")], &[], None, &[]).is_ok());
+        let why = prepared(&[row("join")], &[], None, &[]).unwrap_err();
+        assert!(why.contains("through_all_to_corner"), "{why}");
+    }
+
+    /// A box from z = 0 to 10, then a 6 mm hole placed by position.
+    fn bored(hole: &Value) -> Vec<Value> {
+        let mut row = json!({"id": 2, "name": "Bore", "type": "hole", "diameter": "6",
+            "direction": [0, 0, -1], "position": [9, 6, 10], "face_names": ["F1:+z"],
+            "hole": {"type": "simple"}});
+        for (key, value) in hole.as_object().unwrap() {
+            row[key.as_str()] = value.clone();
+        }
+        vec![
+            json!({"id": 1, "name": "Block", "type": "box", "corner": [-20, -15, 0],
+                "length": "40", "width": "30", "height": "10", "operation": "new_body"}),
+            row,
+        ]
+    }
+
+    fn start_of(rows: &[Value]) -> Result<Value, String> {
+        let rows = prepared(rows, &[], BOX, &[])?;
+        let sketch = rows.iter().rev().nth(1).unwrap();
+        Ok(sketch["plane"]["plane"]["origin"].clone())
+    }
+
+    #[test]
+    fn a_placed_hole_becomes_a_sketch_point_and_a_hole_with_its_name() {
+        let rows = prepared(&bored(&json!({"depth": "4"})), &[], BOX, &[]).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2]["name"], "Bore sketch");
+        assert_eq!(rows[3]["name"], "Bore");
+        assert_eq!(rows[3]["id"], 2);
+        assert_eq!(rows[3]["points"]["sketch"], rows[2]["id"]);
+        assert_eq!(rows[3]["depth"], "4 mm");
+        assert!(rows[3].get("position").is_none());
+    }
+
+    #[test]
+    fn a_placed_hole_starts_where_solidcraft_starts_it() {
+        let start = |hole: Value| start_of(&bored(&hole)).unwrap();
+        let top = json!([9.0, 6.0, 10.0]);
+        assert_eq!(start(json!({"depth": "4"})), top);
+        // A picked face has moved since the hole was saved, and the hole goes with it.
+        assert_eq!(start(json!({"depth": "4", "position": [9, 6, 7]})), top);
+        // A free start in the air moves to the first face.
+        let air = json!({"depth": "4", "position": [9, 6, 25], "face_names": []});
+        assert_eq!(start(air), top);
+        // Taken from the position, it stays in the air.
+        let kept = json!({"depth": "20", "position": [9, 6, 25], "face_names": [],
+            "from_position": true});
+        assert_eq!(start(kept), json!([9.0, 6.0, 25.0]));
+        let under = json!({"depth": "4", "position": [9, 6, 0], "direction": [0, 0, 1],
+            "face_names": ["F1:-z"]});
+        assert_eq!(start(under), json!([9.0, 6.0, 0.0]));
+    }
+
+    #[test]
+    fn a_placed_hole_that_cannot_be_shown_on_a_face_is_refused() {
+        let why = |hole: Value| start_of(&bored(&hole)).unwrap_err();
+        for hole in [
+            // Inside the part, beside the face, and on a face the rows do not know.
+            json!({"depth": "4", "position": [9, 6, 5], "face_names": []}),
+            json!({"depth": "4", "position": [50, 6, 10]}),
+            json!({"depth": "4", "face_names": ["F9:+z"]}),
+        ] {
+            assert!(why(hole).contains("not shown to be on a face"));
+        }
+        assert!(
+            why(json!({"hole": {"type": "counterbore", "cb_diameter": "9",
+            "cb_depth": "3"}}))
+            .contains("counterbore holes")
+        );
+        assert!(why(json!({"to": [0, 0, 0]})).contains("its to setting"));
+        // After a cut the face may be gone.
+        let mut rows = bored(&json!({"depth": "4"}));
+        rows.insert(
+            1,
+            json!({"id": 3, "name": "Slot", "type": "box", "corner": [0, 0, 5],
+                "length": "30", "width": "20", "height": "5", "operation": "cut"}),
+        );
+        assert!(start_of(&rows).is_err());
+    }
+
+    fn measured(bbox_mm: Bounds) -> Finished {
+        Finished {
+            step: "ISO-10303-21;".to_owned(),
+            volume_mm3: 1.0,
+            area_mm2: 6.0,
+            bbox_mm,
+            center_mm: [0.0; 3],
+            bodies: 1,
+            faces: 6,
+            steps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_profile_of_a_revolve_and_a_sweep_fills_nested_loops() {
+        let section = json!({"id": 1, "name": "S", "type": "sketch",
+            "plane": {"type": "origin", "name": "XY"},
+            "sketch": {"points": [{"pos": [10, 0]}], "constraints": [], "curves": [
+                {"id": "c1", "type": "circle", "c": 0, "r": 2},
+                {"id": "c2", "type": "circle", "c": 0, "r": 1}]}});
+        for row in [
+            json!({"id": 2, "name": "R", "type": "revolve", "sketch": 1, "angle": "90",
+                "axis": {"type": "world", "axis": "Y"}}),
+            json!({"id": 2, "name": "W", "type": "sweep", "sketch": 1, "path_sketch": 3,
+                "path": ["l1"]}),
+        ] {
+            let taken = |profiles: &str| {
+                let mut row = row.clone();
+                row["profiles"] = json!({"type": profiles});
+                prepared(&[section.clone(), row], &[], None, &[]).unwrap()[1]["profiles"].clone()
+            };
+            assert_eq!(taken("all"), json!({"type": "curves", "loops": [["c1"]]}));
+            assert_eq!(taken("drawn_material"), json!({"type": "all"}));
+        }
+    }
+
+    #[test]
+    fn a_hole_on_an_end_of_a_cylinder_starts_on_it_whatever_the_sign_of_its_height() {
+        for (height, low, high) in [("10", 0.0, 10.0), ("-10", -10.0, 0.0)] {
+            // The top is the end the saved axis points to, and the bottom the other.
+            for (face, at, down) in [("top", high, -1), ("bottom", low, 1)] {
+                let rows = [
+                    json!({"id": 1, "name": "Puck", "type": "cylinder", "base": [0, 0, 0],
+                        "radius": "5", "height": height, "operation": "new_body"}),
+                    json!({"id": 2, "name": "Bore", "type": "hole", "diameter": "2",
+                        "depth": "4", "direction": [0, 0, down], "position": [1, 0, 3],
+                        "face_names": [format!("F1:{face}")], "hole": {"type": "simple"}}),
+                ];
+                let bounds = Some([[-5.0, -5.0, low], [5.0, 5.0, high]]);
+                let rows = prepared(&rows, &[], bounds, &[]).unwrap();
+                assert_eq!(
+                    rows[2]["plane"]["plane"]["origin"],
+                    json!([1.0, 0.0, at]),
+                    "{height} {face}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hole_taken_from_its_position_needs_no_finished_shape_and_says_so() {
+        let rows = json!(bored(&json!({"depth": "4", "from_position": true,
+            "position": [9, 6, 25], "face_names": []})));
+        let start = prepared(rows.as_array().unwrap(), &[], None, &[]).unwrap();
+        assert_eq!(
+            start[2]["plane"]["plane"]["origin"],
+            json!([9.0, 6.0, 25.0])
+        );
+        let (script, report) = written(rows.clone(), None);
+        assert!(script.unwrap().contains("Nothing was compared"));
+        assert!(matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if why.contains(crate::NOT_COMPARED)));
+        let (script, report) = written(rows, Some(&measured(BOX.unwrap())));
+        assert!(!script.unwrap().contains("Nothing was compared"));
+        assert!(matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if !why.contains(crate::NOT_COMPARED)));
+    }
+
+    #[test]
+    fn a_box_and_a_cylinder_open_a_body_each() {
+        let rows = json!([
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Pin", "type": "cylinder", "base": [30, 0, 0], "radius": "2",
+                "height": "5", "operation": "new_body"}]);
+        let finished = measured([[0.0, -2.0, 0.0], [32.0, 10.0, 5.0]]);
+        let (script, report) = written(rows.clone(), Some(&finished));
+        let script = script.unwrap();
+        assert_eq!(script.matches("rebuild_bodies(json.loads").count(), 4);
+        assert_eq!(report.outcome().unwrap().features.len(), 2);
+        let why = written(rows, None).0.unwrap_err().to_string();
+        assert!(why.contains("several bodies"), "{why}");
+    }
+
+    #[test]
+    fn a_new_sketch_takes_a_name_and_an_id_no_step_has() {
+        let design = read(json!([
+            {"id": 9, "name": "Off", "type": "sketch", "suppressed": true,
+                "plane": {"type": "origin", "name": "XY"},
+                "sketch": {"points": [], "curves": [], "constraints": []}},
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Stock sketch", "type": "extrude", "sketch": 9,
+                "profiles": {"type": "all"}, "operation": "join",
+                "extent": {"distance": "1", "direction": "positive"}}]));
+        let mapping = &design.parts[0].mapping;
+        let live = mapping.features.as_ref().unwrap();
+        let rows = prepared(live, &[], None, &mapping.outcomes).unwrap();
+        assert_eq!(rows[0]["name"], "Stock sketch_");
+        assert_eq!(rows[0]["id"], 10);
+        // A step no longer in the design at all is still not taken over.
+        let rows = prepared(live, &[], None, &[]).unwrap();
+        assert_eq!(rows[0]["id"], 10);
     }
 }
