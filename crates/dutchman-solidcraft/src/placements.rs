@@ -116,6 +116,7 @@ impl Copies<'_> {
                     assembly: None,
                     source_step: part.source_step.clone(),
                     configuration_geometry: Default::default(),
+                    preview: None,
                     merge_bodies: part.merge_bodies,
                     openscad: part.openscad.clone(),
                 };

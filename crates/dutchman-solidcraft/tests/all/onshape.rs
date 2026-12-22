@@ -1842,6 +1842,7 @@ fn sketch_only_model() -> (Model, Report) {
         source_file: Some("synthetic.onshape-bundle".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,

@@ -35,6 +35,7 @@ mod historical_profiles;
 mod history;
 mod onshape_rows;
 mod placements;
+mod preview;
 mod repeats;
 mod replay;
 mod source_params;
@@ -3555,6 +3556,7 @@ mod mesh_only_tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         };
