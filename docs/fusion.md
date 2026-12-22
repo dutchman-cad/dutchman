@@ -1305,3 +1305,9 @@ A surface does not use this rule, because such a pick does not say which curves 
 The pick must be read in the feature's input state.
 Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
 original geometry. Witnessed explicit resolutions still require a supported proof.
+
+Feature dimension bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes. Exact identities take precedence. A stream
+identity that states no member matches one that does, but two different members never match.
+Missing or ambiguous references retain a named refusal. Sketch dimension constraints match
+exact parameter identities only.

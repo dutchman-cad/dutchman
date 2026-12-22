@@ -2209,3 +2209,6 @@ match each other. A complete reference sketch outside the timeline is carried on
 first feature that names it as its profile or loft section. Sweep sections, helix sections and
 sheet-metal profiles do not carry one yet. Forward timeline references remain unsupported.
 Unsupported profile targets name their target kind without exposing identities.
+
+Fusion feature dimension lookup retains member identity when matching encoded stream
+keys. Missing or ambiguous bindings stop with a named reason.
