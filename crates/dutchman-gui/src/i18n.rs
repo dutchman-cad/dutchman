@@ -1377,6 +1377,10 @@ texts! {
     OnshapeBundleUnread => "onshape_fetch.bundle_unread",
     OnshapeStepUnread => "onshape_fetch.step_unread",
     OnshapeStepNotSaved => "onshape_fetch.step_not_saved" [reason],
+    ReportSourceUnread => "report_source.unread" [reason],
+    ReportSourceTooLarge => "report_source.too_large" [notice],
+    ReportSizeNotice => "report_source.size_notice",
+    ReportNoneAvailable => "report_source.none",
     NoChineseFont => "language.no_chinese_font",
 }
 

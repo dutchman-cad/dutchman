@@ -84,6 +84,9 @@ impl Consent {
                         .into(),
                     Err(error) => error,
                 };
+                if card.status == report_send::SIZE_NOTICE {
+                    card.status = i18n::text(locale, Text::ReportSizeNotice).into();
+                }
                 card.rx = None;
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -179,7 +182,7 @@ impl Consent {
                 }
             }
             if !card.prepared.can_send_bundle() {
-                ui.label(report_send::SIZE_NOTICE);
+                ui.label(t(Text::ReportSizeNotice));
             }
         }
         ui.checkbox(&mut card.public_test, t(Text::ReportConsentPublicTest));
@@ -675,9 +678,21 @@ impl Source {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .and_then(|file| file.take(CAP + 1).read_to_end(&mut bytes))
-            .map_err(|e| format!("Could not read the source file: {e}. Check that it is still available and retry."))?;
+            .map_err(|e| {
+                i18n::format(
+                    i18n::current_locale(),
+                    Text::ReportSourceUnread,
+                    &[("reason", &e.to_string())],
+                )
+            })?;
         if bytes.len() as u64 > CAP {
-            return Err(format!("Too large: {} Use the original file with the private-send card's DM/upload-link route.", report_send::SIZE_NOTICE));
+            let locale = i18n::current_locale();
+            let notice = i18n::text(locale, Text::ReportSizeNotice);
+            return Err(i18n::format(
+                locale,
+                Text::ReportSourceTooLarge,
+                &[("notice", notice)],
+            ));
         }
         let role = if crate::onshape::is_bundle(path) {
             "Onshape bundle"
@@ -722,7 +737,7 @@ impl BatchEntry {
             file,
             error: error.or_else(|| {
                 card.is_none()
-                    .then(|| "No report is available; prepare this file’s report and retry.".into())
+                    .then(|| i18n::current_text(Text::ReportNoneAvailable).into())
             }),
             card,
         }
@@ -769,7 +784,10 @@ impl Batch {
                         ui.label(crate::i18n::format(
                             crate::i18n::current_locale(),
                             crate::i18n::Text::TooLargeUseThisOriginalFileWith,
-                            &[("a0", report_send::SIZE_NOTICE)],
+                            &[(
+                                "a0",
+                                i18n::text(i18n::current_locale(), Text::ReportSizeNotice),
+                            )],
                         ));
                     } else if card.sent {
                         ui.label(t(Text::BatchReady));
@@ -971,5 +989,14 @@ mod language_tests {
         .unwrap();
         let card = super::Card::new(0, prepared, folder.path().to_path_buf());
         assert_eq!(card.locale, Locale::De);
+        let entry = super::BatchEntry::new("a.f3d".into(), None, None);
+        assert_eq!(
+            entry.error.as_deref(),
+            Some(i18n::text(Locale::De, Text::ReportNoneAvailable))
+        );
+        let missing = super::Source::read(&folder.path().join("missing.f3d"));
+        assert!(missing
+            .err()
+            .is_some_and(|why| why.starts_with("Die Quelldatei konnte nicht gelesen werden: ")));
     }
 }

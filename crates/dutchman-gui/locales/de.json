@@ -4618,5 +4618,21 @@
   "onshape_fetch.step_not_saved": {
     "source": "Could not save the STEP file: {reason}. Choose a writable folder and retry.",
     "text": "Die STEP-Datei konnte nicht gespeichert werden: {reason}. Wähle einen beschreibbaren Ordner und versuche es erneut."
+  },
+  "report_source.unread": {
+    "source": "Could not read the source file: {reason}. Check that it is still available and retry.",
+    "text": "Die Quelldatei konnte nicht gelesen werden: {reason}. Prüfe, ob sie noch vorhanden ist, und versuche es erneut."
+  },
+  "report_source.too_large": {
+    "source": "Too large: {notice} Use the original file with the private-send card's DM/upload-link route.",
+    "text": "Zu groß: {notice} Sende die Originaldatei über den privaten Weg per Direktnachricht und Upload-Link."
+  },
+  "report_source.size_notice": {
+    "source": "The bundle plus reserved metadata and upload overhead exceeds the 25 MiB send limit. Use the private-send card or send an anonymous summary.",
+    "text": "Das Paket überschreitet zusammen mit Metadaten und Übertragungsaufschlag die Sendegrenze von 25 MiB. Nutze das private Senden oder schicke eine anonyme Zusammenfassung."
+  },
+  "report_source.none": {
+    "source": "No report is available; prepare this file’s report and retry.",
+    "text": "Kein Bericht verfügbar; bereite den Bericht zu dieser Datei vor und versuche es erneut."
   }
 }
