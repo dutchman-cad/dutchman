@@ -14,6 +14,7 @@ use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
+    design: &'a Value,
     planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -84,6 +85,7 @@ impl<'a> Sketches<'a> {
             })
             .collect();
         Self {
+            design,
             planes,
             sketches,
             entities,
@@ -208,6 +210,36 @@ impl<'a> Sketches<'a> {
         selection: &Value,
         sketch: &str,
     ) -> Result<Value, String> {
+        for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+            let target = pick.get("target").unwrap_or(&Value::Null);
+            let selected = |id: &str| match kind(target) {
+                Some("sketch") => payload(target).as_str() == Some(sketch),
+                Some("sketch_entity") => payload(target).as_str() == Some(id),
+                Some("sketch_region" | "sketch_loop_region") => {
+                    let region = payload(target).get("region").unwrap_or(&Value::Null);
+                    region
+                        .get("outer")
+                        .into_iter()
+                        .chain(rows(region, "holes"))
+                        .flat_map(|boundary| boundary.as_array().into_iter().flatten())
+                        .any(|edge| text(edge, "entity") == Some(id))
+                }
+                _ => false,
+            };
+            for entity in self
+                .entities
+                .get(sketch)
+                .into_iter()
+                .flatten()
+                .filter(|e| is_text(e))
+            {
+                if let Some(id) = text(entity, "id").filter(|id| selected(id)) {
+                    return Err(format!(
+                        "the profile uses text {id}; text glyph profiles are not supported yet"
+                    ));
+                }
+            }
+        }
         let mut selected = selection.clone();
         let Some(picks) = selected
             .pointer_mut("/picks/value")
@@ -299,6 +331,108 @@ impl<'a> Sketches<'a> {
         Ok(())
     }
 
+    /// Text omissions are losses, separate from entities that merely state no solved curve.
+    pub(super) fn text_losses(&self, sketch: &str) -> Vec<String> {
+        self.entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .filter(|entity| is_text(entity))
+            .filter_map(|entity| {
+                self.text_row(entity, sketch).err().map(|why| {
+                    format!(
+                        "the text {} is left out: {why}",
+                        text(entity, "id").unwrap_or("unnamed")
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn text_row(&self, entity: &Value, sketch: &str) -> Result<Value, String> {
+        let id = text(entity, "id").ok_or("the text has no id")?;
+        let form = entity
+            .pointer("/definition/value/form/value")
+            .ok_or("the text form is not stated")?;
+        if form.get("layout").is_some_and(|v| !v.is_null()) {
+            return Err("text fitted to a frame or path is not supported yet".into());
+        }
+        let content = form.get("text").ok_or("the text content is not stated")?;
+        let binder = super::parameters::Binder::new(self.design);
+        let height = binder.number(field(content, "height")?)?;
+        if height <= 0.0 {
+            return Err("the text height must be positive".into());
+        }
+        let angle = binder.number(field(content, "angle")?)?;
+        let mut anchors = self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .filter(|point| {
+                rows(point, "roles").any(|role| {
+                    text(role, "of") == Some(id)
+                        && role.get("role").and_then(kind) == Some("anchor")
+                })
+            });
+        let anchor = anchors.next().ok_or("the text anchor is not stated")?;
+        if anchors.next().is_some() {
+            return Err("the text anchor is ambiguous".into());
+        }
+        let definition = anchor.get("definition").unwrap_or(&Value::Null);
+        let source = if kind(definition) == Some("free") {
+            payload(definition)
+        } else {
+            payload(definition).get("solved").unwrap_or(&Value::Null)
+        };
+        if kind(source) != Some("point") {
+            return Err("the text anchor has no solved point".into());
+        }
+        let anchor = point(payload(source))?;
+        let align = |key: &str, vertical: bool| {
+            let value = content.get(key)?;
+            let name = match (kind(value)?, vertical) {
+                ("start", false) => "left",
+                ("end", false) => "right",
+                ("center", false) => "center",
+                ("start", true) => "bottom",
+                ("end", true) => "top",
+                ("center", true) => "middle",
+                ("baseline", true) => return None,
+                _ => "native",
+            };
+            Some(json!({"kind":name}))
+        };
+        let mut geometry = json!({"kind":"text", "text":text(content, "content").ok_or("the text content is not stated")?,
+            "height":height,"font_family":content.get("font"),
+            "placement":{"anchor":anchor,"rotation":angle},
+            "horizontal_alignment":align("horizontal", false), "vertical_alignment":align("vertical", true)});
+        if let Some(width) = content.get("width_factor").filter(|v| !v.is_null()) {
+            if let Some(fields) = geometry.as_object_mut() {
+                fields.insert("width_factor".to_owned(), json!(binder.number(width)?));
+            }
+        }
+        if let Some(weight) = entity.pointer("/native_options/f3d:font_weight/value") {
+            if let Some(fields) = geometry.as_object_mut() {
+                fields.insert("font_weight".to_owned(), json!(binder.number(weight)?));
+            }
+        }
+        // These properties have no counterpart in the current writer.
+        for key in [
+            "tracking",
+            "oblique",
+            "filled",
+            "horizontal_box",
+            "vertical_box",
+        ] {
+            if content.get(key).is_some_and(|v| !v.is_null()) {
+                return Err(format!("text {key} is not supported yet"));
+            }
+        }
+        Ok(json!({"id":id,"sketch":sketch,"endpoint_refs":[],
+            "construction":entity.get("construction").and_then(Value::as_bool).unwrap_or(false),"geometry":geometry}))
+    }
+
     /// The name the design gives a sketch.
     pub(super) fn name(&self, sketch: &str) -> Option<&'a str> {
         text(self.sketches.get(sketch)?, "name")
@@ -317,6 +451,12 @@ impl<'a> Sketches<'a> {
                 .get("construction")
                 .and_then(Value::as_bool)
                 .is_none();
+            if is_text(entity) {
+                if let Ok(row) = self.text_row(entity, sketch) {
+                    rows.push(row);
+                }
+                continue;
+            }
             if let Some(row) = entity_row(entity, sketch)? {
                 rows.push(row);
             }
@@ -370,6 +510,14 @@ fn form_name(definition: &Value) -> &str {
 /// datum or saved entity of a native form, as the Creo decoder states them) carries no
 /// geometry a later feature could read: it has no model row, and the mappers see only what
 /// stays.
+fn is_text(entity: &Value) -> bool {
+    entity.pointer("/definition/kind").and_then(Value::as_str) == Some("defined")
+        && entity
+            .pointer("/definition/value/form/kind")
+            .and_then(Value::as_str)
+            == Some("text")
+}
+
 fn unsolved(entity: &Value) -> bool {
     let definition = entity.get("definition").unwrap_or(&Value::Null);
     kind(definition) == Some("defined")
@@ -383,7 +531,7 @@ pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Ve
         .get(sketch)
         .into_iter()
         .flatten()
-        .filter(|entity| unsolved(entity))
+        .filter(|entity| unsolved(entity) && !is_text(entity))
         .filter_map(|entity| {
             let definition = entity.get("definition")?;
             Some(format!(
@@ -403,8 +551,11 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
         Some("defined") => {
             let body = payload(definition);
             let form = body.get("form").unwrap_or(&Value::Null);
-            // Text and block instances put more than a curve on the sketch.
-            if matches!(kind(form), Some("text" | "block_instance")) {
+            if kind(form) == Some("text") {
+                return Ok(None);
+            }
+            // Block instances put more than a curve on the sketch.
+            if matches!(kind(form), Some("block_instance")) {
                 return Err(format!(
                     "the entity {id} is defined by a {}, which is not projected yet",
                     kind(form).unwrap_or("form")
@@ -986,7 +1137,9 @@ impl Sketches<'_> {
                                 else if reason.contains("intersections with") { "curve_kind" }
                                 else if reason.contains("coincident") { "coincident_carriers" }
                                 else { "missing_or_unsupported_data" };
-                            let edges: Vec<_> = region.get("outer").into_iter().chain(rows(region, "holes"))
+                            let edges: Vec<_> = region
+                        .get("outer")
+                        .into_iter().chain(rows(region, "holes"))
                                 .flat_map(|r| r.as_array().into_iter().flatten()).collect();
                             eprintln!("REGION_COUNTS region={} rejected={} curve_kind={} edges={} fragments={}", region_index, check, curve_kind, edges.len(),
                                 edges.iter().filter(|e| e.get("fragment").is_some()).count());
@@ -996,7 +1149,9 @@ impl Sketches<'_> {
                 };
                 let region = &resolved;
                 if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
-                    let edges: Vec<_> = region.get("outer").into_iter().chain(
+                    let edges: Vec<_> = region
+                        .get("outer")
+                        .into_iter().chain(
                         region.get("holes").and_then(Value::as_array).into_iter().flatten())
                         .filter_map(Value::as_array).flatten().collect();
                     eprintln!("REGION_COUNTS region={} design_edges={} fragments={} intervals={} directions={}",
@@ -1018,7 +1173,9 @@ impl Sketches<'_> {
                         row
                     }).collect::<Vec<_>>())
                 };
-                let whole = region.get("outer").into_iter().chain(
+                let whole = region
+                        .get("outer")
+                        .into_iter().chain(
                     region.get("holes").and_then(Value::as_array).into_iter().flatten())
                     .flat_map(|ring| ring.as_array().into_iter().flatten())
                     .all(|edge| edge.get("interval").is_none());
@@ -2007,6 +2164,92 @@ mod curve_kind_audit_tests {
                 sketches.retraced_outline("s", &boundary).is_some(),
                 accepted
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod text_projection_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    fn design() -> Value {
+        json!({"sketches":[{"id":"s"}],"sketch_entities":[
+            {"id":"label","sketch":"s","construction":false,"native_options":{
+                "f3d:font_weight":{"kind":"integer","value":{"kind":"literal","value":750}}},
+             "definition":{"kind":"defined","value":{"form":{"kind":"text","value":{
+                 "text":{"content":"Example","font":"Example Sans","height":{"kind":"literal","value":5.0},
+                     "angle":{"kind":"literal","value":0.25}}}}}}},
+            {"id":"anchor","sketch":"s","roles":[{"of":"label","role":{"kind":"anchor"}}],
+             "definition":{"kind":"free","value":{"kind":"point","value":{"u":2.0,"v":3.0}}}},
+            {"id":"line","sketch":"s","definition":{"kind":"free","value":{"kind":"line","value":{
+                "start":{"u":0.0,"v":0.0},"end":{"u":8.0,"v":0.0}}}}}
+        ]})
+    }
+
+    #[test]
+    fn sketch_text_projection_literal() {
+        let d = design();
+        let sketches = Sketches::new(&d);
+        let (_, entities, _) = sketches.build("s").unwrap();
+        assert_eq!(entities.len(), 3);
+        assert_eq!(entities[0]["geometry"]["height"], 5.0);
+        assert_eq!(entities[0]["geometry"]["font_weight"], 750.0);
+        assert_eq!(
+            entities[0]["geometry"]["placement"]["anchor"],
+            json!({"u":2.0,"v":3.0})
+        );
+        assert!(sketches.text_losses("s").is_empty());
+        assert!(unsolved_entities(&sketches, "s").is_empty());
+    }
+
+    #[test]
+    fn sketch_text_projection_parameter() {
+        let mut d = design();
+        d["parameters"] = json!([{"id":"height","name":"Label height", "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"9 mm","refs":[],"measures":[]}}},
+            "value":{"kind":"number","value":9.0}}]);
+        d["sketch_entities"][0]["definition"]["value"]["form"]["value"]["text"]["height"] =
+            json!({"kind":"parameter","value":"height"});
+        let (_, entities, _) = Sketches::new(&d).build("s").unwrap();
+        assert_eq!(entities[0]["geometry"]["height"], 9.0);
+    }
+
+    #[test]
+    fn sketch_text_projection_loss_keeps_sketch() {
+        for change in ["layout", "height", "angle"] {
+            let mut d = design();
+            if change == "layout" {
+                d["sketch_entities"][0]["definition"]["value"]["form"]["value"]["layout"] =
+                    json!({"kind":"frame","value":["line"]});
+            } else {
+                d["sketch_entities"][0]["definition"]["value"]["form"]["value"]["text"][change] =
+                    Value::Null;
+            }
+            let sketches = Sketches::new(&d);
+            assert_eq!(sketches.build("s").unwrap().1.len(), 2);
+            let losses = sketches.text_losses("s");
+            assert_eq!(losses.len(), 1);
+            assert!(losses[0].contains("label"));
+            let mut report = super::super::Report::default();
+            super::super::report_without_geometry(&sketches, "s", "Sketch", &mut report);
+            assert_eq!(report.losses().len(), 1);
+        }
+    }
+
+    #[test]
+    fn sketch_text_projection_profile_refuses_named_text() {
+        let d = design();
+        let sketches = Sketches::new(&d);
+        for target in [
+            json!({"kind":"sketch_entity","value":"label"}),
+            json!({"kind":"sketch","value":"s"}),
+            json!({"kind":"sketch_region","value":{"sketch":"s","region":{"outer":[{"entity":"label"}],"holes":[]}}}),
+        ] {
+            let selection = json!({"picks":{"kind":"explicit","value":[{"target":target}]}});
+            let why = sketches.profile_selection(&selection, "s").unwrap_err();
+            assert!(why.contains("label"));
+            assert!(why.contains("text glyph profiles"));
         }
     }
 }
