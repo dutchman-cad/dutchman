@@ -43,6 +43,10 @@ pub(crate) const STORED_SAMPLED: (f64, f64) = (1.0, 0.02);
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 
+/// A flat-sided cavity, in millimeters across, that SolidCraft leaves out of a solid: too small
+/// to make or to see.
+pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
+
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
@@ -121,7 +125,7 @@ pub fn report() -> Value {
             "sampled_box_min_mm": STORED_SAMPLED.0,
             "sampled_box_diagonal_relative": STORED_SAMPLED.1,
         },
-        "import": {"no_volume_mm3": NO_VOLUME_MM3},
+        "import": {"no_volume_mm3": NO_VOLUME_MM3, "no_cavity_mm": NO_CAVITY_MM},
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
             "direction": EDGE_DIRECTION,
@@ -163,6 +167,7 @@ mod tests {
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);
+        assert_eq!(NO_CAVITY_MM, 1e-3);
         assert_eq!(
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)

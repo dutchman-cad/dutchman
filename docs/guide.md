@@ -2147,7 +2147,8 @@ The result is partial, and the command line exits with code 3. The same holds wh
 opens as an open surface, or when SolidCraft can't measure a volume for it.
 
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
-we couldn't read. Faces that SolidCraft merges are not missing.
+we couldn't read. Faces that SolidCraft merges are not missing. A flat-sided cavity less than
+0.001 mm across, which SolidCraft leaves out, isn't either.
 
 A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
 code. The result line then starts with "incomplete" and names the part.
