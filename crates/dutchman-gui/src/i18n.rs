@@ -2027,7 +2027,9 @@ fn budget_stop_in(locale: Locale, source: &str) -> Option<String> {
         None => text(locale, Text::OnshapeStoppedUnknown).to_owned(),
     };
     let kept = text(locale, Text::OnshapeStoppedKept);
-    Some(std::format!("{stopped} {rest} {kept}"))
+    // A Chinese sentence ends in a full-width stop, which takes no space after it.
+    let gap = if locale == Locale::ZhCn { "" } else { " " };
+    Some(std::format!("{stopped}{gap}{rest}{gap}{kept}"))
 }
 
 /// Matches `source` against the start of an English catalog template, returning the values its
@@ -3494,5 +3496,20 @@ mod solidcraft_notice_tests {
             solidcraft_notice_in(Locale::De, text(Locale::En, Text::CheckKept)),
             text(Locale::En, Text::CheckKept)
         );
+    }
+}
+
+#[cfg(test)]
+mod budget_stop_tests {
+    use super::{result_text_in, Locale};
+
+    #[test]
+    fn chinese_sentences_of_a_stopped_fetch_take_no_space_between_them() {
+        for more in [Some(2500), None] {
+            let english = crate::onshape::budget_stop_text(50, more);
+            let chinese = result_text_in(Locale::ZhCn, &english);
+            assert!(!chinese.contains("\u{3002} "), "{chinese}");
+            assert_eq!(result_text_in(Locale::En, &english), english);
+        }
     }
 }
