@@ -582,10 +582,86 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
         );
     } else if solid_edge(format) {
         message.push_str(
-            "; Dutchman reads the bodies a Solid Edge file stores, not its feature history, which is not supported yet",
+            "; it stores no solid body or features that Dutchman can read. If Solid Edge shows a solid in it, export a STEP file and convert that instead",
         );
     }
     message
+}
+
+/// Whether a loss can mean that the file holds a shape that was not read.
+fn may_hide_a_shape(loss: &cadmpeg_ir::report::loss::LossNote) -> bool {
+    use cadmpeg_ir::report::loss::LossCategory;
+    loss.severity >= CadmpegSeverity::Error
+        || (loss.severity > CadmpegSeverity::Info
+            && matches!(
+                loss.code.category(),
+                LossCategory::Geometry | LossCategory::Topology
+            ))
+}
+
+/// Why a file that the reader opened has nothing to convert. A file counts as empty only when the
+/// reader left nothing out; otherwise the advice for its format stays, with what the reader reported
+/// about the shape.
+fn decoded_no_geometry_message(
+    format: Format,
+    ir: &cadmpeg_ir::CadIr,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+) -> String {
+    let complete = !losses
+        .iter()
+        .any(|loss| loss.severity > CadmpegSeverity::Info);
+    // Count external storage records, rather than repeated placements of the same link.
+    let links = serde_json::to_value(&ir.model.product_definitions)
+        .ok()
+        .and_then(|rows| {
+            rows.as_array().map(|rows| {
+                rows.iter()
+                    .filter(|row| {
+                        row.pointer("/storage/kind")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("external")
+                    })
+                    .count()
+            })
+        })
+        .unwrap_or_default();
+    if links > 0 && ir.geometry.bodies.is_empty() && ir.design.features.is_empty() {
+        return format!(
+            "this file holds only external links ({links}) and no solid body to convert. Export the linked designs together as STEP from the source CAD program and convert that instead"
+        );
+    }
+    if complete
+        && ir.geometry.bodies.is_empty()
+        && ir.design.features.is_empty()
+        && ir.design.sketches.is_empty()
+        && ir.design.parameters.is_empty()
+    {
+        return "this file has no solid body or features; there is nothing to convert. Add a solid body in the source CAD program, then save or export the design again".to_owned();
+    }
+    let mut message = no_geometry_message(format);
+    let codes: std::collections::BTreeSet<_> = losses
+        .iter()
+        .filter(|loss| may_hide_a_shape(loss))
+        .map(|loss| loss.code.to_string())
+        .collect();
+    if !codes.is_empty() {
+        let shown: Vec<_> = codes.iter().take(3).map(String::as_str).collect();
+        message.push_str(&format!(" (the reader reported: {})", shown.join(", ")));
+    }
+    message
+}
+
+/// Whether a design consists of its parameters alone. A file whose shape may have been
+/// left out is refused instead of written without one.
+fn has_parameter_content(
+    ir: &cadmpeg_ir::CadIr,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+) -> bool {
+    !losses.iter().any(|loss| may_hide_a_shape(loss))
+        && ir.geometry.bodies.is_empty()
+        && ir.design.features.is_empty()
+        && ir.design.sketches.is_empty()
+        && !ir.design.parameters.is_empty()
 }
 
 /// Full drawing decode uses the same detector, limits, validation and panic guard. A
@@ -1044,6 +1120,7 @@ fn decode_native(
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
         && !has_sketch_content(&ir)
+        && !has_parameter_content(&ir, &decode_report.losses)
         && !onshape_history_without_final_shape(format, &ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
@@ -1079,7 +1156,11 @@ fn decode_native(
                 )));
             }
         }
-        return Err(Error::Decode(no_geometry_message(format)));
+        return Err(Error::Decode(decoded_no_geometry_message(
+            format,
+            &ir,
+            &decode_report.losses,
+        )));
     }
     let retained = hide_solid_edge_construction(format, &mut ir, &decode_report.losses, report);
     report.extend_from_cadmpeg(decode_report.losses.iter().filter(|note| {
@@ -3300,6 +3381,66 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn empty_model_says_there_is_nothing_to_convert() {
+        let ir = cadmpeg_ir::CadIr::empty();
+        let message = decoded_no_geometry_message(Format::CatiaPart, &ir, &[]);
+        assert!(message.contains("no solid body or features"));
+        assert!(message.contains("nothing to convert"));
+    }
+
+    #[test]
+    fn linked_model_names_the_link_count_and_export() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+        wire["model"]["product_definitions"] = serde_json::json!([
+            {"id":"synthetic:model:definition#1", "storage":{"kind":"external"},
+             "bodies":[], "occurrences":[]}
+        ]);
+        let ir = crate::test_products::read(&wire);
+        let message = decoded_no_geometry_message(Format::CatiaPart, &ir, &[]);
+        assert!(message.contains("external links (1)"), "{message}");
+        assert!(message.contains("STEP"));
+    }
+
+    #[test]
+    fn parameter_only_content_reaches_the_existing_writer() {
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        assert!(!has_parameter_content(&ir, &[]));
+        ir.design.parameters.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "synthetic:design:parameter#1",
+                "scope": "synthetic:design:product-definition#1",
+                "position": 0, "name": "Width",
+                "kind": {"kind":"quantity", "value": {
+                    "length":1, "mass":0, "angle":0, "time":0
+                }},
+                "unit": [{"symbol":"mm", "power":1}],
+                "definition": {"kind":"expression", "value": {"kind":"neutral", "value": {
+                    "text":"5 mm", "refs":[], "measures":[]
+                }}},
+                "value": {"kind":"number", "value":5.0},
+                "native_options": {}, "source_settings": {}
+            }))
+            .unwrap(),
+        );
+        assert!(has_parameter_content(&ir, &[]));
+        let losses = [mesh_only_untransferred("test", "body.not-read")];
+        assert!(!has_parameter_content(&ir, &losses));
+    }
+
+    #[test]
+    fn unread_body_storage_names_the_reader_loss() {
+        let ir = cadmpeg_ir::CadIr::empty();
+        let losses = [mesh_only_untransferred("test", "body.not-read")];
+        let message = decoded_no_geometry_message(Format::CatiaPart, &ir, &losses);
+        assert!(message.starts_with(&no_geometry_message(Format::CatiaPart)));
+        assert!(message.contains("body.not-read"), "{message}");
+        assert!(!message.contains("nothing to convert"));
+        // The advice of a format stays beside the reader's error.
+        let creo = decoded_no_geometry_message(Format::CreoPart, &ir, &losses);
+        assert!(creo.contains("Export a STEP file from Creo"), "{creo}");
+    }
 
     #[test]
     fn a_creo_part_with_no_body_points_to_a_step_export() {
