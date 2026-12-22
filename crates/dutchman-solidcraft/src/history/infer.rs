@@ -409,6 +409,12 @@ impl<'a> Trial<'a> {
             }
             Ok(_) => return None,
         };
+        // An inferred scope cannot override the source's explicit historical targets.
+        if let (Some(targets), Some(stored)) = (targets, mapped.get("targets")) {
+            if *stored != json!(targets) {
+                return None;
+            }
+        }
         if let (Some(targets), Some(fields)) = (targets, mapped.as_object_mut()) {
             fields.insert("targets".to_owned(), json!(targets));
             // A split extrude must apply both sweeps to the same confirmed scope.

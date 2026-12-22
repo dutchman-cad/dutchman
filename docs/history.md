@@ -989,3 +989,9 @@ differ. If the input state lacks the geometry to compare them, or the pick names
 something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
 picks, missing members, and ambiguous matches retain their refusal. Missing input
 topology retains operation types and dimensions for the history mapper to report.
+
+Extrude and revolve joins, cuts, and intersections can name a strict subset of their
+input bodies on SolidCraft 0.44 and newer. Each selected body must resolve through the
+shared input-state proof to an earlier named replay body. Missing or ambiguous input
+states and unresolved body names stop the history with a reason; older targets keep
+the original geometry. Selecting the complete input set keeps the previous mapping.

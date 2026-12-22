@@ -633,12 +633,69 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// Keep a strict subset tied to the feature's own input evaluation.
+fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<Value>, String> {
+    let Some(targets) = output.pointer("/boolean/targets") else {
+        return Ok(None);
+    };
+    if targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Ok(None);
+    }
+    if all_input_bodies(targets, feature, plan).is_ok() {
+        return Ok(None);
+    }
+    let mut selection = targets.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        fields.remove("kind");
+    }
+    let bodies = super::body::input_bodies(&selection, feature, plan)?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| super::implicit_input_of(s, feature));
+    let state = states
+        .next()
+        .ok_or("its Boolean input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its Boolean input topology is ambiguous".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or("its Boolean input bodies are missing")?;
+    let unique: std::collections::BTreeSet<_> = held.iter().filter_map(Value::as_str).collect();
+    if held.len() > 10_000 || unique.len() != held.len() {
+        return Err("its input body set repeats an identity; selecting only some input bodies is not supported yet".into());
+    }
+    Ok(Some(
+        json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+    ))
+}
+
 // Keep proof collection and its sole reader on the same exact output contract.
 pub(super) fn reads_join_proof(output: &Value) -> bool {
     output
         == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
         "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
         "picks":{"kind":"unread"}}}})
+}
+
+fn named_boolean_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if kind(boolean) == Some("apply")
+        && boolean
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named")
+    {
+        boolean_subset(output, feature, plan)?;
+        let mut unscoped = output.clone();
+        if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
+            fields.remove("targets");
+        }
+        return required_op(&unscoped);
+    }
+    required_op(output)
 }
 
 /// An unread join is unambiguous only before any possible body-producing feature.
@@ -658,11 +715,7 @@ pub(super) fn extrude_op(
             .and_then(Value::as_str)
             == Some("named")
     {
-        all_input_bodies(
-            boolean.get("targets").unwrap_or(&Value::Null),
-            feature,
-            plan,
-        )?;
+        boolean_subset(output, feature, plan)?;
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -1247,6 +1300,9 @@ fn extrude(
         }
     }
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    if let Some(targets) = boolean_subset(output, feature, plan)? {
+        row.insert("targets".into(), targets);
+    }
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }
@@ -1389,7 +1445,13 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    row.insert(
+        "op".to_owned(),
+        json!(named_boolean_op(output, feature, plan)?),
+    );
+    if let Some(targets) = boolean_subset(output, feature, plan)? {
+        row.insert("targets".into(), targets);
+    }
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -3340,7 +3402,7 @@ mod boolean_target_tests {
     }
 
     #[test]
-    fn explicit_targets_must_equal_the_complete_input_body_set() {
+    fn explicit_targets_preserve_a_strict_input_body_subset() {
         let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
@@ -3355,9 +3417,24 @@ mod boolean_target_tests {
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
-        assert!(extrude_op(&output, "consumer", &plan)
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_subset(&output, "consumer", &plan).unwrap().unwrap()["value"]["bodies"],
+            json!(["test:geometry:body#1"])
+        );
+        for op in ["join", "cut", "intersect"] {
+            let mut output = output.clone();
+            output["boolean"]["op"]["kind"] = json!(op);
+            assert_eq!(named_boolean_op(&output, "consumer", &plan).unwrap(), op);
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+        }
+        let mut duplicate = plan.input_topologies[0].clone();
+        duplicate["bodies"] = json!(["test:geometry:body#1", "test:geometry:body#1"]);
+        let original = std::mem::replace(&mut plan.input_topologies[0], duplicate);
+        assert!(boolean_subset(&output, "consumer", &plan)
             .unwrap_err()
-            .contains("only some"));
+            .contains("repeats"));
+        plan.input_topologies[0] = original;
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#1"]);

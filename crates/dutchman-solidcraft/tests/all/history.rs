@@ -33263,3 +33263,46 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn historical_boolean_targets_replay_only_the_named_body() {
+    let _integration_test = crate::parallel_test();
+    for operation in ["join", "cut", "intersect"] {
+        let mut model = scoped_extrude(operation);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let record = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == "synthetic:scope:feature#1")
+            .unwrap();
+        record["definition"]["operation"]["value"]["output"]["boolean"]["targets"] = json!({
+            "kind":"selected", "at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":"f3d:model:feature#2"},
+                "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]
+            }]}
+        });
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.68.0".parse().unwrap()));
+        let (document, report) = convert(&model, &writer);
+        let feature = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "Scoped extrusion")
+            .unwrap();
+        assert_eq!(feature["targets"], json!(["unit cube"]), "{report:?}");
+        if let Some(cli) = solidcraft() {
+            let (bytes, _) = written_with(&model, &writer);
+            let replay = evaluated(&cli, &bytes);
+            let bodies = replay["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), 2, "{replay}");
+            let other = bodies.iter().find(|b| b["name"] == "Other cube").unwrap();
+            assert!((other["volume_mm3"].as_f64().unwrap() - 1000.0).abs() < 1e-6);
+            assert_eq!(other["faces"], 6);
+        }
+    }
+}
