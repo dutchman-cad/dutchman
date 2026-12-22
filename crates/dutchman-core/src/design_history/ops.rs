@@ -964,6 +964,25 @@ pub(super) fn swept_profile(
     Ok((selected, vec![carrier.to_owned()]))
 }
 
+/// A single selected whole loop cannot contain another selected loop.
+/// Other profiles still need a stated hole policy.
+fn draft_profile_has_no_holes(profile: &Value) -> bool {
+    let profile = if kind(profile) == Some("planar") {
+        payload(profile)
+    } else {
+        profile
+    };
+    match kind(profile) {
+        Some("sketch_profiles") => profile
+            .pointer("/value/profiles")
+            .and_then(Value::as_array)
+            .is_some_and(|profiles| {
+                profiles.len() == 1 && profiles.first().and_then(Value::as_u64).is_some()
+            }),
+        _ => false,
+    }
+}
+
 /// Restates an extrude's taper on the sides of its projected extent.
 fn extrude_draft(
     draft: &Value,
@@ -983,6 +1002,7 @@ fn extrude_draft(
         Some("with_outer") => {
             row.insert("inner_wire_taper".into(), json!("same_as_outer"));
         }
+        None if row.get("profile").is_some_and(draft_profile_has_no_holes) => {}
         _ => return Err(UNSUPPORTED.into()),
     }
     // CADIR's positive draft narrows material; the writer's positive taper grows it
@@ -3053,6 +3073,54 @@ mod blend_tests {
 mod face_extent_tests {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     use super::*;
+
+    #[test]
+    fn unstated_hole_draft_requires_one_proven_loop() {
+        let draft = json!({"neutral":"origin","end":{"kind":"literal","value":0.125}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"amount","value":{"kind":"literal","value":8.0}}});
+        for (profile, admitted) in [
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0]}}),
+                true,
+            ),
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0,1]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_selection","value":{"sketch":"s","selections":["opaque"]}}),
+                false,
+            ),
+            (json!({"kind":"unresolved"}), false),
+        ] {
+            let mut row = Map::new();
+            row.insert("profile".into(), json!({"kind":"planar","value":profile}));
+            row.insert(
+                "extent".into(),
+                json!({"kind":"one_sided","side":{"kind":"blind","distance":8.0}}),
+            );
+            let result = extrude_draft(&draft, Some(&span), &mut row, &Binder::new(&Value::Null));
+            assert_eq!(result.is_ok(), admitted);
+            if admitted {
+                assert_eq!(row["extent"]["side"]["draft"], json!(-0.125));
+                assert!(!row.contains_key("inner_wire_taper"));
+                let mut unknown_neutral = draft.clone();
+                unknown_neutral.as_object_mut().unwrap().remove("neutral");
+                assert!(extrude_draft(
+                    &unknown_neutral,
+                    Some(&span),
+                    &mut row,
+                    &Binder::new(&Value::Null)
+                )
+                .is_err());
+            }
+        }
+    }
 
     #[test]
     fn stated_extrusion_modes_are_named_in_the_refusal() {

@@ -352,3 +352,11 @@ make a new body only with an explicitly empty input body state and no earlier
 possible body-producing step in its scope. Earlier unread steps or imported
 bodies keep the refusal, as do cut and intersect with unread targets. Replay and
 geometry verification still apply.
+
+A tapered extrusion with one explicitly selected whole sketch loop can map when
+the source leaves its inner-loop taper policy unstated: that selection has no
+inner loops. Multiple loops and native or unresolved profiles still need a stated
+policy. The neutral plane and travel span must remain supported. A resolved
+Inventor face-surface end plane keeps its construction method when the input face
+is proven and the method has no additional options. Other construction methods
+remain unsupported. Replay and geometry verification still apply.
