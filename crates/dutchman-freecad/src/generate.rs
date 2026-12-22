@@ -584,7 +584,7 @@ def rebuild(row, body, objects, names, tip):
             obj.DepthType = 'Dimension'
             obj.Depth = quantity(row['depth'])
         else:
-            obj.DepthType = 'Through all'
+            obj.DepthType = 'ThroughAll'
         drilled = row['hole']['type'] == 'drilled'
         obj.DrillPoint = 'Angled' if drilled else 'Flat'
         if drilled:
