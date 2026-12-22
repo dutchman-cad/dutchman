@@ -530,9 +530,10 @@ The mapper uses only cadmpeg's resolved plane, input face boundaries, and nested
 `history_bodies` (`produced_by` / `consumed_by`). It does not infer a splitting plane
 from final result bodies when the tool is native. Component slices carry history bodies
 with their producing or consuming feature, without mixing their topology into final geometry.
-They carry each kept feature's input and result states (`feature_input_topologies`,
-`feature_result_topologies`) the same way, though no other row points at them, so a component's
-features can still name a body by the feature that made or last wrote it.
+They carry the stored states of their own timeline (`design.evaluations`) the same way, though
+no other row points at them, so a component's features can still pick a face, edge, or body of an
+earlier step. Each state is restated over the bodies the component's steps change, read, or end
+with; the other components' geometry stays out of it.
 The current Fusion reader pin emits produced snapshots but does not populate `consumed_by`.
 A native target without a consumed body association remains a reported loss; consumed-body
 preservation and mapping are covered by synthetic tests against the current neutral model API.
@@ -884,6 +885,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint's rest position isn't carried over. A joint whose limits can't be read is written
+  without them. The report says both.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),
