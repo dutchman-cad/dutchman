@@ -1295,3 +1295,9 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Open circular blend edges can match a complete measured partition on one rebuilt
+body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
+history; path, trimmed and unequal chamfer selections retain their existing rules.
+When an input pick lies away from the rebuilt edge, the reason names the source
+feature the rebuilt body was checked after.

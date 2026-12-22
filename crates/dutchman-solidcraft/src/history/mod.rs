@@ -3245,7 +3245,10 @@ pub(crate) fn prove_blends(
                     step = step.saturating_add(1);
                     match at {
                     Some(Ok(before)) => match &pending.face {
-                        None => blend::prove(pending, &before.bodies, &before.faces).and_then(
+                        None => blend::prove(pending, &before.bodies, &before.faces).map_err(|reason| {
+                            let source = marker.and_then(|id| history.sources.get(&id)).and_then(|row| row.checked_add(1));
+                            blend::at_rebuilt_feature(reason, source)
+                        }).and_then(
                             |selections| {
                                 if pending.path {
                                     let [selection] = selections.as_slice() else {
