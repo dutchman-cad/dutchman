@@ -270,6 +270,8 @@ struct ResultsPage<'a> {
     /// Whether some history went unchecked because the server has no SolidCraft.
     no_solidcraft: bool,
     converted: u64,
+    /// Designs offered for download that are not complete.
+    incomplete: u64,
     failed: u64,
     skipped: u64,
     keep_minutes: u64,
@@ -396,6 +398,7 @@ async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> R
     match saved_report(&app, &job).await {
         Ok(report) => {
             let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let incomplete = report::delivered_incomplete(&report);
             render(
                 ResultsPage {
                     job: &job,
@@ -407,7 +410,8 @@ async fn job_page(State(app): State<Shared>, UrlPath(job): UrlPath<String>) -> R
                     ),
                     no_solidcraft: report::no_solidcraft(&report),
                     converted: count("converted"),
-                    failed: count("failed"),
+                    incomplete,
+                    failed: count("failed").saturating_sub(incomplete),
                     skipped: count("skipped"),
                     keep_minutes: app.config.keep.as_secs() / 60,
                     cards: report::cards(&report),

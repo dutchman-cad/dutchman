@@ -2158,7 +2158,7 @@ we couldn't read. Faces that SolidCraft merges are not missing.
 A linked part or part file that an assembly refers to, but that wasn't supplied, also makes
 the result partial: the design is written without it, the result line starts with
 "incomplete" and names it, and the command line exits with code 3. `convert-all` counts the
-design as failed. A part that the source design suppresses is not missing. Watch mode, sync,
+design as incomplete and exits with code 1. A part that the source design suppresses is not missing. Watch mode, sync,
 the desktop and web apps, and the MCP server still deliver such a design.
 
 ### SolidCraft discovery on Linux

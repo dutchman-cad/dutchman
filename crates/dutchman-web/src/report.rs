@@ -70,6 +70,19 @@ pub fn open_links(report: &mut Value, address: &str, prefix: &str) {
     }
 }
 
+/// How many designs of `report` are offered for download although they are not complete.
+pub fn delivered_incomplete(report: &Value) -> u64 {
+    report
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|result| {
+            result.get("ok") != Some(&Value::Bool(true)) && dutchman::json::usable(result)
+        })
+        .count() as u64
+}
+
 fn encode_component(value: &str) -> String {
     encode_path(value).replace('/', "%2F")
 }

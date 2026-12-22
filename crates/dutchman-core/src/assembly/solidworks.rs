@@ -113,6 +113,9 @@ pub(super) fn resolve(
                 _ => return Err((Stage::Input, "not a SolidWorks part or assembly".to_owned())),
             };
             let found = finder.sibling_first(stored, folder).map_err(|err| {
+                if row.get("suppressed").and_then(Value::as_bool) != Some(true) {
+                    report.record_not_supplied(file_name(stored));
+                }
                 (
                     Stage::Input,
                     format!(

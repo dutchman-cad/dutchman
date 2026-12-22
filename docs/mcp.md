@@ -1068,7 +1068,11 @@ do next. A system error such as a missing file or a denied permission is describ
 by its error number. A report that `read_report` reads successfully is returned as it was saved.
 
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
-same report as text in `content`) whichever way the call failed.
+same report as text in `content`) whichever way the call failed. A design that was written but
+is incomplete has no `error`: its reason is in `structuredContent.reason.message`. When all
+that it lacks is parts that were not supplied or could not be used, the design is delivered and
+`isError` is `false`, so also check `ok`. A `convert_all` call is likewise no error when every
+design in it was delivered.
 
 Batch output names are compared without case on every platform. If two inputs would
 write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
@@ -1087,7 +1091,7 @@ still converted and each has its own report (shortened here):
 
 ```json
 {"jsonrpc":"2.0","id":5,"result":{"isError":true,"content":"…","structuredContent":{
-  "schema":"dutchman.convert-all/1","ok":false,"converted":3,"failed":1,
+  "schema":"dutchman.convert-all/1","ok":false,"converted":3,"failed":1,"incomplete":0,
   "results":[
     {"ok":true,"input":{"path":"/home/me/designs/project/generated_unit_cube.f3d", …},"output":{"path":"/home/me/designs/converted/generated_unit_cube.sc", …},"mode":"import", …},
     {"ok":false,"input":{"path":"/home/me/designs/project/sub/container_metadata_only.f3d", …},"error":{"message":"cannot read this design: no geometry could be read from this Fusion archive (.f3d) file"}},

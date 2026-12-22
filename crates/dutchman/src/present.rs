@@ -681,6 +681,8 @@ pub fn missing_parts(report: &Value) -> Option<Vec<String>> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        // A note is of a part the source suppresses: it is not missing.
+        .filter(|loss| loss.get("level").and_then(Value::as_str) != Some("Info"))
         .filter_map(|loss| loss.get("message").and_then(Value::as_str))
         .filter_map(|message| message.find(NOT_FOUND).map(|at| message.get(..at)))
         .flatten()

@@ -210,8 +210,8 @@ pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NO
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
     Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry,
-    MissingParts, Mode, Outcome, OutputMatch, PartHistory, Report, RestImported, Severity,
-    SourceError, Stage, HISTORY_CUT,
+    MissingParts, Mode, Outcome, OutputMatch, PartHistory, PartsLeftOut, Report, RestImported,
+    Severity, SourceError, Stage, HISTORY_CUT,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native

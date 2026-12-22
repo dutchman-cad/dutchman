@@ -603,6 +603,7 @@ fn keep_solid_edge_empty(
     file: &str,
     folder: &Path,
     reason: &str,
+    not_found: bool,
     report: &mut Report,
     parts: &mut Vec<Model>,
     identities: &mut Vec<Option<String>>,
@@ -632,8 +633,9 @@ fn keep_solid_edge_empty(
     let detail = format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display());
     if suppresses(occurrence) {
         // The source leaves it out itself: nothing is missing from the design.
-        report.push_at(Stage::Input, Severity::Dropped, subject, detail);
-    } else {
+        report.push_at(Stage::Input, Severity::Info, subject, detail);
+    } else if not_found {
+        report.record_not_supplied(file);
         report.push_coded_at(
             Stage::Input,
             Severity::Dropped,
@@ -641,6 +643,9 @@ fn keep_solid_edge_empty(
             crate::report::PART_NOT_SUPPLIED,
             detail,
         );
+    } else {
+        report.record_unread_reference();
+        report.push_at(Stage::Input, Severity::Dropped, subject, detail);
     }
     Ok(())
 }
@@ -686,6 +691,14 @@ pub(crate) fn resolve(
     let mut left_out: Vec<LeftOut> = Vec::new();
     let mut nested = 0usize;
     let mut suppressed_names: Vec<String> = Vec::new();
+    // What each file lacked, with the losses it reported, until it is known whether anything
+    // the source does not suppress places it.
+    let mut lacking = Vec::new();
+    let mut unsettled = Vec::new();
+    let mut needed: BTreeSet<PathBuf> = BTreeSet::new();
+    // What would be left out, were it not suppressed.
+    let mut excused: Vec<LeftOut> = Vec::new();
+    let mut suppressed_placements: Vec<usize> = Vec::new();
     for occurrence in &occurrences {
         let name = occurrence
             .get("name")
@@ -708,6 +721,7 @@ pub(crate) fn resolve(
                     "unread reference",
                     folder,
                     "the referenced file name is not supported yet",
+                    false,
                     report,
                     &mut parts,
                     &mut identities,
@@ -715,13 +729,18 @@ pub(crate) fn resolve(
                 )?;
                 continue;
             }
-            leave_out(
-                report,
-                &mut left_out,
-                (&subject, &name, None),
-                Stage::Input,
-                "its part is not in a separate file Dutchman can find".to_owned(),
-            );
+            let why = "its part is not in a separate file Dutchman can find".to_owned();
+            if suppresses(occurrence) {
+                excuse(report, &mut excused, (&subject, &name, None), why);
+            } else {
+                leave_out(
+                    report,
+                    &mut left_out,
+                    (&subject, &name, None),
+                    Stage::Input,
+                    why,
+                );
+            }
             continue;
         };
         let file = file_name(stored);
@@ -735,13 +754,18 @@ pub(crate) fn resolve(
                 | Format::SolidEdgeAssembly),
             ) if solid_edge => format,
             _ => {
-                leave_out(
-                    report,
-                    &mut left_out,
-                    (&subject, &name, Some(file)),
-                    Stage::Input,
-                    format!("{file}: not an Inventor part or assembly"),
-                );
+                let why = format!("{file}: not an Inventor part or assembly");
+                if suppresses(occurrence) {
+                    excuse(report, &mut excused, (&subject, &name, Some(file)), why);
+                } else {
+                    leave_out(
+                        report,
+                        &mut left_out,
+                        (&subject, &name, Some(file)),
+                        Stage::Input,
+                        why,
+                    );
+                }
                 continue;
             }
         };
@@ -777,6 +801,7 @@ pub(crate) fn resolve(
                             file,
                             folder,
                             &missing.to_string(),
+                            true,
                             report,
                             &mut parts,
                             &mut identities,
@@ -785,15 +810,11 @@ pub(crate) fn resolve(
                         continue;
                     }
                     if suppresses(occurrence) {
-                        // The source leaves it out itself: nothing is missing from the design.
-                        report.push_at(
-                            Stage::Input,
-                            Severity::Info,
-                            subject.clone(),
-                            format!("{file}: {missing}; the source suppresses it"),
-                        );
+                        let why = format!("{file}: {missing}");
+                        excuse(report, &mut excused, (&subject, &name, Some(file)), why);
                         continue;
                     }
+                    report.record_not_supplied(file);
                     leave_out(
                         report,
                         &mut left_out,
@@ -804,6 +825,9 @@ pub(crate) fn resolve(
                     continue;
                 }
             };
+        if !suppresses(occurrence) {
+            needed.insert(path.clone());
+        }
         let part = match by_file.get(&path) {
             Some(known) => known.clone(),
             None => {
@@ -816,7 +840,10 @@ pub(crate) fn resolve(
                     let mut part_report = Report::default();
                     let result = read(format, &path, &mut part_report, decode, finder, open)
                         .map_err(|err| (err.stage(), err.to_string()));
+                    let missing = part_report.take_unsupplied();
+                    let from = report.losses().len();
                     report.append_prefixed(part_report, file);
+                    lacking.push((path.clone(), from, missing));
                     result.map(|part| {
                         parts.push(part);
                         identities.push(Some(format!("file {}", path.display())));
@@ -826,6 +853,11 @@ pub(crate) fn resolve(
                 if let Err((stage, why)) = &read {
                     report.push_at(*stage, Severity::Dropped, file, why.clone());
                 }
+                // The file's own losses end here.
+                let to = report.losses().len();
+                for (read_path, from, missing) in lacking.drain(..) {
+                    unsettled.push((read_path, from..to, missing));
+                }
                 by_file.insert(path, read.clone());
                 read
             }
@@ -833,6 +865,11 @@ pub(crate) fn resolve(
         let part = match part {
             Ok(part) => part,
             Err((stage, why)) => {
+                if suppresses(occurrence) {
+                    let why = format!("{file} could not be read: {why}");
+                    excuse(report, &mut excused, (&subject, &name, Some(file)), why);
+                    continue;
+                }
                 // The file's own loss says why; this one which placement it costs.
                 report.push_at(
                     stage,
@@ -840,9 +877,6 @@ pub(crate) fn resolve(
                     subject.clone(),
                     format!("{file} could not be read"),
                 );
-                if suppresses(occurrence) {
-                    continue;
-                }
                 left_out.push(LeftOut {
                     name: name.clone(),
                     file: Some(file.to_owned()),
@@ -856,6 +890,7 @@ pub(crate) fn resolve(
             Ok(transform) => {
                 if suppresses(occurrence) {
                     suppressed_names.push(name.clone().unwrap_or_else(|| file.to_owned()));
+                    suppressed_placements.push(placements.len());
                 }
                 let hidden = occurrence_hidden(occurrence, parts.get(part).is_some_and(all_hidden));
                 placements.push(Placement {
@@ -878,6 +913,19 @@ pub(crate) fn resolve(
             ),
         }
     }
+    for (path, losses, missing) in unsettled {
+        if needed.contains(&path) {
+            report.add_unsupplied(missing);
+        } else {
+            report.excuse_losses(losses);
+        }
+    }
+    excuse_suppressed_parts(
+        &suppressed_placements,
+        &mut placements,
+        &mut parts,
+        &mut identities,
+    );
     note_suppressed(&suppressed_names, report);
     if nested > 0 {
         report.push(
@@ -896,9 +944,9 @@ pub(crate) fn resolve(
             "assembly",
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
-    } else if placements.is_empty() && !left_out.is_empty() {
+    } else if placements.is_empty() {
         let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
-        for left in &left_out {
+        for left in left_out.iter().chain(&excused) {
             // Remove the per-file prefix so repeated failures count together.
             let reason = left
                 .file
@@ -952,6 +1000,93 @@ fn leave_out(
         reason,
         stage,
     });
+}
+
+/// Reports a suppressed placement that could not be placed: the source leaves it out itself,
+/// so it is a note and counts as nothing missing.
+fn excuse(
+    report: &mut Report,
+    excused: &mut Vec<LeftOut>,
+    (subject, name, file): (&str, &Option<String>, Option<&str>),
+    reason: String,
+) {
+    report.push_at(
+        Stage::Input,
+        Severity::Info,
+        subject,
+        format!("{reason}; the source suppresses it"),
+    );
+    excused.push(LeftOut {
+        name: name.clone(),
+        file: file.map(str::to_owned),
+        reason,
+        stage: Stage::Input,
+    });
+}
+
+/// Keeps what a suppressed sub-assembly lacks out of the completeness count. A part also
+/// placed unsuppressed keeps its count: the suppressed placements get a copy without it.
+fn excuse_suppressed_parts(
+    suppressed: &[usize],
+    placements: &mut [Placement],
+    parts: &mut Vec<Model>,
+    identities: &mut Vec<Option<String>>,
+) {
+    fn lacks(assembly: &Assembly) -> bool {
+        !assembly.left_out.is_empty()
+            || assembly
+                .parts
+                .iter()
+                .any(|part| part.assembly.as_ref().is_some_and(lacks))
+    }
+    fn clear(assembly: &mut Assembly) {
+        assembly.left_out.clear();
+        for part in &mut assembly.parts {
+            if let Some(sub) = &mut part.assembly {
+                clear(sub);
+            }
+        }
+    }
+    let used: BTreeSet<usize> = placements
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !suppressed.contains(at))
+        .map(|(_, placement)| placement.part)
+        .collect();
+    // The copy made of each part that is also needed.
+    let mut copies: BTreeMap<usize, usize> = BTreeMap::new();
+    for at in suppressed {
+        let Some(part) = placements.get(*at).map(|placement| placement.part) else {
+            continue;
+        };
+        let Some(model) = parts.get(part) else {
+            continue;
+        };
+        if !model.assembly.as_ref().is_some_and(lacks) {
+            continue;
+        }
+        let target = if !used.contains(&part) {
+            part
+        } else if let Some(copy) = copies.get(&part) {
+            *copy
+        } else {
+            let model = model.clone();
+            let identity = identities.get(part).cloned().flatten();
+            parts.push(model);
+            identities.push(identity);
+            copies.insert(part, parts.len() - 1);
+            parts.len() - 1
+        };
+        if let Some(sub) = parts
+            .get_mut(target)
+            .and_then(|part| part.assembly.as_mut())
+        {
+            clear(sub);
+        }
+        if let Some(placement) = placements.get_mut(*at) {
+            placement.part = target;
+        }
+    }
 }
 
 /// Arenas a component's own geometry never reaches into: other components' bodies are kept
@@ -5035,7 +5170,7 @@ mod tests {
             .map(|loss| loss.detail.as_str())
             .collect();
         assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
-        assert_eq!(report.missing_parts().unwrap().names, ["Occurrence:2"]);
+        assert_eq!(report.missing_parts().unwrap().names, ["missing.psm"]);
         assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
     }
 
@@ -5283,7 +5418,8 @@ mod tests {
                 ],
             ),
         ]);
-        let top = project.read("top.iam", &mut Report::default()).unwrap();
+        let mut report = Report::default();
+        let top = project.read("top.iam", &mut report).unwrap();
         let completeness = top.assembly.unwrap().completeness();
         // The cube and the sub-assembly twice at the top; two cubes in each sub-assembly.
         assert_eq!(completeness.placed, 7);
@@ -5305,12 +5441,16 @@ mod tests {
         assert!(completeness.left_out[0]
             .reason
             .starts_with("lost.ipt: not found"));
-        let mut report = Report::default();
         report.set_completeness(completeness);
+        // The two files that were not found are missing; the one of the wrong type is not.
         let missing = report.missing_parts().unwrap();
-        assert_eq!(missing.count, 3);
-        assert_eq!(missing.names, ["lost.ipt", "gone.ipt", "notes.txt"]);
-        assert_eq!(report.incomplete_message(), Some(missing.message));
+        assert_eq!(missing.names, ["gone.ipt", "lost.ipt"]);
+        let left = report.parts_left_out().unwrap();
+        assert_eq!(left.count, 1);
+        assert_eq!(
+            report.incomplete_message(),
+            Some(format!("{} {}", missing.message, left.message))
+        );
     }
 
     #[test]
@@ -5328,6 +5468,74 @@ mod tests {
         report.set_completeness(completeness);
         assert!(report.missing_parts().is_none());
         assert!(report.incomplete_message().is_none());
+    }
+
+    #[test]
+    fn a_suppressed_sub_assembly_lacks_nothing_unless_it_is_also_placed_unsuppressed() {
+        let rows = vec![
+            occurrence(0, "cube.ipt", root(), 0.0),
+            occurrence(1, "lost.ipt", root(), 0.0),
+        ];
+        let mut suppressed = occurrence(1, "sub.iam", root(), 30.0);
+        suppressed["suppressed"] = json!(true);
+        for also_needed in [false, true] {
+            let mut top = vec![occurrence(0, "cube.ipt", root(), 0.0), suppressed.clone()];
+            if also_needed {
+                top.push(occurrence(2, "sub.iam", root(), 60.0));
+            }
+            let project = Project::new(&[("top.iam", top), ("sub.iam", rows.clone())]);
+            let mut report = Report::default();
+            let model = project.read("top.iam", &mut report).unwrap();
+            let completeness = model.assembly.unwrap().completeness();
+            assert_eq!(completeness.left_out_count(), u64::from(also_needed));
+            report.set_completeness(completeness);
+            assert_eq!(report.missing_parts().is_some(), also_needed);
+            assert_eq!(report.incomplete_message().is_some(), also_needed);
+            assert_eq!(!dropped(&report).is_empty(), also_needed);
+        }
+    }
+
+    #[test]
+    fn an_assembly_of_only_suppressed_parts_that_are_not_found_is_an_error() {
+        let mut suppressed = occurrence(0, "gone.ipt", root(), 0.0);
+        suppressed["suppressed"] = json!(true);
+        let project = Project::new(&[("top.iam", vec![suppressed])]);
+        let error = project
+            .read("top.iam", &mut Report::default())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("parts could be found or read"), "{error}");
+    }
+
+    #[test]
+    fn solid_edge_names_each_missing_file_once_however_often_it_is_placed() {
+        let project = Project::new(&[
+            (
+                "top.asm",
+                vec![
+                    occurrence(1, "pin.par", root(), 2.0),
+                    occurrence(2, "pin.par", root(), 5.0),
+                    occurrence(3, "child.asm", root(), 9.0),
+                ],
+            ),
+            ("child.asm", vec![occurrence(4, "deep.par", root(), 3.0)]),
+        ]);
+        let decode =
+            |format: Format, path: &Path, report: &mut Report| project.decode(format, path, report);
+        let mut report = Report::default();
+        read(
+            Format::SolidEdgeAssembly,
+            &project.dir.path().join("top.asm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(project.dir.path())),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let missing = report.missing_parts().unwrap();
+        assert_eq!(missing.count, 2);
+        assert_eq!(missing.names, ["pin.par", "deep.par"]);
+        assert!(report.parts_left_out().is_none());
     }
 
     #[test]

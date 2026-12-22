@@ -94,9 +94,12 @@ pub(super) fn resolve(
                 return Err((Stage::Input, format!("{stored}: not a FreeCAD document")));
             }
             // Prefer a sibling even when the saved link came from another machine.
-            let found = finder
-                .sibling_first(stored, folder)
-                .map_err(|err| (Stage::Input, format!("{stored}: {err}")))?;
+            let found = finder.sibling_first(stored, folder).map_err(|err| {
+                if !suppresses(row) {
+                    report.record_not_supplied(file_name(stored));
+                }
+                (Stage::Input, format!("{stored}: {err}"))
+            })?;
             crate::names::saw_path(&found.path, report);
             if let Some((count, used)) = &found.ambiguous {
                 crate::names::saw_stored(used, report);

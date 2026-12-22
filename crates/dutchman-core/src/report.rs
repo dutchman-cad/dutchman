@@ -312,6 +312,7 @@ pub struct Report {
     missing_geometry: Vec<MissingGeometry>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
+    unsupplied: Unsupplied,
     joints: std::collections::BTreeMap<String, u64>,
     names: std::collections::BTreeSet<String>,
     /// Linked components the source file places but doesn't contain: how many, and why the
@@ -349,6 +350,24 @@ pub struct MissingParts {
     pub names: Vec<String>,
     /// The sentence saying so.
     pub message: String,
+}
+
+/// Parts an assembly places that were supplied, or name no file to supply, but could not be
+/// used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsLeftOut {
+    pub count: u64,
+    /// The sentence saying so.
+    pub message: String,
+}
+
+/// What a report's assembly reading did not get.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Unsupplied {
+    /// Part files that were not found, in the order met.
+    files: Vec<String>,
+    /// Placements kept empty because their reference could not be read.
+    unread: u64,
 }
 
 /// Placements of one file left out for one reason.
@@ -1291,6 +1310,7 @@ impl Report {
         }
         self.source_error_total += other.source_error_total;
         self.source_errors.extend(other.source_errors);
+        self.add_unsupplied(other.unsupplied);
         self.losses.extend(other.losses);
         self.names.extend(other.names);
     }
@@ -1351,6 +1371,7 @@ impl Report {
         if self.verification_tolerances.is_none() {
             self.verification_tolerances = other.verification_tolerances;
         }
+        self.add_unsupplied(other.unsupplied);
         self.source_error_total += other.source_error_total;
         self.source_errors
             .extend(other.source_errors.into_iter().map(|error| SourceError {
@@ -1410,70 +1431,111 @@ impl Report {
         // The parts that were not supplied are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
         let parts = self.missing_parts().map(|missing| missing.message);
+        let unused = self.parts_left_out().map(|left| left.message);
         let unplaced = self
             .completeness
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        let said: Vec<String> = [links, parts, unplaced, geometry]
+        let said: Vec<String> = [links, parts, unused, unplaced, geometry]
             .into_iter()
             .flatten()
             .collect();
         (!said.is_empty()).then(|| said.join(" "))
     }
 
-    /// The part files the design places that were not supplied: not found, or not readable
-    /// from disk. Linked components a file places but doesn't contain are
-    /// [`Report::missing_links`].
+    /// The part files the design places that were not found. Linked components a file places
+    /// but doesn't contain are [`Report::missing_links`].
     pub fn missing_parts(&self) -> Option<MissingParts> {
         const NAMED: usize = 5;
         const KEPT: usize = 200;
-        let mut names: Vec<String> = Vec::new();
-        let mut unnamed = 0u64;
-        // A part whose file was not found is left out, or, in a Solid Edge assembly, kept as
-        // an empty occurrence with a loss that says so.
-        let left_out = self
+        let files = &self.unsupplied.files;
+        let count = files.len() as u64;
+        if count == 0 {
+            return None;
+        }
+        let mut shown: Vec<String> = files.iter().take(NAMED).cloned().collect();
+        let more = count.saturating_sub(shown.len() as u64);
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        let message = format!(
+            "The assembly is missing {count} part{}: {}.",
+            if count == 1 { "" } else { "s" },
+            crate::join_list(&shown, crate::Conjunction::And)
+        );
+        Some(MissingParts {
+            count,
+            names: files.iter().take(KEPT).cloned().collect(),
+            message,
+        })
+    }
+
+    /// The parts left out although nothing was missing: a part that could not be read, one
+    /// over a limit, an assembly that places itself, or a file of the wrong type.
+    pub fn parts_left_out(&self) -> Option<PartsLeftOut> {
+        let count = self
             .completeness
             .iter()
             .flat_map(|known| &known.left_out)
             .filter(|group| group.stage == Stage::Input)
-            .map(|group| (group.file.as_deref(), group.count));
-        let kept_empty = self
-            .losses
-            .iter()
-            .filter(|loss| loss.code.as_deref() == Some(PART_NOT_SUPPLIED))
-            .map(|loss| (Some(loss.subject.as_str()), 1));
-        for (file, count) in left_out.chain(kept_empty) {
-            match file {
-                Some(file) if names.iter().any(|known| known == file) => {}
-                Some(file) => names.push(file.to_owned()),
-                None => unnamed = unnamed.saturating_add(count),
+            .filter(|group| {
+                group
+                    .file
+                    .as_ref()
+                    .is_none_or(|file| !self.unsupplied.files.contains(file))
+            })
+            .fold(self.unsupplied.unread, |total, group| {
+                total.saturating_add(group.count)
+            });
+        let message = match count {
+            0 => return None,
+            1 => "1 part could not be used and is left out; the report says why.".to_owned(),
+            n => format!("{n} parts could not be used and are left out; the report says why."),
+        };
+        Some(PartsLeftOut { count, message })
+    }
+
+    /// Records that a part file the design places was not found.
+    pub fn record_not_supplied(&mut self, file: &str) {
+        if !self.unsupplied.files.iter().any(|known| known == file) {
+            self.unsupplied.files.push(file.to_owned());
+            self.refresh_check();
+        }
+    }
+
+    /// Records a placement kept empty because its reference could not be read.
+    pub(crate) fn record_unread_reference(&mut self) {
+        self.unsupplied.unread = self.unsupplied.unread.saturating_add(1);
+        self.refresh_check();
+    }
+
+    /// Takes what was not supplied out of this report, to be added back only where it counts.
+    pub(crate) fn take_unsupplied(&mut self) -> Unsupplied {
+        std::mem::take(&mut self.unsupplied)
+    }
+
+    pub(crate) fn add_unsupplied(&mut self, other: Unsupplied) {
+        for file in other.files {
+            self.record_not_supplied(&file);
+        }
+        self.unsupplied.unread = self.unsupplied.unread.saturating_add(other.unread);
+    }
+
+    /// Marks the input losses among `range` as notes: they are of a sub-assembly the source
+    /// suppresses, so nothing is missing from the design.
+    pub(crate) fn excuse_losses(&mut self, range: std::ops::Range<usize>) {
+        for loss in self.losses.iter_mut().skip(range.start).take(range.len()) {
+            if loss.stage == Stage::Input && loss.severity == Severity::Dropped {
+                loss.severity = Severity::Info;
+                loss.code = None;
             }
         }
-        let count = (names.len() as u64).saturating_add(unnamed);
-        if count == 0 {
-            return None;
-        }
-        let mut message = format!(
-            "The assembly is missing {count} part{}",
-            if count == 1 { "" } else { "s" }
-        );
-        if !names.is_empty() {
-            let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
-            let more = count.saturating_sub(shown.len() as u64);
-            if more > 0 {
-                shown.push(format!("{more} more"));
-            }
-            let listed = crate::join_list(&shown, crate::Conjunction::And);
-            message.push_str(&format!(": {listed}"));
-        }
-        message.push('.');
-        names.truncate(KEPT);
-        Some(MissingParts {
-            count,
-            names,
-            message,
-        })
+    }
+
+    /// What the writer made of the design before what is missing was taken into account.
+    pub fn written_check(&self) -> Option<&Check> {
+        self.written_check.as_ref()
     }
 
     /// Records what a part's written geometry lacks. A later record of the same part replaces

@@ -355,10 +355,17 @@ fn plain(message: &str) -> String {
 /// A tool result carrying `report`: as text for every client, and as structured content;
 /// an error when the report says the run failed.
 fn result(report: &Value) -> Value {
+    // A batch is no error when every design in it was delivered, complete or not, as one
+    // design alone would not be.
+    let delivered = crate::json::usable(report)
+        || report
+            .get("results")
+            .and_then(Value::as_array)
+            .is_some_and(|results| !results.is_empty() && results.iter().all(crate::json::usable));
     json!({
         "content": [{"type": "text", "text": report.to_string()}],
         "structuredContent": report,
-        "isError": !crate::json::usable(report),
+        "isError": !delivered,
     })
 }
 

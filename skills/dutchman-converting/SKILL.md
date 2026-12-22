@@ -820,7 +820,7 @@ Each JSON `results` entry maps `input.path` to the actual `output.path`.
 Existing files can require an additional free-name suffix.
 
 Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error,
-3 converted but incomplete: linked parts not supplied, parts not placed, or geometry missing (the design is written; `ok` is `false` and `reason` says why).
+3 converted but incomplete: linked parts not supplied, parts not used or placed, or geometry missing (the design is written; `ok` is `false` and `reason` says why).
 `convert-all` also exits 0 when no designs are found in an empty folder or a folder
 with only unsupported files. Its text report points to `dutchman formats` for the
 supported file extensions.

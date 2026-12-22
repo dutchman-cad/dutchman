@@ -1147,6 +1147,7 @@ fn read_model(
             return Ok(None);
         }
         Err(_) => {
+            report.record_not_supplied(&clip(file, 128));
             drop_note(
                 report,
                 format!("its file {} is missing from the package", clip(file, 128)),

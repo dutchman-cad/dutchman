@@ -175,25 +175,29 @@ fn checking_on(report: &Value) -> Option<bool> {
 /// original shape. The advice follows why: `--no-verify` is named only when the report says
 /// checking was turned off; when it ran, the note says what was and was not compared.
 pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> {
-    let status = report
-        .pointer("/verification/status")
-        .and_then(Value::as_str);
+    // An incomplete result's status is `partial` for what it lacks; its history's own check is
+    // beside it.
+    let check = |field: &str| {
+        report
+            .pointer(&format!("/verification/history_{field}"))
+            .or_else(|| report.pointer(&format!("/verification/{field}")))
+            .and_then(Value::as_str)
+    };
+    let status = check("status");
     let unchecked = match report.get("mode").and_then(Value::as_str) {
         // An assembly whose parts were not all checked reports a partial verification.
         Some("history") => matches!(status, None | Some("unverified" | "partial")),
         Some("partial_history") => matches!(status, Some("unverified" | "partial")),
         _ => false,
     };
-    if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
+    if !(unchecked && usable(report)) {
         return None;
     }
     let message = match (checking_on(report), command_line) {
         (Some(false), true) => UNVERIFIED_MEANING_CLI,
         (Some(false), false) => UNVERIFIED_MEANING_APP,
         (_, command_line) => {
-            let replayed = report
-                .pointer("/verification/reason")
-                .and_then(Value::as_str)
+            let replayed = check("reason")
                 .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
             return Some(if replayed {
                 kept_features_note(report)
@@ -234,7 +238,8 @@ fn kept_features_note(report: &Value) -> String {
     // Only the check itself knows that it compared them. In an assembly it says so for one part,
     // which proves nothing about the others.
     let compared = report
-        .pointer("/verification/reason")
+        .pointer("/verification/history_reason")
+        .or_else(|| report.pointer("/verification/reason"))
         .and_then(Value::as_str)
         .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
         && report
@@ -734,6 +739,7 @@ pub fn ensure_reason(report: &mut Value) {
         .flatten()
         .collect();
     let geometry = missing_geometry_message(report);
+    let left = parts_left_out_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -748,6 +754,7 @@ pub fn ensure_reason(report: &mut Value) {
             // the count.
             let message = missing
                 .into_iter()
+                .chain(left)
                 .chain(unplaced)
                 .chain(geometry)
                 .collect::<Vec<_>>()
@@ -769,8 +776,8 @@ pub fn ensure_reason(report: &mut Value) {
             if let (Some(placed), Some(placements)) = (count("placed"), count("placements")) {
                 message = format!("{placed} of {placements} parts placed: {message}");
             }
-            if let Some(geometry) = geometry {
-                message = format!("{message} {geometry}");
+            for also in [geometry, left].into_iter().flatten() {
+                message = format!("{message} {also}");
             }
             fields.insert(
                 "reason".into(),
@@ -779,10 +786,21 @@ pub fn ensure_reason(report: &mut Value) {
             );
             return;
         }
-        if let Some(message) = geometry {
+        if let Some(mut message) = geometry {
+            if let Some(left) = left {
+                message = format!("{message} {left}");
+            }
             fields.insert(
                 "reason".into(),
                 json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                       "message": message}),
+            );
+            return;
+        }
+        if let Some(message) = left {
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "input", "kind": "incomplete", "code": "parts_left_out",
                        "message": message}),
             );
             return;
@@ -951,6 +969,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"count": missing.count, "names": missing.names, "message": missing.message}),
         );
     }
+    if let Some(left) = report.parts_left_out() {
+        out.insert(
+            "parts_left_out".to_owned(),
+            json!({"count": left.count, "message": left.message}),
+        );
+    }
     if let Some(message) = report.missing_geometry_message() {
         let parts: Vec<Value> = report
             .missing_geometry()
@@ -976,10 +1000,16 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
         );
     }
     if let Some(reason) = report.incomplete_message() {
-        out.insert(
-            "verification".to_owned(),
-            json!({"status": "partial", "reason": reason}),
-        );
+        let mut verification = json!({"status": "partial", "reason": reason});
+        // What the history's own check said, which being incomplete does not change.
+        if let (Some(written), Some(fields)) =
+            (report.written_check(), verification.as_object_mut())
+        {
+            let (status, reason) = check_fields(written);
+            fields.insert("history_status".to_owned(), json!(status));
+            fields.insert("history_reason".to_owned(), json!(reason));
+        }
+        out.insert("verification".to_owned(), verification);
     }
     if !report.joints().is_empty() {
         out.insert("joints".to_owned(), json!(report.joints()));
@@ -1078,6 +1108,7 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
 pub fn incomplete_message(report: &Value) -> Option<String> {
     let said: Vec<String> = [
         missing_parts_message(report),
+        parts_left_out_message(report),
         unplaced_message(report),
         missing_geometry_message(report),
     ]
@@ -1087,10 +1118,60 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
-/// Names the part files an assembly was written without, from `missing_parts`.
+/// Names the part files an assembly was written without: from `missing_parts`, or for a report
+/// saved before that field, from the files `completeness` left out.
 pub fn missing_parts_message(report: &Value) -> Option<String> {
     report
         .pointer("/missing_parts/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| saved_missing_parts_message(report))
+}
+
+/// A report saved before `missing_parts` said `ok` for an assembly written without part files.
+fn saved_missing_parts_message(report: &Value) -> Option<String> {
+    const NAMED: usize = 5;
+    if report.get("ok") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let groups = report.pointer("/completeness/left_out")?.as_array()?;
+    let mut names: Vec<String> = Vec::new();
+    let mut unnamed = 0u64;
+    for group in groups {
+        if group.get("stage").and_then(Value::as_str) != Some("input") {
+            continue;
+        }
+        match group.get("file").and_then(Value::as_str) {
+            Some(file) if names.iter().any(|known| known == file) => {}
+            Some(file) => names.push(file.to_owned()),
+            None => {
+                let count = group.get("count").and_then(Value::as_u64).unwrap_or(1);
+                unnamed = unnamed.saturating_add(count);
+            }
+        }
+    }
+    let total = (names.len() as u64).saturating_add(unnamed);
+    if total == 0 {
+        return None;
+    }
+    let mut text = format!("The assembly is missing {total} part{}", plural(total));
+    if !names.is_empty() {
+        let mut shown: Vec<String> = names.iter().take(NAMED).cloned().collect();
+        let more = total.saturating_sub(shown.len() as u64);
+        if more > 0 {
+            shown.push(format!("{more} more"));
+        }
+        let listed = dutchman_core::join_list(&shown, dutchman_core::Conjunction::And);
+        text.push_str(&format!(": {listed}"));
+    }
+    text.push('.');
+    Some(text)
+}
+
+/// The sentence saying parts that were not missing could not be used.
+pub fn parts_left_out_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/parts_left_out/message")
         .and_then(Value::as_str)
         .map(str::to_owned)
 }
@@ -1098,17 +1179,21 @@ pub fn missing_parts_message(report: &Value) -> Option<String> {
 /// Whether a design was written but is incomplete, so the report is of a result, not of a
 /// failure.
 pub fn written_incomplete(report: &Value) -> bool {
-    report.get("error").is_none()
+    report.get("ok") != Some(&Value::Bool(true))
+        && report.get("error").is_none()
         && (incomplete_message(report).is_some() || missing_links_message(report).is_some())
 }
 
 /// Whether there is a design to use: converted whole, or lacking only parts that were not
-/// supplied. The latter is `ok: false` and exit code 3, so that a script does not take it for
-/// complete, while watch mode, sync, the apps, and the MCP server still deliver it.
+/// supplied or could not be used. The latter is `ok: false` and exit code 3, so that a script
+/// does not take it for complete, while watch mode, sync, the apps, and the MCP server still
+/// deliver it.
 pub fn usable(report: &Value) -> bool {
     report.get("ok") == Some(&Value::Bool(true))
         || (report.get("error").is_none()
-            && (missing_links_message(report).is_some() || missing_parts_message(report).is_some())
+            && (missing_links_message(report).is_some()
+                || missing_parts_message(report).is_some()
+                || parts_left_out_message(report).is_some())
             && unplaced_message(report).is_none()
             && report.get("missing_geometry").is_none())
 }
@@ -2115,7 +2200,9 @@ mod tests {
             1,
         );
         report.record_missing_links(&["linked.ipt".into()]);
-        // A part file that was not found gives `missing_parts`.
+        // A part file that was not found gives `missing_parts`; one left out for another
+        // reason gives `parts_left_out`.
+        report.record_not_supplied("missing.ipt");
         report.set_completeness(Completeness {
             placed: 1,
             placed_empty: 0,
@@ -2130,6 +2217,12 @@ mod tests {
                 LeftOutGroup {
                     file: Some("missing.ipt".into()),
                     reason: "missing.ipt: not found".into(),
+                    stage: Stage::Input,
+                    count: 1,
+                },
+                LeftOutGroup {
+                    file: Some("notes.txt".into()),
+                    reason: "notes.txt: not an Inventor part or assembly".into(),
                     stage: Stage::Input,
                     count: 1,
                 },

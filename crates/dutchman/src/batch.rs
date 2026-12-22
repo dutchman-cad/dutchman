@@ -507,6 +507,11 @@ fn convert_all_prepared(
         .count()
         + problems.len();
     let converted = results.len() + problems.len() - failed;
+    // Designs written but incomplete; `failed` counts them too, as before.
+    let incomplete = results
+        .iter()
+        .filter(|r| report::written_incomplete(r))
+        .count();
     let mut all: Vec<Value> = problems;
     all.extend(results);
     let mut report = json!({
@@ -515,6 +520,7 @@ fn convert_all_prepared(
         "ok": failed == 0,
         "converted": converted,
         "failed": failed,
+        "incomplete": incomplete,
         "skipped": skipped,
         "skipped_by_extension": skipped_by_extension,
         "skipped_revisions": skipped_revisions,
@@ -616,11 +622,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));
-    out.push_str(&format!(
-        "{} converted, {} failed",
-        count("converted"),
-        count("failed")
-    ));
+    out.push_str(&totals_text(report));
     if count("skipped") > older {
         out.push_str(&format!(
             ", {} skipped (not in a format Dutchman knows)",
@@ -634,6 +636,22 @@ pub fn text(report: &Value, verbose: bool) -> String {
     if cut {
         out.push_str(&format!("({})\n", report::CUT_NOTE));
     }
+    out
+}
+
+/// The converted, incomplete, and failed counts in words. The JSON `failed` count includes the
+/// incomplete designs; the text names them apart.
+fn totals_text(report: &Value) -> String {
+    let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let incomplete = count("incomplete");
+    let mut out = format!("{} converted", count("converted"));
+    if incomplete > 0 {
+        out.push_str(&format!(", {incomplete} incomplete"));
+    }
+    out.push_str(&format!(
+        ", {} failed",
+        count("failed").saturating_sub(incomplete)
+    ));
     out
 }
 
@@ -680,9 +698,8 @@ pub fn full_log(report: &Value) -> String {
     out.push_str(&revision_skip_text(report));
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
     out.push_str(&format!(
-        "{} converted, {} failed, {} skipped\n",
-        count("converted"),
-        count("failed"),
+        "{}, {} skipped\n",
+        totals_text(report),
         count("skipped")
     ));
     out
@@ -2495,6 +2512,22 @@ mod tests {
         report::ensure_reason(&mut result);
         assert_eq!(result["reason"]["code"], "missing_linked_components");
         assert!(result.get("error").is_none());
+        let totals = json!({"converted": 2, "failed": 3, "incomplete": 1});
+        assert_eq!(totals_text(&totals), "2 converted, 1 incomplete, 2 failed");
+    }
+
+    #[test]
+    fn a_part_that_could_not_be_used_is_not_called_missing() {
+        let mut result = json!({"ok": false, "mode": "import",
+            "parts_left_out": {"count": 1,
+                "message": "1 part could not be used and is left out; the report says why."}});
+        assert!(report::usable(&result));
+        report::ensure_reason(&mut result);
+        assert_eq!(result["reason"]["code"], "parts_left_out");
+        assert!(!result["reason"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing"));
     }
 
     #[test]

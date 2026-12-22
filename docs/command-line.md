@@ -390,7 +390,7 @@ you to choose a writable folder or enable write access. For a new folder, the ch
 its nearest existing parent. Write access can still change after this check.
 
 - **Exit code:** `0` when the design was written complete; `3` when it was written but is
-  incomplete: a linked part or part file was not supplied, a part couldn't be placed, or
+  incomplete: a linked part or part file was not supplied, a part couldn't be used or placed, or
   geometry is missing (the JSON report says which); `1` when it was not written (missing or
   unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code
   first. A part that the source design suppresses is not missing.
@@ -453,7 +453,9 @@ it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files 
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
 when no conversions failed, including when there is nothing to convert, and 1 when
 one or more conversions failed. A design that was written but is incomplete (exit code 3
-for `convert`) counts as failed. Skipped files do not count as failures. A memory-budget
+for `convert`) still makes the exit code 1, so that a script does not take the run for
+complete. The last line counts it as incomplete; the JSON report counts it in `incomplete`
+and, as before, in `failed`. Skipped files do not count as failures. A memory-budget
 refusal uses exit code 2. An empty folder or a folder containing only unsupported files
 says "No designs were found," with a pointer to `dutchman formats` for supported
 extensions. If a converter crashes or is killed before writing a complete report,
