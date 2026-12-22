@@ -450,7 +450,8 @@ There is no automatic summary-only substitution. The review explains that upload
 to us, logs stay on this computer, and the files are never used as public tests.
 
 The batch group headings and private-send entry button follow the app language override
-(`DUTCHMAN_LANGUAGE=de` for German; see [Translations](translations.md) for the French draft). CI screenshot comparisons cover English and German
+(`DUTCHMAN_LANGUAGE=de` for German; see [Translations](translations.md) for the draft French
+and Spanish). CI screenshot comparisons cover English and German
 at 1280×800 in day and night themes. Private review captures show the heading,
 consent and first file at the top, then scroll to show Send and Cancel at the bottom.
 

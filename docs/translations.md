@@ -1,21 +1,21 @@
 # Translating the desktop app
 
-The desktop app has English and German catalogs, and a first draft in French that
-awaits review by native speakers (see [Draft languages](#draft-languages)). German covers every
+The desktop app has English and German catalogs, and first drafts in French and Spanish that
+await review by native speakers (see [Draft languages](#draft-languages)). German covers every
 `Text` key, including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
 The conversion page uses the catalogs for its controls, file dialogs, headings,
 buttons, and tooltips. Product and format names remain unchanged. Numeric values
-use decimal commas in German and French; file names, paths, URLs, and version
+use decimal commas in German, French, and Spanish; file names, paths, URLs, and version
 strings do not.
 
 ## Choosing a language
 
-Set `DUTCHMAN_LANGUAGE` to `de` or `fr`. A region after it, as in `de-AT` or `fr-CA`,
-selects the same language. Without the variable the app is in English: the system's
+Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, or `es`. A region after it, as in `de-AT`, `fr-CA`,
+or `es-MX`, selects the same language. Without the variable the app is in English: the system's
 language (`LANG`) does not choose one. Where this page says that German shows an entry or a
 dialog, the other languages do the same from their own catalogs.
 
-Each language also has its own list wording ("A, B und C", "A, B et C"), thousands
+Each language also has its own list wording ("A, B und C", "A, B et C", "A, B y C"), thousands
 separator for Onshape API call counts, and estimate units (French writes Go and Mo). French sets
 a no-break space before `:`, `;`, `?`, and `!`, and inside « ».
 
@@ -131,31 +131,32 @@ yet. It may have been written without one, so expect wrong terms and unnatural s
 `DUTCHMAN_LANGUAGE`, and it may lag behind the English: a missing or older translation is
 listed by the check, never a failure.
 
-French is a draft. It addresses the reader as *vous*, and keeps product names, format names,
-and the menu names of other programs as written.
+French and Spanish are drafts. French addresses the reader as *vous*. Spanish is neutral, with
+*usted* or impersonal wording. Both keep product names, format names, and the menu names of
+other programs as written.
 
-| English | French |
-| --- | --- |
-| design | conception |
-| part | pièce |
-| body | corps |
-| feature, feature history | fonction, historique des fonctions |
-| sketch | esquisse |
-| joint | liaison |
-| mate | contrainte |
-| assembly | assemblage |
-| add-in | complément |
-| circuit board | circuit imprimé, carte |
-| output folder | dossier de sortie |
-| report (noun) | rapport |
-| settings | paramètres |
-| update | mise à jour, mettre à jour |
-| count (statistics) | décompte |
-| direct message | message privé |
+| English | French | Spanish |
+| --- | --- | --- |
+| design | conception | diseño |
+| part | pièce | pieza |
+| body | corps | cuerpo |
+| feature, feature history | fonction, historique des fonctions | operación, historial de operaciones |
+| sketch | esquisse | croquis |
+| joint | liaison | unión |
+| mate | contrainte | relación de posición |
+| assembly | assemblage | ensamblaje |
+| add-in | complément | complemento |
+| circuit board | circuit imprimé, carte | placa de circuito, placa |
+| output folder | dossier de sortie | carpeta de destino |
+| report (noun) | rapport | informe |
+| settings | paramètres | configuración |
+| update | mise à jour, mettre à jour | actualización, actualizar |
+| count (statistics) | décompte | recuento |
+| direct message | message privé | mensaje directo |
 
 To review a draft as a native speaker:
 
-1. Run the app with `DUTCHMAN_LANGUAGE=fr` and go through the windows you can reach.
+1. Run the app with `DUTCHMAN_LANGUAGE=fr` (or `es`) and go through the windows you can reach.
 2. Read the whole of `<tag>.json`, including the messages you cannot easily reach. Each entry
    shows the English beside the translation.
 3. Correct what is wrong, translate what `python3 scripts/check-german-ui.py` lists for the

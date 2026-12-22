@@ -1291,6 +1291,8 @@ pub(crate) enum Locale {
     De,
     /// French, a draft until a native speaker has reviewed it (`locales/languages.json`).
     Fr,
+    /// Spanish, a draft until a native speaker has reviewed it (`locales/languages.json`).
+    Es,
     /// Synthetic language whose entire catalog is pending; never available in the app.
     #[cfg(test)]
     Pending,
@@ -1298,7 +1300,7 @@ pub(crate) enum Locale {
 
 impl Locale {
     /// Every language with a catalog.
-    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De, Locale::Fr];
+    pub(crate) const ALL: &'static [Locale] = &[Locale::En, Locale::De, Locale::Fr, Locale::Es];
 
     /// The language subtag its catalog files are named after.
     pub(crate) fn tag(self) -> &'static str {
@@ -1306,12 +1308,13 @@ impl Locale {
             Locale::En => "en",
             Locale::De => "de",
             Locale::Fr => "fr",
+            Locale::Es => "es",
             #[cfg(test)]
             Locale::Pending => "pending",
         }
     }
 
-    /// The language of a tag such as `fr`, `fr-CA`, or `de_AT`; the region does not matter.
+    /// The language of a tag such as `fr`, `es-MX`, or `de_AT`; the region does not matter.
     fn from_tag(tag: &str) -> Option<Locale> {
         let language = tag.split(['-', '_']).next()?;
         Locale::ALL
@@ -1325,7 +1328,7 @@ impl Locale {
             #[cfg(test)]
             Locale::Pending => '.',
             Locale::En => '.',
-            Locale::De | Locale::Fr => ',',
+            Locale::De | Locale::Fr | Locale::Es => ',',
         }
     }
 }
@@ -1348,14 +1351,26 @@ pub(crate) fn join_and<S: AsRef<str>>(locale: Locale, items: &[S]) -> String {
     match items.split_last() {
         Some((last, rest)) if !rest.is_empty() => {
             let rest = rest.join(", ");
-            format(
-                locale,
-                Text::FormatListAnd,
-                &[("programs", &rest), ("last", last)],
-            )
+            // Spanish "y" becomes "e" before a word that starts with the same sound.
+            if locale == Locale::Es && starts_with_i_sound(last) {
+                std::format!("{rest} e {last}")
+            } else {
+                format(
+                    locale,
+                    Text::FormatListAnd,
+                    &[("programs", &rest), ("last", last)],
+                )
+            }
         }
         _ => items.concat(),
     }
+}
+
+/// Whether a Spanish reader starts `word` with the sound of "i" ("Inventor", "hilo", not "hielo").
+fn starts_with_i_sound(word: &str) -> bool {
+    let word = word.to_lowercase();
+    let word = word.strip_prefix('h').unwrap_or(&word);
+    word.starts_with('i') && !word.starts_with("ie")
 }
 
 /// A number of Onshape API calls with the language's thousands separator.
@@ -1365,7 +1380,7 @@ pub(crate) fn calls_text(locale: Locale, calls: u32) -> String {
         #[cfg(test)]
         Locale::Pending => text,
         Locale::En => text,
-        Locale::De => text.replace(',', "."),
+        Locale::De | Locale::Es => text.replace(',', "."),
         Locale::Fr => text.replace(',', "\u{a0}"),
     }
 }
@@ -1399,6 +1414,7 @@ struct Catalogs {
     en: BTreeMap<String, String>,
     de: Translation,
     fr: Translation,
+    es: Translation,
 }
 
 impl Catalogs {
@@ -1407,6 +1423,7 @@ impl Catalogs {
             Locale::En => None,
             Locale::De => Some(&self.de),
             Locale::Fr => Some(&self.fr),
+            Locale::Es => Some(&self.es),
             #[cfg(test)]
             Locale::Pending => {
                 static PENDING: OnceLock<Translation> = OnceLock::new();
@@ -1423,6 +1440,7 @@ const EN: &str = include_str!("../locales/en.json");
 const DE: &str = include_str!("../locales/de.json");
 const DE_PENDING: &str = include_str!("../locales/de.pending.json");
 const FR: &str = include_str!("../locales/fr.json");
+const ES: &str = include_str!("../locales/es.json");
 
 fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -1436,6 +1454,7 @@ fn catalogs() -> &'static Catalogs {
         en: serde_json::from_str(EN).unwrap_or_default(),
         de: translation(DE, DE_PENDING),
         fr: translation(FR, "{}"),
+        es: translation(ES, "{}"),
     })
 }
 
@@ -2391,8 +2410,10 @@ mod tests {
             assert_eq!(parse_decimal(locale, interval), Some(2.5));
         }
         assert_eq!(decimal(Locale::De, 0.0, 1..=1), "0,0");
-        assert_eq!(decimal(Locale::Fr, 2.5, 1..=1), "2,5");
-        assert_eq!(parse_decimal(Locale::Fr, "2,5"), Some(2.5));
+        for locale in [Locale::Fr, Locale::Es] {
+            assert_eq!(decimal(locale, 2.5, 1..=1), "2,5");
+            assert_eq!(parse_decimal(locale, "2,5"), Some(2.5));
+        }
         assert_eq!(decimal(Locale::De, 600.0, 0..=3), "600");
         assert_eq!(parse_decimal(Locale::De, "2.5"), Some(2.5));
         assert_eq!(parse_decimal(Locale::De, "keine Zahl"), None);
@@ -2663,7 +2684,11 @@ mod tests {
 
     /// Each language other than English, with its translations and its pending file.
     fn translations() -> Vec<(Locale, &'static str, &'static str)> {
-        vec![(Locale::De, DE, DE_PENDING), (Locale::Fr, FR, "{}")]
+        vec![
+            (Locale::De, DE, DE_PENDING),
+            (Locale::Fr, FR, "{}"),
+            (Locale::Es, ES, "{}"),
+        ]
     }
 
     #[test]
@@ -2701,6 +2726,8 @@ mod tests {
             ("fr", Locale::Fr),
             ("fr-CA", Locale::Fr),
             ("FR", Locale::Fr),
+            ("es", Locale::Es),
+            ("es-MX", Locale::Es),
             ("en-GB", Locale::En),
         ] {
             assert_eq!(Locale::from_tag(tag), Some(locale), "{tag}");
@@ -2716,8 +2743,15 @@ mod tests {
         assert_eq!(join_and(Locale::En, &items), "Fusion and Inventor");
         assert_eq!(join_and(Locale::De, &items), "Fusion und Inventor");
         assert_eq!(join_and(Locale::Fr, &items), "Fusion et Inventor");
+        assert_eq!(join_and(Locale::Es, &items), "Fusion e Inventor");
+        assert_eq!(
+            join_and(Locale::Es, &["Inventor", "Fusion", "Creo"]),
+            "Inventor, Fusion y Creo"
+        );
         assert_eq!(join_and(Locale::Fr, &["Fusion"]), "Fusion");
         assert_eq!(join_and::<&str>(Locale::Fr, &[]), "");
+        assert!(starts_with_i_sound("hilo"));
+        assert!(!starts_with_i_sound("hielo"));
     }
 
     #[test]
@@ -2726,6 +2760,7 @@ mod tests {
             (Locale::En, "2,500"),
             (Locale::De, "2.500"),
             (Locale::Fr, "2\u{a0}500"),
+            (Locale::Es, "2.500"),
         ] {
             assert_eq!(calls_text(locale, 2500), expected);
             assert_eq!(calls_text(locale, 24), "24");
@@ -2733,7 +2768,7 @@ mod tests {
     }
 
     #[test]
-    fn french_estimates_translate_both_halves_of_the_details() {
+    fn french_and_spanish_estimates_translate_both_halves_of_the_details() {
         let source = "plate.f3d needs about 2.5 GB of memory and under a minute to convert.";
         assert_eq!(
             check_text_in(Locale::De, source),
@@ -2741,28 +2776,29 @@ mod tests {
         );
         assert_eq!(check_text_in(Locale::En, source), source);
         // The expected text comes from the catalog: a draft may still show English here.
-        let locale = Locale::Fr;
-        let memory = format(
-            locale,
-            Text::EstimateAbout,
-            &[("value", &quantity(locale, "2.5 GB"))],
-        );
-        let details = format(
-            locale,
-            Text::CheckDetails,
-            &[
-                ("memory", &memory),
-                ("time", text(locale, Text::EstimateUnderMinute)),
-            ],
-        );
-        assert_eq!(
-            check_text_in(locale, source),
-            format(
+        for locale in [Locale::Fr, Locale::Es] {
+            let memory = format(
                 locale,
-                Text::CheckFile,
-                &[("name", "plate.f3d"), ("details", &details)]
-            )
-        );
+                Text::EstimateAbout,
+                &[("value", &quantity(locale, "2.5 GB"))],
+            );
+            let details = format(
+                locale,
+                Text::CheckDetails,
+                &[
+                    ("memory", &memory),
+                    ("time", text(locale, Text::EstimateUnderMinute)),
+                ],
+            );
+            assert_eq!(
+                check_text_in(locale, source),
+                format(
+                    locale,
+                    Text::CheckFile,
+                    &[("name", "plate.f3d"), ("details", &details)]
+                )
+            );
+        }
     }
 
     #[test]
@@ -2771,23 +2807,24 @@ mod tests {
         assert_eq!(colon(Locale::En), ": ");
         let geometry = text(Locale::En, Text::ResultGeometry);
         let reads = text(Locale::En, Text::FormatReadsGeometry);
-        let locale = Locale::Fr;
-        assert_eq!(
-            result_text_in(locale, &std::format!("body: {geometry}")),
-            std::format!(
-                "body{}{}",
-                colon(locale),
-                text(locale, Text::ResultGeometry)
-            )
-        );
-        assert_eq!(
-            format_line_in(locale, &std::format!("Fusion .f3d: {reads}")),
-            std::format!(
-                "Fusion .f3d{}{}",
-                colon(locale),
-                text(locale, Text::FormatReadsGeometry)
-            )
-        );
+        for locale in [Locale::Fr, Locale::Es] {
+            assert_eq!(
+                result_text_in(locale, &std::format!("body: {geometry}")),
+                std::format!(
+                    "body{}{}",
+                    colon(locale),
+                    text(locale, Text::ResultGeometry)
+                )
+            );
+            assert_eq!(
+                format_line_in(locale, &std::format!("Fusion .f3d: {reads}")),
+                std::format!(
+                    "Fusion .f3d{}{}",
+                    colon(locale),
+                    text(locale, Text::FormatReadsGeometry)
+                )
+            );
+        }
     }
 
     #[test]
