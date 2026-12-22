@@ -1217,6 +1217,9 @@ fn report_without_geometry(
     subject: &str,
     report: &mut Report,
 ) {
+    for loss in sketches.text_losses(sketch) {
+        report.push(Severity::Degraded, subject.to_owned(), loss);
+    }
     let unsolved = sketch::unsolved_entities(sketches, sketch);
     if unsolved.is_empty() {
         return;

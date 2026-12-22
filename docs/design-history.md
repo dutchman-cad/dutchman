@@ -326,3 +326,9 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+Sketch text with a resolved anchor, height and rotation projects to the existing SolidCraft
+text writer, including resolved parameter values and the stored Fusion font weight.
+Text fitted to a frame or path, or missing a needed value, is omitted with a named loss;
+the rest of its sketch remains available. Profiles that select text glyphs are not supported
+yet and refuse with the text identity. Block instances remain unsupported.

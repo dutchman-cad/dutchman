@@ -4117,3 +4117,36 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn sketch_text_projection_feature_refuses_its_text_profile() {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    let label = "test:design:sketch-entity#label";
+    entities.push(json!({"id":label,"sketch":sketch_id(1),"roles":[],
+        "native_options":{},"source_settings":{},
+        "definition":{"kind":"defined","value":{"form":{"kind":"text","value":{
+            "text":{"content":"Example","height":{"kind":"literal","value":5.0},
+                "angle":{"kind":"literal","value":0.0}}}}}}}));
+    let mut extrusion = extrude(1, Some(blind(3.0)), new_body());
+    extrusion["value"]["profile"]["picks"]["value"] =
+        json!([{"target":{"kind":"sketch_entity","value":label}}]);
+    let mut ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Text extrusion", extrusion),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.sketches, 1);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains(label) && loss.detail.contains("left out")));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains(label) && loss.detail.contains("text glyph profiles")));
+}
