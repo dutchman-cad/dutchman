@@ -94,6 +94,11 @@ Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle*
 reveals it and **Send to Dutchman** opens private report review with it attached.
 To share a document with us, send the .onshape-bundle; never send your keys.
 
+Fusion canvases and coordinate systems in design history are reported as `not_needed`
+for the body, so later features can rebuild. The report says these reference items
+were left out. A feature that needs an unresolved reference to one still refuses,
+naming the reference; a resolved placement or axis continues through the usual checks.
+
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
 
