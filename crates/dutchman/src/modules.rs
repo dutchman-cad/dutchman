@@ -75,7 +75,7 @@ pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
     if model.openscad.is_some() {
         return Err("handing an OpenSCAD script to a module is not supported yet.".to_owned());
     }
-    let history = handover::history(&model.ir, format.id(), &model.name);
+    let history = handover::history(&model.ir, format.id(), &model.name, &report);
     let steps = history.get("steps").and_then(Value::as_array);
     let unread = steps
         .into_iter()

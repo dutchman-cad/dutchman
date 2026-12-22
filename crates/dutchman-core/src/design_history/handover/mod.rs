@@ -85,8 +85,9 @@ fn dimension(values: &Values<'_>, value: f64, unit: &str, stated: Option<&Value>
 }
 
 /// The history of `ir` as a `dutchman.history/1` document. `format` is the source format's
-/// stable id and `name` the design's display name.
-pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
+/// stable id, `name` the design's display name, and `read` what was reported while the file was
+/// read: the assumptions in it are part of what a module has to know.
+pub fn history(ir: &CadIr, format: &str, name: &str, read: &Report) -> Value {
     let mut report = Report::default();
     let design = serde_json::to_value(&ir.design).unwrap_or(Value::Null);
     let projected = super::project_planned(ir, &design, &mut report);
@@ -120,9 +121,10 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
             let rows = other.map_or(Value::Null, |(rows, _, _)| rows);
             out.insert(
                 "sketches".into(),
-                sketch_rows(&BTreeMap::new(), &values, &rows),
+                sketch_rows(&BTreeMap::new(), &design, &values, &rows),
             );
             out.insert("steps".into(), json!([]));
+            out.insert("notes".into(), notes(&[], &[read, &report]));
             out.insert("bodies".into(), body_rows(ir, &BTreeMap::new()));
             return Value::Object(out);
         }
@@ -162,11 +164,68 @@ pub fn history(ir: &CadIr, format: &str, name: &str) -> Value {
     );
     out.insert(
         "sketches".into(),
-        sketch_rows(&plan.sketch_features, &values, &rows),
+        sketch_rows(&plan.sketch_features, &design, &values, &rows),
     );
+    out.insert("notes".into(), notes(&steps, &[read, &report]));
     out.insert("steps".into(), json!(steps));
     out.insert("bodies".into(), body_rows(ir, &makers));
     Value::Object(out)
+}
+
+/// The most notes handed over.
+const MAX_NOTES: usize = 10_000;
+
+/// What was assumed, approximated, or left out on the way here. A note belongs to a step when it
+/// names exactly one of them.
+fn notes(steps: &[Value], reports: &[&Report]) -> Value {
+    let mut owners: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for step in steps {
+        let Some(id) = text(step, "id") else { continue };
+        for key in [Some(id), text(step, "name")].into_iter().flatten() {
+            owners
+                .entry(key)
+                .and_modify(|owner| {
+                    // Two steps of one name: the note could mean either.
+                    if *owner != Some(id) {
+                        *owner = None;
+                    }
+                })
+                .or_insert(Some(id));
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let mut said = std::collections::BTreeSet::new();
+    for loss in reports.iter().flat_map(|report| report.losses()) {
+        // Said by the document itself: where the history came from, and why a step is unread.
+        if matches!(
+            loss.code.as_deref(),
+            Some(super::CODE_PROJECTED | super::CODE_FEATURE)
+        ) {
+            continue;
+        }
+        let mut note = json!({
+            "severity": match loss.severity {
+                Severity::Info => "info",
+                Severity::Degraded => "degraded",
+                Severity::Dropped => "dropped",
+            },
+            "message": loss.detail,
+        });
+        if let Some(fields) = note.as_object_mut() {
+            if let Some(code) = &loss.code {
+                fields.insert("code".into(), json!(code));
+            }
+            if let Some(Some(step)) = owners.get(loss.subject.as_str()) {
+                fields.insert("step".into(), json!(step));
+            } else if loss.code.as_deref() != Some(loss.subject.as_str()) {
+                fields.insert("about".into(), json!(loss.subject));
+            }
+        }
+        if out.len() < MAX_NOTES && said.insert(note.to_string()) {
+            out.push(note);
+        }
+    }
+    json!(out)
 }
 
 /// Every parameter with its value in the document's units. The expression and what it reads are
@@ -246,7 +305,12 @@ fn body_rows(ir: &CadIr, makers: &BTreeMap<String, String>) -> Value {
 }
 
 /// The sketches, with the step that carries each.
-fn sketch_rows(carriers: &BTreeMap<String, String>, values: &Values<'_>, rows_: &Value) -> Value {
+fn sketch_rows(
+    carriers: &BTreeMap<String, String>,
+    design: &Value,
+    values: &Values<'_>,
+    rows_: &Value,
+) -> Value {
     let mut curves: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for row in rows(rows_, "sketch_entities") {
         let (Some(sketch), Some(id)) = (text(row, "sketch"), text(row, "id")) else {
@@ -263,7 +327,24 @@ fn sketch_rows(carriers: &BTreeMap<String, String>, values: &Values<'_>, rows_: 
         curves.entry(sketch).or_default().push(curve);
     }
     let mut constraints: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
-    for row in rows(rows_, "sketch_constraints") {
+    // The projection's row says most about a constraint. Where it has none, or only a placeholder,
+    // the design's own record is read, so every constraint of a sketch is in the list.
+    let mut projected: BTreeMap<&str, &Value> = rows(rows_, "sketch_constraints")
+        .filter_map(|row| Some((text(row, "id")?, row)))
+        .collect();
+    for record in rows(design, "sketch_constraints") {
+        let (Some(sketch), Some(id)) = (text(record, "sketch"), text(record, "id")) else {
+            continue;
+        };
+        let read = projected
+            .remove(id)
+            .map(|row| steps::constraint(values, row))
+            .filter(|read| text(read, "kind") != Some("unread"))
+            .unwrap_or_else(|| steps::stated_constraint(design, values, record));
+        constraints.entry(sketch).or_default().push(read);
+    }
+    // What is left has no record of its own: a curve the source keeps as a copy of another.
+    for row in projected.into_values() {
         if let Some(sketch) = text(row, "sketch") {
             constraints
                 .entry(sketch)

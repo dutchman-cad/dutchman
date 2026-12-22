@@ -145,6 +145,10 @@ fn pieces(source: &Source<'_>, ring: &Value) -> Result<Vec<Piece>, String> {
                     .as_f64()
                     .zip(to.as_f64())
                     .filter(|(from, to)| from < to)
+                    .filter(|(from, to)| {
+                        !matches!(text(&curve, "kind"), Some("circle" | "arc" | "ellipse"))
+                            || to - from <= std::f64::consts::TAU + 1e-9
+                    })
                     .map(|(from, to)| into_turn(&curve, whole.0, from, to))
                     .ok_or("the range of a boundary piece is not readable")?,
                 Some(_) => return Err("the range of a boundary piece is not readable".to_owned()),

@@ -4,7 +4,7 @@
   "title": "dutchman.history/1",
   "description": "The feature history of one part, as Dutchman hands it to a module that writes. Explained in docs/module-history.md. A reader ignores fields it does not know and treats an unknown kind as unread.",
   "type": "object",
-  "required": ["schema", "source", "units", "state", "parameters", "sketches", "steps", "bodies"],
+  "required": ["schema", "source", "units", "state", "parameters", "sketches", "steps", "bodies", "notes"],
   "properties": {
     "schema": {"const": "dutchman.history/1"},
     "source": {
@@ -25,9 +25,21 @@
     "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}},
     "sketches": {"type": "array", "items": {"$ref": "#/$defs/sketch"}},
     "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
-    "bodies": {"type": "array", "items": {"$ref": "#/$defs/body"}}
+    "bodies": {"type": "array", "items": {"$ref": "#/$defs/body"}},
+    "notes": {"type": "array", "items": {"$ref": "#/$defs/note"}}
   },
   "$defs": {
+    "note": {
+      "type": "object",
+      "required": ["severity", "message"],
+      "properties": {
+        "severity": {"enum": ["info", "degraded", "dropped"]},
+        "code": {"type": "string"},
+        "message": {"type": "string"},
+        "step": {"$ref": "#/$defs/id"},
+        "about": {"type": "string"}
+      }
+    },
     "id": {"type": "string", "minLength": 1},
     "vec2": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
     "vec3": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
@@ -127,8 +139,8 @@
     },
     "operand": {
       "type": "object",
-      "properties": {"curve": {"$ref": "#/$defs/id"}, "at": {"enum": ["start", "end", "center", "origin", "unread"]}},
-      "anyOf": [{"required": ["curve"]}, {"required": ["at"], "properties": {"at": {"enum": ["origin", "unread"]}}}]
+      "properties": {"curve": {"$ref": "#/$defs/id"}, "at": {"enum": ["start", "end", "center", "origin", "x_axis", "y_axis", "unread"]}},
+      "anyOf": [{"required": ["curve"]}, {"required": ["at"], "properties": {"at": {"enum": ["origin", "x_axis", "y_axis", "unread"]}}}]
     },
     "constraint": {
       "type": "object",
@@ -136,7 +148,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "kind": {
-          "enum": ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "concentric", "collinear", "equal", "curvature", "midpoint", "fixed", "copy_of", "length", "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle", "unread"]
+          "enum": ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "tangent", "concentric", "collinear", "symmetric", "equal", "curvature", "midpoint", "fixed", "copy_of", "length", "distance", "horizontal_distance", "vertical_distance", "radius", "diameter", "angle", "unread"]
         },
         "on": {"type": "array", "items": {"$ref": "#/$defs/operand"}},
         "value": {"$ref": "#/$defs/dimension"},

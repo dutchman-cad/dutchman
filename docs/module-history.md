@@ -26,8 +26,9 @@ public files are in [examples/module-history](examples/module-history/README.md)
   Directions in the model have length 1. Everything is right-handed.
 - **Ids** are text. Compare them, but don't take them apart. The same file gives the same ids with
   the same Dutchman version.
-- **Nothing is guessed.** What we don't know is `null`, `"no"`, `"not_stated"`, or `unread` with a
-  reason, never a likely value.
+- **What we don't know, we say.** It is `null`, `"no"`, `"not_stated"`, or `unread` with a reason.
+- **What was assumed is in `notes`.** Some files allow more than one reading. The reader then takes
+  the likely one and reports it, so read the [notes](#notes) before you trust a value blindly.
 - **New fields and kinds can appear** within version 1. Ignore a field you don't know, and treat a
   `kind` you don't know like `unread`.
 
@@ -93,11 +94,14 @@ Each size carries its value, its unit, and the parameter behind it when there is
 - `{"stated": "unread"}`: the file names bodies, but we can't tell which ones yet.
 - `{"stated": "no"}`: the file doesn't state them.
 
-For the last two: if `bodies_before` has only one body, it can only be that one.
+For the last two: in a file with only one component, a single body in `bodies_before` can only be
+that one. With several components it isn't certain, because a step can change a body of another
+component.
 
 ### Extrude and revolve
 
-- `direction` is the way the extrusion goes, already turned around if the source reverses it.
+- `direction` is the way the extrusion goes, already turned around if the source reverses it. It's
+  `null` when the profile is a face of the body instead of a sketch: use the direction the face looks.
 - `first` runs along `direction`, and `second` against it. Without `second`, it goes one way only.
 - `symmetric: true` means the source has one size for both ways. `first` and `second` each have
   their half.
@@ -147,8 +151,10 @@ faces only.
 - `plane` has the origin, the axes, and the normal in the model. It's `null` when the file doesn't
   give the sketch a position.
 - `curves` has every curve, with `construction: true` for the ones that bound nothing.
-- `constraints` has each constraint and dimension. `on` lists what it acts on: a `curve`, one of its
-  points (`"at": "start"`, `"end"`, or `"center"`), or the sketch's `origin`. A `length` over
+- `constraints` has each constraint and dimension, also the ones we can't describe: those are
+  `unread`, with a `source_kind`. `on` lists what it acts on: a `curve` (which can be a point), one
+  of its points (`"at": "start"`, `"end"`, or `"center"`), or the sketch's `origin`, `x_axis`, or
+  `y_axis`. A `symmetric` constraint lists the two sides first and then what they mirror about. A `length` over
   several curves is their total. A dimension has its
   `value` right there. `drives: false` marks one that only measures.
 
@@ -180,6 +186,40 @@ pointing at you. We turn them around if the source has them the other way.
 | `boundaries` | The space inside an odd number of the boundaries, so a boundary inside another one is a hole. All of them run counterclockwise here. |
 | `curves` | Single curves the source picked. Closing them is up to you. |
 | `faces` | Faces of the body instead of a sketch. |
+
+## Notes
+
+`notes` lists what was assumed, approximated, or left out while the file was read:
+
+| Field | Meaning |
+|---|---|
+| `severity` | `info`, `degraded`, or `dropped`. |
+| `message` | What happened, for a person to read. |
+| `code` | A stable name for this kind of note, when it has one. Many codes for an assumption end in `-assumed`. |
+| `step` | The step it is about, when it names exactly one. |
+| `about` | Otherwise, what it is about in the source's words. |
+
+Most notes from the reader name no step. A note without one can matter for any step.
+
+## What you'll find in practice
+
+We counted this in 50 public Fusion designs and in 59 FreeCAD files, most of them small test files.
+Other formats differ.
+
+| Field | Fusion | FreeCAD |
+|---|---|---|
+| `bodies_before`, picked edges as `stored` | Usual: there is a stored shape before about 5 of 6 extrudes, fillets, and chamfers. | Rare in these files: 4 of 59 store a shape between steps. Otherwise the edge is `no`. |
+| Picked edges as `described` | Sometimes. | Never today: the file says nothing about the edge's shape. |
+| `makes` | Sometimes. | Rarely. |
+| `suppressed` | Usually stated. | Often `null`. |
+| The parameter behind a size | Nearly always. | Usual for extrudes and sketch dimensions, not always for fillets and chamfers. |
+| `effect.bodies` | Often `listed`, otherwise `unread`. | `no`. |
+| `effect.bodies` as `all` | Never seen. | Never seen. |
+| `profile.kind` | Mostly `areas`. | Mostly `boundaries` with `whole_sketch`. |
+| Extrudes that end at a face, plane, or point | About 1 in 5. | Not seen. |
+| `taper` | Not seen. | Rare. |
+
+Holes are rare in both. The ones we saw had plain heads or a countersink.
 
 ## Not in version 1 yet
 

@@ -361,7 +361,8 @@ fn end(
 
 fn extrude(source: &Source<'_>, id: &str, row: &Value, raw: &Value) -> Result<Value, String> {
     let raw = payload(raw);
-    if row.get("outside").is_some() {
+    let outside = row.get("outside").filter(|outside| !outside.is_null());
+    if outside.is_some_and(|outside| super::super::json::literal(outside) != Some(&json!(false))) {
         return Err(
             "it fills the outside of its profile, which dutchman.history/1 has no description for yet"
                 .to_owned(),
@@ -573,7 +574,12 @@ fn only(value: &Value, known: &[&str]) -> Result<(), String> {
         .as_object()
         .ok_or("its operation is not readable")?
         .iter()
-        .find(|(key, value)| !known.contains(&key.as_str()) && super::super::ops::stated(value));
+        .find(|(key, value)| {
+            // A switch stated as off is the same as one that is not stated.
+            let off = value.as_bool() == Some(false)
+                || super::super::json::literal(value) == Some(&json!(false));
+            !known.contains(&key.as_str()) && !off && super::super::ops::stated(value)
+        });
     match other {
         Some((key, _)) => Err(format!(
             "it states \"{key}\", which dutchman.history/1 has no description for yet"
@@ -600,6 +606,14 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
         return Err(reason);
     }
     let operation = payload(raw);
+    if let Some(spreads) = operation.pointer("/source_settings/dutchman:tangent_propagation") {
+        if !matches!(
+            spreads.pointer("/value/value").and_then(Value::as_str),
+            Some("off" | "resolved")
+        ) {
+            return Err("which edges it runs on along is not completely known".to_owned());
+        }
+    }
     only(
         operation,
         &["sets", "controls", "native_options", "source_settings"],
@@ -632,7 +646,14 @@ fn blend(source: &Source<'_>, id: &str, raw: &Value) -> Result<Value, String> {
                 );
             }
             if family == "fillet" {
-                only(set, &["kind", "edges", "section"])?;
+                // Two empty places for hold lines are how the design says there are none.
+                if rows(set, "hold").any(|line| !line.is_null()) {
+                    return Err(
+                        "it is held by lines, which dutchman.history/1 has no description for yet"
+                            .to_owned(),
+                    );
+                }
+                only(set, &["kind", "edges", "section", "hold"])?;
             } else {
                 only(set, &["edges", "size", "flip"])?;
             }
@@ -1069,4 +1090,155 @@ pub(super) fn constraint(values: &Values<'_>, row: &Value) -> Value {
         out.insert("active".into(), json!(false));
     }
     Value::Object(out)
+}
+
+/// A constraint the projection has no row for, read from the design itself: what it is and what it
+/// acts on when the schema has words for it, and otherwise an `unread` entry, so none is lost.
+pub(super) fn stated_constraint(design: &Value, values: &Values<'_>, record: &Value) -> Value {
+    let relation = record.get("relation").unwrap_or(&Value::Null);
+    let mut out = described(design, values, relation).unwrap_or_else(|| {
+        let mut on = Vec::new();
+        acted_on(relation, &mut on);
+        let name = match kind(relation) {
+            Some("native") => text(payload(relation), "kind").unwrap_or("native"),
+            Some(kind) => kind,
+            None => "unknown",
+        };
+        json!({"kind": "unread", "on": on, "source_kind": name})
+    });
+    if let Some(fields) = out.as_object_mut() {
+        fields.insert(
+            "id".into(),
+            record.get("id").cloned().unwrap_or(Value::Null),
+        );
+        match record.get("active").map(super::super::json::literal) {
+            None | Some(Some(Value::Bool(true))) => {}
+            Some(Some(Value::Bool(false))) => {
+                fields.insert("active".into(), json!(false));
+            }
+            // Whether it is on depends on something that is not read.
+            Some(_) => {
+                fields.insert("kind".into(), json!("unread"));
+                fields.insert("source_kind".into(), json!("unknown activity"));
+                fields.remove("value");
+                fields.remove("drives");
+            }
+        }
+    }
+    out
+}
+
+fn described(design: &Value, values: &Values<'_>, relation: &Value) -> Option<Value> {
+    let value = payload(relation);
+    let point = |key: &str| stated_operand(value.get(key)?);
+    let size = |unit: &str| {
+        let stated = value.get("value")?;
+        let number = match super::super::parameters::bound(design, stated).ok()? {
+            Some(bound) => bound.value,
+            None => super::super::json::number(stated).ok()?,
+        };
+        Some(super::dimension(values, number, unit, Some(stated)))
+    };
+    let (name, on, size) = match kind(relation)? {
+        "symmetric" => (
+            "symmetric",
+            vec![point("a")?, point("b")?, point("about")?],
+            None,
+        ),
+        "equal" => (
+            "equal",
+            rows(value, "members")
+                .map(stated_operand)
+                .collect::<Option<Vec<_>>>()?,
+            None,
+        ),
+        "length" => {
+            let on = rows(value, "of")
+                .map(|id| id.as_str().map(|id| json!({"curve": id})))
+                .collect::<Option<Vec<_>>>()?;
+            ("length", on, Some(size("mm")?))
+        }
+        // A doubled distance is measured to a mirrored copy, which has no words here yet.
+        "distance" if value.get("doubled").and_then(Value::as_bool) != Some(true) => {
+            let name = match value.get("along").filter(|along| !along.is_null()) {
+                None => "distance",
+                Some(along) => match kind(along)? {
+                    "aligned" => "distance",
+                    "horizontal" => "horizontal_distance",
+                    "vertical" => "vertical_distance",
+                    _ => return None,
+                },
+            };
+            (name, vec![point("a")?, point("b")?], Some(size("mm")?))
+        }
+        "radial" => {
+            let name = match text(value, "measure")? {
+                "radius" => "radius",
+                "diameter" => "diameter",
+                _ => return None,
+            };
+            let on = json!({"curve": value.get("of")?.as_str()?});
+            (name, vec![on], Some(size("mm")?))
+        }
+        "angle" => {
+            let on = value
+                .pointer("/between/value")?
+                .as_array()
+                .filter(|on| on.len() == 2)?
+                .iter()
+                .map(stated_operand)
+                .collect::<Option<Vec<_>>>()?;
+            ("angle", on, Some(size("rad")?))
+        }
+        _ => return None,
+    };
+    if on.is_empty() {
+        return None;
+    }
+    let mut out = json!({"kind": name, "on": on});
+    if let (Some(mut size), Some(fields)) = (size, out.as_object_mut()) {
+        let parameter = value
+            .get("value")
+            .filter(|stated| kind(stated) == Some("parameter"))
+            .and_then(|stated| payload(stated).as_str());
+        // A dimension of zero still belongs to its parameter.
+        if let (Some(id), Some(size)) = (parameter, size.as_object_mut()) {
+            size.insert("parameter".into(), json!(id));
+        }
+        let driven = parameter
+            .and_then(|id| rows(design, "parameters").find(|row| text(row, "id") == Some(id)))
+            .is_some_and(|row| {
+                row.pointer("/definition/kind").and_then(Value::as_str) == Some("driven")
+            });
+        fields.insert("value".into(), size);
+        fields.insert("drives".into(), json!(!driven));
+    }
+    Some(out)
+}
+
+/// What a design operand names, when it is a curve or a point of the sketch, its origin, or one
+/// of its axes.
+fn stated_operand(operand: &Value) -> Option<Value> {
+    let named = payload(operand).as_str()?;
+    match kind(operand)? {
+        "entity" => Some(json!({"curve": named})),
+        "frame" if matches!(named, "origin" | "x_axis" | "y_axis") => Some(json!({"at": named})),
+        _ => None,
+    }
+}
+
+/// Every curve and point a relation names, for one this schema cannot describe.
+fn acted_on(value: &Value, on: &mut Vec<Value>) {
+    match value {
+        Value::Array(list) => list.iter().for_each(|item| acted_on(item, on)),
+        Value::Object(fields) => match stated_operand(value) {
+            Some(operand) => {
+                if on.len() < 1_000 && !on.contains(&operand) {
+                    on.push(operand);
+                }
+            }
+            None => fields.values().for_each(|item| acted_on(item, on)),
+        },
+        _ => {}
+    }
 }
