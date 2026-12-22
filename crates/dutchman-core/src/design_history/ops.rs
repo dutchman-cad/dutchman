@@ -938,8 +938,8 @@ pub(super) fn swept_profile(
     Ok((selected, vec![carrier.to_owned()]))
 }
 
-/// A single selected whole loop cannot contain another selected loop.
-/// Other profiles still need a stated hole policy.
+/// One selected region that states no hole, or one selected whole loop, has no
+/// inner loop to taper. Other profiles still need a stated hole policy.
 fn draft_profile_has_no_holes(profile: &Value) -> bool {
     let profile = if kind(profile) == Some("planar") {
         payload(profile)
@@ -952,6 +952,21 @@ fn draft_profile_has_no_holes(profile: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|profiles| {
                 profiles.len() == 1 && profiles.first().and_then(Value::as_u64).is_some()
+            }),
+        // Several regions can nest into a ring, so only one is proven.
+        Some("sketch_regions") => profile
+            .pointer("/value/regions")
+            .and_then(Value::as_array)
+            .is_some_and(|regions| {
+                let [region] = regions.as_slice() else {
+                    return false;
+                };
+                let holes = match kind(region) {
+                    Some("loops") => region.get("holes"),
+                    Some("trimmed") => region.get("hole_boundaries"),
+                    _ => None,
+                };
+                holes.and_then(Value::as_array).is_some_and(Vec::is_empty)
             }),
         _ => false,
     }
@@ -3071,6 +3086,21 @@ mod face_extent_tests {
                 false,
             ),
             (json!({"kind":"unresolved"}), false),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"trimmed","outer_boundary":[],"hole_boundaries":[]}]}}),
+                true,
+            ),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"trimmed","outer_boundary":[],"hole_boundaries":[[]]}]}}),
+                false,
+            ),
+            (
+                json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                    {"kind":"loops","outer":0,"holes":[]},{"kind":"loops","outer":1,"holes":[]}]}}),
+                false,
+            ),
         ] {
             let mut row = Map::new();
             row.insert("profile".into(), json!({"kind":"planar","value":profile}));

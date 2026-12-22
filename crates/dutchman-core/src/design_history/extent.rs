@@ -97,18 +97,24 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     }
 }
 
-/// The mode of an Inventor plane taken from a face's surface record.
-fn face_surface_mode(value: &Value) -> bool {
+/// Whether the plane states this Inventor method with no options.
+fn inventor_mode(value: &Value, method: &str) -> bool {
     value.get("mode")
         == Some(
-            &json!({"codec":"inventor", "method":{"kind":"text","value":"face_surface"},
+            &json!({"codec":"inventor", "method":{"kind":"text","value":method},
             "native_options":{}, "source_settings":{}}),
         )
 }
 
-/// Inventor's surface record stores a frame and no face identity, so its one
-/// native pick names the record and the resolved frame is the source geometry.
-fn stored_face_surface(value: &Value) -> Result<bool, String> {
+/// The methods whose stored frame is the plane: a work plane, or the plane
+/// surface record of a face.
+fn stored_frame_mode(value: &Value) -> bool {
+    inventor_mode(value, "work_plane") || inventor_mode(value, "face_surface")
+}
+
+/// Inventor names such a plane's record with one native pick and resolves
+/// nothing through it, so the name is provenance and the frame is the geometry.
+fn stored_plane(value: &Value) -> Result<bool, String> {
     let inputs = value.get("inputs").and_then(Value::as_array);
     let Some([input]) = inputs.map(Vec::as_slice) else {
         return Ok(false);
@@ -118,37 +124,51 @@ fn stored_face_surface(value: &Value) -> Result<bool, String> {
     let Some([pick]) = picks.map(Vec::as_slice) else {
         return Ok(false);
     };
-    if !face_surface_mode(value)
+    if !stored_frame_mode(value)
         || input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
         || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
         || selection.get("at") != Some(&json!({"kind":"input"}))
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
         || pick.get("target") != Some(&json!({"kind":"native","value":{}}))
+        || pick
+            .get("resolved")
+            .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()))
+        || pick.get("witness").is_some_and(|v| !v.is_null())
         || pick.pointer("/native/codec").and_then(Value::as_str) != Some("inventor")
         || pick.pointer("/native/value/kind").and_then(Value::as_str) != Some("text")
+        || pick
+            .pointer("/native/value/value")
+            .and_then(Value::as_str)
+            .is_none()
+        || value.get("resolved").is_none_or(|v| !v.is_object())
     {
         return Ok(false);
     }
     super::ops::refuse_stated(input, &["role", "reference"], &[])?;
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
     Ok(true)
+}
+
+/// Why a stated mode was not admitted.
+fn mode_refusal(value: &Value) -> String {
+    if stored_frame_mode(value) {
+        "its limit construction is not supported yet".into()
+    } else {
+        "its limit construction mode is not supported yet".into()
+    }
 }
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
 pub(super) fn plane(value: &Value) -> Result<Value, String> {
-    let stored = stored_face_surface(value)?;
+    let stored = stored_plane(value)?;
     super::ops::refuse_stated(
         value,
         &["inputs", "after", "resolved_in", "resolved", "mode"],
         &[],
     )?;
     if !stored && value.get("mode").is_some_and(|mode| !mode.is_null()) {
-        return Err(if face_surface_mode(value) {
-            "its limit construction is not supported yet".into()
-        } else {
-            "its limit construction mode is not supported yet".into()
-        });
+        return Err(mode_refusal(value));
     }
     if ["inputs", "after", "resolved_in"].iter().any(|key| {
         if *key == "inputs" && stored {
@@ -399,19 +419,21 @@ pub(super) fn extrude_selected(
             )?;
             // Only a single resolved construction is proven here. Never discard steps or
             // configuration-specific results when converting to a model-view endpoint.
-            let stored = kind(limit) == Some("to_plane") && stored_face_surface(construction)?;
-            let face_surface = stored
-                || (kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?);
-            if construction.get("mode").is_some_and(|mode| !mode.is_null()) {
-                if !face_surface_mode(construction) {
-                    return Err("its limit construction mode is not supported yet".into());
-                }
-                if !face_surface {
-                    return Err("its limit construction is not supported yet".into());
-                }
+            let stored = kind(limit) == Some("to_plane") && stored_plane(construction)?;
+            let face_surface = kind(limit) == Some("to_plane")
+                && if stored {
+                    inventor_mode(construction, "face_surface")
+                } else {
+                    face_surface_input(construction, &resolve)?
+                };
+            if construction.get("mode").is_some_and(|mode| !mode.is_null())
+                && !stored
+                && !(face_surface && inventor_mode(construction, "face_surface"))
+            {
+                return Err(mode_refusal(construction));
             }
             for field in ["inputs", "after"] {
-                if field == "inputs" && face_surface {
+                if field == "inputs" && (face_surface || stored) {
                     continue;
                 }
                 if construction
@@ -1037,6 +1059,67 @@ mod native_reason_tests {
                     Some(label)
                 )
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod work_plane_tests {
+    use super::*;
+    fn construction(z: f64) -> Value {
+        json!({"mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},"native_options":{},"source_settings":{}},
+        "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":{"codec":"inventor","value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+        "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}})
+    }
+    #[test]
+    fn work_planes_keep_signed_frames_at_both_ends() {
+        let d = json!({});
+        let binder = Binder::new(&d);
+        for z in [-7.0, 7.0] {
+            let c = construction(z);
+            assert_eq!(plane(&c).unwrap()["origin"]["z"], z);
+            let both = json!({"kind":"between","start":{"kind":"to_plane","value":c},"end":{"kind":"to_plane","value":construction(-z)}});
+            assert_eq!(
+                extrude_selected(&both, &binder, |_| Err("native provenance".into()))
+                    .unwrap()
+                    .0["kind"],
+                "two_sided"
+            );
+            for reversed in [false, true] {
+                let limit = json!({"kind":"to_plane","value":c});
+                let at = json!({"kind":"at_origin"});
+                let span = if reversed {
+                    json!({"kind":"between","start":limit,"end":at})
+                } else {
+                    json!({"kind":"between","start":at,"end":limit})
+                };
+                let (mapped, against) =
+                    extrude_selected(&span, &binder, |_| Err("native datum is provenance".into()))
+                        .unwrap();
+                assert_eq!(against, reversed);
+                assert_eq!(mapped["side"]["termination"]["plane"]["origin"]["z"], z);
+            }
+        }
+    }
+    #[test]
+    fn work_plane_constraints_still_stop() {
+        for (path, value) in [
+            ("/mode/method/value", json!("unknown")),
+            ("/mode/native_options", json!({"option":true})),
+            ("/mode/source_settings", json!({"setting":true})),
+            ("/after", json!([{}])),
+            ("/resolved_in", json!({"config":{}})),
+            ("/resolved", Value::Null),
+            ("/inputs", json!([])),
+            ("/inputs/0/reference/value/picks/value/0/witness", json!({})),
+        ] {
+            let mut c = construction(7.0);
+            if path.ends_with("witness") {
+                c["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"] = value;
+            } else {
+                *c.pointer_mut(path).unwrap() = value;
+            }
+            assert!(plane(&c).is_err(), "{path}");
         }
     }
 }

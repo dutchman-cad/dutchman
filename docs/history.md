@@ -977,17 +977,18 @@ after proving every selected face in the feature's input topology. Unequal walls
 remain unsupported. Face and full-round fillet sets receive a named refusal before
 edge operands are read; their support faces cannot be inferred from final geometry.
 
-A tapered extrusion with one explicitly selected whole sketch loop can map when
-the source leaves its inner-loop taper policy unstated: that selection has no
-inner loops. Multiple loops and native or unresolved profiles still need a stated
-policy. The neutral plane and travel span must remain supported.
+A tapered extrusion of one selected region that states no hole, or of one whole
+sketch loop, can map when the source leaves its inner-loop taper policy unstated:
+there is no inner loop to taper. Several regions or loops, a region with holes,
+and whole-sketch or native picks still need a stated policy. The neutral plane and
+travel span must remain supported.
 
-An Inventor face-surface plane, at the start or the end of an extrusion, maps from
-the frame the file stores for that surface. The record names no face, so its
-native name is provenance only; an end may instead pick one proven input face.
-Method options, post steps, configured values, and further constraints are not
-supported yet, and neither are work point planes. Replay and geometry
-verification still apply.
+An Inventor extrude can start or end on a stored work plane, or on the plane the
+file stores for a face's surface. The stored frame is the geometry and the native
+name of its one input is provenance only; an end on a face's surface may instead
+pick one proven input face. Method options, post steps, configured values, further
+constraints, nonparallel planes, and work point planes still stop the history with
+a reason. Replay and geometry verification still apply.
 
 Hole location sketches stay before the holes that use them, including in a partial
 history. A fixed constraint on a 3D sketch with stored solved geometry is reported
