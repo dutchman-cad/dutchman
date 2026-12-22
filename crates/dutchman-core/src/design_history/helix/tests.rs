@@ -212,7 +212,6 @@ fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
     );
 }
 
-
 #[test]
 fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
     let binder = Binder::new(&Value::Null);
