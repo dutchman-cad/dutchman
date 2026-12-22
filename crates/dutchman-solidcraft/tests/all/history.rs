@@ -33262,3 +33262,83 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Synthetic straight sweep: its join has no body to join at the input.
+#[test]
+fn a_first_join_sweep_replays_as_a_verified_new_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let mut model = sweep_history(|_| {});
+    let mut source = serde_json::to_value(&model.ir).unwrap();
+    let feature = source["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Block")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":"join"},"targets":{
+            "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli)),
+    );
+    let sweep = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "sweep")
+        .unwrap();
+    assert_eq!(sweep["operation"], "new_body");
+    assert!(sweep.get("targets").is_none());
+    assert!(
+        matches!(report.outcome().unwrap().check, Check::Verified),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn first_join_sweeps_and_lofts_preserve_other_target_refusals() {
+    for (kind, base) in [
+        ("sweep", sweep_history(|_| {})),
+        ("loft", loft_history(10.0, |_| {})),
+    ] {
+        for (op, bodies, works) in [
+            ("join", json!([]), true),
+            ("join", json!(["synthetic:body#1"]), false),
+            ("cut", json!([]), false),
+            ("intersect", json!([]), false),
+        ] {
+            let mut model = base.clone();
+            let mut source = serde_json::to_value(&model.ir).unwrap();
+            let feature = source["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["name"] == "Block")
+                .unwrap();
+            let id = feature["id"].clone();
+            feature["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+            // A topology cache is proof of emptiness only when it contains no bodies.
+            model.ir = dutchman_core::ir_wire::from_value(source).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["feature_input_topologies"] = json!([{"id":"synthetic:state#1","input_of":id,"bodies":bodies,"faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_geometry":[],"face_owners":[],"body_writers":[]}]);
+            model.ir = common::legacy::from_value(wire).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == kind);
+            assert_eq!(mapped.is_some(), works, "{kind} {op}: {report:?}");
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped["operation"], "new_body");
+                assert!(mapped.get("targets").is_none());
+            }
+        }
+    }
+}

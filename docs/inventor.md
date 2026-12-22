@@ -335,3 +335,9 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.

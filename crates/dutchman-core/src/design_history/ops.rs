@@ -743,6 +743,15 @@ pub(super) fn extrude_op(
     Ok("new_body")
 }
 
+/// Normalize only a proven first solid; all other operands retain their reader's refusal.
+pub(super) fn first_body_output(output: &Value, feature: &str, plan: &Plan) -> Value {
+    if reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body") {
+        json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
+    } else {
+        output.clone()
+    }
+}
+
 /// Whether the output is a solid. A form the design leaves unstated is left unstated.
 fn solid(output: &Value) -> Result<Option<bool>, String> {
     match output.get("body").and_then(kind) {
@@ -1382,7 +1391,10 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    row.insert(
+        "op".to_owned(),
+        json!(required_op(&first_body_output(output, feature, plan))?),
+    );
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 

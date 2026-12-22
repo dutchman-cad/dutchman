@@ -4117,3 +4117,63 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn first_body_output_reuses_the_timeline_proof_for_all_swept_readers() {
+    for earlier in [
+        json!({"kind":"sketch","value":sketch_id(1)}),
+        extrude(1, Some(blind(4.0)), new_body()),
+        native("test:unread"),
+        json!({"kind":"import","value":{}}),
+    ] {
+        let ir = design_only(
+            vec![
+                feature(1, "Earlier", native("test:placeholder")),
+                feature(2, "Consumer", native("test:consumer")),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut source = serde_json::to_value(ir).unwrap();
+        source["design"]["features"][0]["definition"]["operation"] = earlier.clone();
+        let mut plan = super::Plan::new(&source["design"]).unwrap();
+        let output = output(unread_join());
+        let works = earlier["kind"] == "sketch";
+        let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
+        assert_eq!(normalized["boolean"]["kind"] == "new_body", works);
+        if !works {
+            assert_eq!(normalized, output);
+        }
+        for bodies in [json!([]), json!(["test:body#1"])] {
+            plan.input_topologies = vec![json!({"input_of":feature_id(2),"bodies":bodies})];
+            let normalized = super::ops::first_body_output(&output, &feature_id(2), &plan);
+            assert_eq!(
+                normalized["boolean"]["kind"] == "new_body",
+                works && bodies.as_array().unwrap().is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_first_join_revolve_becomes_a_new_body() {
+    let mut op = revolve(
+        1,
+        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":lit(json!(1.0))}}),
+    );
+    op["value"]["output"] = output(unread_join());
+    let mut ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Revolve", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let written = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    assert_eq!(
+        operation(rows(&ir).last().unwrap())["value"]["op"],
+        "new_body"
+    );
+}
