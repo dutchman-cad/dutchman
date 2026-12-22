@@ -51,3 +51,44 @@ fn partial_spheres_and_unknown_shapes_are_refused() {
         assert!(project(&json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}), &binder).is_err());
     }
 }
+
+#[test]
+fn complete_cylinders_and_cones_use_a_full_turn() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    for label in ["cylinder", "cone"] {
+        let mut shape = json!({"kind":label,"value":{
+            "height":{"kind":"literal","value":8.0},
+            "radius":{"kind":"radius","value":{"kind":"literal","value":3.0}},
+            "radii":[{"kind":"radius","value":{"kind":"literal","value":3.0}},
+                     {"kind":"radius","value":{"kind":"literal","value":1.0}}]
+        }});
+        for angle in [
+            None,
+            Some(Value::Null),
+            Some(json!({"kind":"literal","value":0.75})),
+        ] {
+            if let Some(angle) = &angle {
+                shape["value"]["angle"] = angle.clone();
+            }
+            let row = project(
+                &json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}}}),
+                &binder,
+            )
+            .unwrap()
+            .0;
+            let expected = if angle.as_ref().is_some_and(|v| !v.is_null()) {
+                0.75
+            } else {
+                std::f64::consts::TAU
+            };
+            assert_eq!(row["value"]["solid"]["angle"], expected);
+        }
+        shape["value"]["angle"] = json!({"kind":"literal","value":"unread"});
+        assert!(project(
+            &json!({"shape":shape,"output":{"boolean":{"kind":"new_body"}}}),
+            &binder
+        )
+        .is_err());
+    }
+}
