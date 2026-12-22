@@ -7561,3 +7561,53 @@ fn convert_paths_preserve_spaces_unicode_emoji_and_long_folders() {
         }
     }
 }
+
+/// Keep discovery output stable without depending on a particular release number.
+#[test]
+fn version_text_and_json_pin_existing_fields() {
+    let _integration_test = crate::parallel_test();
+    let output = dutchman(&["version", "--json"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["version"], dutchman::BUILD_VERSION);
+    assert_eq!(value["commit"], dutchman::identity::commit());
+    assert_eq!(
+        value["report_schemas"],
+        serde_json::json!([
+            "dutchman.convert/1",
+            "dutchman.inspect/1",
+            "dutchman.contents/1",
+            "dutchman.preflight/1",
+            "dutchman.diagnose/1",
+            "dutchman.narrow/1",
+            "dutchman.same-failure/1",
+            "dutchman.made-report/1",
+            "dutchman.part-trial/1",
+            "dutchman.report-send/1",
+            "dutchman.repro/1",
+            "dutchman.investigate/1",
+            "dutchman.formats/1",
+            "dutchman.convert-all/1",
+            "dutchman.onshape-fetch/1",
+            "dutchman.progress/1"
+        ])
+    );
+
+    let version = value["version"].as_str().unwrap();
+    for (args, expected) in [
+        (vec!["--version"], format!("dutchman {version}\n")),
+        (
+            vec!["version"],
+            format!(
+                "dutchman {version} ({})\n",
+                value["commit"].as_str().unwrap()
+            ),
+        ),
+    ] {
+        let output = dutchman(&args);
+        assert!(output.status.success(), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+}
