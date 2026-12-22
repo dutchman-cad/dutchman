@@ -18,13 +18,5 @@ selection and clearance proofs and is not justified by a source tolerance record
 The existing legacy angular-chart tests separately cover competing half-disc
 regions; the finer interior search must not settle their ambiguity.
 
-The diagnostic “fragment boundary does not close uniquely within sketch tolerance”
-is absent from this checkout. The closest local refusal is “its trimmed profile
-boundary does not close unambiguously or has no unambiguous interior point” in
-`history/profile.rs`. Fixing native fragment extraction requires locating its
-implementation and a decoded source tolerance contract first. Deduplicating native
-segments here would neither fix that upstream failure nor establish that two
-carrier identities represent interchangeable region boundaries.
-
-This audit adds regression coverage only. It changes no conversion behavior or
-existing expected output and therefore needs no user changelog fragment.
+A boundary that does not close is refused with “its trimmed profile boundary does not
+close unambiguously or has no unambiguous interior point” in `history/profile.rs`.
