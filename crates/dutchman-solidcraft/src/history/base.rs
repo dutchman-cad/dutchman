@@ -140,6 +140,71 @@ pub(super) fn ambiguous_fillet_edge(
 /// The refusal [`ambiguous_fillet_edge`] gives.
 pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
 
+/// Losses that say the decoder assumed a face pick. They name an operand, not a feature.
+const ASSUMED_FACE_PICKS: [&str; 5] = [
+    "/feature.face-recipe-prior-feature-assumed",
+    "/feature.face-recipe-design-reference-stale-assumed",
+    "/feature.surface-delete-face-first-operand-assumed",
+    "/feature.extrude-face-recipe-every-name-assumed",
+    "/feature.extrude-profile-face-order-assumed",
+];
+
+/// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
+/// pick. No check is sure to compare the step with the source, so it cannot be kept on trust.
+pub(super) fn assumed_pick(
+    feature: &Value,
+    design: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let operation = design
+        .get("features")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .pointer("/definition/operation")?;
+    // A body loss names its feature.
+    let body = operation.get("kind").and_then(Value::as_str) == Some("pattern")
+        && named_picks(operation, "body")
+        && [
+            "/feature.body-tail-slot-assumed",
+            "/feature.body-design-link-assumed",
+        ]
+        .iter()
+        .any(|suffix| named_loss(feature, losses, suffix));
+    // A face loss cannot be traced to a feature, so any one of them covers the design.
+    let face = named_picks(operation, "face")
+        && losses.iter().any(|loss| {
+            loss.code.as_deref().is_some_and(|code| {
+                ASSUMED_FACE_PICKS
+                    .iter()
+                    .any(|suffix| code.ends_with(suffix))
+            })
+        });
+    (body || face).then(|| {
+        "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
+    })
+}
+
+/// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
+/// Extent limits and origins are matched by their geometry instead, so they are not counted.
+fn named_picks(value: &Value, entity: &str) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && fields.contains_key("native")
+                && value.pointer("/resolved/0/kind").and_then(Value::as_str) == Some(entity);
+            named
+                || fields
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "span" | "origin"))
+                    .any(|(_, field)| named_picks(field, entity))
+        }
+        Value::Array(rows) => rows.iter().any(|row| named_picks(row, entity)),
+        _ => false,
+    }
+}
+
 /// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
 /// subject or as a word of its detail.
 fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
@@ -760,6 +825,44 @@ mod tests {
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
+    }
+
+    #[test]
+    fn a_named_pick_the_decoder_assumed_is_refused() {
+        let pick = |entity: &str| {
+            json!({"picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}},
+                "resolved": [{"kind": entity, "value": "synthetic:entity#1"}]}]}})
+        };
+        let design = json!({"features": [
+            {"id": "synthetic:feature#1", "definition": {"operation": {
+                "kind": "pattern", "value": {"seeds": {"kind": "bodies", "bodies": pick("body")}}}}},
+            {"id": "synthetic:feature#2", "definition": {"operation": {
+                "kind": "delete_faces", "value": {"faces": pick("face")}}}},
+            {"id": "synthetic:feature#3", "definition": {"operation": {
+                "kind": "extrude", "value": {"span": {"faces": pick("face")}}}}},
+        ]});
+        let row = |n: u32| json!({"id": format!("synthetic:feature#{n}")});
+        let losses = |code: &str, detail: &str| {
+            let mut report = Report::default();
+            report.push_coded(Severity::Degraded, "source", code, detail);
+            report
+        };
+        let body = losses(
+            "f3d/feature.body-tail-slot-assumed",
+            "feature synthetic:feature#1: a body node is assumed to name the body.",
+        );
+        assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
+        assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        let face = losses(
+            "f3d/feature.extrude-face-recipe-every-name-assumed",
+            "Face operand synthetic:operand#9 selects preceding face 4.",
+        );
+        assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
+        assert!(assumed_pick(&row(1), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
     }
 
     #[test]

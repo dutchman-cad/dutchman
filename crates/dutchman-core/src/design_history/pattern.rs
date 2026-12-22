@@ -106,12 +106,15 @@ fn seeds(
                     })
                 });
             if native {
-                let bodies = super::body::input_bodies(selection, feature, plan)?;
-                let state = plan
+                let mut states = plan
                     .input_topologies
                     .iter()
-                    .find(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
-                    .ok_or("its input topology is missing")?;
+                    .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+                let state = states.next().ok_or("its input topology is missing")?;
+                if states.next().is_some() {
+                    return Err("its input topology is ambiguous".into());
+                }
+                let bodies = super::body::input_bodies(selection, feature, plan)?;
                 return Ok((
                     json!([{"kind":"bodies","value":{"kind":"historical",
                         "value":{"state":state.get("id"),"bodies":bodies}}}]),
