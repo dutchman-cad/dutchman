@@ -50,7 +50,13 @@ pub(super) fn project(
                     // body proof. It must not be guessed from the final geometry.
                     json!({"kind":"native"})
                 } else {
-                    let bodies = selection(row.get("targets"))?;
+                    // A body with the source's own record beside it counts only when it is
+                    // in this split's input state.
+                    let bodies = selection(row.get("targets")).or_else(|why| {
+                        row.get("targets")
+                            .and_then(|targets| input_bodies(targets, feature, plan).ok())
+                            .ok_or(why)
+                    })?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {

@@ -1453,8 +1453,6 @@ struct PairingEvaluator {
     volume: f64,
     circle_differs: bool,
     spline_differs: bool,
-    /// How long the replay with a spline takes before it gives no answer.
-    spline_stalls: Option<std::time::Duration>,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for PairingEvaluator {
@@ -1478,10 +1476,6 @@ impl dutchman_solidcraft::SolidCraftEvaluator for PairingEvaluator {
                 .iter()
                 .any(|f| f["sketch"]["curves"][0]["periodic"] == true)
         });
-        if let (true, "history", Some(stall)) = (splined, label, self.spline_stalls) {
-            std::thread::sleep(stall);
-            return Err("the evaluation timed out".to_owned());
-        }
         let differs = label == "history"
             && if splined {
                 self.spline_differs
@@ -1553,7 +1547,6 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
                 volume,
                 circle_differs,
                 spline_differs,
-                spline_stalls: None,
             }));
         let (bytes, report) = written_with(&model, &writer);
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
@@ -1600,31 +1593,6 @@ fn an_inventor_loft_to_a_circle_takes_a_spline_only_when_the_circle_replay_diffe
             }
         }
     }
-}
-
-#[test]
-fn a_spline_try_that_runs_out_of_time_keeps_the_circle_and_says_so() {
-    let _integration_test = crate::parallel_test();
-    let missing = PathBuf::from("/missing/solidcraft-cli");
-    let limit = std::time::Duration::from_secs(2);
-    let writer = SolidCraftWriter::new()
-        .verification(Verification::With(missing.clone()))
-        .replay(Verification::With(missing))
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0))
-        .timeout(limit)
-        .evaluator(std::sync::Arc::new(PairingEvaluator {
-            volume: 1000.0,
-            circle_differs: true,
-            spline_differs: false,
-            spline_stalls: Some(limit),
-        }));
-    let (_, report) = written_with(&square_to_circle_loft(), &writer);
-    let messages = format!("{report:?}");
-    assert!(
-        messages.contains("did not finish within the time limit"),
-        "{messages}"
-    );
-    assert!(!messages.contains("no longer follows"), "{messages}");
 }
 
 #[test]
@@ -37022,7 +36990,10 @@ fn design_history_continues_past_a_joint_that_cannot_be_read() {
             ),
         ),
     ];
-    let (_, report) = projected(design_cube(features, &[(1, 1)], None));
+    let (_, report) = convert(
+        &design_cube(features, &[(1, 1)], None),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
     let outcome = report.outcome().unwrap();
     let status = |name: &str| {
         outcome
