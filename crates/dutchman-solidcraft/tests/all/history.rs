@@ -31548,7 +31548,7 @@ fn unicode_feature_names_survive_the_sc_container() {
             .find(|row| row["name"] == "Block")
             .unwrap();
         extrude["name"] = json!(name);
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        model.ir = common::legacy::from_value(wire).unwrap();
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
