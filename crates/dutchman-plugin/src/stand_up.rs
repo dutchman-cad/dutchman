@@ -136,8 +136,9 @@ fn wrap(doc: &mut Value) -> Result<(), Error> {
             }
         }
     }
-    // Joint snaps are local to their endpoint parts, but endpoint occurrence paths
-    // start at the design root and must include the new wrapper.
+    // A joint names each side by occurrence id, which stays good however deep it is nested,
+    // with the frame in that part's coordinates. Occurrence 0 is the design itself, with the
+    // frame in world coordinates: its content is now the wrapper's, so the side is too.
     if let Some(joints) = root
         .get_mut("assembly")
         .and_then(|v| v.get_mut("joints"))
@@ -145,12 +146,10 @@ fn wrap(doc: &mut Value) -> Result<(), Error> {
     {
         for joint in joints {
             for end in ["a", "b"] {
-                if let Some(path) = joint
-                    .get_mut(end)
-                    .and_then(|v| v.get_mut("occurrence"))
-                    .and_then(Value::as_array_mut)
-                {
-                    path.insert(0, json!(occurrence));
+                if let Some(side) = joint.get_mut(end).and_then(Value::as_object_mut) {
+                    if side.get("occurrence").and_then(Value::as_u64) == Some(0) {
+                        side.insert("occurrence".into(), json!(occurrence));
+                    }
                 }
             }
         }
@@ -198,6 +197,7 @@ fn occurrence_path(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     #[test]
@@ -205,8 +205,7 @@ mod tests {
         let fillet = json!({"id":7,"kind":"fillet","component":2,"edges":[{"point":[1,2,3]}],"radius":"2 mm"});
         let mut doc = json!({"next_id":8,"components":[{"id":2,"parent":0}],
             "occurrences":[{"id":3,"parent":0,"component":2,"name":"Part:1"}, {"id":4,"parent":0,"component":2,"name":"Part:2"}, {"id":5,"parent":0,"component":2,"name":"Part (copy)/two"}],"features":[fillet.clone()],
-            "visibility":{"hidden_occurrences":[[3]],"hidden_sketches":[1],"hidden_bodies":["Body", "Body (Part:2)", "Body (Part (copy)/two)", "Body (name)", "Local (name)"]},"params":{"r":"2 mm"},
-            "assembly":{"joints":[{"a":{"occurrence":[3],"snap":{"origin":[1,2,3]}},"b":{"occurrence":[]}}]}});
+            "visibility":{"hidden_occurrences":[[3]],"hidden_sketches":[1],"hidden_bodies":["Body", "Body (Part:2)", "Body (Part (copy)/two)", "Body (name)", "Local (name)"]},"params":{"r":"2 mm"}});
         wrap(&mut doc).unwrap();
         assert_eq!(doc["features"][0], fillet);
         assert_eq!(doc["visibility"]["hidden_occurrences"], json!([[9, 3]]));
@@ -223,14 +222,62 @@ mod tests {
                 "Local (name)"
             ])
         );
+    }
+
+    /// Where the point `local` of the occurrence `id` is in the design: each occurrence's
+    /// column-major transform, from it outwards. 0 is the design itself.
+    fn world(doc: &Value, id: &Value, local: &Value) -> [f64; 3] {
+        let mut point: [f64; 3] = serde_json::from_value(local.clone()).unwrap();
+        let occurrences = doc["occurrences"].as_array().unwrap();
+        let mut at = occurrences.iter().find(|o| o["id"] == *id);
+        while let Some(occurrence) = at {
+            let m: [[f64; 4]; 4] = serde_json::from_value(occurrence["transform"].clone()).unwrap();
+            point = std::array::from_fn(|row| {
+                m[0][row] * point[0] + m[1][row] * point[1] + m[2][row] * point[2] + m[3][row]
+            });
+            at = occurrences
+                .iter()
+                .find(|o| o["component"] == occurrence["parent"]);
+        }
+        point
+    }
+
+    #[test]
+    fn both_frames_of_every_joint_still_meet_after_standing_up() {
+        let at = |x: i32| json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [x, 0, 0, 1]]);
+        let side = |occurrence: u64, point: [i32; 3]| json!({"occurrence": occurrence, "snap": {"type": "point", "point": point}});
+        // A joint to the design and one between two parts, as the writer numbers them.
+        let mut doc = json!({"next_id": 10,
+        "components": [{"id": 2, "parent": 0}, {"id": 5, "parent": 0}],
+        "occurrences": [
+            {"id": 3, "parent": 0, "component": 2, "name": "A:1", "transform": at(20)},
+            {"id": 6, "parent": 0, "component": 5, "name": "B:1", "transform": at(40)},
+        ],
+        "features": [],
+        "assembly": {"joints": [
+            {"a": side(0, [30, 20, 5]), "b": side(3, [10, 20, 5])},
+            {"a": side(3, [10, 7, 3]), "b": side(6, [-10, 7, 3])},
+        ]}});
+        let frames = |doc: &Value| -> Vec<[[f64; 3]; 2]> {
+            doc["assembly"]["joints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|joint| {
+                    ["a", "b"].map(|end| {
+                        let side = &joint[end];
+                        world(doc, &side["occurrence"], &side["snap"]["point"])
+                    })
+                })
+                .collect()
+        };
+        let before = frames(&doc);
+        assert_eq!(before, [[[30.0, 20.0, 5.0]; 2], [[30.0, 7.0, 3.0]; 2]]);
+        wrap(&mut doc).unwrap();
+        // +90 degrees about X: (x, y, z) to (x, -z, y).
         assert_eq!(
-            doc["assembly"]["joints"][0]["a"]["occurrence"],
-            json!([9, 3])
-        );
-        assert_eq!(doc["assembly"]["joints"][0]["b"]["occurrence"], json!([9]));
-        assert_eq!(
-            doc["assembly"]["joints"][0]["a"]["snap"]["origin"],
-            json!([1, 2, 3])
+            frames(&doc),
+            [[[30.0, -5.0, 20.0]; 2], [[30.0, -3.0, 7.0]; 2]]
         );
     }
 }

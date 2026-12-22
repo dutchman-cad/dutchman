@@ -809,6 +809,13 @@ pub fn read_bytes(
     Ok(model)
 }
 
+/// What [`read_bytes`] records in `report` about the up axis of `model`, a decoded design of
+/// `format`: for tests that build their model rather than read it from a file.
+#[doc(hidden)]
+pub fn record_file_up_axis(format: Format, model: &Model, report: &mut Report) {
+    up_axis::record(format, model, report);
+}
+
 /// Decodes one file, without reading the parts an assembly places.
 #[allow(clippy::too_many_arguments)]
 fn decode_file(

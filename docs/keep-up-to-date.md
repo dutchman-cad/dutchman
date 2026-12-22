@@ -103,10 +103,10 @@ Do not do that to a design that `watch` published: `watch` then finds a file tha
 write, and no longer replaces it. Instead:
 
 1. Stop `watch`.
-2. Save the source again, so that `watch` converts it.
-3. Run `watch` once on the same folders with `--once --settle 0 --stand-up`. It stands up every
-   design that this run converts.
-4. Start `watch` as before.
+2. Run `watch` once on the same folders with `--once --settle 0 --stand-up`. The source does
+   not have to be saved again: this run also converts a source whose published design is lying
+   down. It stands up every design that it converts.
+3. Start `watch` as before.
 
 `watch` notes the orientation in its own state as well as in the link record, so it also keeps
 it with `--no-link-record`.

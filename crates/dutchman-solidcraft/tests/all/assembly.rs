@@ -12,9 +12,10 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
+use cadmpeg_ir::up_axis::UpAxis;
 use dutchman_core::{
-    read, Assembly, Format, Model, Placement, Report, SourceUpAxis, UpAxisFinding, UpAxisOrigin,
-    Writer,
+    read, record_file_up_axis, Assembly, Format, Model, Placement, Report, SourceUpAxis,
+    UpAxisFinding, UpAxisOrigin, Writer,
 };
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
@@ -3841,6 +3842,10 @@ const UPRIGHT: [[f64; 4]; 4] = [
 fn document_stating(model: &Model, axis: SourceUpAxis) -> Value {
     let mut report = Report::default();
     report.record_up_axis(UpAxisFinding::stated(axis, UpAxisOrigin::File), None);
+    document_reporting(model, report)
+}
+
+fn document_reporting(model: &Model, mut report: Report) -> Value {
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .verification(Verification::Off)
@@ -3890,13 +3895,20 @@ fn placement_of(document: &Value, id: &Value) -> [[f64; 4]; 4] {
 #[test]
 fn standing_up_turns_an_assembly_as_a_whole() {
     let _integration_test = crate::parallel_test();
-    let mut model = nested();
-    // The designs it inserts state both axes: the root's alone decides.
-    let assembly = model.assembly.as_mut().unwrap();
-    assembly.parts[0].ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Y);
-    assembly.parts[1].ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Z);
-    let lying = document_stating(&model, SourceUpAxis::Z);
-    let upright = document_stating(&model, SourceUpAxis::Y);
+    // Read as core reads a Fusion design, the designs it inserts stating the other axis
+    // than the root's: the root's alone decides.
+    let read_as = |root: UpAxis, inserted: UpAxis| {
+        let mut model = nested();
+        model.ir.up_axis = Some(root);
+        for part in &mut model.assembly.as_mut().unwrap().parts {
+            part.ir.up_axis = Some(inserted);
+        }
+        let mut report = Report::default();
+        record_file_up_axis(Format::FusionArchive, &model, &mut report);
+        document_reporting(&model, report)
+    };
+    let lying = read_as(UpAxis::Z, UpAxis::Y);
+    let upright = read_as(UpAxis::Y, UpAxis::Z);
     assert_eq!(upright["components"], lying["components"]);
     assert_eq!(upright["features"], lying["features"]);
     let before = lying["occurrences"].as_array().unwrap();

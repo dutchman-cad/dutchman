@@ -621,11 +621,11 @@ fn watch_keeps_an_orientation_without_a_record_and_says_how_to_change_it() {
         summary.contains("--once --settle 0 --stand-up"),
         "{summary}"
     );
-    // The advised run stands it up, and later saves keep it standing.
-    save_again("zz-third.txt");
+    // The advised run stands it up, though the source was not saved again, and later saves
+    // keep it standing.
     let upright = run(&["--stand-up"]);
     assert_ne!(upright, lying);
-    save_again("zz-fourth.txt");
+    save_again("zz-third.txt");
     assert_eq!(run(&[]), upright);
 }
 

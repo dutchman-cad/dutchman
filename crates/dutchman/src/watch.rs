@@ -408,7 +408,12 @@ fn run_loop(
             if let Some(files) = state.get_mut("files").and_then(Value::as_object_mut) {
                 let entry = files.entry(relative).or_insert_with(|| json!({}));
                 if let Some(hashes) = entry.as_object_mut() {
-                    hashes.insert(pending.digest, json!({"outcome": outcome}));
+                    let mut done = json!({"outcome": outcome});
+                    let asked = command.options.stand_up_choice();
+                    if let (Some(asked), Some(fields)) = (asked, done.as_object_mut()) {
+                        fields.insert("asked".into(), json!(asked));
+                    }
+                    hashes.insert(pending.digest, done);
                 }
             }
             atomic_json(state_path, state)?;
@@ -511,11 +516,12 @@ fn run_loop(
                 if stamp(&job.input).ok().as_ref() != Some(&current) {
                     continue;
                 }
-                if state
+                let held: &Value = state;
+                if held
                     .get("files")
                     .and_then(|v| v.get(relative.to_string_lossy().as_ref()))
                     .and_then(|v| v.get(&digest))
-                    .is_some()
+                    .is_some_and(|done| !asks_to_turn(&command.options, done, held, out, &job))
                 {
                     continue;
                 }
@@ -608,6 +614,35 @@ fn run_loop(
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// Whether an explicit orientation calls for converting bytes that were already converted: the
+/// published design stands the other way, and `done`, what was done with those bytes, shows
+/// that this choice was not tried on them.
+fn asks_to_turn(
+    options: &ConvertOptions,
+    done: &Value,
+    state: &Value,
+    out: &Path,
+    job: &batch::Job,
+) -> bool {
+    let Some(asked) = options.stand_up_choice() else {
+        return false;
+    };
+    if options.to != crate::OutputFormat::Solidcraft
+        || done.get("asked").and_then(Value::as_bool) == Some(asked)
+    {
+        return false;
+    }
+    published_design(state, out, &job.output).is_some_and(|record| {
+        record
+            .pointer("/options/stand_up")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                dutchman_core::earlier_auto_stands_up(&job.input, options.project.as_deref())
+            })
+            == Some(!asked)
+    })
 }
 
 /// The link record of the design at `output`, when there is one to replace. Where the record

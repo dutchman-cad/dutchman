@@ -14,9 +14,8 @@ use crate::common;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{
-    Check, Mode, Model, Report, Severity, SourceUpAxis, UpAxisFinding, UpAxisOrigin, Writer,
-};
+use cadmpeg_ir::up_axis::UpAxis;
+use dutchman_core::{record_file_up_axis, Check, Format, Mode, Model, Report, Severity, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -33274,23 +33273,24 @@ const UPRIGHT: [[f64; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-/// A report of a source that states `axis`, or states none.
-fn stating(axis: Option<SourceUpAxis>) -> Report {
+/// The report core's readers make for `model` as a Fusion design that states `axis`, or
+/// states none. Sets the statement on the model.
+fn stating(model: &mut Model, axis: Option<UpAxis>) -> Report {
+    model.ir.up_axis = axis;
     let mut report = Report::default();
-    if let Some(axis) = axis {
-        report.record_up_axis(UpAxisFinding::stated(axis, UpAxisOrigin::File), None);
-    }
+    record_file_up_axis(Format::FusionArchive, model, &mut report);
     report
 }
 
 #[test]
 fn a_design_stated_y_up_stands_upright() {
     let _integration_test = crate::parallel_test();
-    let model = cube_with_history(10.0, first_profile(), None);
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let report = stating(&mut model, Some(UpAxis::Y));
     let (document, _) = convert_reporting(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
-        stating(Some(SourceUpAxis::Y)),
+        report,
     );
     let occurrences = document["occurrences"].as_array().unwrap();
     assert!(!occurrences.is_empty());
@@ -33312,16 +33312,18 @@ fn a_design_stated_y_up_stands_upright() {
 #[test]
 fn a_design_stated_z_up_is_written_as_one_with_no_stated_axis() {
     let _integration_test = crate::parallel_test();
-    let model = cube_with_history(10.0, first_profile(), None);
+    let mut model = cube_with_history(10.0, first_profile(), None);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let write = |axis| {
+    let mut write = |axis| {
+        let mut report = stating(&mut model, axis);
         let mut bytes = Vec::new();
-        writer
-            .write(&model, &mut bytes, &mut stating(axis))
-            .unwrap();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
         bytes
     };
-    assert_eq!(write(Some(SourceUpAxis::Z)), write(None));
+    let unstated = write(None);
+    assert_eq!(write(Some(UpAxis::Z)), unstated);
+    // The statement does reach the writer this way.
+    assert_ne!(write(Some(UpAxis::Y)), unstated);
 }
 
 #[test]
@@ -33338,8 +33340,10 @@ fn editable_history_turns_with_its_body() {
         .push(axis);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let (lying, _) = convert_reporting(&model, &writer, stating(Some(SourceUpAxis::Z)));
-    let (upright, _) = convert_reporting(&model, &writer, stating(Some(SourceUpAxis::Y)));
+    let report = stating(&mut model, Some(UpAxis::Z));
+    let (lying, _) = convert_reporting(&model, &writer, report);
+    let report = stating(&mut model, Some(UpAxis::Y));
+    let (upright, _) = convert_reporting(&model, &writer, report);
     // Sketch planes, curves, and extrusions are the same inside their component.
     let local = |document: &Value| {
         let mut features = document["features"].as_array().unwrap().clone();

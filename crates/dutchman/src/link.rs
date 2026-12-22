@@ -383,8 +383,8 @@ pub(crate) const STAND_UP_BY_CONVERTING: &str =
 
 /// The same for a design `watch` published, which `watch` alone may replace.
 pub(crate) const STAND_UP_BY_WATCHING: &str =
-    "stop watch, save the source again, run watch once on the same folders with --once \
-     --settle 0 --stand-up, then start watch as before";
+    "stop watch, run watch once on the same folders with --once --settle 0 --stand-up, then \
+     start watch as before";
 
 /// Rewrites the report of a conversion whose orientation [`keep_orientation`] chose: nobody
 /// asked for it with a flag, and a Y-up design left lying down needs to be told how to stand it.
