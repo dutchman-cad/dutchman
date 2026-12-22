@@ -663,7 +663,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         );
     }
     let mode = value.get("mode").ok_or("its split mode is missing")?;
-    if kind(mode) != Some("by_tools") || mode.get("kept").is_some() {
+    if kind(mode) != Some("by_tools") {
         return Err("its split mode or kept pieces are not supported yet".into());
     }
     let targets = mode.get("targets").ok_or("its split targets are missing")?;
@@ -681,6 +681,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };
+    // Keeping all body pieces is exactly the existing split default. Do not
+    // generalize this to faces or to a selection of pieces.
+    if mode.get("kept").is_some_and(|kept| {
+        label != "split_body" || kept != &json!({"kind":"all","value":{"form":"bodies"}})
+    }) {
+        return Err("its split mode or kept pieces are not supported yet".into());
+    }
     let tools = mode.get("tools").ok_or("its splitting tools are missing")?;
     if kind(tools) != Some("geometry") {
         return Err("its splitting tool is not supported yet".into());
@@ -697,6 +704,9 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(selection_kind)
         .and_then(Value::as_str)
         .ok_or("its splitting tool kind is missing")?;
+    if label == "split_body" && matches!(tool_kind, "sketch_entity" | "sketch") {
+        return Err("splitting a body with sketch curves is not supported yet: the writer cannot split by a swept surface; a plane reduction needs proof that collinear straight tools cross the whole input body with extension off".into());
+    }
     let tool = match tool_kind {
         "body" => json!({"kind":"body","value":selection}),
         // An unresolved native tool may be faces: keep it, so the writer names the native

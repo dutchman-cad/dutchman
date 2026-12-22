@@ -435,3 +435,63 @@ fn repeated_resolved_body_picks_form_one_operand() {
         json!([{"kind":"body","value":"test:geometry:body#absent"}]);
     assert!(input_bodies(&absent, "consumer", &plan).is_err());
 }
+
+fn body_split_operation(tool: &str) -> Value {
+    let selection = |kind: &str, id: &str| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":kind,"value":id}}]}})
+    };
+    json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools","targets":selection("body", "body"),
+            "tools":{"kind":"geometry","tools":selection(tool, "tool"),"extend":{"kind":"off"}},
+            "method":{"kind":"intersect"}}}})
+}
+
+#[test]
+fn split_all_bodies_is_the_default() {
+    for tool in ["feature_result", "face", "body"] {
+        let mut operation = body_split_operation(tool);
+        let default = normalize(&operation).unwrap();
+        operation["value"]["mode"]["kept"] = json!({"kind":"all","value":{"form":"bodies"}});
+        assert_eq!(normalize(&operation).unwrap(), default);
+    }
+}
+
+#[test]
+fn split_other_kept_forms_remain_refused() {
+    for kept in [
+        json!(null),
+        json!({"kind":"all","value":{"form":"faces"}}),
+        json!({"kind":"all","value":{"form":"both"}}),
+        json!({"kind":"positive"}),
+        json!({"kind":"selected","value":[]}),
+    ] {
+        let mut operation = body_split_operation("feature_result");
+        operation["value"]["mode"]["kept"] = kept;
+        assert!(normalize(&operation).unwrap_err().contains("kept pieces"));
+    }
+    let mut operation = body_split_operation("feature_result");
+    operation["value"]["mode"]["targets"]["picks"]["value"][0]["target"]["kind"] = json!("face");
+    operation["value"]["mode"]["kept"] = json!({"kind":"all","value":{"form":"bodies"}});
+    assert!(normalize(&operation).unwrap_err().contains("kept pieces"));
+}
+
+#[test]
+fn body_sketch_split_names_the_missing_surface_and_crossing_proof() {
+    for tool in ["sketch_entity", "sketch"] {
+        for method in [
+            json!({"kind":"intersect"}),
+            json!({"kind":"project","value":{"kind":"sketch_normal"}}),
+        ] {
+            let mut operation = body_split_operation(tool);
+            operation["value"]["mode"]["method"] = method;
+            operation["value"]["mode"]["kept"] = json!({"kind":"all","value":{"form":"bodies"}});
+            let reason = normalize(&operation).unwrap_err();
+            assert!(
+                reason.contains("cannot split by a swept surface"),
+                "{reason}"
+            );
+            assert!(reason.contains("cross the whole input body"), "{reason}");
+        }
+    }
+}

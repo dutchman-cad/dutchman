@@ -33263,3 +33263,77 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Project the explicit keep-all spelling, then replay it with the existing
+/// synthetic cube and datum fixture. The projection must preserve the default
+/// split recipe; the fixture supplies its already proven body and datum bindings.
+#[test]
+fn explicit_all_body_pieces_replay_as_the_default_plane_split() {
+    let _integration_test = crate::parallel_test();
+    let pick = |kind: &str, value: &str| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":kind,"value":value}}]}})
+    };
+    let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools","targets":pick("body", "synthetic:cube:body#0"),
+            "tools":{"kind":"geometry","tools":pick("feature_result", "se:design:feature#1"),
+                "extend":{"kind":"off"}},"method":{"kind":"intersect"},
+            "kept":{"kind":"all","value":{"form":"bodies"}}}}});
+    let datum = json!({"kind":"datum","value":{"element":{"kind":"plane","value":{
+        "inputs":[],"after":[],"resolved_in":{},"resolved":{
+            "origin":{"x":0.0,"y":0.0,"z":0.0},"normal":{"x":1.0,"y":0.0,"z":0.0},
+            "x_axis":{"x":0.0,"y":1.0,"z":0.0}}}},"native_options":{},"source_settings":{}}});
+    let model = design_cube(
+        vec![
+            design_feature(1, "Plane", datum),
+            design_feature(2, "Split", operation),
+        ],
+        &[],
+        None,
+    );
+    let (projection, _) =
+        dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
+    let row = projection["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["definition"]["value"]["kind"] == "split_body")
+        .unwrap_or_else(|| panic!("{projection}"));
+    let mut definition = row["definition"].clone();
+    assert_eq!(definition["value"]["value"]["tool"]["kind"], "plane");
+    definition["value"]["value"]["targets"] = cube_body();
+    definition["value"]["value"]["tool"]["value"]["plane"] = json!("f3d:model:feature#3");
+    let base = split_cube(0.0, false, None);
+    let middle = cube_right(&base) - 4.0;
+    let mut model = split_cube(middle, false, None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    feature_row(&mut wire, "f3d:model:feature#4")["definition"] = definition;
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    for version in [
+        "0.18.2".parse().unwrap(),
+        dutchman_solidcraft::SolidCraftVersion::V0_40_0,
+    ] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(version)),
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "split"),
+            "{}",
+            history_line(&report)
+        );
+    }
+    if let Some(cli) = solidcraft() {
+        let mut got = volumes(&cli, &written(&model).0);
+        got.sort_by(f64::total_cmp);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0] - 400.0).abs() < 1.0, "{got:?}");
+        assert!((got[1] - 600.0).abs() < 1.0, "{got:?}");
+    }
+}

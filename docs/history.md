@@ -401,6 +401,15 @@ Fusion Split Body keeps editable history when its tool is a resolved datum plane
 input faces whose boundaries prove they lie on one plane. The faces' plane extends through
 the target body. Curved or noncoplanar tools, incomplete input selections, and final-body
 face selections receive specific refusal reasons; conversion keeps the original geometry.
+An explicit keep-all result with form `bodies` has the same meaning as omitting
+`kept`; other explicit forms remain unsupported. Both pieces use the existing
+stored-vertex side rule to bind source output names; ambiguous sides do not gain
+source identities.
+Sketch-curve body splits remain unsupported: the writer can extrude a surface,
+but cannot use that surface as a body-splitting tool. Reducing collinear straight
+curves to a plane also needs proof that their finite wall crosses the whole input
+body with extension off; Dutchman does not currently establish that proof.
+Arcs, splines, and noncollinear lines need a split-by-surface writer path.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
