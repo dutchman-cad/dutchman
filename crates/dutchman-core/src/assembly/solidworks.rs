@@ -11,17 +11,14 @@ pub(super) fn select_configuration(
 ) -> Option<Model> {
     let selected = model.configuration_geometry.get(requested)?;
     let mut selected = selected.as_ref().clone();
-    let Some(requested_id) = selected
+    let requested_id = selected
         .design
         .configurations
         .iter()
         .find(|configuration| {
             configuration.name.as_ref().map(|name| name.as_str()) == Some(requested)
         })
-        .map(|configuration| configuration.id.clone())
-    else {
-        return None;
-    };
+        .map(|configuration| configuration.id.clone())?;
     // The history writer does not accept configuration feature/parameter overrides yet.
     // Preserve saved history only when this is already the saved active state.
     let saved = crate::decode::active_configuration(&selected)
