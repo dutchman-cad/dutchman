@@ -199,6 +199,7 @@ pub(super) fn map(
     ctx.sketches.insert(key.clone(), mapped);
     ctx.extra.push(sketch);
     ctx.blends.push(super::blend::Pending {
+        setback_corners: false,
         chain_unspecified: false,
         feature: 0,
         outcome: 0,
@@ -800,6 +801,7 @@ impl EntryFace {
 
     fn into_pending(self) -> super::blend::Pending {
         super::blend::Pending {
+            setback_corners: false,
             chain_unspecified: false,
             feature: 0,
             outcome: 0,

@@ -1395,10 +1395,7 @@ fn refuse_blend_stated(
         // SolidCraft's ordinary fillet already uses rolling-ball corners.
         // Keep other corner treatments explicit rather than silently dropping them.
         match (kind, super::json::kind(style)) {
-            ("fillet", Some("rolling_ball")) => {}
-            ("fillet", Some("setback")) => {
-                return Err("setback fillet corners are not supported yet".into());
-            }
+            ("fillet", Some("rolling_ball")) | (_, Some("setback")) => {}
             _ => return Err("its corner style is not supported yet".into()),
         }
     }
@@ -1461,6 +1458,9 @@ fn blend(
         for set in sets {
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
+            if let Some(style) = set.get("corner_style") {
+                row["corner_style"] = style.clone();
+            }
             let size = if kind == "fillet" {
                 refuse_blend_stated(kind, set, &["kind", "edges", "section", "hold"], &[])?;
                 if super::json::kind(set) != Some("edges") {
@@ -1480,6 +1480,11 @@ fn blend(
                     .is_some_and(|v| super::json::kind(v) != Some("circular"))
                 {
                     return Err("its blend profile is not supported yet".into());
+                }
+                if row.get("corner_style").is_none() {
+                    if let Some(style) = section.get("corner_style") {
+                        row["corner_style"] = style.clone();
+                    }
                 }
                 if let Some(weight) = section.get("weight") {
                     if let Some(map) = row.as_object_mut() {
@@ -1538,6 +1543,12 @@ fn blend(
             groups.push(row);
         }
         let mut normalized = json!({"groups":groups});
+        if let Some(style) = operation
+            .get("corner_style")
+            .filter(|style| !style.is_null())
+            .or_else(|| operation.pointer("/controls/corner_style")) {
+            normalized["corner_style"] = style.clone();
+        }
         if let Some(flip) = flip {
             if let Some(map) = normalized.as_object_mut() {
                 map.insert("flip_direction".to_owned(), flip);
@@ -1575,8 +1586,16 @@ fn blend(
             .as_object()
             .ok_or("its edge group is malformed")?
             .clone();
-        // The accepted corner default is already represented by SolidCraft's fillet.
+        let setback = group
+            .get("corner_style")
+            .filter(|style| !style.is_null())
+            .or_else(|| operation.get("corner_style"))
+            .and_then(super::json::kind)
+            == Some("setback");
         row.remove("corner_style");
+        if setback {
+            row.insert("dutchman_setback_corners".to_owned(), json!(true));
+        }
         let carried = unevaluated
             .then(|| carrier_edges(edges))
             .flatten()
@@ -2824,11 +2843,26 @@ mod blend_tests {
         )
         .unwrap();
         assert_eq!(mapped, row);
+        let mut expected = row.clone();
+        expected["value"]["groups"][0]["dutchman_setback_corners"] = json!(true);
+        for location in ["", "/controls", "/sets/0", "/sets/0/section"] {
+            let mut nested = operation.clone();
+            nested.as_object_mut().unwrap().remove("corner_style");
+            nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"setback"});
+            let (mapped, _) = blend("fillet", &nested, "blend", std::slice::from_ref(&state),
+                false, &Binder::new(&Value::Null)).unwrap();
+            assert_eq!(mapped, expected);
+        }
+        for location in ["", "/groups/0"] {
+            let mut nested = legacy.clone();
+            nested.as_object_mut().unwrap().remove("corner_style");
+            nested["groups"][0].as_object_mut().unwrap().remove("corner_style");
+            nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"setback"});
+            let (mapped, _) = blend("fillet", &nested, "blend", std::slice::from_ref(&state),
+                false, &Binder::new(&Value::Null)).unwrap();
+            assert_eq!(mapped, expected);
+        }
         for (style, reason) in [
-            (
-                json!({"kind":"setback"}),
-                "setback fillet corners are not supported yet",
-            ),
             (
                 json!({"kind":"native","value":"synthetic"}),
                 "its corner style is not supported yet",

@@ -2800,7 +2800,7 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         ),
         (
             Some(json!({"kind":"setback"})),
-            "setback fillet corners are not supported yet",
+            "its resolved historical input topology is missing",
         ),
         (
             Some(json!({"kind":"native","value":"synthetic"})),
@@ -2963,11 +2963,7 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 ),
                 (
                     json!({"kind":"setback"}),
-                    if family == "fillet" {
-                        "setback fillet corners are not supported yet"
-                    } else {
-                        "its corner style is not supported yet"
-                    },
+                    "its resolved historical input topology is missing",
                 ),
                 (
                     json!({"kind":"native","value":"synthetic"}),

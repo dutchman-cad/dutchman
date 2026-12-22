@@ -742,6 +742,8 @@ pub enum VersionGate {
     /// some Fusion and Onshape blends need it, so it does not count towards an installed
     /// release's history notice.
     BlendListedEdges,
+    /// Setback fillet corners, accepted only after a source checkpoint matches.
+    SetbackFilletCorner,
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
@@ -819,6 +821,7 @@ impl VersionGate {
             Self::SketchProfileCoil | Self::MirrorChain => SolidCraftVersion::V0_25_1,
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
+            Self::SetbackFilletCorner => SolidCraftVersion([0, 69, 0]),
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,

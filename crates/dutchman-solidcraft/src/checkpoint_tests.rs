@@ -823,3 +823,37 @@ fn unavailable_blend_measurements_preserve_history() {
         }
     }
 }
+
+#[test]
+fn setback_corner_checkpoint_requires_stored_matching_measurements() {
+    for stored in [false, true] {
+        for matches in [false, true] {
+            for old_target in [false, true] {
+                let (model, step, mut history) = fixture();
+                history.features = vec![json!({"id":4,"type":"fillet","radius":"1 mm",
+                    "style":{"type":"constant"},"corner":"g2","edges":[[0,6,20]],"body":"Prism"})];
+                history.stored_bodies.clear();
+                if stored {
+                    history.stored_bodies.insert(4, vec![verify::StoredBody {
+                        center: [10.0, 3.0, 10.0], lengths: Some([20.0, 18.0, 20.0]),
+                        exact: true, volume: Some(blend_volume()), faces: None,
+                    }]);
+                }
+                // This host tests the comparison contract, not the geometry of a g2 corner.
+                let host = std::sync::Arc::new(BlendHost {
+                    fault: None, refused: false, on_matches: matches, off_matches: true,
+                    calls: Mutex::new(Vec::new()),
+                });
+                let target = if old_target { "0.18.2".parse().unwrap() }
+                    else { SolidCraftVersion::default() };
+                let writer = SolidCraftWriter::default().target_version(Some(target)).evaluator(host.clone());
+                let original = history.features.clone();
+                let work = work::Budget::new(2, "setback corner comparison");
+                let result = writer.check_blend_chain(&model, &mut history, &step, 4, &[4], &work).unwrap();
+                assert_eq!(result.is_some(), stored && matches && !old_target);
+                assert_eq!(history.features, original);
+                assert_eq!(*host.calls.lock().unwrap(), if stored && !old_target { vec![false] } else { vec![] });
+            }
+        }
+    }
+}

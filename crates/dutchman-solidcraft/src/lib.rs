@@ -1011,6 +1011,13 @@ impl SolidCraftWriter {
         candidates: &[u64],
         work: &work::Budget,
     ) -> Result<Option<&'static str>, String> {
+        let setback = history.features.iter().any(|feature| {
+            feature.get("corner").and_then(Value::as_str) == Some("g2")
+                && feature.get("id").and_then(Value::as_u64).is_some_and(|id| candidates.contains(&id))
+        });
+        if setback && !VersionGate::SetbackFilletCorner.supported(self.resolved_version()) {
+            return Ok(None);
+        }
         if !VersionGate::BlendListedEdges.supported(self.resolved_version()) {
             return Ok(None);
         }
@@ -1057,7 +1064,14 @@ impl SolidCraftWriter {
                 ),
             }
         };
+        if setback {
+            return Ok((compare(prefix) == Some(true)).then_some(
+                "its setback fillet corners matched the stored source body"));
+        }
         if compare(prefix) != Some(false) {
+            return Ok(None);
+        }
+        if prefix.features.iter().any(|feature| feature.get("corner") == Some(&json!("g2"))) {
             return Ok(None);
         }
         let mut retry = prefix.clone();

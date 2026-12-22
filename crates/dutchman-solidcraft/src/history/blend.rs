@@ -125,6 +125,7 @@ type Segment = (V3, V3);
 /// A blend whose input edges wait for SolidCraft's replay of the history before it.
 #[derive(Clone, Debug)]
 pub(crate) struct Pending {
+    pub(super) setback_corners: bool,
     pub(super) chain_unspecified: bool,
     /// The blend's index in the mapped features.
     pub(crate) feature: usize,
@@ -466,6 +467,7 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
                 "tangency_weight",
                 "tangent_chain",
                 "dutchman_chain_unspecified",
+                "dutchman_setback_corners",
             ]
             .contains(&key.as_str())
                 && stated(value)
@@ -641,7 +643,8 @@ fn smooth_continuation(
             group.get("tangency_weight"),
             group.get("dutchman_curvature"),
             group.get(LISTED),
-            group.get("dutchman_chain_unspecified")
+            group.get("dutchman_chain_unspecified"),
+            group.get("dutchman_setback_corners")
         ])
     };
     let selection = |group: &Value| {
@@ -1060,6 +1063,7 @@ fn group(
             .unwrap_or_else(|| format!("Blend{id}"))),
     );
     let pending = Pending {
+        setback_corners: group.get("dutchman_setback_corners") == Some(&json!(true)),
         chain_unspecified: group.get("dutchman_chain_unspecified") == Some(&json!(true))
             && !listed_only
             && !chain,
@@ -2582,10 +2586,10 @@ fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFa
 }
 
 /// Visit the same bounded tangent continuation for geometric proofs and retry eligibility.
-fn walk_chain(
-    edge: &ReplayedEdge,
-    edges: &[ReplayedEdge],
-    mut visit: impl FnMut(&ReplayedEdge) -> bool,
+fn walk_chain<'a>(
+    edge: &'a ReplayedEdge,
+    edges: &'a [ReplayedEdge],
+    mut visit: impl FnMut(&'a ReplayedEdge) -> bool,
 ) -> bool {
     let is = |a: &ReplayedEdge, b: &ReplayedEdge| {
         same((a.start, a.end), (b.start, b.end)) && near(a.mid, b.mid)
@@ -2618,6 +2622,46 @@ fn walk_chain(
         }
     }
     true
+}
+
+pub(super) const SETBACK: &str = "setback fillet corners are not supported yet without a matching stored source body";
+
+/// Count distinct blended edges at each vertex, including tangent continuation.
+/// Failure to finish the bounded walk cannot prove that a corner has no effect.
+pub(super) fn setback_corner(
+    selections: &[Selection],
+    bodies: &ReplayedBodies,
+    runs_on: bool,
+) -> Result<bool, String> {
+    for selection in selections {
+        let (_, edges) = bodies.iter().find(|(name, _)| *name == selection.body)
+            .ok_or(SETBACK)?;
+        let mut blended: Vec<&ReplayedEdge> = Vec::new();
+        for edge in edges.iter().filter(|edge| selection.points.iter().any(|point| {
+            if straight(edge) { on_segment(*point, (edge.start, edge.end)) }
+            else { near(*point, edge.mid) }
+        })) {
+            if !blended.iter().any(|other| std::ptr::eq(*other, edge)) {
+                blended.push(edge);
+            }
+            if runs_on && !walk_chain(edge, edges, |other| {
+                if !blended.iter().any(|seen| std::ptr::eq(*seen, other)) {
+                    blended.push(other);
+                }
+                blended.len() <= LIMIT
+            }) {
+                return Err(SETBACK.to_owned());
+            }
+        }
+        for edge in &blended {
+            for vertex in [edge.start, edge.end] {
+                if blended.iter().filter(|other| near(vertex, other.start) || near(vertex, other.end)).count() >= 3 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Compare settings only when the replayed picks can run onto an unpicked edge.
@@ -3504,6 +3548,7 @@ mod tests {
 
     fn proof(edges: Vec<super::Input>) -> super::Pending {
         super::Pending {
+            setback_corners: false,
             chain_unspecified: false,
             feature: 0,
             outcome: 0,
@@ -5052,6 +5097,95 @@ mod tests {
         curved.length += 1.0;
         assert!(!super::curvature_geometry(&curved, &edges, &faces));
         assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn setback_corners_count_picks_and_tangent_continuations() {
+        let body = cube("Body", 0.0);
+        for (indices, expected) in [(vec![0], false), (vec![0, 11], false), (vec![0, 1, 2], true)] {
+            let selections = vec![super::Selection {
+                body: "Body".to_owned(),
+                points: indices.iter().map(|i| body.1[*i].mid).collect(),
+            }];
+            for runs_on in [false, true] {
+                assert_eq!(super::setback_corner(&selections, std::slice::from_ref(&body), runs_on), Ok(expected));
+            }
+        }
+        // Two picks: a remote straight seed and the upright at the origin. The seed's
+        // tangent chain brings both horizontal edges to that vertex: three blended edges.
+        let edges = vec![
+            line([5.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            line([0.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+            line([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]),
+            line([-5.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        ];
+        let selections = vec![super::Selection {
+            body: "Body".to_owned(),
+            points: vec![edges[0].mid, edges[1].mid],
+        }];
+        let bodies = vec![("Body".to_owned(), edges)];
+        assert_eq!(super::setback_corner(&selections, &bodies, false), Ok(false));
+        assert_eq!(super::setback_corner(&selections, &bodies, true), Ok(true));
+    }
+
+    #[test]
+    fn setback_projection_requires_a_positive_corner_comparison() {
+        for kind in ["fillet", "chamfer"] {
+            for count in [1, 2, 3] {
+                for matched in [false, true] {
+                    let body = cube("Body", 0.0);
+                    let indices = if count == 2 { vec![0, 11] } else { (0..count).collect() };
+                    let inputs = indices.iter().map(|index| &body.1[*index]).map(|edge| super::Input {
+                        point: edge.mid,
+                        ends: (edge.start, edge.end),
+                        tangent: super::unit(super::sub(edge.end, edge.start)).unwrap(),
+                        length: edge.length,
+                        straight: true,
+                        circle: None,
+                    }).collect();
+                    let mut pending = proof(inputs);
+                    pending.feature = 1;
+                    pending.setback_corners = true;
+                    let history = super::super::History {
+                        features: vec![json!({"id":1,"type":"extrude"}),
+                            json!({"id":2,"type":kind,"radius":"2 mm","style":{"type":"constant"}})],
+                        blends: vec![pending],
+                        ..Default::default()
+                    };
+                    let mut mapping = super::super::Mapping {
+                        notes: Default::default(), result: Ok(history), features: Vec::new(),
+                        references: Default::default(), keep_sketches: false,
+                    };
+                    let mut calls = 0;
+                    super::super::prove_blends(
+                        &mut mapping,
+                        |_, _, _| Ok(vec![Ok(crate::verify::Replay {
+                            bodies: vec![body.clone()], faces: Vec::new(),
+                        })]),
+                        |_, _| super::super::infer::Fit::Unknown,
+                        |_, _, _, _| Ok(super::super::infer::Fit::Unknown),
+                        |history, id, candidates| {
+                            calls += 1;
+                            assert_eq!(id, 2);
+                            assert_eq!(candidates, &[2]);
+                            assert_eq!(history.features[1]["corner"], "g2");
+                            matched.then_some("setback corners matched")
+                        },
+                    );
+                    assert_eq!(calls, usize::from(count == 3 && kind == "fillet"));
+                    let history = mapping.result.unwrap();
+                    if count < 3 {
+                        assert!(history.stop.is_none());
+                        assert!(history.features[1].get("corner").is_none());
+                    } else if kind == "fillet" && matched {
+                        assert!(history.stop.is_none());
+                        assert_eq!(history.features[1]["corner"], "g2");
+                    } else {
+                        assert!(history.stop.is_some());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

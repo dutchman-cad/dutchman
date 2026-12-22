@@ -371,6 +371,8 @@ set records that cannot be read or that disagree and do not pair with the groups
 curvature-continuous and weighted fillets that stop the history carry the Degraded loss
 `history/fillet-construction-unresolved`. A chamfer group with a tangency weight is refused.
 
+Setback corner styles use the ordinary blend when fewer than three blended edges meet; fillet corners shared by three or more use a setback fill only after it matches the stored source body.
+
 Design-layer fillet and chamfer rules keep propagation per set, in source order, even
 when a rule also supplies resolved picks. Propagation off rounds only the listed edges;
 a connected G1 rule keeps the tangent chain. Disagreeing sets remain separate blends.
