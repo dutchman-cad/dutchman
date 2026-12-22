@@ -32,9 +32,9 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools, and JSON reports are unchanged.
 
-When Onshape history falls back to the established reader, the report retains the
-codec's `onshape/history.*` reasons once, including missing rollback evidence.
-Geometry findings come from the selected reader. Report schemas are unchanged.
+When Onshape history falls back to the established reader, the report keeps
+`onshape/history.rollback-unread` where the file states no rollback position. Every other
+finding comes from the reader that was used. Report schemas are unchanged.
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
