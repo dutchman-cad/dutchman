@@ -33118,11 +33118,7 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
         .write(&stopped, &mut std::io::sink(), &mut cut)
         .unwrap();
     // A cut history is always partial, as docs/command-line.md says: the rest is the stored shape.
-    assert_eq!(
-        cut.outcome().unwrap().mode,
-        Mode::PartialHistory,
-        "{cut:?}"
-    );
+    assert_eq!(cut.outcome().unwrap().mode, Mode::PartialHistory, "{cut:?}");
     let pad = feature_reason(&cut, "Pad");
     // Pad is kept and judged on its own: it is not missing from the outcome.
     assert!(pad.is_some(), "{cut:?}");
