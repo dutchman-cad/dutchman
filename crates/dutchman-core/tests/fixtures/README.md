@@ -530,6 +530,13 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 The Unicode name regressions in `dutchman/tests/unicode_names.rs` and
 `dutchman-solidcraft/tests/history.rs` rename the synthetic cube in memory using
 invented non-Latin, emoji, and combining-mark names. No external designs are used.
+
+The assembly variants in `tests/onshape.rs` are ZIP bundles built in memory from the
+public synthetic `onshape-plate-fillet.onshape-bundle` above. They duplicate that
+studio under two invented element IDs and add invented instances, a quarter-turn,
+and optional missing references. No private document contributes geometry, names,
+identifiers or dimensions.
+
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).
@@ -619,7 +626,6 @@ selection locators have a separate schema and are not interchangeable with
 arbitrary codec/text objects. Validation assertions remain strict and put their
 diagnostic rules before the large entity census in CI failure output.
 
-
 The `solidworks_outside_datum_model` helper in
 `dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
 block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
@@ -632,7 +638,6 @@ outward, both-sided, and unstated shell directions; no native file is copied.
 
 Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
 in code using the same generic block fixture; no CAD files are added.
-
 
 The CLI test `convert_all_reports_case_insensitive_output_collisions_on_every_platform`
 generates two OpenSCAD cuboids in code with generic dimensions, in separate input folders.
@@ -737,7 +742,6 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
-
 
 `../freecad_omissions.rs` builds minimal FreeCAD ZIP documents in memory from
 Document.xml strings authored for issue #919. They cover sketch references,
