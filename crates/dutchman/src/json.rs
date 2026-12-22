@@ -612,7 +612,10 @@ pub fn loss_next_step(report: &Value) -> Option<&'static str> {
 /// The whole text report of one file, every note in full: what it became, how complete it
 /// is, then every loss by component.
 pub fn full_log(report: &Value, line: &str) -> String {
-    let mut out = format!("{}\n{line}\n", crate::identity::header(report));
+    // The version line and the line with the file paths stay whole, so both can be searched
+    // for and copied; only what follows is wrapped.
+    let head = format!("{}\n{line}\n", crate::identity::header(report));
+    let mut out = String::new();
     for completeness in completeness_lines(report) {
         out.push_str(&completeness);
         out.push('\n');
@@ -637,7 +640,11 @@ pub fn full_log(report: &Value, line: &str) -> String {
             out.push_str(&format!("  {line}\n"));
         }
     }
-    let mut out = wrap_report(&crate::human_paths::text(&out));
+    let mut out = format!(
+        "{}{}",
+        crate::human_paths::text(&head),
+        wrap_report(&crate::human_paths::text(&out))
+    );
     if let Some(next) = loss_next_step(report) {
         out.push_str(next);
         out.push('\n');
@@ -2835,7 +2842,8 @@ mod tests {
         let normalized = log.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(normalized.contains(prose_reason.trim()));
         assert!(!log.contains('�'));
-        for line in log.lines() {
+        assert!(log.lines().nth(1).unwrap().ends_with(&format!("{path} -> {path}.sc")));
+        for line in log.lines().skip(2) {
             if line.chars().count() > 80 {
                 assert_eq!(line.split_whitespace().count(), 1, "{line}");
             }

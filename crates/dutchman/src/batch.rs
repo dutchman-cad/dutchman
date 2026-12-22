@@ -689,10 +689,6 @@ pub fn full_log(report: &Value) -> String {
         count("failed"),
         count("skipped")
     ));
-    if let Some(next) = report::loss_next_step(report) {
-        out.push_str(next);
-        out.push('\n');
-    }
     crate::human_paths::text(&out)
 }
 

@@ -1,4 +1,4 @@
-//! Names and geometry are synthetic; the cube comes from cadmpeg's example encoder.
+//! Names and geometry are synthetic; the design is a synthetic one-sketch fixture.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{Cursor, Read};
@@ -20,7 +20,7 @@ fn contains_string(value: &Value, wanted: &str) -> bool {
 #[test]
 fn unicode_names_survive_conversion_and_reports() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        .join("../dutchman-core/tests/fixtures/design_sketch_constraints.f3d");
     for script in ["部品", "деталь", "قطعة", "🛠️👩‍🔧", "e\u{301}"] {
         let part = format!("Part {script}");
         let body = format!("Body {script}");
@@ -30,13 +30,7 @@ fn unicode_names_survive_conversion_and_reports() {
         model.name = part.clone();
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["geometry"]["bodies"][0]["name"] = json!(body);
-        wire["model"]["features"] = json!([{
-            "id": "synthetic:model:feature#1", "ordinal": 0,
-            "name": feature, "suppressed": false,
-            "definition": {"kind": "operation", "value": {
-                "kind": "datum_principal_plane", "value": {"plane": "top"}}},
-            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
-        }]);
+        wire["design"]["features"][0]["name"] = json!(feature);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let writer = SolidCraftWriter::new().verification(Verification::Off);
         let mut report = Report::default();

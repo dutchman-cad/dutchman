@@ -365,7 +365,7 @@ fn report_durations_match_console_and_preserve_json_numbers() {
         assert!(rendered.contains(&format!("Reading the design: {expected},")));
         assert!(rendered
             .lines()
-            .any(|line| line.starts_with("1 ") && line.contains(expected)));
+            .any(|line| line.split_whitespace().nth(1) == Some("1") && line.contains(expected)));
         assert_eq!(
             dutchman_core::progress_words::total_elapsed(ms),
             format!("{expected} elapsed")

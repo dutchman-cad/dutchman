@@ -157,6 +157,10 @@ pub struct Loss {
 /// its original fragments because some of them also select recovery paths.
 fn feature_reason(reason: &str) -> String {
     let reason = reason.trim();
+    // SolidCraft's own refusal is classified, reworded and kept as `reason_raw` later on.
+    if crate::refusal::classify(reason).is_some() {
+        return reason.to_owned();
+    }
     let mut chars = reason.chars();
     let Some(first) = chars.next() else {
         return "This feature could not be converted.".to_owned();
@@ -1704,6 +1708,17 @@ mod tests {
             report.outcome().unwrap().features[0].reason.as_deref(),
             Some("Its profile could not be resolved.")
         );
+    }
+
+    #[test]
+    fn a_solidcraft_refusal_is_still_recognized_in_a_recorded_reason() {
+        let raw = "feature \"Fillet3\" failed: not supported yet: the blend is larger than \
+                   the neighboring faces (site 387)";
+        let kept = feature_reason(raw);
+        assert_eq!(kept, raw);
+        let refusal = crate::refusal::classify(&kept).unwrap();
+        assert_eq!(refusal.category, "fillet-overflows-neighboring-face");
+        assert!(refusal.upstream.is_some());
     }
 
     #[test]

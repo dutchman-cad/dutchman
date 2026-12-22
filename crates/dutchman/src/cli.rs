@@ -2262,7 +2262,7 @@ fn convert(
             human_println!("{pitch}");
         }
     }
-    if !as_json {
+    if !as_json && !quiet {
         if let Some(next) = json::loss_next_step(&report) {
             println!("{next}");
         }
