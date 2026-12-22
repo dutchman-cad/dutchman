@@ -971,3 +971,10 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+A plane limit with a complete resolved frame can use that frame even when it also
+records construction inputs or placement steps. The report then carries the Info code
+`design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
+Configuration overrides still stop
+mapping. A resolved datum plane keeps its placement when a native option only names
+its construction method; the report notes that method.

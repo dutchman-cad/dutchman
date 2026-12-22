@@ -177,6 +177,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_INFERRED_TARGET: &str = "design-history/target-body-inferred";
+/// An extrude ends at a constructed plane, whose stored position replaces its construction.
+pub const CODE_PLANE_LIMIT_FIXED: &str = "design-history/plane-limit-fixed";
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
@@ -1109,6 +1111,28 @@ impl Plan {
             };
             if inferred {
                 report.push_coded(Severity::Info, header.name.clone(), CODE_INFERRED_TARGET, "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history");
+            }
+
+            if kind(operation) == Some("datum")
+                && operation
+                    .pointer("/value/native_options/solidedge:plane-construction-kind")
+                    .is_some()
+            {
+                report.push_coded(Severity::Info, &header.name, "design-history/option-ignored",
+                    "the plane construction method is kept as a note; its resolved placement is used");
+            }
+
+            if kind(operation) == Some("extrude")
+                && operation
+                    .pointer("/value/span")
+                    .is_some_and(extent::fixes_a_constructed_plane)
+            {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_PLANE_LIMIT_FIXED,
+                    "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
+                );
             }
 
             for option in ignored {

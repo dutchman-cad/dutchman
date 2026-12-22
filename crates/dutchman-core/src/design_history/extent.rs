@@ -321,6 +321,29 @@ fn face_surface_input(
     Ok(true)
 }
 
+/// Whether a limit of `span` is a plane whose stored position replaces its inputs or steps.
+/// A face pick is left out: the row keeps it as a face limit.
+pub(super) fn fixes_a_constructed_plane(span: &Value) -> bool {
+    ["start", "end"]
+        .iter()
+        .filter_map(|side| span.get(side))
+        .any(|limit| {
+            let construction = payload(limit);
+            let stated = |field: &str| {
+                construction
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| !v.is_empty())
+            };
+            kind(limit) == Some("to_plane")
+                && (stated("inputs") || stated("after"))
+                && !matches!(
+                    face_surface_input(construction, &|_: &Value| Ok(Value::Null)),
+                    Ok(true)
+                )
+        })
+}
+
 /// Object limits retain historical face identities for the existing mapper's geometry proof.
 pub(super) fn extrude_selected(
     span: &Value,
@@ -344,11 +367,23 @@ pub(super) fn extrude_selected(
                 &["inputs", "after", "resolved", "resolved_in"],
                 &[],
             )?;
-            // Only a single resolved construction is proven here. Never discard steps or
-            // configuration-specific results when converting to a model-view endpoint.
+            // `resolved` is the plane after the steps of `after`, for the active configuration only.
             let face_surface =
                 kind(limit) == Some("to_plane") && face_surface_input(construction, &resolve)?;
+            let resolved_plane = kind(limit) == Some("to_plane")
+                && !face_surface
+                && construction.get("resolved").is_some_and(|v| !v.is_null());
+            if resolved_plane {
+                let _: cadmpeg_ir::design::construction::Construction<
+                    cadmpeg_ir::design::construction::kinds::Plane,
+                > = serde_json::from_value(construction.clone()).map_err(|e| {
+                    format!("its limit construction is not completely readable: {e}")
+                })?;
+            }
             for field in ["inputs", "after"] {
+                if resolved_plane {
+                    continue;
+                }
                 if field == "inputs" && face_surface {
                     continue;
                 }
@@ -635,6 +670,27 @@ mod constructed_limit_tests {
         let mut stepped = span.clone();
         stepped["end"]["value"]["after"] = json!([{"kind":"unknown"}]);
         assert!(extrude_selected(&stepped, &binder, |_| Ok(Value::Null)).is_err());
+    }
+
+    #[test]
+    fn resolved_plane_limit_uses_cached_position_after_construction() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{"inputs":[],
+                "after":[{"kind":"translate","value":{"axis":"z",
+                    "distance":{"kind":"literal","value":2.0}}}],
+                "resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":8},
+                    "normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}}}});
+        let (row, _) = extrude_selected(&span, &binder, |_| Err("no face".into())).unwrap();
+        assert_eq!(row["side"]["termination"]["plane"]["origin"]["z"], 8);
+        assert!(fixes_a_constructed_plane(&span));
+        let mut bare = span.clone();
+        bare["end"]["value"]["after"] = json!([]);
+        assert!(!fixes_a_constructed_plane(&bare));
+        let mut unresolved = span;
+        unresolved["end"]["value"]["resolved"] = Value::Null;
+        assert!(extrude_selected(&unresolved, &binder, |_| Ok(Value::Null)).is_err());
     }
 
     #[test]
