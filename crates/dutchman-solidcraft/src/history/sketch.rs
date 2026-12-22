@@ -2690,7 +2690,7 @@ mod tests {
     }
 
     #[test]
-    fn sketch_text_becomes_a_text_link_with_its_stated_fields() {
+    fn sketch_text_projection_becomes_a_text_link_with_its_stated_fields() {
         let mut report = Report::default();
         let mut builder = Builder::default();
         builder
@@ -2713,7 +2713,7 @@ mod tests {
     }
 
     #[test]
-    fn sketch_text_width_scaling_and_medium_weight_are_noted_not_refused() {
+    fn sketch_text_projection_width_scaling_and_medium_weight_are_noted_not_refused() {
         let mut report = Report::default();
         let mut builder = Builder::default();
         builder
@@ -2742,7 +2742,7 @@ mod tests {
     }
 
     #[test]
-    fn sketch_text_without_a_placement_is_left_out_with_a_note() {
+    fn sketch_text_projection_without_a_placement_is_left_out_with_a_note() {
         let mut geometry = text(json!({}));
         geometry["geometry"]
             .as_object_mut()
