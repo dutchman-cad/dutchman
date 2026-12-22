@@ -70,7 +70,7 @@ env:
 jobs:
   # No macOS dependencies: a missing hosted runner must not affect the queue's required result.
   required:
-    needs: [plan, ci-gate, build, image-check]
+    needs: [plan, ci-gate, build, older-linux, image-check]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -79,7 +79,7 @@ jobs:
     steps:
       - id: result
         env:
-          RESULT: ${{ needs.plan.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') && needs.build.result == 'success' && (needs.image-check.result == 'success' || (inputs.targets == 'linux-x86_64' && needs.image-check.result == 'skipped')) && 'success' || 'failure' }}
+          RESULT: ${{ needs.plan.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') && needs.build.result == 'success' && needs.older-linux.result == 'success' && (needs.image-check.result == 'success' || (inputs.targets == 'linux-x86_64' && needs.image-check.result == 'skipped')) && 'success' || 'failure' }}
         run: |
           echo "result=$RESULT" >> "$GITHUB_OUTPUT"
           test "$RESULT" = success
@@ -488,6 +488,34 @@ jobs:
             plugin-out/dutchman-${{ env.VERSION }}.zip
             plugin-out/dutchman-${{ env.VERSION }}.zip.sha256
           if-no-files-found: error
+
+  # The builds run in Debian 12, whose glibc is newer than Ubuntu 22.04's. A program can pick up
+  # a function that only the newer one has, and then it doesn't start on the older system.
+  older-linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.targets == 'linux-x86_64' &&
+            '[{"runner":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]' ||
+            '[{"runner":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+              {"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dutchman-*-${{ matrix.target }}.tar.gz
+          path: artifacts
+          merge-multiple: true
+      - name: Start the programs on Debian 12 and Ubuntu 22.04
+        run: |
+          (cd artifacts && sha256sum -c dutchman-*-${{ matrix.target }}.tar.gz.sha256)
+          mkdir -p unpacked
+          tar xzf artifacts/dutchman-*-${{ matrix.target }}.tar.gz -C unpacked --strip-components=1
+          scripts/check-older-linux.sh unpacked
 
   image-check:
     needs: build
