@@ -16500,6 +16500,25 @@ fn fusion_splits(
         .cloned()
         .collect();
     assert_eq!(splits.len(), 1, "{file}: {}", history_line(&report));
+    // The split body has Fusion's name, in the feature that makes it too.
+    let body = &splits[0]["body"];
+    assert!(
+        bodies
+            .iter()
+            .any(|(name, _, _)| name.is_some_and(|name| *body == name)),
+        "{file}: {body}"
+    );
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] != kind
+                && feature["body_names"]
+                    .as_array()
+                    .is_some_and(|names| names.contains(body))),
+        "{file}: no feature makes {body}"
+    );
     // The gate of `two_sided_split_cli` is SolidCraft 0.52 too.
     if let Some(cli) = two_sided_split_cli() {
         let checked = writer.verification(Verification::With(cli.clone()));
@@ -16536,6 +16555,15 @@ fn fusion_splits(
     splits
 }
 
+/// Checks that a written split is on `body` and names its one new piece after it.
+fn assert_split_of(split: &Value, body: &str) {
+    assert_eq!(split["body"], body);
+    let names = split["body_names"].as_array().unwrap();
+    assert_eq!(names.len(), 1, "{split}");
+    let piece = names[0].as_str().unwrap();
+    assert!(piece != body && piece.starts_with(body), "{split}");
+}
+
 /// The point and the unit normal of a written split's plane.
 fn split_plane(split: &Value) -> ([f64; 3], [f64; 3]) {
     let read = |key: &str| {
@@ -16558,6 +16586,7 @@ fn a_fusion_body_split_by_a_construction_plane_keeps_its_history() {
         &[(Some("Base"), 4500.0, 0.0), (None, 7500.0, 15.0)],
         6,
     );
+    assert_split_of(&splits[0], "Base");
     let (origin, normal) = split_plane(&splits[0]);
     assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
     // The piece that keeps the name in Fusion lies on the low X side.
@@ -16577,6 +16606,7 @@ fn a_fusion_body_split_by_an_origin_plane_keeps_its_history() {
         ],
         6,
     );
+    assert_split_of(&splits[0], "T");
     let (origin, normal) = split_plane(&splits[0]);
     assert!(origin[0].abs() < 1e-9, "{origin:?}");
     // The piece that keeps the name in Fusion lies on the low X side.
@@ -16592,6 +16622,7 @@ fn a_fusion_face_split_by_a_construction_plane_keeps_its_history() {
         &[(Some("Base"), 12000.0, 0.0)],
         7,
     );
+    assert_eq!(splits[0]["body"], "Base");
     let (origin, _) = split_plane(&splits[0]);
     assert!((origin[0] - 15.0).abs() < 1e-9, "{origin:?}");
     assert_eq!(splits[0]["faces"].as_array().unwrap().len(), 1);

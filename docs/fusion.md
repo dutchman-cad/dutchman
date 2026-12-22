@@ -519,8 +519,8 @@ plane, of the same component as the Split. "Extend Splitting Tool" is ignored th
 no end, so Fusion splits alike with it on and off. The piece that keeps the body's name in the
 source keeps it in SolidCraft too. Input faces whose boundaries prove they lie on one plane split
 too: their plane extends through the target body. In Fusion this needs "Extend Splitting Tool"
-off, and SolidCraft has to confirm the history when the stored pieces don't show that the faces
-reach across the body. With the setting on, a split by anything but a plane stops with a named
+off, and SolidCraft has to confirm the history unless two stored pieces with flat sides show that
+the faces reach across the body. With the setting on, a split by anything but a plane stops with a named
 reason for now, and so does a split by a surface body or a sketch, a trim, or a split whose kept
 pieces the source doesn't state. Curved or noncoplanar tools, incomplete input selections, and
 final-body face selections receive specific refusal reasons; conversion keeps the original

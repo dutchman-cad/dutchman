@@ -5871,11 +5871,26 @@ mod tests {
         assert_eq!(history.features[1]["body"], "Base");
         assert_eq!(history.features[2]["bodies"], json!(["Base"]));
         assert_eq!(history.hidden_bodies, ["Base"]);
-        // A replay that fails at the split leaves what a history without it holds.
-        history.features.truncate(1);
-        history.unname_split_bodies();
-        assert_eq!(history.features, features()[..1]);
-        assert_eq!(history.hidden_bodies, ["Body 1"]);
+        // A replay that fails after the split keeps the name, and one that fails at the split
+        // leaves what a history without it holds.
+        history.sources = [(1, 0), (2, 1), (3, 2)].into_iter().collect();
+        let shortened = |source: usize| {
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(history.clone()),
+                features: Vec::new(),
+                references: History::default(),
+                keep_sketches: false,
+            };
+            shorten(&mut mapping, source, "it failed".into());
+            mapping.result.unwrap()
+        };
+        let kept = shortened(2);
+        assert_eq!(kept.features, history.features[..2]);
+        assert_eq!(kept.hidden_bodies, ["Base"]);
+        let cut = shortened(1);
+        assert_eq!(cut.features, features()[..1]);
+        assert_eq!(cut.hidden_bodies, ["Body 1"]);
         // Neither a split that did not map nor a name in use changes anything.
         let before = features()[..1].to_vec();
         assert_eq!(named(before.clone()).features, before);
