@@ -63,6 +63,14 @@ downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
+Onshape assembly conversion uses the existing `completeness` and per-part `history`
+reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
+codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
+studio, part binding, or stored placement cannot be used; other instances continue.
+Decoded mates use `onshape/assembly.mates-not-supported` when the adapter retains
+their saved positions without transferring the joints. No report fields or schema
+versions change.
+
 <a id="loss-design-reference-frozen"></a>
 
 <a id="loss-onshape-history-part-not-matched"></a>
@@ -70,6 +78,7 @@ This adds no CLI flags, MCP tools, or report fields.
 <a id="loss-onshape-sketch-constraint-not-supported"></a>
 
 <a id="loss-onshape-history-evaluation-boundary-partial"></a>
+
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
 `onshape-bundle` to the existing format fields and listings. Existing report
