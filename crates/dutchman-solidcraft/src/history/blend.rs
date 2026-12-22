@@ -467,7 +467,15 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
-            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+            if ![
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                // The source set's side; each group's order is proven on the source body.
+                "flip_direction",
+            ]
+            .contains(&key.as_str())
                 && stated(value)
             {
                 return Err(what(key));

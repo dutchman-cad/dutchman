@@ -20985,6 +20985,110 @@ fn solidcraft_flips_an_unequal_chamfer_per_body() {
     }
 }
 
+/// The example cube with one chamfer step of two sets of `first` by `second` mm, on its top
+/// front edge and its top back edge, the second set flipped when `flip_back`. The source body
+/// has `front` (on the top face, down the front face) and `back` (on the top face, down the
+/// back face) taken off.
+fn two_set_chamfer(
+    (first, second): (f64, f64),
+    flip_back: bool,
+    front: (f64, f64),
+    back: (f64, f64),
+) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let spec = json!({"kind": "two_distances", "first": first, "second": second});
+    let group = |edge: &str| {
+        json!({"spec": spec, "edges": {"kind": "historical", "value": {
+            "state": "f3d:model:feature-input-topology#1", "edges": [edge],
+            "native": "synthetic input edge"}}})
+    };
+    wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Edge treatment", "suppressed": false, "dependencies": ["f3d:model:feature#2"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": {"kind": "chamfer", "value": {"groups": [group("top-front"), group("top-back")], "flip_direction": false}}}, "source_properties": {}, "source_content": []}));
+    let sample = |edge: &str, y: f64, face: &str| {
+        json!({"edge": edge, "interior": {"x": 5.0, "y": y, "z": 10.0},
+            "supports": [], "tangent": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "start": {"x": 0.0, "y": y, "z": 10.0}, "end": {"x": 10.0, "y": y, "z": 10.0},
+            "faces": [face, "top"]})
+    };
+    wire["model"]["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1", "input_of": "f3d:model:feature#3", "edges": ["top-front", "top-back"], "faces": ["front", "top", "back"], "edge_geometry": [sample("top-front", 0.0, "front"), sample("top-back", 10.0, "back")], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
+    // The model rows state one side for the step: give the second set its own in the design.
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["sets"][1]["flip"] =
+        json!({"kind": "literal", "value": flip_back});
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    };
+    // The cross-section on the side face (X = 0), counter-clockwise in (Y, Z), run along X.
+    let ring = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0 - back.1],
+        [10.0 - back.0, 10.0],
+        [front.0, 10.0],
+        [0.0, 10.0 - front.1],
+    ];
+    with_prism_body(model, &ring, 0.0, 10.0, |[u, v, w]| [w, u, v])
+}
+
+/// One chamfer step whose sets state different directions: equal distances rebuild whatever
+/// they state, and unequal ones each cut their own edge the way round the source body shows,
+/// which the center of mass tells apart.
+#[test]
+fn solidcraft_rebuilds_chamfer_sets_of_different_directions() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::With(cli.clone()))
+        .replay(Verification::With(cli.clone()));
+    for (spec, front, back) in [
+        ((2.0, 2.0), (2.0, 2.0), (2.0, 2.0)),
+        // The first distance lies on the top face at the front and on the back face behind.
+        ((1.0, 3.0), (1.0, 3.0), (3.0, 1.0)),
+    ] {
+        let model = two_set_chamfer(spec, true, front, back);
+        let (bytes, report) = written_with(&model, &writer);
+        assert_eq!(
+            history_line(&report),
+            "3 of 3 features rebuilt; verified against the original in SolidCraft",
+            "{spec:?}"
+        );
+        let (document, _) = convert(&model, &writer);
+        let flips: Vec<_> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "chamfer")
+            .map(|f| f.get("flip").cloned())
+            .collect();
+        let behind = (spec.0 != spec.1).then(|| json!(true));
+        assert_eq!(flips, [None, behind], "{document}");
+        // Each corner's cross-section: its area and its center in (Y, Z).
+        let a = front.0 * front.1 * 5.0;
+        let b = back.0 * back.1 * 5.0;
+        let volume = 1000.0 - a - b;
+        let y = 5000.0 - a * front.0 / 3.0 - b * (10.0 - back.0 / 3.0);
+        let z = 5000.0 - a * (10.0 - front.1 / 3.0) - b * (10.0 - back.1 / 3.0);
+        let measured = evaluated(&cli, &bytes);
+        let body = &measured["bodies"][0];
+        assert!(
+            (body["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6,
+            "{body}"
+        );
+        for (axis, wanted) in [(0, 5.0), (1, y / volume), (2, z / volume)] {
+            let found = body["center_of_mass"][axis].as_f64().unwrap();
+            assert!((found - wanted).abs() < 1e-6, "{spec:?}: {body}");
+        }
+    }
+}
+
 /// The radius of [`blended_hole`]'s hole.
 const BORE: f64 = 2.5;
 

@@ -352,7 +352,11 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets need a stated
+cutting it elsewhere either way round are refused, saying which. Edge sets of one Fusion chamfer that state
+different directions map when the sets whose cut depends on direction (unequal distances, or an
+angle other than 45 degrees) share no edge or corner with one of another direction; each becomes
+a chamfer of its own, ordered from the source's final body. A set with one distance, two equal
+ones or 45 degrees, at the values its parameters hold now, never counts as differing. Variable fillets need a stated
 chain start (below); carrier sample order alone does not establish a direction. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.68 or newer), which has the same elliptical
