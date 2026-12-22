@@ -982,7 +982,7 @@ shared by the generated extrudes. Reporting counts and names the source feature 
 Feature patterns and mirrors select every generated sweep. Other dependents that
 cannot select the complete group receive a named refusal.
 
-Extrudes require blind, symmetric, or through-all limits. Intersections, thin or sheet
-outputs, tapers, next or face limits, mixed region or entity selections, and sketches
-on different planes retain the original geometry with a reason. This is shared
+Extrudes require blind, symmetric, or through-all limits. Intersections, thin outputs,
+sheet outputs, tapers, next limits, face limits, mixed selections, and sketches on
+different planes retain the original geometry with a reason. This is shared
 history projection and does not add native selection decoding.
