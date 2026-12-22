@@ -3797,6 +3797,30 @@ mod native_sketch_profile_tests {
         assert!(run(&d, &selection(Some([5.0, 5.0, 0.0]))).is_err());
     }
     #[test]
+    fn a_witness_of_the_sketch_plane_alone_leaves_the_only_region() {
+        let plane = |z: f64, normal: [f64; 3]| {
+            let [x, y, w] = normal;
+            let mut s = selection(None);
+            s["picks"]["value"][0]["witness"] = json!({"curves":[],"surface":{"kind":"plane",
+                "origin":{"x":40.0,"y":-3.0,"z":z},"normal":{"x":x,"y":y,"z":w}}});
+            s
+        };
+        let whole = run(&design(), &selection(None)).unwrap();
+        for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            assert_eq!(run(&design(), &plane(0.0, normal)).unwrap(), whole);
+        }
+        for (z, normal) in [(1.0, [0.0, 0.0, 1.0]), (0.0, [1.0, 0.0, 0.0])] {
+            assert!(run(&design(), &plane(z, normal)).is_err());
+        }
+        // The plane does not say which of two regions is meant.
+        let mut d = design();
+        d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 8.0)]);
+        assert!(run(&d, &plane(0.0, [0.0, 0.0, 1.0])).is_err());
+        let mut both = plane(0.0, [0.0, 0.0, 1.0]);
+        both["picks"]["value"][0]["witness"]["point"] = json!({"x":5.0,"y":5.0,"z":0.0});
+        assert!(run(&design(), &both).is_err());
+    }
+    #[test]
     fn native_circle_witness_selects_one_disjoint_region_and_requires_uniqueness_without_it() {
         let mut d = design();
         d["sketch_entities"] = json!([circle("circle-a", 0.0)]);

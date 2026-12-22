@@ -1297,5 +1297,6 @@ Native profile picks can use explicit sketch regions or boundary curves in an ea
 Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
 can also use a complete convex line boundary or disjoint circles: without a point there must
 be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+A pick that states only the sketch's own plane counts as one without a point.
 Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
 original geometry. Witnessed explicit resolutions still require a supported proof.

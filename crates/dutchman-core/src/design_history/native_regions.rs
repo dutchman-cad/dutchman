@@ -33,7 +33,10 @@ impl Sketches<'_> {
         if curves.is_empty() {
             return Err(REFUSAL.into());
         }
-        let point = witness.map(|w| self.native_point(sketch, w)).transpose()?;
+        let point = match witness.filter(|w| !w.is_null()) {
+            Some(w) => self.native_point(sketch, w)?,
+            None => None,
+        };
         let mut candidates = Vec::new();
         if curves.values().all(|g| kind(g) == Some("circle")) {
             let mut circles: Vec<(Point, f64)> = Vec::new();
@@ -123,41 +126,60 @@ impl Sketches<'_> {
         Ok(json!({"outer":outer,"holes":[]}))
     }
 
-    fn native_point(&self, sketch: &str, witness: &Value) -> Result<Point, String> {
-        if witness
+    /// The point a witness states in the sketch's plane, or none when it states only that plane.
+    fn native_point(&self, sketch: &str, witness: &Value) -> Result<Option<Point>, String> {
+        let stated = witness
             .as_object()
-            .is_none_or(|w| w.len() != 1 || !w.contains_key("point"))
-        {
+            .ok_or(REFUSAL)?
+            .iter()
+            .filter(|(_, value)| !value.is_null() && value.as_array().is_none_or(|v| !v.is_empty()))
+            .collect::<Vec<_>>();
+        let [(field, value)] = stated.as_slice() else {
             return Err(REFUSAL.into());
-        }
-        let p = witness.get("point").and_then(vector).ok_or(REFUSAL)?;
+        };
         let placed = self.placement(self.sketches.get(sketch).ok_or(REFUSAL)?);
         let frame = placed.get("frame").ok_or(REFUSAL)?;
         let o = frame.get("origin").and_then(vector).ok_or(REFUSAL)?;
         let u = frame.get("u_axis").and_then(vector).ok_or(REFUSAL)?;
         let n = frame.get("normal").and_then(vector).ok_or(REFUSAL)?;
+        let on_plane = field.as_str() == "surface";
+        let (p, m) = match field.as_str() {
+            "point" => (vector(value).ok_or(REFUSAL)?, n),
+            "surface" if kind(value) == Some("plane") => {
+                let plane = value.get("value").unwrap_or(value);
+                let read = |key: &str| plane.get(key).and_then(vector).ok_or(REFUSAL);
+                (read("origin")?, read("normal")?)
+            }
+            _ => return Err(REFUSAL.into()),
+        };
         let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
         if p.into_iter()
             .chain(o)
             .chain(u)
             .chain(n)
+            .chain(m)
             .any(|x| !x.is_finite() || x.abs() > 1e12)
-            || (dot(u, u) - 1.0).abs() > EPS
-            || (dot(n, n) - 1.0).abs() > EPS
+            || [u, n, m].into_iter().any(|a| (dot(a, a) - 1.0).abs() > EPS)
             || dot(u, n).abs() > EPS
         {
             return Err(REFUSAL.into());
         }
         let [px, py, pz] = p;
         let [ox, oy, oz] = o;
+        let [nx, ny, nz] = n;
+        let [mx, my, mz] = m;
         let d = [px - ox, py - oy, pz - oz];
-        if dot(d, n).abs() > EPS {
+        // Either side of the plane may state its normal.
+        let tilt = [ny * mz - nz * my, nz * mx - nx * mz, nx * my - ny * mx];
+        if dot(d, n).abs() > EPS || dot(tilt, tilt).sqrt() > EPS {
             return Err(REFUSAL.into());
         }
-        let [nx, ny, nz] = n;
+        if on_plane {
+            return Ok(None);
+        }
         let [ux, uy, uz] = u;
         let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
-        Ok([dot(d, u), dot(d, v)])
+        Ok(Some([dot(d, u), dot(d, v)]))
     }
 }
 fn uv(value: &Value) -> Result<Point, String> {
