@@ -1017,7 +1017,15 @@ impl SolidCraftWriter {
             .position(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
             .ok_or(missing)?;
         let cut = history.features.get(at).ok_or(missing)?;
-        let bounds = cut.get(history::OUTSIDE_BOUNDS).ok_or(missing)?;
+        let several = cut.get(history::SEVERAL_RESULT).is_some();
+        let Some(bounds) = cut.get(history::OUTSIDE_BOUNDS) else {
+            // The last of several sweeps can cut a closed profile, which needs no region.
+            return if several {
+                self.replays_through(model, history, at, step, &cli, true)
+            } else {
+                Err(missing.to_owned())
+            };
+        };
         let mut prefix = history.clone();
         prefix.features.truncate(at);
         let design = self
@@ -1052,12 +1060,32 @@ impl SolidCraftWriter {
             }
             other => other?,
         }
+        self.replays_through(model, history, at, step, &cli, several)
+    }
+
+    /// Checks that SolidCraft replays the history through the feature at `at`, and with
+    /// `leaves_body` that a body is left there.
+    fn replays_through(
+        &self,
+        model: &Model,
+        history: &history::History,
+        at: usize,
+        step: &str,
+        cli: &dyn evaluator::SolidCraftEvaluator,
+        leaves_body: bool,
+    ) -> Result<history::infer::Fit, String> {
         let mut prefix = history.clone();
         prefix.features.truncate(at.saturating_add(1));
         let design = self
             .history_design(model, &prefix, step, Live::History, false)
-            .map_err(unprepared)?;
-        match verify::replay(&cli, budget, &design).0 {
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        let (outcome, bodies) = verify::replay(cli, self.timeout, &design);
+        match outcome {
+            verify::Outcome::Matches
+                if leaves_body && bodies.as_deref().is_none_or(<[_]>::is_empty) =>
+            {
+                Err("the cuts of its sketches together leave no body".to_owned())
+            }
             verify::Outcome::Matches => Ok(history::infer::Fit::Matches(history::infer::Measure {
                 against: dutchman_core::InferredAgainst::StoredBodies,
                 deviation: None,

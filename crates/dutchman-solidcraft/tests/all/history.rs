@@ -33930,6 +33930,119 @@ fn solidcraft_joins_an_open_profile_whose_ends_lie_on_the_edge_of_the_body() {
     }
 }
 
+/// A 10 mm cube and one cut step over two sketches in its base plane, whose stored result is
+/// the prism on `ring`. The open sketches are cut on their `side`.
+fn two_sketch_cut(side: &str, sketches: [&[[f64; 2]]; 2], ring: &[[f64; 2]]) -> Model {
+    let base = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let m = &mut wire["model"];
+    m["parameters"] = json!([]);
+    m["sketch_constraints"] = json!([]);
+    let id = |n: usize| format!("synthetic:several:sketch#profile{n}");
+    for (n, points) in sketches.iter().enumerate() {
+        for (i, ends) in points.windows(2).enumerate() {
+            let mut curve = line((100 + 10 * n + i) as u32, ends[0], ends[1]);
+            curve["sketch"] = json!(id(n));
+            m["sketch_entities"].as_array_mut().unwrap().push(curve);
+        }
+        m["sketches"].as_array_mut().unwrap().push(json!({"id":id(n),"name":format!("Profile {n}"),
+            "placement":{"kind":"resolved","frame":{"origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}},"profiles":[]}));
+        m["features"].as_array_mut().unwrap().push(
+            json!({"id":format!("synthetic:several:feature#sketch{n}"),"ordinal":2 + n,"name":format!("Sketch {n}"),"suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":id(n)}}}}}),
+        );
+    }
+    m["features"].as_array_mut().unwrap().push(
+        json!({"id":"synthetic:several:feature#cut","ordinal":4,"name":"Two cuts","suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"extrude","value":{"profile":{"kind":"planar","value":{"kind":"sketch","value":id(0)}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"op":"cut","extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}}}}}}),
+    );
+    let model = with_prism_body(cube_model(&wire), ring, 0.0, 10.0, |p| p);
+    // The rows hold one sketch for each sweep: state the second one in the design layer.
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let cut = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Two cuts")
+        .unwrap();
+    let operation = &mut cut["definition"]["operation"]["value"];
+    operation["native_options"]["solidedge:open-profile-side"] =
+        json!({"kind":"text","value":{"kind":"literal","value":side}});
+    let picks = operation["profile"]["picks"]["value"]
+        .as_array_mut()
+        .unwrap();
+    let mut second = picks[0].clone();
+    assert_eq!(second["target"]["kind"], "sketch", "{second}");
+    second["target"]["value"] = json!(second["target"]["value"]
+        .as_str()
+        .unwrap()
+        .replace("profile0", "profile1"));
+    picks.push(second);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn solidcraft_cuts_the_union_of_two_sketches_with_open_profiles() {
+    let Some(cli) = solidcraft() else { return };
+    let across: &[[f64; 2]] = &[[2.0, 4.0], [8.0, 4.0]];
+    let up: &[[f64; 2]] = &[[6.0, 2.0], [6.0, 8.0]];
+    let square: &[[f64; 2]] = &[[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0], [2.0, 2.0]];
+    let corner = [[6.0, 0.0], [10.0, 0.0], [10.0, 4.0], [6.0, 4.0]];
+    let notched = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+        [6.0, 4.0],
+        [6.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 4.0],
+        [0.0, 4.0],
+    ];
+    for (sketches, ring, expected) in [
+        ([across, up], &corner[..], 160.0),
+        ([across, square], &notched[..], 320.0),
+        ([square, across], &notched[..], 320.0),
+    ] {
+        let model = two_sketch_cut("left", sketches, ring);
+        let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
+        assert!(
+            history_line(&report).starts_with("5 of 5 features rebuilt"),
+            "{report:?}"
+        );
+        let got = volumes(&cli, &bytes);
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - expected).abs() < 1e-3, "{got:?} vs {expected}");
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_no_internal_history_keys(&document);
+        let cuts = document["features"].as_array().unwrap().iter();
+        assert_eq!(cuts.filter(|f| f["operation"] == "cut").count(), 2);
+    }
+}
+
+#[test]
+fn solidcraft_refuses_two_open_cuts_that_differ_from_the_stored_result() {
+    let Some(cli) = solidcraft() else { return };
+    // The stored body lost only the area of the second sketch.
+    let kept = [[6.0, 0.0], [10.0, 0.0], [10.0, 10.0], [6.0, 10.0]];
+    let model = two_sketch_cut(
+        "left",
+        [&[[2.0, 4.0], [8.0, 4.0]], &[[6.0, 2.0], [6.0, 8.0]]],
+        &kept,
+    );
+    let (_, report) = written_with(&model, &outside_replay_writer(&cli));
+    assert!(
+        !history_line(&report).starts_with("5 of 5 features rebuilt"),
+        "{report:?}"
+    );
+    assert!(
+        format!("{report:?}").contains("outside cut is not proved"),
+        "{report:?}"
+    );
+}
+
 /// Answers the whole replay with another volume, and no replay of a shorter history.
 #[derive(Debug)]
 struct UnansweredPrefix;

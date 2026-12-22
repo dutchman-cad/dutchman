@@ -50,7 +50,7 @@ mod thin;
 mod thread;
 mod wire;
 
-pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
+pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS, SEVERAL_RESULT};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -3655,6 +3655,7 @@ pub(crate) fn prove_blends(
         {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
+            fields.remove(extrude::SEVERAL_RESULT);
         }
         let result_proof = history
             .features
@@ -4821,6 +4822,22 @@ fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Va
     )
 }
 
+/// Takes the internal mark of an open profile join closed over material that a step can have
+/// removed, and says so in the report.
+fn note_earlier_removal(feature: &Value, mapped: &mut Value, report: &mut Report) {
+    if mapped
+        .as_object_mut()
+        .and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL))
+        .is_some()
+    {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
+        );
+    }
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
@@ -4829,7 +4846,7 @@ fn map_feature(
 ) -> Result<Mapped, String> {
     several_sketches::refuse_dependent(feature, ctx)?;
     if operation(feature).get("additional_sweeps").is_some() {
-        return several_sketches::map(feature, ctx, preceding).map(Mapped::Feature);
+        return several_sketches::map(feature, ctx, report, preceding).map(Mapped::Feature);
     }
     if operation(feature)
         .get("unread_sheet_options")
@@ -4984,13 +5001,7 @@ fn map_feature(
             })?;
             let mut mapped = extrude::map(feature, definition, ctx, preceding)?;
             if proven { ctx.profile_unverified = false; }
-            if mapped.as_object_mut().and_then(|fields| fields.remove(extrude::EARLIER_REMOVAL)).is_some() {
-                report.push(
-                    Severity::Info,
-                    describe(feature),
-                    "the closing edge of the open profile runs inside an earlier extrude, and a step in between can have removed material there; the stored body decides whether the join is right",
-                );
-            }
+            note_earlier_removal(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         },
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),

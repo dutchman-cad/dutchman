@@ -404,6 +404,26 @@ mod splines {
 mod refusals {
     use super::*;
     #[test]
+    fn only_sketches_without_a_free_end_count_as_closed() {
+        let circle = json!({"geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":1.0}});
+        let open = line([-1.0, 0.0], [1.0, 0.0], 0).row;
+        let corners = [[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+        let triangle: Vec<Value> = (0..3)
+            .map(|i| line(corners[i], corners[(i + 1) % 3], i).row)
+            .collect();
+        assert!(only_closed(std::slice::from_ref(&circle)));
+        assert!(only_closed(&triangle));
+        assert!(!only_closed(std::slice::from_ref(&open)));
+        assert!(!only_closed(&[circle, open.clone()]));
+        assert!(!only_closed(&triangle[..2]));
+        assert!(!only_closed(&[]));
+        // A construction line bounds nothing.
+        let mut axis = open;
+        axis["construction"] = json!(true);
+        assert!(only_closed(&[triangle, vec![axis]].concat()));
+    }
+
+    #[test]
     fn branching_unsupported_curves_and_extra_chains_have_reasons() {
         let bounds = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
         let branch = vec![
