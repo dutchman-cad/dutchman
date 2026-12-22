@@ -18,6 +18,9 @@ use dutchman_core::{
 /// Ends every macro.
 const SHOW: &str = "doc.recompute()\nif App.GuiUp:\n    Gui.activeDocument().activeView().viewAxonometric()\n    Gui.activeDocument().activeView().fitAll()\n";
 
+/// What the check of a rebuild says when there was no finished shape to compare it with.
+pub const NOT_COMPARED: &str = "nothing was compared";
+
 /// The output report's format identifier.
 pub const FORMAT: &str = "freecad-macro/1";
 

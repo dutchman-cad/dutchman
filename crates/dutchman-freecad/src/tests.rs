@@ -1552,3 +1552,26 @@ fn single_body_macros_do_not_carry_the_multi_body_helpers() {
     let (script, _) = written(&model("pad"), FreeCadWriter::new());
     assert!(!script.contains("rebuild_bodies"));
 }
+
+#[test]
+fn an_unreadable_quantity_stops_the_partial_history_there() {
+    let model = model("pad");
+    let mut mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+    let mut rows = mapped.features.unwrap();
+    rows[1]["extent"]["distance"] = json!("abs(Missing)");
+    let prefix = super::prefix::recover(
+        &model,
+        Some(rows),
+        mapped.sketches,
+        &mapped.parameter_values,
+        &mut mapped.outcomes,
+    );
+    assert!(prefix.is_some());
+    assert_eq!(mapped.outcomes[0].status, FeatureStatus::Mapped);
+    assert_eq!(mapped.outcomes[1].status, FeatureStatus::Blocked);
+    let reason = mapped.outcomes[1].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("the quantity \"abs(Missing)\" is not supported yet"),
+        "{reason}"
+    );
+}

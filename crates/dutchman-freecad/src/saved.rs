@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use dutchman_core::{Check, Error, FeatureStatus, Mode, Outcome, Report, Severity};
+use dutchman_core::{Check, Error, FeatureOutcome, FeatureStatus, Mode, Outcome, Report, Severity};
 use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
@@ -10,8 +10,10 @@ use serde_json::{json, Value};
 use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
-const RUN_ALONE: &str =
-    "run the macro in FreeCAD; there is no finished shape to compare the rebuild with";
+const RUN_ALONE: &str = concat!(
+    "nothing was compared, because there is no finished shape; ",
+    "run the macro in FreeCAD and check the model yourself"
+);
 
 impl FreeCadWriter {
     /// Writes the macro for `mapping`. With `finished`, its STEP is embedded, the rebuild is
@@ -41,7 +43,8 @@ impl FreeCadWriter {
                 .as_ref()
                 .map_err(Clone::clone)
                 .and_then(|rows| {
-                    prepared(rows, parameters, finished.map(|finished| finished.bbox_mm))
+                    let bounds = finished.map(|finished| finished.bbox_mm);
+                    prepared(rows, parameters, bounds, &mapping.outcomes)
                 })
                 .and_then(|rows| {
                     multi = rows
@@ -110,6 +113,13 @@ impl FreeCadWriter {
             script.push_str(&run::record(name)?);
         }
         script.push_str(SHOW);
+        if finished.is_none() {
+            script.push_str("App.Console.PrintWarning(");
+            script.push_str(&generate::quoted(
+                "Nothing was compared: there is no finished shape. Check the model yourself.\n",
+            )?);
+            script.push_str(")\n");
+        }
 
         let mut features = mapping.outcomes.clone();
         if let Err(reason) = &generated {
@@ -155,11 +165,13 @@ impl FreeCadWriter {
 /// expressions as values, symmetric distances as totals,
 /// patterned features by name, axes as lines, and offset planes as custom ones. Refuses what
 /// the generator would silently get wrong. `bounds` is the finished shape's box, when there is
-/// a finished shape to compare the rebuild with.
+/// a finished shape to compare the rebuild with. `outcomes` names every step of the design, so
+/// that a new sketch takes an id none of them has.
 fn prepared(
     rows: &[Value],
     parameters: &[SavedParameter],
     bounds: Option<Bounds>,
+    outcomes: &[FeatureOutcome],
 ) -> Result<Vec<Value>, String> {
     let names: HashMap<u64, String> = rows
         .iter()
@@ -174,7 +186,13 @@ fn prepared(
         return Err("the part has no feature to rebuild".to_owned());
     }
     let mut taken: HashSet<String> = names.values().cloned().collect();
-    let mut last = names.keys().copied().max().unwrap_or(0);
+    // A step left out, or one already deleted, may still be named by a later one.
+    let mut last = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.source_id.as_deref()?.parse::<u64>().ok())
+        .chain(rows.iter().map(|row| named_ids(row, false)))
+        .max()
+        .unwrap_or(0);
     let mut sketches: HashMap<u64, Value> = HashMap::new();
     let mut ready = Vec::new();
     // What a hole placed by position is placed by.
@@ -272,6 +290,27 @@ const HOLE_FORM: [&str; 8] = [
     "bridge",
     "head_clearance",
 ];
+
+/// The largest step id `value` has or refers to. `naming` says it stands where a step is named.
+fn named_ids(value: &Value, naming: bool) -> u64 {
+    match value {
+        Value::Number(id) if naming => id.as_u64().unwrap_or(0),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| named_ids(item, naming))
+            .max()
+            .unwrap_or(0),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                let names = matches!(key.as_str(), "id" | "sketch" | "path_sketch" | "features");
+                named_ids(value, names)
+            })
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
 
 fn kind_of(row: &Value) -> &str {
     row.get("type").and_then(Value::as_str).unwrap_or("unknown")
@@ -513,25 +552,25 @@ fn millimeters(value: &Value) -> Option<f64> {
 
 /// Writes the profile choice the way the macro takes it. SolidCraft's "every profile" fills a
 /// loop inside another, and its drawn material keeps it as a hole, which is what FreeCAD makes
-/// of a whole sketch.
+/// of a whole sketch. Neither is taken where the loops cannot be told apart.
 fn profiles(row: &mut Value, sketches: &HashMap<u64, Value>) -> Result<(), String> {
     let chosen = row.pointer("/profiles/type").and_then(Value::as_str);
-    let choice = match chosen {
-        Some("drawn_material") => json!({"type": "all"}),
-        Some("all") | None => {
-            let outer = row
-                .get("sketch")
-                .and_then(Value::as_u64)
-                .and_then(|id| sketches.get(&id)?.get("sketch"))
-                .map(loops::outermost)
-                .transpose()?
-                .flatten();
-            match outer {
-                Some(outer) => json!({"type": "curves", "loops": outer}),
-                None => return Ok(()),
-            }
-        }
+    let drawn = match chosen {
+        Some("drawn_material") => true,
+        Some("all") | None => false,
         _ => return Ok(()),
+    };
+    let filled = row
+        .get("sketch")
+        .and_then(Value::as_u64)
+        .and_then(|id| sketches.get(&id)?.get("sketch"))
+        .map(|sketch| loops::outermost(sketch, drawn))
+        .transpose()?
+        .flatten();
+    let choice = match filled {
+        Some(loops) => json!({"type": "curves", "loops": loops}),
+        None if drawn => json!({"type": "all"}),
+        None => return Ok(()),
     };
     if let Some(fields) = row.as_object_mut() {
         fields.insert("profiles".into(), choice);
@@ -741,7 +780,7 @@ mod tests {
             json!({"id": 2, "name": "Row", "type": "pattern", "features": [1], "pattern":
                 {"type": "rectangular", "dir1": [1, 0, 0], "count1": "2", "spacing1": "5 mm"}}),
         ];
-        let rows = prepared(&rows, &[], None).unwrap();
+        let rows = prepared(&rows, &[], None, &[]).unwrap();
         assert_eq!(rows[0]["extent"]["distance"], "4 mm");
         assert_eq!(rows[1]["features"], json!(["Pad"]));
     }
@@ -762,13 +801,13 @@ mod tests {
     fn a_positive_angle_turns_toward_the_sketch_normal() {
         // Z cross X is +Y, the normal: right-handed already.
         let world = json!({"type": "world", "axis": "Z"});
-        let rows = prepared(&turned(world.clone(), "90 deg"), &[], None).unwrap();
+        let rows = prepared(&turned(world.clone(), "90 deg"), &[], None, &[]).unwrap();
         assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
         assert_eq!(rows[1]["axis"]["type"], "line");
         let down = json!({"type": "line", "origin": [0, 0, 0], "dir": [0, 0, -1]});
-        let rows = prepared(&turned(down, "90 deg"), &[], None).unwrap();
+        let rows = prepared(&turned(down, "90 deg"), &[], None, &[]).unwrap();
         assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
-        let rows = prepared(&turned(world, "-90 deg"), &[], None).unwrap();
+        let rows = prepared(&turned(world, "-90 deg"), &[], None, &[]).unwrap();
         assert_eq!(rows[1]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
         assert_eq!(rows[1]["angle"], "-90 deg");
     }
@@ -785,7 +824,7 @@ mod tests {
             "sketch": {"points": [{"pos": [0, 1]}, {"pos": [0, 0]}],
                 "curves": [{"id": "l1", "type": "line", "a": 0, "b": 1}]}});
         turn["id"] = json!(4);
-        let rows = prepared(&[profile, other, turn], &[], None).unwrap();
+        let rows = prepared(&[profile, other, turn], &[], None, &[]).unwrap();
         assert_eq!(rows[2]["axis"]["origin"], json!([0.0, 0.0, 1.0]));
         assert_eq!(rows[2]["axis"]["dir"], json!([0.0, 0.0, 1.0]));
     }
@@ -794,7 +833,7 @@ mod tests {
     fn a_profile_on_both_sides_of_the_axis_is_refused() {
         let mut rows = turned(json!({"type": "world", "axis": "Z"}), "90 deg");
         rows[0]["sketch"]["points"][0]["pos"] = json!([-5, 0]);
-        let why = prepared(&rows, &[], None).unwrap_err();
+        let why = prepared(&rows, &[], None, &[]).unwrap_err();
         assert!(why.contains("one side of the axis"), "{why}");
     }
 
@@ -819,14 +858,14 @@ mod tests {
     #[test]
     fn a_hole_at_sketch_points_drills_toward_the_material() {
         let way = |up: &str, hole: Value| {
-            prepared(&drilled(up, &hole), &[], BOX).unwrap()[1]["direction"].clone()
+            prepared(&drilled(up, &hole), &[], BOX, &[]).unwrap()[1]["direction"].clone()
         };
         let down = json!([0.0, 0.0, -1.0]);
         let up = json!([0.0, 0.0, 1.0]);
         // The saved direction points up, out of the part, and is not what SolidCraft uses.
         assert_eq!(way("10", json!({})), down);
         // A through hole stays one.
-        let rows = prepared(&drilled("10", &json!({})), &[], BOX).unwrap();
+        let rows = prepared(&drilled("10", &json!({})), &[], BOX, &[]).unwrap();
         assert!(rows[1].get("depth").is_none());
         assert_eq!(way("5", json!({"depth": "4"})), down);
         assert_eq!(way("0", json!({"direction": [0, 0, -1]})), up);
@@ -839,12 +878,12 @@ mod tests {
     #[test]
     fn holes_that_cannot_be_placed_are_refused() {
         let why = |up: &str, hole: Value, bounds: Option<Bounds>| {
-            prepared(&drilled(up, &hole), &[], bounds).unwrap_err()
+            prepared(&drilled(up, &hole), &[], bounds, &[]).unwrap_err()
         };
         assert!(why("10", json!({}), None).contains("without a finished shape"));
         for off in ["14", "-3"] {
             assert!(why(off, json!({"depth": "4"}), BOX).contains("start off the part"));
-            assert!(prepared(&drilled(off, &json!({})), &[], BOX).is_ok());
+            assert!(prepared(&drilled(off, &json!({})), &[], BOX, &[]).is_ok());
         }
         for (key, value) in [
             ("mirror_outward", json!(true)),
@@ -858,7 +897,13 @@ mod tests {
             hole[key] = value;
             assert!(why("10", hole, BOX).contains(key), "{key}");
         }
-        assert!(prepared(&drilled("10", &json!({"participants": ["*"]})), &[], BOX).is_ok());
+        assert!(prepared(
+            &drilled("10", &json!({"participants": ["*"]})),
+            &[],
+            BOX,
+            &[]
+        )
+        .is_ok());
         let both = json!({"participants": ["*"], "references": [{"distance": "1"}]});
         assert!(why("10", both, BOX).contains("references"));
     }
@@ -898,14 +943,14 @@ mod tests {
                 "base": {"type": "origin", "name": "XZ"}, "distance": "8"}}),
             json!({"id": 2, "name": "Ball", "type": "sphere", "radius": "1 mm"}),
         ];
-        let rows = prepared(&rows, &[], None).unwrap();
+        let rows = prepared(&rows, &[], None, &[]).unwrap();
         assert_eq!(rows[0]["plane"]["type"], "custom");
         assert_eq!(rows[0]["plane"]["plane"]["origin"], json!([0.0, 8.0, 0.0]));
     }
 
     #[test]
     fn settings_the_generator_ignores_are_refused_by_name() {
-        let refused = |row: Value| prepared(&[row], &[], None).unwrap_err();
+        let refused = |row: Value| prepared(&[row], &[], None, &[]).unwrap_err();
         let pattern = |key: &str, value: Value| {
             let mut layout = json!({"type": "rectangular", "dir1": [1, 0, 0], "count1": "2",
                 "spacing1": "5 mm"});
@@ -940,7 +985,7 @@ mod tests {
     }
 
     fn solid(row: Value) -> (Value, Value) {
-        let mut rows = prepared(&[row], &[], None).unwrap();
+        let mut rows = prepared(&[row], &[], None, &[]).unwrap();
         let extrude = rows.pop().unwrap();
         (rows.pop().unwrap(), extrude)
     }
@@ -997,7 +1042,7 @@ mod tests {
 
     #[test]
     fn a_box_that_cannot_be_placed_is_refused_by_name() {
-        let why = |extra: Value| prepared(&[block(&extra)], &[], None).unwrap_err();
+        let why = |extra: Value| prepared(&[block(&extra)], &[], None, &[]).unwrap_err();
         assert!(why(json!({"height": "0"})).contains("height"));
         assert!(
             why(json!({"turn": [[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}))
@@ -1028,8 +1073,8 @@ mod tests {
                 "extent": {"distance": "1 mm", "direction": "positive", "through_all": true,
                     "through_all_to_corner": true}})
         };
-        assert!(prepared(&[row("cut")], &[], None).is_ok());
-        let why = prepared(&[row("join")], &[], None).unwrap_err();
+        assert!(prepared(&[row("cut")], &[], None, &[]).is_ok());
+        let why = prepared(&[row("join")], &[], None, &[]).unwrap_err();
         assert!(why.contains("through_all_to_corner"), "{why}");
     }
 
@@ -1049,14 +1094,14 @@ mod tests {
     }
 
     fn start_of(rows: &[Value]) -> Result<Value, String> {
-        let rows = prepared(rows, &[], BOX)?;
+        let rows = prepared(rows, &[], BOX, &[])?;
         let sketch = rows.iter().rev().nth(1).unwrap();
         Ok(sketch["plane"]["plane"]["origin"].clone())
     }
 
     #[test]
     fn a_placed_hole_becomes_a_sketch_point_and_a_hole_with_its_name() {
-        let rows = prepared(&bored(&json!({"depth": "4"})), &[], BOX).unwrap();
+        let rows = prepared(&bored(&json!({"depth": "4"})), &[], BOX, &[]).unwrap();
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[2]["name"], "Bore sketch");
         assert_eq!(rows[3]["name"], "Bore");
@@ -1110,5 +1155,120 @@ mod tests {
                 "length": "30", "width": "20", "height": "5", "operation": "cut"}),
         );
         assert!(start_of(&rows).is_err());
+    }
+
+    fn measured(bbox_mm: Bounds) -> Finished {
+        Finished {
+            step: "ISO-10303-21;".to_owned(),
+            volume_mm3: 1.0,
+            area_mm2: 6.0,
+            bbox_mm,
+            center_mm: [0.0; 3],
+            bodies: 1,
+            faces: 6,
+            steps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_profile_of_a_revolve_and_a_sweep_fills_nested_loops() {
+        let section = json!({"id": 1, "name": "S", "type": "sketch",
+            "plane": {"type": "origin", "name": "XY"},
+            "sketch": {"points": [{"pos": [10, 0]}], "constraints": [], "curves": [
+                {"id": "c1", "type": "circle", "c": 0, "r": 2},
+                {"id": "c2", "type": "circle", "c": 0, "r": 1}]}});
+        for row in [
+            json!({"id": 2, "name": "R", "type": "revolve", "sketch": 1, "angle": "90",
+                "axis": {"type": "world", "axis": "Y"}}),
+            json!({"id": 2, "name": "W", "type": "sweep", "sketch": 1, "path_sketch": 3,
+                "path": ["l1"]}),
+        ] {
+            let taken = |profiles: &str| {
+                let mut row = row.clone();
+                row["profiles"] = json!({"type": profiles});
+                prepared(&[section.clone(), row], &[], None, &[]).unwrap()[1]["profiles"].clone()
+            };
+            assert_eq!(taken("all"), json!({"type": "curves", "loops": [["c1"]]}));
+            assert_eq!(taken("drawn_material"), json!({"type": "all"}));
+        }
+    }
+
+    #[test]
+    fn a_hole_on_an_end_of_a_cylinder_starts_on_it_whatever_the_sign_of_its_height() {
+        for (height, low, high) in [("10", 0.0, 10.0), ("-10", -10.0, 0.0)] {
+            // The top is the end the saved axis points to, and the bottom the other.
+            for (face, at, down) in [("top", high, -1), ("bottom", low, 1)] {
+                let rows = [
+                    json!({"id": 1, "name": "Puck", "type": "cylinder", "base": [0, 0, 0],
+                        "radius": "5", "height": height, "operation": "new_body"}),
+                    json!({"id": 2, "name": "Bore", "type": "hole", "diameter": "2",
+                        "depth": "4", "direction": [0, 0, down], "position": [1, 0, 3],
+                        "face_names": [format!("F1:{face}")], "hole": {"type": "simple"}}),
+                ];
+                let bounds = Some([[-5.0, -5.0, low], [5.0, 5.0, high]]);
+                let rows = prepared(&rows, &[], bounds, &[]).unwrap();
+                assert_eq!(
+                    rows[2]["plane"]["plane"]["origin"],
+                    json!([1.0, 0.0, at]),
+                    "{height} {face}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hole_taken_from_its_position_needs_no_finished_shape_and_says_so() {
+        let rows = json!(bored(&json!({"depth": "4", "from_position": true,
+            "position": [9, 6, 25], "face_names": []})));
+        let start = prepared(rows.as_array().unwrap(), &[], None, &[]).unwrap();
+        assert_eq!(
+            start[2]["plane"]["plane"]["origin"],
+            json!([9.0, 6.0, 25.0])
+        );
+        let (script, report) = written(rows.clone(), None);
+        assert!(script.unwrap().contains("Nothing was compared"));
+        assert!(matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if why.contains(crate::NOT_COMPARED)));
+        let (script, report) = written(rows, Some(&measured(BOX.unwrap())));
+        assert!(!script.unwrap().contains("Nothing was compared"));
+        assert!(matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if !why.contains(crate::NOT_COMPARED)));
+    }
+
+    #[test]
+    fn a_box_and_a_cylinder_open_a_body_each() {
+        let rows = json!([
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Pin", "type": "cylinder", "base": [30, 0, 0], "radius": "2",
+                "height": "5", "operation": "new_body"}]);
+        let finished = measured([[0.0, -2.0, 0.0], [32.0, 10.0, 5.0]]);
+        let (script, report) = written(rows.clone(), Some(&finished));
+        let script = script.unwrap();
+        assert_eq!(script.matches("rebuild_bodies(json.loads").count(), 4);
+        assert_eq!(report.outcome().unwrap().features.len(), 2);
+        let why = written(rows, None).0.unwrap_err().to_string();
+        assert!(why.contains("several bodies"), "{why}");
+    }
+
+    #[test]
+    fn a_new_sketch_takes_a_name_and_an_id_no_step_has() {
+        let design = read(json!([
+            {"id": 9, "name": "Off", "type": "sketch", "suppressed": true,
+                "plane": {"type": "origin", "name": "XY"},
+                "sketch": {"points": [], "curves": [], "constraints": []}},
+            {"id": 1, "name": "Stock", "type": "box", "corner": [0, 0, 0], "length": "10",
+                "width": "10", "height": "5", "operation": "new_body"},
+            {"id": 2, "name": "Stock sketch", "type": "extrude", "sketch": 9,
+                "profiles": {"type": "all"}, "operation": "join",
+                "extent": {"distance": "1", "direction": "positive"}}]));
+        let mapping = &design.parts[0].mapping;
+        let live = mapping.features.as_ref().unwrap();
+        let rows = prepared(live, &[], None, &mapping.outcomes).unwrap();
+        assert_eq!(rows[0]["name"], "Stock sketch_");
+        assert_eq!(rows[0]["id"], 10);
+        // A step no longer in the design at all is still not taken over.
+        let rows = prepared(live, &[], None, &[]).unwrap();
+        assert_eq!(rows[0]["id"], 10);
     }
 }
