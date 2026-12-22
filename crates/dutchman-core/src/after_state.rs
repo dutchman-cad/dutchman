@@ -105,9 +105,9 @@ mod tests {
     }
 
     fn evaluation(side: &str, status: &str) -> Value {
-        json!({"id": "test:evaluation#1", "scope": "test:definition#root", "status": status,
+        json!({"id": "test:part:evaluation#1", "scope": "test:part:definition#root", "status": status,
             "of": {"kind": "state", "value": {"kind": side, "value": {
-                "kind": "feature", "value": "test:feature#1"}}}})
+                "kind": "feature", "value": "test:part:feature#1"}}}})
     }
 
     #[test]
@@ -118,12 +118,15 @@ mod tests {
             json!([evaluation("after", "current")]),
         ] {
             assert!(
-                matches!(state_after(&model(evaluations), "test:feature#1"), Ok(None)),
+                matches!(
+                    state_after(&model(evaluations), "test:part:feature#1"),
+                    Ok(None)
+                ),
                 "no stored content is no result"
             );
         }
         let stale = model(json!([evaluation("after", "stale")]));
-        assert!(state_after(&stale, "test:feature#1")
+        assert!(state_after(&stale, "test:part:feature#1")
             .err()
             .is_some_and(|why| why.contains("stale")));
     }
@@ -132,15 +135,15 @@ mod tests {
     fn a_stored_result_is_composed_from_its_delta() {
         let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
         records["bodies"] = json!([
-            {"id": "test:body#solid", "kind": "solid", "regions": []},
-            {"id": "test:body#wire", "kind": "wire", "regions": []}
+            {"id": "test:part:body#solid", "kind": "solid", "regions": []},
+            {"id": "test:part:body#wire", "kind": "wire", "regions": []}
         ]);
         let mut after = evaluation("after", "current");
         after["content"] = json!({"base": {"kind": "empty"}, "delta": {
             "records": records, "removed": [], "names": [], "owners": {}, "members": {},
             "instance_bodies": [], "poses": []
         }});
-        let state = state_after(&model(json!([after])), "test:feature#1")
+        let state = state_after(&model(json!([after])), "test:part:feature#1")
             .unwrap()
             .unwrap();
         let bodies: Vec<&str> = state
@@ -150,6 +153,6 @@ mod tests {
             .iter()
             .map(|body| body.id.as_str())
             .collect();
-        assert_eq!(bodies, ["test:body#solid"]);
+        assert_eq!(bodies, ["test:part:body#solid"]);
     }
 }

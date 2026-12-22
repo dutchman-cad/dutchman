@@ -33264,6 +33264,41 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     );
 }
 
+/// The 12 edges of the 10 mm cube at the origin, as `model.edges` lists them. A face is named
+/// by its axis and its position on it.
+fn cube_edges() -> Vec<Value> {
+    let mut edges = Vec::new();
+    for axis in 0..3 {
+        let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+        for (at_b, at_c) in [(0, 0), (0, 10), (10, 0), (10, 10)] {
+            let point = |along: i32| {
+                let mut point = [0; 3];
+                (point[axis], point[b], point[c]) = (along, at_b, at_c);
+                point
+            };
+            edges.push(
+                json!({"name": format!("{b}:{at_b}|{c}:{at_c}"), "start": point(0),
+                "end": point(10), "mid": point(5), "length": 10.0}),
+            );
+        }
+    }
+    edges
+}
+
+/// The six faces of the same cube, as `model.faces` lists them.
+fn cube_faces() -> Vec<Value> {
+    (0..3)
+        .flat_map(|axis| [0, 10].map(|at| (axis, at)))
+        .map(|(axis, at): (usize, i32)| {
+            let (mut normal, mut point) = ([0; 3], [5; 3]);
+            normal[axis] = if at == 0 { -1 } else { 1 };
+            point[axis] = at;
+            json!({"name": format!("{axis}:{at}"), "area": 100.0, "plane_normal": normal,
+                "point": point})
+        })
+        .collect()
+}
+
 /// Synthetic measurements isolate admission from the installed geometry kernel.
 #[derive(Debug)]
 struct AfterFaceEvaluator {
@@ -33304,6 +33339,11 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
                     vec![body("Replay"), body("Source")]
                 } else { vec![body("Replay")] }, "timeline": []}))
                 }
+                Some("timeline.roll_to") => Ok(json!({})),
+                Some("model.edges") => {
+                    Ok(json!({"body": command["params"]["body"], "edges": cube_edges()}))
+                }
+                Some("model.faces") => Ok(json!({"faces": cube_faces()})),
                 Some("timeline.suppress") => Ok(json!({"suppressed": false})),
                 Some("inspect.compare") => Ok(json!({
                     "a": {"faces": 6},
