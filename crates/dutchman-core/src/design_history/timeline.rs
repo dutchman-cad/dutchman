@@ -30,16 +30,18 @@ pub(super) struct ScopeOrder {
     pub rolled_back: BTreeSet<String>,
 }
 
-// Sketch owners and explicit structural nodes build no body geometry. Their
+// Sketch owners, spreadsheets and explicit structural nodes build no body geometry. Their
 // relative order beside the body timeline does not imply a modeling recipe.
 pub(super) fn independent_group_feature(feature: &Value) -> bool {
     let Some(operation) = feature.pointer("/definition/operation") else {
         return false;
     };
-    matches!(kind(operation), Some("sketch" | "spatial_sketch"))
-        || (kind(operation) == Some("native")
-            && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
-                == Some("tree_node"))
+    matches!(
+        kind(operation),
+        Some("sketch" | "spatial_sketch" | "spreadsheet")
+    ) || (kind(operation) == Some("native")
+        && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
+            == Some("tree_node"))
 }
 
 /// The order of every scope's history. A design of several scopes, one per product
@@ -101,6 +103,32 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 let features: BTreeMap<&str, &Value> = rows(design, "features")
                     .filter_map(|feature| Some((text(feature, "id")?, feature)))
                     .collect();
+                // A stored copy of a datum plane carries no solid state. Let its normal
+                // projection and the mapper validate the plane and its sketch consumers.
+                let plane_features = features
+                    .iter()
+                    .map(|(id, row)| ((*id).to_owned(), (*row).clone()))
+                    .collect();
+                let plane_binders: BTreeSet<&str> = features
+                    .iter()
+                    .filter_map(|(id, row)| {
+                        let operation = row.pointer("/definition/operation")?;
+                        (kind(operation) == Some("stored")
+                            && ["bodies", "tessellations"].iter().all(|key| {
+                                payload(operation)
+                                    .get(key)
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                            })
+                            && super::shape_binder::project(
+                                payload(operation),
+                                id,
+                                &plane_features,
+                            )
+                            .is_some())
+                        .then_some(*id)
+                    })
+                    .collect();
                 let mut modelling = Vec::new();
                 for id in &timelines {
                     if !side_root(&containers, &features, id, 0, &mut BTreeSet::new())? {
@@ -109,20 +137,90 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 }
                 let only = match modelling.as_slice() {
                     [only] => *only,
-                    [] => *timelines.first().ok_or_else(|| format!(
-                        "the scope has {} root containers and only one timeline is projected",
-                        roots.len()
-                    ))?,
-                    [_, extra, ..] => return Err(format!(
-                        "the extra root {extra} carries body-producing or unsupported features; multiple modeling timelines are not supported yet"
-                    )),
+                    [] => *timelines.first().ok_or_else(|| {
+                        format!(
+                            "the scope has {} root containers and only one timeline is projected",
+                            roots.len()
+                        )
+                    })?,
+                    [only, ..] => *only,
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
                 }
+                let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
                 for id in timelines.into_iter().filter(|id| *id != only) {
+                    let start = flat.members.len();
                     if timeline(&containers, id, 0, &mut flat)?.is_some() {
                         return Err(format!("the side root {id} is rolled back"));
+                    }
+                    let members = flat.members.get(start..).unwrap_or_default().to_vec();
+                    if modelling.contains(&id) {
+                        for member in &members {
+                            if features.get(member.as_str()).is_some_and(|feature| {
+                                independent_group_feature(feature)
+                                    || plane_binders.contains(member.as_str())
+                            }) {
+                                continue;
+                            }
+                            flat.refusals.insert(member.clone(), format!(
+                                "the independent root {id} is kept as imported geometry; multiple modeling timelines are not supported yet"
+                            ));
+                        }
+                        root_members.push(members);
+                    }
+                }
+                // Root listing order is not a modeling order. No recipe may read a
+                // feature, owned sketch, or named body produced by another root.
+                for (index, members) in root_members.iter().enumerate() {
+                    let mut identities: BTreeSet<String> = members.iter().cloned().collect();
+                    for sketch in rows(design, "sketches") {
+                        if text(sketch, "owner").is_some_and(|id| identities.contains(id)) {
+                            if let Some(id) = text(sketch, "id") {
+                                identities.insert(id.to_owned());
+                            }
+                        }
+                    }
+                    collect_named_identities(
+                        design.get("names").unwrap_or(&Value::Null),
+                        members,
+                        &mut identities,
+                    );
+                    for other in root_members
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| *n != index)
+                        .map(|(_, m)| m)
+                    {
+                        for id in other {
+                            if features.get(id.as_str()).is_some_and(|feature| {
+                                // Datums and unsupported native recipes in an imported
+                                // secondary root cannot change the primary recipe.
+                                if feature
+                                        .pointer("/definition/operation/kind")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|kind| matches!(kind, "datum" | "native"))
+                                    || feature.pointer("/definition/operation/value/origin/kind").and_then(Value::as_str) == Some("linked")
+                                {
+                                    if index != 0 && !plane_binders.contains(id.as_str()) && ["definition", "inputs", "placement", "driven_by"].iter().any(|key| {
+                                        feature.get(key).is_some_and(|value| references(value, &identities))
+                                    }) {
+                                        flat.refusals.insert(id.clone(),
+                                            "a datum, native recipe, or linked copy reads another root; cross-root modeling order is not supported yet".into());
+                                    }
+                                    return false;
+                                }
+                                ["definition", "inputs", "placement", "driven_by"]
+                                    .iter()
+                                    .any(|key| {
+                                        feature
+                                            .get(key)
+                                            .is_some_and(|value| references(value, &identities))
+                                    })
+                            }) {
+                                return Err(format!("the extra root consumes another root's result at {id}; cross-root modeling order is not supported yet"));
+                            }
+                        }
                     }
                 }
                 for id in groups {
@@ -146,6 +244,55 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     order.members = flat.members;
     order.refusals = flat.refusals;
     Ok(order)
+}
+
+// Names are structured IR data, never native bytes. An entry naming a producer
+// associates its entity identities with that producer for dependency checks.
+fn collect_named_identities(value: &Value, members: &[String], out: &mut BTreeSet<String>) {
+    match value {
+        Value::Array(values) => {
+            let producers = members.iter().cloned().collect();
+            for entry in values {
+                if references(entry, &producers) {
+                    collect_strings(entry, out);
+                }
+            }
+        }
+        Value::Object(values) => {
+            for entry in values.values() {
+                collect_named_identities(entry, members, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_strings(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(id) if id.contains('#') => {
+            out.insert(id.clone());
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_strings(value, out);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                collect_strings(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn references(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(id) => ids.contains(id),
+        Value::Array(values) => values.iter().any(|value| references(value, ids)),
+        Value::Object(values) => values.values().any(|value| references(value, ids)),
+        _ => false,
+    }
 }
 
 /// Prove that a second ordered root cannot change the folded model. Unknown operations

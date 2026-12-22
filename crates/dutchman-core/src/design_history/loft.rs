@@ -1,5 +1,5 @@
 //! Design operands projected for the existing history mapper.
-use super::json::{kind, literal, payload, text};
+use super::json::{at_input, kind, literal, payload, text};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -44,6 +44,7 @@ pub(super) fn project(
             .positions
             .get(feature)
             .ok_or("a loft has no timeline position")?,
+        input_after: plan.input_after(feature),
     };
     let row = normalize(operation, &selections)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
@@ -70,6 +71,8 @@ struct Selections<'a> {
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
     consumer: usize,
+    /// The feature the consumer's stored input state follows.
+    input_after: Option<&'a str>,
 }
 
 impl Selections<'_> {
@@ -102,7 +105,10 @@ impl Selections<'_> {
         {
             return Err("a guide rail of topological edges is not mapped yet".into());
         }
-        if selection.get("at").and_then(kind) != Some("input") {
+        if !selection
+            .get("at")
+            .is_some_and(|at| at_input(at, self.input_after))
+        {
             return Err("a loft section or path is not selected in its input state".into());
         }
         let picks = selection
@@ -173,7 +179,9 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(self.projected.selected(selection, owner));
+                return Ok(super::sketch::whole_loops_as_profiles(
+                    self.projected.selected(selection, owner),
+                ));
             }
             if !path && kind(target) == Some("native") && picks.len() == 1 {
                 return Ok(json!({"kind":"native","value":"design native section"}));

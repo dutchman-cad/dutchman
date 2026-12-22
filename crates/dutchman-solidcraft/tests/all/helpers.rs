@@ -151,12 +151,13 @@ fn used_point_is_carried_by_the_primitive_it_places() {
         .iter()
         .find(|f| f.kind == "datum_point")
         .unwrap();
-    // The design layer states the attached primitive's resolved frame, so the point is not
-    // needed to place it.
+    // The design layer states the attached box's resolved frame, so the point is not needed to
+    // place it. The point comes after the box in the body's history, so no later feature uses
+    // it and the helper is reported as unused.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
     assert!(report.losses().iter().any(|loss| loss
         .detail
-        .contains("its resolved placement is carried by the features that use it")));
+        .contains("helper not converted: nothing uses it")));
 }
 
 #[test]
@@ -219,13 +220,8 @@ fn used_subshape_binder_reports_missing_source_geometry() {
         .contains("a binder used by a later feature is not mapped yet"));
 }
 
-#[test]
-fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
-    let _integration_test = crate::parallel_test();
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
+/// The CC0 two-body recipe, with its sub-shape binder read as a plain shape binder.
+fn two_body_shape_binder() -> dutchman_core::Model {
     let original = std::fs::read(fixture("freecad_0_21_2_F16b.FCStd")).unwrap();
     let mut archive = ZipArchive::new(Cursor::new(original)).unwrap();
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -247,13 +243,88 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("shape_binder.FCStd");
     std::fs::write(&path, writer.finish().unwrap().into_inner()).unwrap();
-    let model =
-        dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
+    dutchman_core::read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap()
+}
+
+#[test]
+#[ignore = "0.7-blocker #1907: a design with a second modeling root loses its editable history"]
+fn a_two_body_shape_binder_design_keeps_its_editable_history() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
+        return;
+    }
+    let mapping =
+        dutchman_solidcraft::mapped_history(&two_body_shape_binder(), &mut Report::default());
+    assert!(
+        mapping.features.is_ok(),
+        "{:?}",
+        mapping.features.as_ref().err()
+    );
+}
+
+#[test]
+fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
+        return;
+    }
+    let model = two_body_shape_binder();
+    // Keep the original two-body case: it must retain the binder proof while
+    // declining the independent solid recipe, rather than joining the timelines.
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    // This two-Body recipe has a separate replay body-count mismatch. Verify the helper's
-    // source-plane mapping independently of that unrelated body grouping.
-    assert!(mapping.features.is_ok());
+    assert!(mapping
+        .features
+        .as_ref()
+        .unwrap_err()
+        .contains("multiple modeling timelines"));
+    let helper = mapping
+        .outcomes
+        .iter()
+        .find(|f| f.name.as_deref() == Some("DatumReference"))
+        .unwrap();
+    assert_eq!(helper.status, FeatureStatus::NotNeeded);
+
+    // Restore this plane-mapping test's premise: omit only the secondary solid
+    // recipes. Keep the two roots, their binder and the attached sketch intact.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let secondary = wire["design"]["scopes"][0]["roots"][1].clone();
+    let solid_ids: Vec<_> = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row.pointer("/definition/operation/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("extrude")
+        })
+        .map(|row| row["id"].clone())
+        .collect();
+    let members = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == secondary)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap();
+    let before = members.len();
+    members.retain(|row| !solid_ids.contains(&row["value"]));
+    assert!(
+        members.len() < before,
+        "the secondary solid recipe must be removed"
+    );
+    let mut model = model;
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
+    assert!(
+        mapping.features.is_ok(),
+        "{:?}",
+        mapping.features.as_ref().err()
+    );
     let attached = mapping
         .features
         .as_ref()

@@ -72,6 +72,11 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
         })
         .collect();
     if users.is_empty() {
+        // Frames consumed only by joints already carry their placements there.
+        // Preserve their existing silent, non-geometric history handling.
+        if super::operation_kind(feature) == Some("datum_frame") {
+            return Ok(Mapped::Nothing);
+        }
         report.push(
             Severity::Info,
             describe(feature),

@@ -189,6 +189,7 @@ impl<'a> Index<'a> {
             id: Option<String>,
             body: Option<String>,
             shell: Option<String>,
+            region: Option<String>,
             produced_by: Option<String>,
             consumed_by: Option<String>,
             input_of: Option<String>,
@@ -210,6 +211,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena {
                         "regions" => identity.body,
+                        "shells" => identity.region,
                         "faces" => identity.shell,
                         "feature_input_topologies" => identity.input_of,
                         "feature_result_topologies" => identity.output_of,
@@ -274,6 +276,7 @@ impl<'a> Index<'a> {
                     }
                     let parent = match arena.as_str() {
                         "regions" => row.get("body"),
+                        "shells" => row.get("region"),
                         "faces" => row.get("shell"),
                         "feature_input_topologies" => row.get("input_of"),
                         "feature_result_topologies" => row.get("output_of"),

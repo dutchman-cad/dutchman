@@ -690,14 +690,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 68];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 56, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 58, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -779,7 +779,7 @@ pub enum VersionGate {
     /// 0.54.0 is the oldest release checked to take both.
     HoleSketchPointSide,
     /// Directed through-all holes that keep their open side with the sketch-point side control.
-    /// New work, so it starts at the oldest release in the support window; older targets keep
+    /// New work, so it starts at the default target, inside the support window; older targets keep
     /// SolidCraft's legacy single placement.
     DirectedThroughHoleSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
@@ -808,7 +808,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
-            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_58_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_60_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -943,10 +943,6 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-    /// Oldest release in the support window for directed through-all hole sides (the window's
-    /// oldest when they were enabled; older releases have since left the window).
-    pub const V0_58_0: Self = Self([0, 58, 0]);
-
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
 
@@ -5738,7 +5734,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 56, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 58, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -6761,6 +6757,33 @@ mod version_tests {
     }
 
     #[test]
+    fn target_069_keeps_068_writer_capabilities() {
+        // SolidCraft 0.69 still opens our format 23 design.
+        let target: SolidCraftVersion = "0.69.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.68.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TwoDistanceFillet,
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -6837,6 +6860,9 @@ mod version_tests {
             ("0.68.0", "current"),
             ("0.68.1", "current"),
             ("0.68.9", "current"),
+            ("0.69.0", "current"),
+            ("0.69.1", "current"),
+            ("0.69.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
