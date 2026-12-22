@@ -110,6 +110,9 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     }
 }
 
+const NO_VERTEX_POSITION: &str =
+    "a to-vertex extrude needs a resolved input vertex position; the source states none";
+
 /// Replace a stored vertex endpoint with its distance from the profile plane.
 /// This uses the witness only as a point, never as a topology resolution.
 pub(super) fn vertex_span(
@@ -136,6 +139,15 @@ pub(super) fn vertex_span(
             .get("inputs")
             .and_then(Value::as_array)
             .ok_or(refused)?;
+        let states_a_point = inputs
+            .iter()
+            .filter_map(|input| input.pointer("/reference/value/picks/value"))
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
+        if !states_a_point {
+            return Err(NO_VERTEX_POSITION.into());
+        }
         let [input] = inputs.as_slice() else {
             return Err(refused.into());
         };
@@ -183,7 +195,7 @@ pub(super) fn vertex_span(
             * sign
             * if reversed { -1.0 } else { 1.0 };
         if !distance.is_finite() || distance <= 0.0 {
-            return Err(refused.into());
+            return Err("its limiting vertex is not along the selected extrude side".into());
         }
         let slot = span.get_mut(key).ok_or(refused)?;
         *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
@@ -1018,10 +1030,32 @@ mod vertex_tests {
             span[key] = point(z);
             let result = vertex_span(&span, [0.0; 3], [0.0, 0.0, 2.0], reversed);
             assert_eq!(result.is_ok(), accepted);
+            if let Err(why) = &result {
+                assert!(why.contains("not along the selected extrude side"), "{why}");
+            }
             if let Ok((mapped, changed)) = result {
                 assert!(changed);
                 assert_eq!(mapped[key]["value"]["value"], 6.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_vertex_without_a_stored_point_names_what_is_missing() {
+        let mut unwitnessed = point(6.0);
+        unwitnessed["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("witness");
+        let mut empty = point(6.0);
+        empty["value"]["inputs"] = json!([]);
+        for limit in [unwitnessed, empty] {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
+            let why = vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false).unwrap_err();
+            assert!(
+                why.contains("needs a resolved input vertex position"),
+                "{why}"
+            );
         }
     }
 
