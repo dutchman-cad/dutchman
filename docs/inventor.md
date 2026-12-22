@@ -369,3 +369,9 @@ and a feature that comes later are refused with separate reasons. When the input
 bodies as well, a Boolean on only some of them stays refused. A Boolean or hole that names several
 features whose bodies cannot be told apart still maps when the names account for every input body
 (docs/history.md).
+
+A first solid sweep, loft, or revolve recorded as a join with unread input targets
+creates a new body only when the shared extrusion timeline proof rules out every
+earlier possible body producer and every stored input body. Earlier shape,
+unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
+their existing handling. Section and path support and replay verification still apply.

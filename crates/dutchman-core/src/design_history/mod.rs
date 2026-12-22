@@ -428,6 +428,22 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    plan.index_input_states();
+    // Read from the states themselves: a state too large to sample has no topology row,
+    // and still holds its bodies.
+    plan.stored_inputs = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                .is_some_and(ops::unread_join_output)
+        })
+        .filter(|id| outputs_index.input_may_hold_bodies(id))
+        .cloned()
+        .collect();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -679,6 +695,12 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// Features whose only input topology holds exactly one body.
+    single_body_inputs: BTreeSet<String>,
+    /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
+    stored_inputs: BTreeSet<String>,
+    /// Features with an earlier possible body producer in their component.
+    after_possible_body: BTreeSet<String>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -739,6 +761,25 @@ impl Plan {
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+    }
+
+    fn index_input_states(&mut self) {
+        let mut states: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+        for state in &self.input_topologies {
+            if let Some(id) = text(state, "input_of") {
+                states
+                    .entry(id)
+                    .and_modify(|only| *only = None)
+                    .or_insert(Some(state));
+            }
+        }
+        self.single_body_inputs = states
+            .into_iter()
+            .filter_map(|(id, state)| {
+                let bodies = state?.get("bodies")?.as_array()?;
+                matches!(bodies.as_slice(), [body] if body.is_string()).then(|| id.to_owned())
+            })
             .collect();
     }
 
@@ -807,10 +848,27 @@ impl Plan {
             .enumerate()
             .map(|(position, id)| (id.clone(), position))
             .collect();
+        let mut after_possible_body = BTreeSet::new();
+        let mut producing = BTreeSet::new();
+        for id in &order.members {
+            let owner = owners.get(id).cloned();
+            if producing.contains(&owner) {
+                after_possible_body.insert(id.clone());
+            }
+            let operation = features
+                .get(id)
+                .and_then(|feature| feature.pointer("/definition/operation"));
+            if !matches!(operation.and_then(kind), Some("sketch" | "datum")) {
+                producing.insert(owner);
+            }
+        }
         Ok(Self {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            single_body_inputs: BTreeSet::new(),
+            stored_inputs: BTreeSet::new(),
+            after_possible_body,
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
