@@ -6237,7 +6237,7 @@ mod tests {
     }
 
     #[test]
-    fn native_canvases_are_not_needed_and_history_continues() {
+    fn a_native_row_is_not_skipped_for_being_called_a_canvas() {
         let model = with(
             cube(),
             vec![
@@ -6252,7 +6252,7 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. The
+        // Another source's kind of this name is not proven to build nothing. The
         // refusal names the feature once and includes its typed kind.
         assert_eq!(
             mapping.result.unwrap_err(),

@@ -928,7 +928,22 @@ impl Plan {
         };
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
-        if matches!(kind(operation), Some("joint" | "rigid_group")) {
+        // A joint the reader typed but could not decode is one of them: the assembly mapper
+        // reports it too, but a part without an assembly has only this note.
+        let unstated_joint = kind(operation) == Some("unresolved")
+            && matches!(
+                text(payload(operation), "family"),
+                Some("joint" | "rigid_group")
+            );
+        if unstated_joint {
+            report.push_coded(
+                Severity::Degraded,
+                &header.name,
+                "design-history/joint-not-stated",
+                "left out: the source states no definition for this joint, which changes no body",
+            );
+        }
+        if unstated_joint || matches!(kind(operation), Some("joint" | "rigid_group")) {
             let mut row = out.row(&header);
             set_operation(
                 &mut row,
