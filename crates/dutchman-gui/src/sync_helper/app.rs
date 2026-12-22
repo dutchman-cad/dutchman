@@ -42,7 +42,7 @@ pub fn parse_add(args: &[OsString]) -> Option<(PathBuf, PathBuf)> {
 
 /// Adds the folders to the shared state, turned on, as the window's Start button does.
 pub fn add_folders(state_file: &Path, source: &Path, output: &Path) -> Result<(), String> {
-    let locale = crate::i18n::current_locale();
+    let locale = crate::i18n::chosen_locale();
     let (source, output) =
         super::window::check(locale, &source.to_string_lossy(), &output.to_string_lossy())?;
     super::window::start(locale, state_file, source, output)

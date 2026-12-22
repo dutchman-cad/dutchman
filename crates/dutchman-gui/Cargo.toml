@@ -24,6 +24,9 @@ default = ["freecad"]
 freecad = ["dutchman/freecad"]
 
 [dependencies]
+# Checks that a system font can draw Chinese before egui is given it (Apache-2.0; egui's own
+# font parser, so it adds no code).
+ab_glyph = "0.2"
 arboard = { version = "3.7", default-features = false }
 percent-encoding = "2.3"
 url = "2.5"
@@ -45,6 +48,8 @@ log = "0.4"
 flate2 = "1"
 getrandom.workspace = true
 tempfile.workspace = true
+# Reads a system font's family names and weights (MIT OR Apache-2.0; already under ab_glyph).
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 zip.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 roxmltree.workspace = true

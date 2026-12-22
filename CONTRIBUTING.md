@@ -313,7 +313,8 @@ ignore the hook. Without the variable, writes proceed normally.
 ### Desktop control text
 
 Keep button labels and column headers in every catalog language within **43 Unicode characters**
-(`str::chars().count()`, not UTF-8 bytes). The longest current
+(`str::chars().count()`, not UTF-8 bytes); a Chinese character or full-width punctuation
+mark counts as two, because it is about twice as wide. The longest current
 label, the German **In CAD Lifeboat öffnen (ohne API-Schlüssel)**, is exactly 43 characters.
 The `button_and_column_header_strings_stay_within_length_budget` test in
 `crates/dutchman-gui/src/i18n.rs` checks the control inventory in every language,

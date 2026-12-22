@@ -452,6 +452,7 @@ impl eframe::App for Window {
         theme::apply_shared(ctx, &self.state);
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         egui::CentralPanel::default().show(ctx, |ui| {
+            crate::cjk::notice(ui);
             if !self.adding {
                 egui::ScrollArea::vertical().show(ui, |ui| self.status(ui));
                 if let Some(error) = &self.error {

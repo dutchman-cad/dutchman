@@ -1280,6 +1280,8 @@ texts! {
     ShowActivity => "activity.show",
 
     CheckDetails => "check.details" [memory, time],
+
+    NoChineseFont => "language.no_chinese_font",
 }
 
 /// A language the app has a catalog for.
@@ -1296,6 +1298,9 @@ pub(crate) enum Locale {
     /// Brazilian Portuguese, a draft until a native speaker has reviewed it
     /// (`locales/languages.json`).
     PtBr,
+    /// Simplified Chinese, a draft until a native speaker has reviewed it
+    /// (`locales/languages.json`).
+    ZhCn,
     /// Synthetic language whose entire catalog is pending; never available in the app.
     #[cfg(test)]
     Pending,
@@ -1303,8 +1308,14 @@ pub(crate) enum Locale {
 
 impl Locale {
     /// Every language with a catalog.
-    pub(crate) const ALL: &'static [Locale] =
-        &[Locale::En, Locale::De, Locale::Fr, Locale::Es, Locale::PtBr];
+    pub(crate) const ALL: &'static [Locale] = &[
+        Locale::En,
+        Locale::De,
+        Locale::Fr,
+        Locale::Es,
+        Locale::PtBr,
+        Locale::ZhCn,
+    ];
 
     /// The tag its catalog files are named after.
     pub(crate) fn tag(self) -> &'static str {
@@ -1314,16 +1325,22 @@ impl Locale {
             Locale::Fr => "fr",
             Locale::Es => "es",
             Locale::PtBr => "pt-BR",
+            Locale::ZhCn => "zh-CN",
             #[cfg(test)]
             Locale::Pending => "pending",
         }
     }
 
     /// The language of a tag such as `fr`, `es-MX`, `de_AT`, or `pt_PT.UTF-8`; the region does
-    /// not matter, so European Portuguese gets the Brazilian catalog.
+    /// not matter, so European Portuguese gets the Brazilian catalog. Chinese is the exception:
+    /// the catalog is Simplified, so a tag for Traditional Chinese selects nothing.
     fn from_tag(tag: &str) -> Option<Locale> {
         let tag = tag.split(['.', '@']).next()?;
-        let language = tag.split(['-', '_']).next()?;
+        let mut subtags = tag.split(['-', '_']);
+        let language = subtags.next()?;
+        if language.eq_ignore_ascii_case("zh") && is_traditional(&subtags.collect::<Vec<_>>()) {
+            return None;
+        }
         Locale::ALL.iter().copied().find(|locale| {
             let own = locale.tag().split('-').next().unwrap_or_default();
             own.eq_ignore_ascii_case(language)
@@ -1334,18 +1351,47 @@ impl Locale {
         match self {
             #[cfg(test)]
             Locale::Pending => '.',
-            Locale::En => '.',
+            Locale::En | Locale::ZhCn => '.',
             Locale::De | Locale::Fr | Locale::Es | Locale::PtBr => ',',
         }
     }
 }
 
-/// The colon between a label and what follows it. French sets a no-break space before it.
+/// Whether the subtags after `zh` mean Traditional Chinese: the script `Hant`, or, with no
+/// script, a region that writes it.
+fn is_traditional(subtags: &[&str]) -> bool {
+    let has = |name: &str| subtags.iter().any(|tag| tag.eq_ignore_ascii_case(name));
+    has("Hant") || (!has("Hans") && (has("TW") || has("HK") || has("MO")))
+}
+
+/// Whether a character is a Chinese one or full-width punctuation, which takes no space beside
+/// another and about twice the width of a Latin letter.
+pub(crate) fn is_wide(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{303f}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ff00}'..='\u{ff60}'
+    )
+}
+
+/// The colon between a label and what follows it. French sets a no-break space before it, and
+/// Chinese writes a full-width one with no space after.
 pub(crate) fn colon(locale: Locale) -> &'static str {
-    if locale == Locale::Fr {
-        "\u{a0}: "
+    match locale {
+        Locale::Fr => "\u{a0}: ",
+        Locale::ZhCn => "\u{ff1a}",
+        _ => ": ",
+    }
+}
+
+/// What stands between the items of a list.
+pub(crate) fn list_separator(locale: Locale) -> &'static str {
+    if locale == Locale::ZhCn {
+        "\u{3001}"
     } else {
-        ": "
+        ", "
     }
 }
 
@@ -1357,7 +1403,7 @@ pub(crate) fn join_and<S: AsRef<str>>(locale: Locale, items: &[S]) -> String {
     let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
     match items.split_last() {
         Some((last, rest)) if !rest.is_empty() => {
-            let rest = rest.join(", ");
+            let rest = rest.join(list_separator(locale));
             // Spanish "y" becomes "e" before a word that starts with the same sound.
             if locale == Locale::Es && starts_with_i_sound(last) {
                 std::format!("{rest} e {last}")
@@ -1386,7 +1432,7 @@ pub(crate) fn calls_text(locale: Locale, calls: u32) -> String {
     match locale {
         #[cfg(test)]
         Locale::Pending => text,
-        Locale::En => text,
+        Locale::En | Locale::ZhCn => text,
         Locale::De | Locale::Es | Locale::PtBr => text.replace(',', "."),
         Locale::Fr => text.replace(',', "\u{a0}"),
     }
@@ -1423,6 +1469,7 @@ struct Catalogs {
     fr: Translation,
     es: Translation,
     pt_br: Translation,
+    zh_cn: Translation,
 }
 
 impl Catalogs {
@@ -1433,6 +1480,7 @@ impl Catalogs {
             Locale::Fr => Some(&self.fr),
             Locale::Es => Some(&self.es),
             Locale::PtBr => Some(&self.pt_br),
+            Locale::ZhCn => Some(&self.zh_cn),
             #[cfg(test)]
             Locale::Pending => {
                 static PENDING: OnceLock<Translation> = OnceLock::new();
@@ -1451,6 +1499,7 @@ const DE_PENDING: &str = include_str!("../locales/de.pending.json");
 const FR: &str = include_str!("../locales/fr.json");
 const ES: &str = include_str!("../locales/es.json");
 const PT_BR: &str = include_str!("../locales/pt-BR.json");
+pub(crate) const ZH_CN: &str = include_str!("../locales/zh-CN.json");
 
 fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -1466,6 +1515,7 @@ fn catalogs() -> &'static Catalogs {
         fr: translation(FR, "{}"),
         es: translation(ES, "{}"),
         pt_br: translation(PT_BR, "{}"),
+        zh_cn: translation(ZH_CN, "{}"),
     })
 }
 
@@ -1512,15 +1562,32 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
             out.push_str(after);
             return out;
         };
+        rest = tail;
         match values.iter().find(|(key, _)| *key == name) {
-            Some((_, value)) => out.push_str(value),
+            Some((_, value)) => {
+                // Chinese has no space between two Chinese characters: a space the template
+                // puts beside a value goes when the value turns out to be Chinese too. The
+                // value itself is never changed.
+                if value.starts_with(is_wide)
+                    && out
+                        .strip_suffix(' ')
+                        .is_some_and(|before| before.ends_with(is_wide))
+                {
+                    out.pop();
+                }
+                out.push_str(value);
+                if value.ends_with(is_wide) {
+                    if let Some(after) = tail.strip_prefix(' ').filter(|a| a.starts_with(is_wide)) {
+                        rest = after;
+                    }
+                }
+            }
             None => {
                 out.push('{');
                 out.push_str(name);
                 out.push('}');
             }
         }
-        rest = tail;
     }
     out.push_str(rest);
     out
@@ -1583,8 +1650,17 @@ pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
     }
 }
 
-/// Explicit app language override; LANG does not select Dutchman's UI language.
+/// The language the app is in: the chosen one, except that Chinese needs a font from the
+/// computer and is English without one.
 pub(crate) fn current_locale() -> Locale {
+    match chosen_locale() {
+        Locale::ZhCn if crate::cjk::font().is_none() => Locale::En,
+        locale => locale,
+    }
+}
+
+/// Explicit app language override; LANG does not select Dutchman's UI language.
+pub(crate) fn chosen_locale() -> Locale {
     std::env::var("DUTCHMAN_LANGUAGE")
         .ok()
         .and_then(|tag| Locale::from_tag(&tag))
@@ -1956,8 +2032,10 @@ fn rest_imported_in(locale: Locale, source: &str) -> Option<String> {
                 continue;
             }
             let sentence = filled(locale, id, &values);
+            // A Chinese sentence ends in a full-width stop, which takes no space after it.
+            let gap = if locale == Locale::ZhCn { "" } else { " " };
             let tail = reason.map_or_else(String::new, |reason| {
-                std::format!(" {from}{}{reason}", colon(locale))
+                std::format!("{gap}{from}{}{reason}", colon(locale))
             });
             return Some(match part {
                 Some(part) => std::format!("{part}{}{sentence}{tail}", colon(locale)),
@@ -2679,10 +2757,11 @@ mod tests {
         for &locale in Locale::ALL {
             for control in controls {
                 let label = text(locale, control);
-                let length = label.chars().count();
+                // A Chinese character is about as wide as two Latin letters.
+                let length: usize = label.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum();
                 assert!(
                     length <= MAX_CHARS,
-                    "{locale:?}: {} has {length} characters (limit {MAX_CHARS}): {label:?}; shorten the control text and review its rendered fit",
+                    "{locale:?}: {} is as wide as {length} Latin characters (limit {MAX_CHARS}): {label:?}; shorten the control text and review its rendered fit",
                     control.id()
                 );
             }
@@ -2700,6 +2779,7 @@ mod tests {
             (Locale::Fr, FR, "{}"),
             (Locale::Es, ES, "{}"),
             (Locale::PtBr, PT_BR, "{}"),
+            (Locale::ZhCn, ZH_CN, "{}"),
         ]
     }
 
@@ -2744,11 +2824,27 @@ mod tests {
             ("pt-BR", Locale::PtBr),
             ("pt_BR.UTF-8", Locale::PtBr),
             ("pt-PT", Locale::PtBr),
+            ("zh", Locale::ZhCn),
+            ("zh-CN", Locale::ZhCn),
+            ("zh_CN.UTF-8", Locale::ZhCn),
+            ("zh-Hans", Locale::ZhCn),
+            ("zh-Hans-HK", Locale::ZhCn),
+            ("zh-SG", Locale::ZhCn),
             ("en-GB", Locale::En),
         ] {
             assert_eq!(Locale::from_tag(tag), Some(locale), "{tag}");
         }
-        for tag in ["", "it", "french", "pending"] {
+        for tag in [
+            "",
+            "it",
+            "french",
+            "pending",
+            "zh-TW",
+            "zh_HK.UTF-8",
+            "zh-MO",
+            "zh-Hant",
+            "zh-Hant-CN",
+        ] {
             assert_eq!(Locale::from_tag(tag), None, "{tag}");
         }
     }
@@ -2776,6 +2872,24 @@ mod tests {
     }
 
     #[test]
+    fn chinese_lists_and_values_take_no_space_between_chinese_characters() {
+        assert_eq!(
+            join_and(Locale::ZhCn, &["Inventor", "Fusion", "Creo"]),
+            "Inventor\u{3001}Fusion 和 Creo"
+        );
+        assert_eq!(join_and(Locale::ZhCn, &["零件", "草图"]), "零件和草图");
+        let values = [("memory", "约 2.5 GB"), ("name", "plate.f3d")];
+        assert_eq!(fill("需要 {memory} 内存", &values), "需要约 2.5 GB 内存");
+        assert_eq!(fill("转换 {name} 完成", &values), "转换 plate.f3d 完成");
+        assert_eq!(
+            fill("在 {wait} 继续", &[("wait", "约一分钟后")]),
+            "在约一分钟后继续"
+        );
+        // A space inside a value is the value's own.
+        assert_eq!(fill("打开{name}", &[("name", "支 架")]), "打开支 架");
+    }
+
+    #[test]
     fn call_counts_use_the_language_thousands_separator() {
         for (locale, expected) in [
             (Locale::En, "2,500"),
@@ -2783,6 +2897,7 @@ mod tests {
             (Locale::Fr, "2\u{a0}500"),
             (Locale::Es, "2.500"),
             (Locale::PtBr, "2.500"),
+            (Locale::ZhCn, "2,500"),
         ] {
             assert_eq!(calls_text(locale, 2500), expected);
             assert_eq!(calls_text(locale, 24), "24");
@@ -2798,7 +2913,7 @@ mod tests {
         );
         assert_eq!(check_text_in(Locale::En, source), source);
         // The expected text comes from the catalog: a draft may still show English here.
-        for locale in [Locale::Fr, Locale::Es, Locale::PtBr] {
+        for locale in [Locale::Fr, Locale::Es, Locale::PtBr, Locale::ZhCn] {
             let memory = format(
                 locale,
                 Text::EstimateAbout,
@@ -2829,7 +2944,7 @@ mod tests {
         assert_eq!(colon(Locale::En), ": ");
         let geometry = text(Locale::En, Text::ResultGeometry);
         let reads = text(Locale::En, Text::FormatReadsGeometry);
-        for locale in [Locale::Fr, Locale::Es, Locale::PtBr] {
+        for locale in [Locale::Fr, Locale::Es, Locale::PtBr, Locale::ZhCn] {
             assert_eq!(
                 result_text_in(locale, &std::format!("body: {geometry}")),
                 std::format!(

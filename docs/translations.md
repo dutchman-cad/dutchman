@@ -1,7 +1,8 @@
 # Translating the desktop app
 
-The desktop app has English and German catalogs, and first drafts in French, Spanish, and Brazilian
-Portuguese that await review by native speakers (see [Draft languages](#draft-languages)). German covers every
+The desktop app has English and German catalogs, and first drafts in French, Spanish, Brazilian
+Portuguese, and Simplified Chinese that await review by native speakers (see
+[Draft languages](#draft-languages)). German covers every
 `Text` key, including update, privacy, Onshape, Fusion export, diagnosis, and reporting dialogs.
 The conversion page uses the catalogs for its controls, file dialogs, headings,
 buttons, and tooltips. Product and format names remain unchanged. Numeric values
@@ -10,14 +11,17 @@ strings do not.
 
 ## Choosing a language
 
-Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, `es`, or `pt-BR`. A region after it, as in `de-AT`,
+Set `DUTCHMAN_LANGUAGE` to `de`, `fr`, `es`, `pt-BR`, or `zh-CN`. A region after it, as in `de-AT`,
 `fr-CA`, or `es-MX`, selects the same language, as does a POSIX form such as `pt_BR.UTF-8` or `de.UTF-8`.
-`pt` and `pt-PT` also select Brazilian Portuguese, the only Portuguese catalog. Without the variable the app is in English: the system's
+`pt` and `pt-PT` also select Brazilian Portuguese, the only Portuguese catalog.
+`zh`, `zh-Hans`, `zh-SG`, and `zh_CN.UTF-8` select Simplified Chinese. `zh-TW`, `zh-HK`,
+`zh-MO`, and `zh-Hant` select nothing, so the app stays in English: there is no Traditional
+Chinese catalog yet. Without the variable the app is in English: the system's
 language (`LANG`) does not choose one. Where this page says that German shows an entry or a
 dialog, the other languages do the same from their own catalogs.
 
 Each language also has its own list wording ("A, B und C", "A, B et C", "A, B y C",
-"A, B e C"), thousands
+"A, B e C", "A、B 和 C"), thousands
 separator for Onshape API call counts, and estimate units (French writes Go and Mo). French sets
 a no-break space before `:`, `;`, `?`, and `!`, and inside « ».
 
@@ -70,6 +74,25 @@ every `Text` key and verify placeholder names. Historical fallback tests use a
 synthetic, test-only locale with every entry pending; German UI tests exercise
 the real translated catalog. Add new widget text to the catalogs rather than leaving it as
 a literal. Short labels and wrapping explanations help the 1280×800 window fit.
+
+## Chinese fonts
+
+Neither the app's fonts nor egui's defaults have Chinese characters, and a font that does is
+larger than the rest of the download, so the app uses one the computer has. It looks only when
+Chinese is selected, and only in a process that draws a window: on Windows for Microsoft YaHei,
+DengXian, SimHei, or SimSun; on macOS for Hiragino Sans GB, Heiti, Songti, Arial Unicode, or
+PingFang; on Linux for what `fc-match` answers within two seconds, then for Noto Sans CJK,
+WenQuanYi, or Droid Sans Fallback in their usual folders. A font is used only if it draws every
+Chinese character and full-width mark in the Chinese catalog.
+
+The app draws a variable font at its default weight. Some, such as the variable Noto Sans CJK,
+default to hairline thin, so such a font is used only when there is no other: thin Chinese can
+still be read. The font is added behind the app's own, which still draw Latin text. With none
+found, the app is in English and says why at the top of its window.
+
+In Chinese text, one space separates Chinese characters from Latin letters, digits, and
+placeholders, and there is none beside full-width punctuation. Write the space around a
+placeholder; the app drops it when the value put there is itself Chinese.
 
 ## The files
 
@@ -133,46 +156,48 @@ yet. It may have been written without one, so expect wrong terms and unnatural s
 `DUTCHMAN_LANGUAGE`, and it may lag behind the English: a missing or older translation is
 listed by the check, never a failure.
 
-French, Spanish, and Brazilian Portuguese are drafts. French addresses the reader as *vous*.
-Spanish is neutral, with *usted* or impersonal wording. Portuguese uses *você* and Brazilian CAD
-vocabulary. All keep product names, format names, and the menu names of other programs as
-written.
+French, Spanish, Brazilian Portuguese, and Simplified Chinese are drafts. French addresses the
+reader as *vous*. Spanish is neutral, with *usted* or impersonal wording. Portuguese uses
+*você* and Brazilian CAD vocabulary. Chinese uses the terms of SolidWorks's Chinese version,
+addresses the reader as 您, and uses full-width punctuation. All keep product names, format
+names, and the menu names of other programs as written.
 
-| English | French | Spanish | Portuguese (Brazil) |
-| --- | --- | --- | --- |
-| design | conception | diseño | design |
-| part | pièce | pieza | peça |
-| body | corps | cuerpo | corpo |
-| feature, feature history | fonction, historique des fonctions | operación, historial de operaciones | recurso, histórico de recursos |
-| sketch | esquisse | croquis | esboço |
-| joint | liaison | unión | junta |
-| mate | contrainte | relación de posición | posicionamento |
-| assembly | assemblage | ensamblaje | montagem |
-| add-in | complément | complemento | suplemento |
-| circuit board | circuit imprimé, carte | placa de circuito, placa | placa de circuito, placa |
-| output folder | dossier de sortie | carpeta de destino | pasta de saída |
-| report (noun) | rapport | informe | relatório |
-| settings | paramètres | configuración | configurações |
-| update | mise à jour, mettre à jour | actualización, actualizar | atualização, atualizar |
-| count (statistics) | décompte | recuento | contagem |
-| direct message | message privé | mensaje directo | mensagem direta |
+| English | French | Spanish | Portuguese (Brazil) | Chinese (Simplified) |
+| --- | --- | --- | --- | --- |
+| design | conception | diseño | design | 设计 |
+| part | pièce | pieza | peça | 零件 |
+| body | corps | cuerpo | corpo | 实体 |
+| feature, feature history | fonction, historique des fonctions | operación, historial de operaciones | recurso, histórico de recursos | 特征、特征历史 |
+| sketch | esquisse | croquis | esboço | 草图 |
+| joint | liaison | unión | junta | 联接 |
+| mate | contrainte | relación de posición | posicionamento | 配合 |
+| assembly | assemblage | ensamblaje | montagem | 装配体 |
+| add-in | complément | complemento | suplemento | 插件 |
+| circuit board | circuit imprimé, carte | placa de circuito, placa | placa de circuito, placa | 电路板 |
+| output folder | dossier de sortie | carpeta de destino | pasta de saída | 输出文件夹 |
+| report (noun) | rapport | informe | relatório | 报告 |
+| settings | paramètres | configuración | configurações | 设置 |
+| update | mise à jour, mettre à jour | actualización, actualizar | atualização, atualizar | 更新 |
+| count (statistics) | décompte | recuento | contagem | 计数 |
+| direct message | message privé | mensaje directo | mensagem direta | 私信 |
 
-Modeling and interface terms in the newer catalog, as SolidWorks and Fusion use them in Brazil:
+Modeling and interface terms in the two newer catalogs:
 
-| English | Portuguese (Brazil) |
-| --- | --- |
-| extrude, fillet, chamfer, shell | extrusão, filete, chanfro, casca |
-| thread | rosca |
-| dimension | cota |
-| timeline | linha do tempo |
-| release (a published version) | versão |
-| source file (never bare "origem", the CAD origin) | arquivo de origem |
-| circuit board component | componente |
-| private (sending) | de forma privada |
+| English | Portuguese (Brazil) | Chinese (Simplified) |
+| --- | --- | --- |
+| extrude, fillet, chamfer, shell | extrusão, filete, chanfro, casca | 拉伸、圆角、倒角、抽壳 |
+| thread | rosca | 螺纹 |
+| dimension | cota | 尺寸 |
+| timeline | linha do tempo | 时间线 |
+| release (a published version) | versão | 发布版本 |
+| source file (never bare "origem", the CAD origin) | arquivo de origem | 源文件 |
+| circuit board component | componente | 元件 |
+| private (sending) | de forma privada | 私密 |
 
 To review a draft as a native speaker:
 
-1. Run the app with `DUTCHMAN_LANGUAGE=fr` (or `es`, or `pt-BR`) and go through the windows you can reach.
+1. Run the app with `DUTCHMAN_LANGUAGE=fr` (or `es`, `pt-BR`, or `zh-CN`) and go through the
+   windows you can reach.
 2. Read the whole of `<tag>.json`, including the messages you cannot easily reach. Each entry
    shows the English beside the translation.
 3. Correct what is wrong, translate what `python3 scripts/check-german-ui.py` lists for the

@@ -1,0 +1,4234 @@
+{
+  "send_to_app.design_unreadable": {
+    "source": "Cannot read this file as a SolidCraft design. Check that the file exists, is readable, and was saved as a design in SolidCraft, then send it again.",
+    "text": "无法将此文件作为 SolidCraft 设计读取。请确认该文件存在、可读取，并且是在 SolidCraft 中另存的设计，然后重新发送。"
+  },
+  "send_to_app.design_not_supported": {
+    "source": "This SolidCraft container format is not supported yet. Update Dutchman, then send the design again.",
+    "text": "暂不支持此 SolidCraft 容器格式。请更新 Dutchman，然后重新发送该设计。"
+  },
+  "drop_zone.boards": {
+    "source": "Circuit boards: {programs}",
+    "text": "电路板：{programs}"
+  },
+  "formats.list_and": {
+    "source": "{programs} and {last}",
+    "text": "{programs} 和 {last}"
+  },
+  "onshape.link_keys": {
+    "source": "Choose how to open this Onshape link below: without an API key, or with your own Onshape API keys.",
+    "text": "请在下方选择打开此 Onshape 链接的方式：不使用 API 密钥，或使用您自己的 Onshape API 密钥。"
+  },
+  "diagnose.title": {
+    "source": "Diagnose this file",
+    "text": "诊断此文件"
+  },
+  "diagnose.works_locally": {
+    "source": "Works locally. Keep the original and local-key.json private.",
+    "text": "在本地运行。请妥善保管原文件和 local-key.json，不要外传。"
+  },
+  "diagnose.resumes_from_checkpoint": {
+    "source": "A stopped run resumes from its checkpoint when you choose Diagnose this file again.",
+    "text": "中断的运行会在您再次选择“诊断此文件”时从检查点继续。"
+  },
+  "diagnose.starting": {
+    "source": "Starting or resuming the local diagnosis…",
+    "text": "正在开始或继续本地诊断…"
+  },
+  "diagnose.choose_small_file": {
+    "source": "Choose your small rebuilt file",
+    "text": "选择您重建的小文件"
+  },
+  "diagnose.resume": {
+    "source": "Resume diagnosis",
+    "text": "继续诊断"
+  },
+  "diagnose.check_small_file": {
+    "source": "Check my small file",
+    "text": "检查我的小文件"
+  },
+  "diagnose.make_report": {
+    "source": "Make the report",
+    "text": "生成报告"
+  },
+  "diagnose.report_ready": {
+    "source": "The ZIP contains the small file's geometry. Review it before choosing where to send it. Nothing was sent.",
+    "text": "ZIP 中包含该小文件的几何数据。请先检查内容，再决定发送到哪里。尚未发送任何内容。"
+  },
+  "diagnose.open_folder": {
+    "source": "Open diagnosis folder",
+    "text": "打开诊断文件夹"
+  },
+  "diagnose.close": {
+    "source": "Close",
+    "text": "关闭"
+  },
+  "report_panel.copy_report": {
+    "source": "Copy report",
+    "text": "复制报告"
+  },
+  "report_panel.question": {
+    "source": "Is there a problem? Is something missing?",
+    "text": "有问题吗？缺了什么吗？"
+  },
+  "report_panel.about": {
+    "source": "About {name}",
+    "text": "关于 {name}"
+  },
+  "report_panel.no_file_intro": {
+    "source": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
+    "text": "请在转换之前或之后在 Discord 上告诉我们。GitHub issue 是备用渠道。"
+  },
+  "report_panel.running_intro": {
+    "source": "Taking a long time, or stuck? Tell us while it runs.",
+    "text": "耗时太长或卡住了？请在它运行时告诉我们。"
+  },
+  "report_panel.private_attachment": {
+    "source": "Private attachment: {name} (bundle)",
+    "text": "私密附件：{name}（数据包）"
+  },
+  "report_panel.step_hint": {
+    "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
+    "text": "同一设计、同一版本且零件位置相同的 STEP 导出文件，可让我们检查每个零件。"
+  },
+  "report_panel.dm_general": {
+    "source": "Paste the message and say what's wrong.",
+    "text": "粘贴这条消息，并说明哪里有问题。"
+  },
+  "report_panel.join_done": {
+    "source": "The invite opened in your browser. Then go to step 2.",
+    "text": "邀请页面已在浏览器中打开。然后转到第 2 步。"
+  },
+  "report_panel.dm_done_drag": {
+    "source": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
+    "text": "已复制。请粘贴到私信中，说明哪里有问题，然后把文件拖进去。"
+  },
+  "report_panel.dm_done_link": {
+    "source": "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
+    "text": "已复制。请粘贴到私信中并说明哪里有问题；Dutchy 会回复一个上传链接。"
+  },
+  "report_panel.dm_done": {
+    "source": "Copied. Paste it into the DM and say what's wrong.",
+    "text": "已复制。请粘贴到私信中并说明哪里有问题。"
+  },
+  "report_panel.github_opened": {
+    "source": "The GitHub form opened in your browser. Never attach the design.",
+    "text": "GitHub 表单已在浏览器中打开。切勿附上设计文件。"
+  },
+  "report_panel.not_on_discord": {
+    "source": "Not on Discord?",
+    "text": "不使用 Discord？"
+  },
+  "report_panel.cloud_report": {
+    "source": "Review and send report",
+    "text": "检查并发送报告"
+  },
+  "report_panel.cloud_report_wait": {
+    "source": "Available when this file finishes",
+    "text": "此文件处理完成后可用"
+  },
+  "report_panel.more": {
+    "source": "More",
+    "text": "更多"
+  },
+  "report_panel.updates_copied": {
+    "source": "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the code on its own in Dutchy's DM to get updates on this report.",
+    "text": "已复制认领码。如果尚未加入我们的 Discord，请先加入（第 1 步），然后在给 Dutchy 的私信中单独粘贴该认领码，即可接收此报告的进展。"
+  },
+  "doctor.title": {
+    "source": "Check a folder",
+    "text": "检查文件夹"
+  },
+  "doctor.folder_dialog_title": {
+    "source": "Check a folder",
+    "text": "检查文件夹"
+  },
+  "doctor.intro": {
+    "source": "Convert and check locally. Completed folder checks resume when you run them again.",
+    "text": "在本地转换并检查。再次运行时，已完成的文件夹检查会接着进行。"
+  },
+  "doctor.privacy": {
+    "source": "Only report.json is anonymous. Keep converted designs and all other output private.",
+    "text": "只有 report.json 是匿名的。请妥善保管转换后的设计和所有其他输出，不要外传。"
+  },
+  "doctor.choose_folder": {
+    "source": "Choose folder…",
+    "text": "选择文件夹…"
+  },
+  "doctor.concurrent_designs": {
+    "source": "Concurrent designs",
+    "text": "同时处理的设计数"
+  },
+  "doctor.total_memory": {
+    "source": "Total memory (MiB)",
+    "text": "总内存 (MiB)"
+  },
+  "doctor.add_matching_step": {
+    "source": "Add matching STEP",
+    "text": "添加对应的 STEP"
+  },
+  "doctor.step_dialog_title": {
+    "source": "Add matching STEP",
+    "text": "添加对应的 STEP"
+  },
+  "doctor.step_filter": {
+    "source": "STEP export",
+    "text": "STEP 导出文件"
+  },
+  "doctor.matching_step_path": {
+    "source": "Matching STEP: {path}",
+    "text": "对应的 STEP：{path}"
+  },
+  "doctor.part_to_check": {
+    "source": "Part to check",
+    "text": "要检查的零件"
+  },
+  "doctor.start": {
+    "source": "Start local checks",
+    "text": "开始本地检查"
+  },
+  "doctor.back": {
+    "source": "Back to conversion",
+    "text": "返回转换"
+  },
+  "doctor.checking": {
+    "source": "Checking locally…",
+    "text": "正在本地检查…"
+  },
+  "doctor.progress": {
+    "source": "Checked {done} of {total} designs",
+    "text": "已检查 {done} 个设计，共 {total} 个"
+  },
+  "doctor.finished": {
+    "source": "Checks finished. Review findings; nothing was sent.",
+    "text": "检查完成。请查看结果；尚未发送任何内容。"
+  },
+  "doctor.target_part": {
+    "source": "Target part {number}",
+    "text": "目标零件 {number}"
+  },
+  "doctor.file_status": {
+    "source": "File {number}: {status}",
+    "text": "文件 {number}：{status}"
+  },
+  "doctor.status_needs_review": {
+    "source": "Needs review",
+    "text": "需要复核"
+  },
+  "doctor.status_incomplete": {
+    "source": "Incomplete",
+    "text": "不完整"
+  },
+  "doctor.status_converted": {
+    "source": "Converted",
+    "text": "已转换"
+  },
+  "doctor.placements": {
+    "source": "{placed} of {placements} placements placed; {placed_empty} placed empty; {left_out} left out",
+    "text": "共 {placements} 处放置，已放置 {placed} 处；放置为空 {placed_empty} 处；略去 {left_out} 处"
+  },
+  "doctor.comparison_step": {
+    "source": "Matching STEP",
+    "text": "对应的 STEP"
+  },
+  "doctor.comparison_geometry": {
+    "source": "Stored geometry versus conversion",
+    "text": "存储的几何与转换结果对比"
+  },
+  "doctor.advisory": {
+    "source": "Advisory: confirm differences before making a report. Body numbers may differ from assembly part numbers.",
+    "text": "提示：生成报告前请先确认差异。实体编号可能与装配体中的零件序号不同。"
+  },
+  "doctor.measurements_unavailable": {
+    "source": "Measurements unavailable. Check the matching export and installed SolidCraft CLI.",
+    "text": "无法获得测量结果。请检查对应的导出文件和已安装的 SolidCraft CLI。"
+  },
+  "doctor.unmatched_reference": {
+    "source": "Unmatched reference",
+    "text": "未匹配的参考"
+  },
+  "doctor.body": {
+    "source": "Body {number}",
+    "text": "实体 {number}"
+  },
+  "doctor.body_status": {
+    "source": "{body}: {status}",
+    "text": "{body}：{status}"
+  },
+  "doctor.review_difference": {
+    "source": "Review difference",
+    "text": "复核差异"
+  },
+  "doctor.measurements_incomplete": {
+    "source": "Measurements incomplete",
+    "text": "测量不完整"
+  },
+  "doctor.within_thresholds": {
+    "source": "Within thresholds",
+    "text": "在阈值范围内"
+  },
+  "doctor.differences": {
+    "source": "Volume difference {volume}%; position difference {placement} mm",
+    "text": "体积差异 {volume}%；位置差异 {placement} mm"
+  },
+  "doctor.occurrences": {
+    "source": "Occurrences: {count} ({codes})",
+    "text": "出现次数：{count}（{codes}）"
+  },
+  "doctor.conversion_stopped": {
+    "source": "Conversion stopped",
+    "text": "转换已停止"
+  },
+  "doctor.report_details": {
+    "source": "Anonymous report details",
+    "text": "匿名报告详情"
+  },
+  "doctor.preview_file": {
+    "source": "File {number}",
+    "text": "文件 {number}"
+  },
+  "doctor.preview_design": {
+    "source": "Design",
+    "text": "设计"
+  },
+  "doctor.preview_caption": {
+    "source": "{label}: {side}",
+    "text": "{label}：{side}"
+  },
+  "doctor.stored_source": {
+    "source": "Stored source",
+    "text": "存储的源数据"
+  },
+  "doctor.preview_step": {
+    "source": "Matching STEP",
+    "text": "对应的 STEP"
+  },
+  "doctor.preview_converted": {
+    "source": "Converted",
+    "text": "转换结果"
+  },
+  "board_models.folder": {
+    "source": "3D models folder",
+    "text": "3D 模型文件夹"
+  },
+  "board_models.choose": {
+    "source": "Choose a 3D models folder…",
+    "text": "选择 3D 模型文件夹…"
+  },
+  "board_models.file_help": {
+    "source": "From file keeps the board’s models; only missing models get stand-in bodies.",
+    "text": "“来自文件”会保留电路板中的模型；只有缺失的模型才使用替代实体。"
+  },
+  "board_models.kicad": {
+    "source": "from KiCad's own library",
+    "text": "个来自 KiCad 自带库"
+  },
+  "board_models.project": {
+    "source": "from your project",
+    "text": "个来自您的项目"
+  },
+  "board_models.embedded": {
+    "source": "from the board file",
+    "text": "个来自电路板文件"
+  },
+  "board_models.user": {
+    "source": "from your models folder",
+    "text": "个来自您的模型文件夹"
+  },
+  "board_models.board": {
+    "source": "drawn from the board",
+    "text": "个根据电路板绘制"
+  },
+  "board_models.missing": {
+    "source": "missing",
+    "text": "缺失"
+  },
+  "board_models.standin_one": {
+    "source": "part uses a stand-in body because its 3D model wasn't found",
+    "text": "个元件使用了替代实体，因为找不到其 3D 模型"
+  },
+  "board_models.standin_many": {
+    "source": "parts use stand-in bodies because their 3D models weren't found",
+    "text": "个元件使用了替代实体，因为找不到它们的 3D 模型"
+  },
+  "board_models.fallback": {
+    "source": "stand-in body; KiCad model not found at",
+    "text": "替代实体；未找到 KiCad 模型，路径为"
+  },
+  "board_models.not_found": {
+    "source": "KiCad model not found at",
+    "text": "未找到 KiCad 模型，路径为"
+  },
+  "board_models.more": {
+    "source": "and {count} more",
+    "text": "另有 {count} 个"
+  },
+  "board_models.library": {
+    "source": "This looks like a copy of the project without KiCad's 3D model library.",
+    "text": "这看起来是一份不含 KiCad 3D 模型库的项目副本。"
+  },
+  "board_models.help": {
+    "source": "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR).",
+    "text": "请指向存放 KiCad 3D 模型的文件夹（KiCad 在 Preferences > Configure Paths 中以 KICAD10_3DMODEL_DIR、KICAD9_3DMODEL_DIR 或 KICAD8_3DMODEL_DIR 显示）。"
+  },
+  "board_models.dialog": {
+    "source": "Choose a 3D models folder",
+    "text": "选择 3D 模型文件夹"
+  },
+  "board_models.choose_short": {
+    "source": "Choose…",
+    "text": "选择…"
+  },
+  "board_models.circuit_boards": {
+    "source": "Circuit boards",
+    "text": "电路板"
+  },
+  "board_models.from_file": {
+    "source": "From file",
+    "text": "来自文件"
+  },
+  "report_consent.title": {
+    "source": "Send a problem report",
+    "text": "发送问题报告"
+  },
+  "report_consent.report_id": {
+    "source": "Report {id}",
+    "text": "报告 {id}"
+  },
+  "report_consent.converted_wrong": {
+    "source": "This file converted, but the result is wrong.",
+    "text": "此文件已转换，但结果不对。"
+  },
+  "report_consent.no_descriptions": {
+    "source": "Descriptions are not supported by anonymous reports yet. Describe the problem in the private DM or GitHub form; leave out private names and paths.",
+    "text": "匿名报告暂不支持文字描述。请在私信或 GitHub 表单中描述问题；不要写入私密的名称和路径。"
+  },
+  "report_consent.log_privacy": {
+    "source": "This run's log contains no names or contents from the design. It is kept locally; Send uploads only the summary or bundle reviewed below.",
+    "text": "本次运行的日志不含设计中的任何名称或内容。日志保存在本地；点击“发送”只会上传下面经您检查的摘要或数据包。"
+  },
+  "report_consent.bundle_privacy": {
+    "source": "Bundles contain geometry and are used privately to reproduce the problem.",
+    "text": "数据包包含几何数据，仅以非公开方式用于复现问题。"
+  },
+  "report_consent.send_bundle": {
+    "source": "Send the bundle",
+    "text": "发送数据包"
+  },
+  "report_consent.summary_only": {
+    "source": "Anonymous summary only",
+    "text": "仅发送匿名摘要"
+  },
+  "report_consent.no_bundle": {
+    "source": "No bundle is available yet. The summary contains no design geometry.",
+    "text": "尚无可用的数据包。摘要不含任何设计几何数据。"
+  },
+  "report_consent.bundle_size": {
+    "source": "Gzip bundle: {size} bytes (send limit {limit} bytes)",
+    "text": "Gzip 数据包：{size} 字节（发送上限 {limit} 字节）"
+  },
+  "report_consent.request_size": {
+    "source": "Upload request: {size} bytes (limit 25 MiB, including overhead)",
+    "text": "上传请求：{size} 字节（上限 25 MiB，含额外开销）"
+  },
+  "report_consent.onshape_bundle": {
+    "source": "Onshape bundles contain the document. To share a document with us, send the .onshape-bundle; never send your keys.",
+    "text": "Onshape 数据包包含文档本身。若要与我们共享文档，请发送 .onshape-bundle；切勿发送您的密钥。"
+  },
+  "report_consent.part": {
+    "source": "{role}: {bytes} bytes",
+    "text": "{role}：{bytes} 字节"
+  },
+  "report_consent.manifest_entry": {
+    "source": "{arena}: {rows} rows, {bytes} bytes — {description}",
+    "text": "{arena}：{rows} 行，{bytes} 字节 — {description}"
+  },
+  "report_consent.unnamed_arena": {
+    "source": "arena",
+    "text": "存储区"
+  },
+  "report_consent.retained_records": {
+    "source": "retained records",
+    "text": "保留的记录"
+  },
+  "report_consent.public_test": {
+    "source": "You may use this report in a public test case",
+    "text": "我同意将此报告用于公开的测试用例"
+  },
+  "report_consent.summary_size": {
+    "source": "Anonymous summary: {bytes} bytes — app version, operating system, file format, source app, problem signature, your sharing choices, and a code for updates",
+    "text": "匿名摘要：{bytes} 字节 — 应用版本、操作系统、文件格式、源软件、问题特征码、您的共享选项，以及用于接收进展的认领码"
+  },
+  "report_consent.exact_metadata": {
+    "source": "Exact metadata to send",
+    "text": "将要发送的确切元数据"
+  },
+  "report_consent.kept_locally": {
+    "source": "Kept locally: {path}",
+    "text": "保存在本地：{path}"
+  },
+  "report_consent.send": {
+    "source": "Send",
+    "text": "发送"
+  },
+  "report_consent.retry": {
+    "source": "Retry",
+    "text": "重试"
+  },
+  "report_consent.close": {
+    "source": "Close the review",
+    "text": "关闭检查页面"
+  },
+  "report_consent.sending": {
+    "source": "Sending…",
+    "text": "正在发送…"
+  },
+  "report_consent.sent": {
+    "source": "Sent. The report was received.",
+    "text": "已发送。报告已收到。"
+  },
+  "report_consent.not_sent": {
+    "source": "It did not go through. Your report is kept locally.",
+    "text": "发送未成功。您的报告仍保存在本地。"
+  },
+  "report_consent.send_file_privately": {
+    "source": "Send the whole file privately",
+    "text": "私密发送整个文件"
+  },
+  "report_consent.send_bundle_privately": {
+    "source": "Send this bundle privately",
+    "text": "私密发送此数据包"
+  },
+  "report_consent.discord_updates": {
+    "source": "Get updates on Discord",
+    "text": "在 Discord 上接收进展"
+  },
+  "run_log.path": {
+    "source": "Run log: {path}",
+    "text": "运行日志：{path}"
+  },
+  "run_log.show": {
+    "source": "Show this run's log",
+    "text": "显示本次运行的日志"
+  },
+  "run_log.show_waiting": {
+    "source": "Available when this run ends.",
+    "text": "本次运行结束后可用。"
+  },
+  "run_log.copy": {
+    "source": "Copy log to…",
+    "text": "将日志复制到…"
+  },
+  "run_log.copy_waiting": {
+    "source": "Available when this run ends.",
+    "text": "本次运行结束后可用。"
+  },
+  "run_log.copy_dialog": {
+    "source": "Copy log to…",
+    "text": "将日志复制到…"
+  },
+  "run_log.copy_error_title": {
+    "source": "Copy log",
+    "text": "复制日志"
+  },
+  "run_log.read_failed": {
+    "source": "Could not read the log: {error}. Try again.",
+    "text": "无法读取日志：{error}。请重试。"
+  },
+  "run_log.copy_failed": {
+    "source": "Could not copy the log: {error}. Choose another location.",
+    "text": "无法复制日志：{error}。请选择其他位置。"
+  },
+  "download.cannot_open": {
+    "source": "Dutchman can't open this link. Download the file and drop it here.",
+    "text": "Dutchman 无法打开此链接。请下载该文件并拖放到这里。"
+  },
+  "download.unreachable": {
+    "source": "Could not reach the download host. Check your connection and retry.",
+    "text": "无法连接下载服务器。请检查网络连接后重试。"
+  },
+  "download.https_only": {
+    "source": "Downloads need an HTTPS link without credentials.",
+    "text": "下载需要不带登录凭据的 HTTPS 链接。"
+  },
+  "download.too_many_redirects": {
+    "source": "The download redirected more than five times. Download the file and drop it here.",
+    "text": "下载重定向超过五次。请下载该文件并拖放到这里。"
+  },
+  "download.bad_redirect": {
+    "source": "The download host did not supply a usable redirect. Download the file and drop it here.",
+    "text": "下载服务器未提供可用的重定向。请下载该文件并拖放到这里。"
+  },
+  "download.http_status": {
+    "source": "The download host returned HTTP {status}. Download the file and drop it here.",
+    "text": "下载服务器返回 HTTP {status}。请下载该文件并拖放到这里。"
+  },
+  "download.not_followed": {
+    "source": "The download could not be followed. Download the file and drop it here.",
+    "text": "无法完成下载跳转。请下载该文件并拖放到这里。"
+  },
+  "download.too_large": {
+    "source": "The download exceeds the 2 GB limit. Use a smaller file.",
+    "text": "下载内容超过 2 GB 上限。请使用较小的文件。"
+  },
+  "download.cannot_save": {
+    "source": "Could not save the download. Check free disk space and retry.",
+    "text": "无法保存下载内容。请检查可用磁盘空间后重试。"
+  },
+  "download.stopped": {
+    "source": "The download stopped before it finished. Check your connection and retry.",
+    "text": "下载未完成就中止了。请检查网络连接后重试。"
+  },
+  "download.no_folder": {
+    "source": "Could not make a download folder. Check free disk space and retry.",
+    "text": "无法创建下载文件夹。请检查可用磁盘空间后重试。"
+  },
+  "download.fetch_stopped": {
+    "source": "Dutchman stopped unexpectedly while fetching. Retry; if it happens again, report it with the link's type (Part Studio or assembly).",
+    "text": "获取过程中 Dutchman 意外停止。请重试；如果再次发生，请连同链接类型（Part Studio 或装配体）一起报告。"
+  },
+  "replace_window.heading": {
+    "source": "These files already exist",
+    "text": "这些文件已存在"
+  },
+  "replace_window.late_explain_many": {
+    "source": "These designs appeared while converting. Replace them, or keep both?",
+    "text": "转换过程中出现了这些设计。要替换它们，还是两者都保留？"
+  },
+  "replace_window.continue": {
+    "source": "Continue",
+    "text": "继续"
+  },
+  "replace_window.late_explain": {
+    "source": "A design appeared while converting. Replace it, or keep both?",
+    "text": "转换过程中出现了一个设计。要替换它，还是两者都保留？"
+  },
+  "replace_window.explain": {
+    "source": "Choose what happens to each before the conversion starts. Nothing will be asked while it runs.",
+    "text": "请在转换开始前选择每个文件的处理方式。转换运行期间不会再询问。"
+  },
+  "replace_window.replace_all": {
+    "source": "Replace all",
+    "text": "全部替换"
+  },
+  "replace_window.keep_all": {
+    "source": "Keep all",
+    "text": "全部保留两者"
+  },
+  "replace_window.replace": {
+    "source": "Replace",
+    "text": "替换"
+  },
+  "replace_window.keep_both": {
+    "source": "Keep both",
+    "text": "两者都保留"
+  },
+  "replace_window.start": {
+    "source": "Start",
+    "text": "开始"
+  },
+  "replace_window.cancel": {
+    "source": "Cancel",
+    "text": "取消"
+  },
+  "onshape.save_step": {
+    "source": "Save STEP",
+    "text": "保存 STEP"
+  },
+  "onshape.no_step": {
+    "source": "No STEP file was captured. Sketch-only Part Studios have no solid shape. For assemblies, select the assembly STEP option before fetching.",
+    "text": "未获取到 STEP 文件。只含草图的 Part Studio 没有实体形状。对于装配体，请在获取前选中装配体 STEP 选项。"
+  },
+  "onshape.assembly_step": {
+    "source": "Also fetch an assembly STEP for assembly links (uses 2 to 22 more API calls, depending on how long Onshape takes)",
+    "text": "同时为装配体链接获取装配体 STEP（会多用 2 到 22 次 API 调用，取决于 Onshape 的耗时）"
+  },
+  "onshape.assembly_step_help": {
+    "source": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
+    "text": "仅适用于装配体链接。提交和下载各用一次调用（共两次）；状态查询最多 20 次，总计最多 22 次。即使无法获取 STEP，数据包转换仍会继续。"
+  },
+  "onshape.no_key_heading": {
+    "source": "Export without an API key (recommended)",
+    "text": "不使用 API 密钥导出（推荐）"
+  },
+  "onshape.no_key_why": {
+    "source": "CAD Lifeboat exports the design from Onshape for you, so no Onshape API calls are used.",
+    "text": "CAD Lifeboat 会替您从 Onshape 导出设计，因此不使用任何 Onshape API 调用。"
+  },
+  "onshape.no_key_button": {
+    "source": "Open with CAD Lifeboat (no API key)",
+    "text": "用 CAD Lifeboat 打开（无需 API 密钥）"
+  },
+  "onshape.api_heading": {
+    "source": "Or use your own API keys",
+    "text": "或使用您自己的 API 密钥"
+  },
+  "onshape.api_estimate": {
+    "source": "This download uses about {calls} of your Onshape API calls.",
+    "text": "此次下载将使用您约 {calls} 次 Onshape API 调用。"
+  },
+  "onshape.window_title": {
+    "source": "Connect Onshape",
+    "text": "连接 Onshape"
+  },
+  "onshape.keychain_note": {
+    "source": "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
+    "text": "Dutchman 从钥匙串中读取您的 Onshape 密钥，以便从 Onshape 获取数据。"
+  },
+  "onshape.min_interval": {
+    "source": "Minimum seconds between API calls (queued links too)",
+    "text": "API 调用之间的最短间隔秒数（队列中的链接也适用）"
+  },
+  "onshape.link_label_keyed": {
+    "source": "Paste your Onshape document link (Part Studio or assembly)",
+    "text": "粘贴您的 Onshape 文档链接（Part Studio 或装配体）"
+  },
+  "onshape.link_label": {
+    "source": "Paste your Onshape document link",
+    "text": "粘贴您的 Onshape 文档链接"
+  },
+  "onshape.link_hint": {
+    "source": "cad.onshape.com/documents/… or <company>.onshape.com/documents/…",
+    "text": "cad.onshape.com/documents/… 或 <company>.onshape.com/documents/…"
+  },
+  "onshape.bundle_folder_title": {
+    "source": "Choose where to save Onshape bundles",
+    "text": "选择 Onshape 数据包的保存位置"
+  },
+  "onshape.bearer_in_use": {
+    "source": "Using an OAuth bearer token for fetching.",
+    "text": "正在使用 OAuth bearer 令牌获取数据。"
+  },
+  "onshape.connected": {
+    "source": "Connected to Onshape",
+    "text": "已连接到 Onshape"
+  },
+  "onshape.connected_as": {
+    "source": "Connected to Onshape as {name}",
+    "text": "已以 {name} 身份连接到 Onshape"
+  },
+  "onshape.change_keys": {
+    "source": "Change keys",
+    "text": "更换密钥"
+  },
+  "onshape.disconnect": {
+    "source": "Disconnect",
+    "text": "断开连接"
+  },
+  "onshape.keys_host": {
+    "source": "Onshape host for saved API keys",
+    "text": "已保存 API 密钥对应的 Onshape 主机"
+  },
+  "onshape.open_link": {
+    "source": "Open",
+    "text": "打开"
+  },
+  "onshape.bearer_file": {
+    "source": "Use bearer token file",
+    "text": "使用 bearer 令牌文件"
+  },
+  "onshape.bearer_file_title": {
+    "source": "Choose private Onshape bearer token file",
+    "text": "选择私密的 Onshape bearer 令牌文件"
+  },
+  "onshape.clear_bearer_file": {
+    "source": "Clear token file",
+    "text": "停用令牌文件"
+  },
+  "onshape.keys_where": {
+    "source": "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
+    "text": "请在 Onshape 的 My account > Developer > API keys 中创建密钥，并授予两项权限：读取您的个人资料信息，以及读取您的文档。"
+  },
+  "onshape.keys_page": {
+    "source": "Open the API keys page",
+    "text": "打开 API 密钥页面"
+  },
+  "onshape.company": {
+    "source": "Company Onshape address (Enterprise only)",
+    "text": "公司的 Onshape 地址（仅限 Enterprise 版）"
+  },
+  "onshape.access_key": {
+    "source": "Access key",
+    "text": "Access key（访问密钥）"
+  },
+  "onshape.secret_key": {
+    "source": "Secret key",
+    "text": "Secret key（私密密钥）"
+  },
+  "onshape.keys_stay": {
+    "source": "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
+    "text": "密钥保存在此计算机的凭据存储中，绝不会发送给 Dutchman。"
+  },
+  "onshape.test_connection": {
+    "source": "Test connection",
+    "text": "测试连接"
+  },
+  "onshape.save": {
+    "source": "Save",
+    "text": "保存"
+  },
+  "onshape.keys_work": {
+    "source": "The keys work. Connected as {user}.",
+    "text": "密钥有效。当前连接用户：{user}。"
+  },
+  "onshape.signed_in_as": {
+    "source": "Signed in to Onshape as {user}.",
+    "text": "已以 {user} 身份登录 Onshape。"
+  },
+  "onshape.link_row": {
+    "source": "Onshape link",
+    "text": "Onshape 链接"
+  },
+  "onshape_lifeboat.waiting_to_open": {
+    "source": "Waiting for CAD Lifeboat to open.",
+    "text": "正在等待 CAD Lifeboat 打开。"
+  },
+  "onshape_lifeboat.not_started": {
+    "source": "CAD Lifeboat could not be started. Is it installed?",
+    "text": "无法启动 CAD Lifeboat。是否已安装？"
+  },
+  "onshape_lifeboat.download": {
+    "source": "Download CAD Lifeboat",
+    "text": "下载 CAD Lifeboat"
+  },
+  "onshape_lifeboat.queued": {
+    "source": "Waiting for CAD Lifeboat to start your export.",
+    "text": "正在等待 CAD Lifeboat 开始导出。"
+  },
+  "onshape_lifeboat.running_of": {
+    "source": "Exporting: {done} of {total} Part Studios done.",
+    "text": "正在导出：已完成 {done} 个 Part Studio，共 {total} 个。"
+  },
+  "onshape_lifeboat.running": {
+    "source": "Exporting: {done} Part Studios done.",
+    "text": "正在导出：已完成 {done} 个 Part Studio。"
+  },
+  "onshape_lifeboat.paused_until": {
+    "source": "Onshape asked CAD Lifeboat to slow down. It carries on by itself {wait}.",
+    "text": "Onshape 要求 CAD Lifeboat 放慢速度。它会在 {wait} 自动继续。"
+  },
+  "onshape_lifeboat.paused": {
+    "source": "Onshape asked CAD Lifeboat to slow down. It carries on by itself.",
+    "text": "Onshape 要求 CAD Lifeboat 放慢速度。它会自动继续。"
+  },
+  "onshape_lifeboat.wait_under_minute": {
+    "source": "in under a minute",
+    "text": "不到 1 分钟后"
+  },
+  "onshape_lifeboat.wait_one_minute": {
+    "source": "in about 1 minute",
+    "text": "约 1 分钟后"
+  },
+  "onshape_lifeboat.wait_minutes": {
+    "source": "in about {minutes} minutes",
+    "text": "约 {minutes} 分钟后"
+  },
+  "onshape_lifeboat.wait_one_hour": {
+    "source": "in about 1 hour",
+    "text": "约 1 小时后"
+  },
+  "onshape_lifeboat.wait_hours": {
+    "source": "in about {hours} hours",
+    "text": "约 {hours} 小时后"
+  },
+  "onshape_lifeboat.done": {
+    "source": "Done. Your export is saved.",
+    "text": "完成。导出内容已保存。"
+  },
+  "onshape_lifeboat.canceled": {
+    "source": "Stopped. The files saved so far are kept.",
+    "text": "已停止。目前已保存的文件会保留。"
+  },
+  "onshape_lifeboat.reason_invalid_job": {
+    "source": "CAD Lifeboat could not use this link.",
+    "text": "CAD Lifeboat 无法使用此链接。"
+  },
+  "onshape_lifeboat.reason_unsupported_protocol": {
+    "source": "This CAD Lifeboat is too old or too new. Update both apps.",
+    "text": "此 CAD Lifeboat 版本过旧或过新。请更新两个应用。"
+  },
+  "onshape_lifeboat.reason_output_unwritable": {
+    "source": "CAD Lifeboat could not save into that folder.",
+    "text": "CAD Lifeboat 无法保存到该文件夹。"
+  },
+  "onshape_lifeboat.reason_error": {
+    "source": "The export did not finish.",
+    "text": "导出未完成。"
+  },
+  "onshape_lifeboat.reason_canceled": {
+    "source": "The export was stopped.",
+    "text": "导出已停止。"
+  },
+  "onshape_lifeboat.status_unsupported": {
+    "source": "CAD Lifeboat returned an unsupported status. Update CAD Lifeboat and try again.",
+    "text": "CAD Lifeboat 返回了不支持的状态。请更新 CAD Lifeboat 后重试。"
+  },
+  "onshape_lifeboat.status_unknown_state": {
+    "source": "CAD Lifeboat returned an unknown state. Update CAD Lifeboat and try again.",
+    "text": "CAD Lifeboat 返回了未知状态。请更新 CAD Lifeboat 后重试。"
+  },
+  "onshape_lifeboat.job_id_failed": {
+    "source": "Cannot make a job id: {reason}",
+    "text": "无法创建任务 ID：{reason}"
+  },
+  "onshape_lifeboat.no_home": {
+    "source": "Set your home folder to use CAD Lifeboat.",
+    "text": "请设置您的主文件夹以使用 CAD Lifeboat。"
+  },
+  "onshape_lifeboat.stop": {
+    "source": "Stop",
+    "text": "停止"
+  },
+  "onshape_lifeboat.more_saved": {
+    "source": "More bundles were saved:",
+    "text": "还保存了更多数据包："
+  },
+  "onshape_lifeboat.open": {
+    "source": "Open",
+    "text": "打开"
+  },
+  "fusion_window.title": {
+    "source": "Export from Fusion",
+    "text": "从 Fusion 导出"
+  },
+  "fusion_window.list_failed": {
+    "source": "Your Fusion designs could not be listed.",
+    "text": "无法列出您的 Fusion 设计。"
+  },
+  "fusion_window.try_again": {
+    "source": "Try again",
+    "text": "重试"
+  },
+  "fusion_window.reading_list": {
+    "source": "Reading the list of your designs…",
+    "text": "正在读取您的设计列表…"
+  },
+  "fusion_window.listing": {
+    "source": "Listing your Fusion designs…",
+    "text": "正在列出您的 Fusion 设计…"
+  },
+  "fusion_window.asking": {
+    "source": "Asking Fusion for the list of your designs…",
+    "text": "正在向 Fusion 请求您的设计列表…"
+  },
+  "fusion_window.stopping": {
+    "source": "Stopping…",
+    "text": "正在停止…"
+  },
+  "fusion_window.stop": {
+    "source": "Stop",
+    "text": "停止"
+  },
+  "fusion_window.stop_waiting": {
+    "source": "Stop waiting",
+    "text": "停止等待"
+  },
+  "fusion_window.stop_waiting_help": {
+    "source": "Leave this step without waiting for Fusion",
+    "text": "不等待 Fusion，直接离开此步骤"
+  },
+  "fusion_window.no_designs": {
+    "source": "Fusion lists no designs in your account.",
+    "text": "Fusion 在您的账户中未列出任何设计。"
+  },
+  "fusion_window.choose": {
+    "source": "Choose the designs to export. Everything they insert is exported with them.",
+    "text": "选择要导出的设计。它们插入的所有内容会一并导出。"
+  },
+  "fusion_window.search": {
+    "source": "Search",
+    "text": "搜索"
+  },
+  "fusion_window.search_hint": {
+    "source": "Part of a hub, project, folder or design name",
+    "text": "hub、项目、文件夹或设计名称的一部分"
+  },
+  "fusion_window.no_match": {
+    "source": "Nothing matches your search. Clear it or try a shorter part of the name.",
+    "text": "没有与搜索匹配的内容。请清除搜索内容，或尝试名称中更短的部分。"
+  },
+  "fusion_window.select_all_shown": {
+    "source": "Select all shown",
+    "text": "全选当前显示项"
+  },
+  "fusion_window.clear": {
+    "source": "Clear",
+    "text": "取消全选"
+  },
+  "fusion_window.shown": {
+    "source": "{shown} of {total} designs shown",
+    "text": "显示 {shown} 个设计，共 {total} 个"
+  },
+  "fusion_window.unreadable": {
+    "source": "Fusion could not list {count} places in your account; designs there are missing.",
+    "text": "Fusion 无法列出您账户中的 {count} 处位置；其中的设计未列出。"
+  },
+  "fusion_window.list_stopped": {
+    "source": "The list is incomplete: it was stopped before every project was listed.",
+    "text": "列表不完整：在列出所有项目之前已被停止。"
+  },
+  "fusion_window.export_one": {
+    "source": "Export 1 design",
+    "text": "导出 1 个设计"
+  },
+  "fusion_window.export_many": {
+    "source": "Export {count} designs",
+    "text": "导出 {count} 个设计"
+  },
+  "fusion_window.list_again": {
+    "source": "List my designs again",
+    "text": "重新列出我的设计"
+  },
+  "fusion_window.app_missing_title": {
+    "source": "CAD Lifeboat is not installed.",
+    "text": "未安装 CAD Lifeboat。"
+  },
+  "fusion_window.app_missing_body": {
+    "source": "Export from Fusion works through CAD Lifeboat, which sets up the Fusion add-in for you.",
+    "text": "从 Fusion 导出需要通过 CAD Lifeboat 完成，它会为您设置 Fusion 插件。"
+  },
+  "fusion_window.app_install": {
+    "source": "Install CAD Lifeboat",
+    "text": "安装 CAD Lifeboat"
+  },
+  "fusion_window.app_install_note": {
+    "source": "Downloads CAD Lifeboat's installer from its latest release, checks it against the published checksums, runs it, and then opens CAD Lifeboat.",
+    "text": "从最新发布版本下载 CAD Lifeboat 安装程序，对照已发布的校验和进行核对，运行它，然后打开 CAD Lifeboat。"
+  },
+  "fusion_window.app_releases": {
+    "source": "CAD Lifeboat's download page",
+    "text": "CAD Lifeboat 下载页面"
+  },
+  "fusion_window.app_installed_title": {
+    "source": "CAD Lifeboat is installed.",
+    "text": "CAD Lifeboat 已安装。"
+  },
+  "fusion_window.app_installed_body": {
+    "source": "Open CAD Lifeboat. It sets up the Fusion add-in and shows the one step you do yourself in Fusion.",
+    "text": "打开 CAD Lifeboat。它会设置 Fusion 插件，并显示需要您在 Fusion 中亲自完成的那一个步骤。"
+  },
+  "fusion_window.app_open": {
+    "source": "Open CAD Lifeboat",
+    "text": "打开 CAD Lifeboat"
+  },
+  "fusion_window.app_open_failed": {
+    "source": "CAD Lifeboat could not be opened. Open it from your applications.",
+    "text": "无法打开 CAD Lifeboat。请从您的应用程序中打开它。"
+  },
+  "fusion_window.app_installing": {
+    "source": "Downloading, checking, and installing CAD Lifeboat…",
+    "text": "正在下载、核对并安装 CAD Lifeboat…"
+  },
+  "fusion_window.app_done_opened": {
+    "source": "CAD Lifeboat is installed and open.",
+    "text": "CAD Lifeboat 已安装并打开。"
+  },
+  "fusion_window.app_done_installer": {
+    "source": "CAD Lifeboat's installer is open.",
+    "text": "CAD Lifeboat 安装程序已打开。"
+  },
+  "fusion_window.app_done_installer_body": {
+    "source": "Finish the installer, then open CAD Lifeboat. It sets up the Fusion add-in and shows the one step you do yourself in Fusion.",
+    "text": "完成安装程序中的步骤，然后打开 CAD Lifeboat。它会设置 Fusion 插件，并显示需要您在 Fusion 中亲自完成的那一个步骤。"
+  },
+  "fusion_window.app_waiting": {
+    "source": "Waiting for the Fusion add-in. This window carries on by itself when it starts.",
+    "text": "正在等待 Fusion 插件。插件启动后，此窗口会自动继续。"
+  },
+  "fusion_window.design_of": {
+    "source": "Design {number} of {total}",
+    "text": "第 {number} 个设计，共 {total} 个"
+  },
+  "fusion_window.design": {
+    "source": "Design {number}",
+    "text": "设计 {number}"
+  },
+  "fusion_window.done": {
+    "source": "{count} done",
+    "text": "已完成 {count} 个"
+  },
+  "fusion_window.failed_so_far": {
+    "source": "{count} failed so far",
+    "text": "目前失败 {count} 个"
+  },
+  "fusion_window.waiting": {
+    "source": "Waiting for Fusion to take your export…",
+    "text": "正在等待 Fusion 接收您的导出任务…"
+  },
+  "fusion_window.waiting_hint": {
+    "source": "Nothing yet? In Fusion, press Shift+S (Utilities > Add-Ins), select FusionBulkExport on the Add-Ins tab and click Run, and close any open Fusion dialog: it cannot take a job while one is open.",
+    "text": "还没有动静？在 Fusion 中按 Shift+S（Utilities > Add-Ins），在 Add-Ins 选项卡中选择 FusionBulkExport 并点击 Run，然后关闭 Fusion 中所有打开的对话框：有对话框打开时它无法接收任务。"
+  },
+  "fusion_window.stopping_after": {
+    "source": "Stopping after the design in progress. What is finished is kept.",
+    "text": "正在处理的设计完成后停止。已完成的内容会保留。"
+  },
+  "fusion_window.some_failed": {
+    "source": "{failed} of your designs failed to export; {exported} exported.",
+    "text": "有 {failed} 个设计导出失败；已导出 {exported} 个。"
+  },
+  "fusion_window.try_failed_again": {
+    "source": "Try again to export the failed ones; the rest are kept.",
+    "text": "点击“重试”可重新导出失败的设计；其余的会保留。"
+  },
+  "fusion_window.convert": {
+    "source": "Convert what exported",
+    "text": "转换已导出的内容"
+  },
+  "fusion_window.choose_other": {
+    "source": "Choose other designs",
+    "text": "选择其他设计"
+  },
+  "fusion_window.continue": {
+    "source": "Continue the export",
+    "text": "继续导出"
+  },
+  "fusion_window.exporter_running": {
+    "source": "The Fusion exporter is running",
+    "text": "Fusion 导出器正在运行"
+  },
+  "fusion_window.exporter_version": {
+    "source": "Version {version}.",
+    "text": "版本 {version}。"
+  },
+  "fusion_window.exporter_version_in": {
+    "source": "Version {version}, in Fusion {fusion}.",
+    "text": "版本 {version}，位于 Fusion {fusion} 中。"
+  },
+  "fusion_window.busy_title": {
+    "source": "Fusion is busy",
+    "text": "Fusion 正忙"
+  },
+  "fusion_window.busy_body": {
+    "source": "The Fusion exporter {version} is in Fusion, which is busy. Fusion can take a few minutes while it opens a large design. Waiting for it to answer.",
+    "text": "Fusion 导出器 {version} 位于 Fusion 中，而 Fusion 正忙。打开大型设计时，Fusion 可能需要几分钟。正在等待它响应。"
+  },
+  "fusion_window.needs_fusion": {
+    "source": "Export from Fusion needs Fusion, which runs on Windows and macOS. Use it from one of those computers.",
+    "text": "从 Fusion 导出需要 Fusion，而 Fusion 运行于 Windows 和 macOS。请在这两类计算机上使用此功能。"
+  },
+  "fusion_window.switched_off_title": {
+    "source": "The Fusion exporter is installed, but not switched on",
+    "text": "Fusion 导出器已安装，但尚未启用"
+  },
+  "fusion_window.switched_off_body": {
+    "source": "Version {version} is in Fusion's Add-Ins folder; Fusion has not started it.",
+    "text": "版本 {version} 位于 Fusion 的 Add-Ins 文件夹中；Fusion 尚未启动它。"
+  },
+  "fusion_window.switch_on_title": {
+    "source": "Switch it on once in Fusion",
+    "text": "在 Fusion 中启用一次"
+  },
+  "fusion_window.switch_on_step_1": {
+    "source": "Open Fusion and press Shift+S (Utilities > Add-Ins > Scripts and Add-Ins).",
+    "text": "打开 Fusion 并按 Shift+S（Utilities > Add-Ins > Scripts and Add-Ins）。"
+  },
+  "fusion_window.switch_on_step_2": {
+    "source": "Open the Add-Ins tab and find FusionBulkExport.",
+    "text": "打开 Add-Ins 选项卡并找到 FusionBulkExport。"
+  },
+  "fusion_window.switch_on_step_3": {
+    "source": "Tick Run on Startup.",
+    "text": "勾选 Run on Startup。"
+  },
+  "fusion_window.switch_on_step_4": {
+    "source": "Switch Run on.",
+    "text": "将 Run 开关打开。"
+  },
+  "fusion_window.switch_on_manual": {
+    "source": "Dutchman cannot do this for you. This window keeps waiting and updates when the exporter starts.",
+    "text": "Dutchman 无法替您完成此操作。此窗口会一直等待，并在导出器启动后更新。"
+  },
+  "fusion_window.switch_on_waiting": {
+    "source": "Waiting for the Fusion exporter…",
+    "text": "正在等待 Fusion 导出器…"
+  },
+  "module_update.not_found": {
+    "source": "Electronics module: not found",
+    "text": "电子模块：未找到"
+  },
+  "module_update.included": {
+    "source": "Version {version} (included)",
+    "text": "版本 {version}（内置）"
+  },
+  "module_update.modules_folder": {
+    "source": "Version {version} (your modules folder)",
+    "text": "版本 {version}（您的模块文件夹）"
+  },
+  "module_update.check": {
+    "source": "Check for update",
+    "text": "检查更新"
+  },
+  "module_update.up_to_date": {
+    "source": "Electronics module is up to date.",
+    "text": "电子模块已是最新版本。"
+  },
+  "module_update.available": {
+    "source": "Version {version} is available.",
+    "text": "版本 {version} 可用。"
+  },
+  "module_update.install": {
+    "source": "Update electronics module",
+    "text": "更新电子模块"
+  },
+  "module_update.updated": {
+    "source": "Updated to {version}.",
+    "text": "已更新到 {version}。"
+  },
+  "module_update.failed": {
+    "source": "The module update failed.",
+    "text": "模块更新失败。"
+  },
+  "module_update.needs_other_dutchman": {
+    "source": "This module update needs another version of Dutchman.",
+    "text": "此模块更新需要其他版本的 Dutchman。"
+  },
+  "module_update.release_version_unsupported": {
+    "source": "The module release version is not supported yet.",
+    "text": "暂不支持该模块的发布版本。"
+  },
+  "module_update.installed_version_unsupported": {
+    "source": "The installed module version is not supported yet.",
+    "text": "暂不支持已安装模块的版本。"
+  },
+  "module_update.asset_unsupported": {
+    "source": "The module release asset is not supported yet.",
+    "text": "暂不支持该模块的发布资源文件。"
+  },
+  "module_update.already_up_to_date": {
+    "source": "The electronics module is already up to date.",
+    "text": "电子模块已是最新版本。"
+  },
+  "module_update.installed_not_runnable": {
+    "source": "The installed module could not be run. Check for an update to repair it.",
+    "text": "无法运行已安装的模块。请检查更新以修复它。"
+  },
+  "module_update.downloaded_not_runnable": {
+    "source": "The downloaded module could not be run. Try installing the update again.",
+    "text": "无法运行下载的模块。请重新尝试安装更新。"
+  },
+  "module_update.download_mismatch": {
+    "source": "The downloaded module does not match its release.",
+    "text": "下载的模块与其发布版本不符。"
+  },
+  "module_update.download_ended_early": {
+    "source": "The module download ended early.",
+    "text": "模块下载提前结束。"
+  },
+  "module_update.archive_too_many_entries": {
+    "source": "The module archive has too many entries.",
+    "text": "模块压缩包中的条目过多。"
+  },
+  "module_update.archive_too_large": {
+    "source": "The module archive is too large.",
+    "text": "模块压缩包过大。"
+  },
+  "module_update.archive_unreadable": {
+    "source": "The module archive could not be read.",
+    "text": "无法读取模块压缩包。"
+  },
+  "module_update.program_missing": {
+    "source": "The module program is missing.",
+    "text": "缺少模块程序。"
+  },
+  "module_update.program_too_large": {
+    "source": "The module program is too large.",
+    "text": "模块程序过大。"
+  },
+  "module_update.program_not_regular": {
+    "source": "The module program must be a regular file.",
+    "text": "模块程序必须是普通文件。"
+  },
+  "module_update.included_folder_missing": {
+    "source": "The included program folder could not be found.",
+    "text": "找不到内置程序文件夹。"
+  },
+  "module_update.folder_not_created": {
+    "source": "Your modules folder could not be created.",
+    "text": "无法创建您的模块文件夹。"
+  },
+  "module_update.folder_not_resolved": {
+    "source": "Your modules folder could not be resolved.",
+    "text": "无法解析您的模块文件夹路径。"
+  },
+  "module_update.would_replace_included": {
+    "source": "The module update would replace the included copy. Use a separate modules folder and try again.",
+    "text": "模块更新将替换内置副本。请使用单独的模块文件夹后重试。"
+  },
+  "module_update.download_prepare_failed": {
+    "source": "The module download could not be prepared.",
+    "text": "无法准备模块下载。"
+  },
+  "module_update.stage_failed": {
+    "source": "The module update could not be prepared in your modules folder.",
+    "text": "无法在您的模块文件夹中准备模块更新。"
+  },
+  "module_update.prepare_failed": {
+    "source": "The module update could not be prepared.",
+    "text": "无法准备模块更新。"
+  },
+  "module_update.write_failed": {
+    "source": "The module update could not be written.",
+    "text": "无法写入模块更新。"
+  },
+  "module_update.replace_failed": {
+    "source": "The module could not be replaced. Close other programs using it and try again.",
+    "text": "无法替换模块。请关闭正在使用它的其他程序后重试。"
+  },
+  "fusion_export.invalid_job": {
+    "source": "The Fusion exporter did not accept Dutchman's request. This is a fault in Dutchman: please report it.",
+    "text": "Fusion 导出器未接受 Dutchman 的请求。这是 Dutchman 的缺陷：请报告给我们。"
+  },
+  "fusion_export.unsupported_protocol": {
+    "source": "This Fusion exporter does not understand Dutchman's requests. Update the Fusion exporter, then try again.",
+    "text": "此 Fusion 导出器无法识别 Dutchman 的请求。请更新 Fusion 导出器后重试。"
+  },
+  "fusion_export.folder_busy": {
+    "source": "Another export is using this export folder. Wait until it finishes, then try again.",
+    "text": "另一个导出任务正在使用此导出文件夹。请等它完成后重试。"
+  },
+  "fusion_export.output_unusable": {
+    "source": "Fusion cannot write to Dutchman's export folder. Check that the folder's drive is connected and that you may write to it, then try again.",
+    "text": "Fusion 无法写入 Dutchman 的导出文件夹。请确认该文件夹所在的驱动器已连接且您有写入权限，然后重试。"
+  },
+  "fusion_export.not_found": {
+    "source": "A design you chose is no longer in your Fusion account. List your designs again and choose again.",
+    "text": "您选择的某个设计已不在您的 Fusion 账户中。请重新列出设计并重新选择。"
+  },
+  "fusion_export.not_signed_in": {
+    "source": "Fusion is not signed in to your account. Sign in to Fusion, then try again.",
+    "text": "Fusion 未登录您的账户。请登录 Fusion 后重试。"
+  },
+  "fusion_export.failing": {
+    "source": "Five designs in a row failed, usually because Fusion went offline or signed out. Check Fusion's sign-in, then try again; the export carries on where it stopped.",
+    "text": "连续五个设计导出失败，通常是因为 Fusion 离线或已退出登录。请检查 Fusion 的登录状态后重试；导出会从中断处继续。"
+  },
+  "fusion_export.disk_full": {
+    "source": "The disk is full. Free some space, then try again; the export carries on where it stopped.",
+    "text": "磁盘已满。请释放一些空间后重试；导出会从中断处继续。"
+  },
+  "fusion_export.output_missing": {
+    "source": "The export folder went away, perhaps a disconnected drive. Reconnect it, then try again.",
+    "text": "导出文件夹不见了，可能是驱动器已断开。请重新连接后重试。"
+  },
+  "fusion_export.output_unwritable": {
+    "source": "The export folder cannot be written to. Check its permissions, then try again.",
+    "text": "无法写入导出文件夹。请检查其权限后重试。"
+  },
+  "fusion_export.memory": {
+    "source": "Fusion ran short of memory and stopped between designs. Close Fusion and open it again (save your work first), then try again; the export carries on where it stopped.",
+    "text": "Fusion 内存不足，在两个设计之间停止了。请关闭 Fusion 并重新打开（请先保存您的工作），然后重试；导出会从中断处继续。"
+  },
+  "fusion_export.account_changed": {
+    "source": "A design changed in your Fusion account while it was being exported. Try again.",
+    "text": "某个设计在导出过程中于您的 Fusion 账户中发生了更改。请重试。"
+  },
+  "fusion_export.interrupted": {
+    "source": "Fusion closed or crashed during the export. Open Fusion and try again; the export carries on where it stopped. If it keeps stopping, one design may be the cause.",
+    "text": "导出过程中 Fusion 关闭或崩溃。请打开 Fusion 后重试；导出会从中断处继续。如果总是停止，原因可能出在某一个设计上。"
+  },
+  "fusion_export.canceled": {
+    "source": "The export was stopped. Everything finished so far is kept.",
+    "text": "导出已停止。目前已完成的内容全部保留。"
+  },
+  "fusion_export.agent_gone": {
+    "source": "Fusion closed, or the Fusion exporter stopped, and did not come back within a minute. Open Fusion with the exporter switched on, then try again; the export carries on where it stopped.",
+    "text": "Fusion 已关闭，或 Fusion 导出器已停止，并且一分钟内未恢复。请打开 Fusion 并启用导出器后重试；导出会从中断处继续。"
+  },
+  "fusion_export.no_answer": {
+    "source": "The Fusion exporter did not take the request within two minutes. Check that Fusion is open with the exporter switched on, then try again.",
+    "text": "Fusion 导出器两分钟内未接收请求。请确认 Fusion 已打开且导出器已启用，然后重试。"
+  },
+  "fusion_export.unexpected_error": {
+    "source": "The Fusion exporter stopped with an unexpected error. Try again; if it happens again, report it.",
+    "text": "Fusion 导出器因意外错误而停止。请重试；如果再次发生，请报告此问题。"
+  },
+  "fusion_export.unexpected_error_named": {
+    "source": "The Fusion exporter stopped with an unexpected error ({message}). Try again; if it happens again, report this error.",
+    "text": "Fusion 导出器因意外错误而停止（{message}）。请重试；如果再次发生，请报告此错误。"
+  },
+  "fusion_export.stopped_waiting_list": {
+    "source": "Stopped waiting for the list of your designs.",
+    "text": "已停止等待您的设计列表。"
+  },
+  "fusion_export.stopped_waiting_export": {
+    "source": "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.",
+    "text": "已停止等待。如果 Fusion 仍在导出，它会继续进行；再次选择相同的设计，即可从它停下的地方接着导出。"
+  },
+  "fusion_export.list_canceled": {
+    "source": "Listing your designs was stopped.",
+    "text": "已停止列出您的设计。"
+  },
+  "fusion_export.no_list": {
+    "source": "There is no list of your designs yet.",
+    "text": "尚无您的设计列表。"
+  },
+  "fusion_export.closed_gone": {
+    "source": "The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.",
+    "text": "从 Fusion 导出已停止：Fusion 失去响应。打开“从 Fusion 导出”即可继续。"
+  },
+  "fusion_export.closed_problems": {
+    "source": "The export from Fusion ended with problems. Open Export from Fusion to see them.",
+    "text": "从 Fusion 导出已结束，但存在问题。打开“从 Fusion 导出”查看。"
+  },
+  "fusion_export.list_folder": {
+    "source": "Cannot use Dutchman's folder for Fusion exports: {reason}",
+    "text": "无法使用 Dutchman 用于 Fusion 导出的文件夹：{reason}"
+  },
+  "fusion_export.export_folder": {
+    "source": "Cannot use Dutchman's folder for Fusion exports: {reason}",
+    "text": "无法使用 Dutchman 用于 Fusion 导出的文件夹：{reason}"
+  },
+  "fusion_export.too_old": {
+    "source": "This Fusion exporter is too old for this: it lacks {feature}. Update the Fusion exporter.",
+    "text": "此 Fusion 导出器版本过旧，无法完成此操作：缺少 {feature} 功能。请更新 Fusion 导出器。"
+  },
+  "fusion_export.jobs_folder": {
+    "source": "Cannot use the exporter's jobs folder: {reason}",
+    "text": "无法使用导出器的任务文件夹：{reason}"
+  },
+  "fusion_export.write_job": {
+    "source": "Cannot write the export job: {reason}",
+    "text": "无法写入导出任务：{reason}"
+  },
+  "fusion_export.request_gone": {
+    "source": "The export request disappeared before the Fusion exporter took it.",
+    "text": "导出请求在 Fusion 导出器接收之前就消失了。"
+  },
+  "fusion_export.list_unread": {
+    "source": "Cannot read the list of your Fusion designs: {reason}.",
+    "text": "无法读取您的 Fusion 设计列表：{reason}。"
+  },
+  "fusion_export.list_missing": {
+    "source": "The Fusion exporter did not write the list of your designs.",
+    "text": "Fusion 导出器未写出您的设计列表。"
+  },
+  "fusion_export.list_unreadable": {
+    "source": "The list of your Fusion designs is not readable.",
+    "text": "您的 Fusion 设计列表无法读取。"
+  },
+  "fusion_export.list_newer": {
+    "source": "This Fusion exporter lists your designs in a newer form than this version of Dutchman understands. Update Dutchman, then try again.",
+    "text": "此 Fusion 导出器以更新的格式列出您的设计，当前版本的 Dutchman 无法识别。请更新 Dutchman 后重试。"
+  },
+  "fusion_export.list_no_hubs": {
+    "source": "The list of your Fusion designs has no hubs.",
+    "text": "您的 Fusion 设计列表中没有任何 hub。"
+  },
+  "fusion_export.list_too_many": {
+    "source": "Your Fusion account lists more than {limit} designs, more than Dutchman can show. Export part of it from Fusion instead.",
+    "text": "您的 Fusion 账户列出的设计超过 {limit} 个，超出了 Dutchman 可显示的数量。请直接从 Fusion 导出其中一部分。"
+  },
+  "fusion_export.list_too_deep": {
+    "source": "A design in your Fusion account sits more than {limit} folders deep, which Dutchman cannot show.",
+    "text": "您的 Fusion 账户中有一个设计位于超过 {limit} 层的文件夹中，Dutchman 无法显示。"
+  },
+  "fusion_export.agent_unusable": {
+    "source": "The Fusion exporter's agent file cannot be used: {reason}.",
+    "text": "无法使用 Fusion 导出器的代理文件：{reason}。"
+  },
+  "fusion_export.agent_jobs_outside": {
+    "source": "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.",
+    "text": "Fusion 导出器的代理文件指定的任务文件夹位于您的 .cad-export 文件夹之外，因此 Dutchman 不会使用它。"
+  },
+  "fusion_export.file_unread": {
+    "source": "cannot read a file of the Fusion exporter: {reason}",
+    "text": "无法读取 Fusion 导出器的某个文件：{reason}"
+  },
+  "fusion_export.file_not_plain": {
+    "source": "a file of the Fusion exporter is a link or not a plain file",
+    "text": "Fusion 导出器的某个文件是链接或不是普通文件"
+  },
+  "fusion_export.file_too_large": {
+    "source": "a file of the Fusion exporter is too large",
+    "text": "Fusion 导出器的某个文件过大"
+  },
+  "fusion_export.not_running": {
+    "source": "The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.",
+    "text": "Fusion 导出器未运行。请打开 Fusion 并启用导出器后重试。"
+  },
+  "fusion_export.untitled_hub": {
+    "source": "Untitled hub",
+    "text": "未命名的 hub"
+  },
+  "fusion_export.untitled_project": {
+    "source": "Untitled project",
+    "text": "未命名项目"
+  },
+  "fusion_export.untitled_design": {
+    "source": "Untitled",
+    "text": "未命名"
+  },
+  "board_models.left_out_one": {
+    "source": "part was left out because its 3D model wasn't found",
+    "text": "个元件因找不到其 3D 模型而被略去"
+  },
+  "board_models.left_out_many": {
+    "source": "parts were left out because their 3D models weren't found",
+    "text": "个元件因找不到它们的 3D 模型而被略去"
+  },
+  "board_models.models_one": {
+    "source": "part has a 3D model",
+    "text": "个元件有 3D 模型"
+  },
+  "board_models.models_many": {
+    "source": "parts have 3D models",
+    "text": "个元件有 3D 模型"
+  },
+  "sync_notify.updated_title": {
+    "source": "Design updated",
+    "text": "设计已更新"
+  },
+  "sync_notify.updated_body": {
+    "source": "{name} was converted again.",
+    "text": "{name} 已重新转换。"
+  },
+  "sync_notify.failed_title": {
+    "source": "Update failed",
+    "text": "更新失败"
+  },
+  "sync_notify.failed_body": {
+    "source": "{name}: {reason}. The previous design is kept.",
+    "text": "{name}：{reason}。先前的设计予以保留。"
+  },
+  "sync_notify.failed_no_reason": {
+    "source": "the conversion failed",
+    "text": "转换失败"
+  },
+  "sync_notify.changed_title": {
+    "source": "Source changed",
+    "text": "源文件已更改"
+  },
+  "sync_notify.changed_body": {
+    "source": "The source of {name} changed. Auto-update is off, so it was not converted.",
+    "text": "{name} 的源文件已更改。自动更新已关闭，因此未进行转换。"
+  },
+  "sync_notify.cannot_watch_title": {
+    "source": "Dutchman Sync cannot watch a folder",
+    "text": "Dutchman Sync 无法监视文件夹"
+  },
+  "sync_notify.cannot_watch_body": {
+    "source": "{folder}: {reason}",
+    "text": "{folder}：{reason}"
+  },
+  "sync_tray.pause": {
+    "source": "Pause",
+    "text": "暂停"
+  },
+  "sync_tray.resume": {
+    "source": "Resume",
+    "text": "继续"
+  },
+  "sync_tray.open_sync": {
+    "source": "Open Sync",
+    "text": "打开 Sync"
+  },
+  "sync_tray.add_folder": {
+    "source": "Add folder…",
+    "text": "添加文件夹…"
+  },
+  "sync_tray.open_app": {
+    "source": "Open Dutchman",
+    "text": "打开 Dutchman"
+  },
+  "sync_tray.quit": {
+    "source": "Quit Dutchman Sync",
+    "text": "退出 Dutchman Sync"
+  },
+  "sync_tray.tooltip": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "sync_window.title": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "sync_window.add_folder": {
+    "source": "Add folder",
+    "text": "添加文件夹"
+  },
+  "sync_window.auto_update": {
+    "source": "Auto-update",
+    "text": "自动更新"
+  },
+  "sync_window.pause": {
+    "source": "Pause",
+    "text": "暂停"
+  },
+  "sync_window.resume": {
+    "source": "Resume",
+    "text": "继续"
+  },
+  "sync_window.last_checked": {
+    "source": "Last checked: {when}",
+    "text": "上次检查：{when}"
+  },
+  "sync_window.never": {
+    "source": "Never",
+    "text": "从未"
+  },
+  "sync_window.seconds_ago": {
+    "source": "{count}s ago",
+    "text": "{count} 秒前"
+  },
+  "sync_window.minutes_ago": {
+    "source": "{count}min ago",
+    "text": "{count} 分钟前"
+  },
+  "sync_window.hours_ago": {
+    "source": "{count}h ago",
+    "text": "{count} 小时前"
+  },
+  "sync_window.days_ago": {
+    "source": "{count}d ago",
+    "text": "{count} 天前"
+  },
+  "sync_window.update_all": {
+    "source": "Update all changed",
+    "text": "更新所有已更改项"
+  },
+  "sync_window.no_designs": {
+    "source": "No designs in this folder yet.",
+    "text": "此文件夹中还没有设计。"
+  },
+  "sync_window.column_design": {
+    "source": "Design",
+    "text": "设计"
+  },
+  "sync_window.column_program": {
+    "source": "Program",
+    "text": "软件"
+  },
+  "sync_window.column_status": {
+    "source": "Status",
+    "text": "状态"
+  },
+  "sync_window.column_action": {
+    "source": "Action",
+    "text": "操作"
+  },
+  "sync_window.status_changed": {
+    "source": "Source changed",
+    "text": "源文件已更改"
+  },
+  "sync_window.status_updating": {
+    "source": "Updating… {percent}%",
+    "text": "正在更新… {percent}%"
+  },
+  "sync_window.status_failed": {
+    "source": "Update failed",
+    "text": "更新失败"
+  },
+  "sync_window.status_missing": {
+    "source": "Source missing",
+    "text": "源文件缺失"
+  },
+  "sync_window.status_up_to_date": {
+    "source": "Up to date",
+    "text": "已是最新"
+  },
+  "sync_window.status_unchecked": {
+    "source": "Not checked yet",
+    "text": "尚未检查"
+  },
+  "sync_window.fetch_again": {
+    "source": "Fetch again",
+    "text": "重新获取"
+  },
+  "sync_window.update": {
+    "source": "Update",
+    "text": "更新"
+  },
+  "sync_window.why": {
+    "source": "Why?",
+    "text": "原因？"
+  },
+  "sync_window.cannot_open_app": {
+    "source": "Could not open Dutchman: {reason}. Open the app and fetch the Onshape link again.",
+    "text": "无法打开 Dutchman：{reason}。请打开应用并重新获取该 Onshape 链接。"
+  },
+  "sync_window.back": {
+    "source": "Back",
+    "text": "返回"
+  },
+  "sync_window.heading": {
+    "source": "Choose a folder of CAD files to keep converted",
+    "text": "选择要保持自动转换的 CAD 文件夹"
+  },
+  "sync_window.source_folder": {
+    "source": "Source folder",
+    "text": "源文件夹"
+  },
+  "sync_window.source_dialog": {
+    "source": "Source folder",
+    "text": "源文件夹"
+  },
+  "sync_window.output_folder": {
+    "source": "Output folder",
+    "text": "输出文件夹"
+  },
+  "sync_window.output_dialog": {
+    "source": "Output folder",
+    "text": "输出文件夹"
+  },
+  "sync_window.choose": {
+    "source": "Choose…",
+    "text": "选择…"
+  },
+  "sync_window.start": {
+    "source": "Start",
+    "text": "开始"
+  },
+  "sync_window.start_at_login": {
+    "source": "Start Dutchman Sync when I log in",
+    "text": "登录时启动 Dutchman Sync"
+  },
+  "sync_window.cannot_save_setting": {
+    "source": "Sync could not save this setting: {reason}",
+    "text": "Sync 无法保存此设置：{reason}"
+  },
+  "sync_window.folders": {
+    "source": "Folders",
+    "text": "文件夹"
+  },
+  "sync_window.cannot_save_switch": {
+    "source": "Sync could not save this folder's switch: {reason}",
+    "text": "Sync 无法保存此文件夹的开关状态：{reason}"
+  },
+  "sync_window.choose_source": {
+    "source": "Choose the folder your CAD files are in.",
+    "text": "请选择存放 CAD 文件的文件夹。"
+  },
+  "sync_window.choose_output": {
+    "source": "Choose the folder the converted designs go in.",
+    "text": "请选择转换后设计的存放文件夹。"
+  },
+  "sync_window.not_a_folder": {
+    "source": "{folder} is not a folder.",
+    "text": "{folder} 不是文件夹。"
+  },
+  "sync_window.nested": {
+    "source": "Choose an output folder that is not inside the source folder, nor the other way round.",
+    "text": "请选择一个不在源文件夹内部的输出文件夹，源文件夹也不能在输出文件夹内部。"
+  },
+  "sync_window.cannot_create": {
+    "source": "Cannot create {folder}: {reason}",
+    "text": "无法创建 {folder}：{reason}"
+  },
+  "sync_window.started_title": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "sync_window.started_body": {
+    "source": "Dutchman Sync is keeping {folder} up to date",
+    "text": "Dutchman Sync 正在保持 {folder} 为最新状态"
+  },
+  "updates.close": {
+    "source": "Close",
+    "text": "关闭"
+  },
+  "updates.title": {
+    "source": "Updates available",
+    "text": "有可用更新"
+  },
+  "updates.restart": {
+    "source": "Dutchman restarts at the end to finish its own update.",
+    "text": "Dutchman 会在最后重启，以完成自身更新。"
+  },
+  "updates.solidcrafthint": {
+    "source": "SolidCraft opens its releases page.",
+    "text": "SolidCraft 将打开其发布页面。"
+  },
+  "updates.update": {
+    "source": "Update selected",
+    "text": "更新所选项"
+  },
+  "updates.remind": {
+    "source": "Remind me later",
+    "text": "稍后提醒我"
+  },
+  "updates.skip": {
+    "source": "Skip these versions",
+    "text": "跳过这些版本"
+  },
+  "updates.check": {
+    "source": "Check now",
+    "text": "立即检查"
+  },
+  "updates.current": {
+    "source": "Up to date",
+    "text": "已是最新"
+  },
+  "updates.current_recommended": {
+    "source": "Up to date ({version} is the recommended version)",
+    "text": "已是最新（推荐版本为 {version}）"
+  },
+  "updates.unchecked": {
+    "source": "Not checked yet",
+    "text": "尚未检查"
+  },
+  "updates.skipped": {
+    "source": "Skipped {version}",
+    "text": "已跳过 {version}"
+  },
+  "updates.check_failed": {
+    "source": "The update check could not finish: {reason} Try again later.",
+    "text": "更新检查无法完成：{reason} 请稍后重试。"
+  },
+  "updates.check_timed_out": {
+    "source": "The update check timed out. Try again later.",
+    "text": "更新检查超时。请稍后重试。"
+  },
+  "updates.cache_busy": {
+    "source": "Update cache is busy. Try again.",
+    "text": "更新缓存正忙。请重试。"
+  },
+  "updates.check_superseded": {
+    "source": "This update check was superseded.",
+    "text": "此次更新检查已被新的检查取代。"
+  },
+  "updates.no_cached_update": {
+    "source": "The server has no cached update. Try again.",
+    "text": "服务器没有缓存的更新信息。请重试。"
+  },
+  "updates.response_too_large": {
+    "source": "Update response is too large. Try again later.",
+    "text": "更新响应过大。请稍后重试。"
+  },
+  "updates.state_file_unsupported": {
+    "source": "This update state file is not supported yet.",
+    "text": "暂不支持此更新状态文件。"
+  },
+  "updates.cache_folder_unavailable": {
+    "source": "The update cache folder is unavailable.",
+    "text": "更新缓存文件夹不可用。"
+  },
+  "updates.cache_folder_choose": {
+    "source": "Choose the app's update cache folder.",
+    "text": "请选择应用的更新缓存文件夹。"
+  },
+  "updates.lifeboat_release_unsupported": {
+    "source": "This CAD Lifeboat release is not supported yet.",
+    "text": "暂不支持此 CAD Lifeboat 发布版本。"
+  },
+  "updates.lifeboat_download_unsupported": {
+    "source": "This CAD Lifeboat download is not supported yet. Open its release page.",
+    "text": "暂不支持此 CAD Lifeboat 下载。请打开其发布页面。"
+  },
+  "updates.lifeboat_open_failed": {
+    "source": "Could not open the CAD Lifeboat installer: {reason}. Open its release page.",
+    "text": "无法打开 CAD Lifeboat 安装程序：{reason}。请打开其发布页面。"
+  },
+  "updates.lifeboat_start_failed": {
+    "source": "Could not start the CAD Lifeboat installer: {reason}. Open its release page.",
+    "text": "无法启动 CAD Lifeboat 安装程序：{reason}。请打开其发布页面。"
+  },
+  "updates.lifeboat_unfinished": {
+    "source": "The CAD Lifeboat installer did not finish. Open its release page to update by hand.",
+    "text": "CAD Lifeboat 安装程序未完成。请打开其发布页面手动更新。"
+  },
+  "updates.lifeboat_appimage_missing": {
+    "source": "The installed CAD Lifeboat AppImage was not found. Open its release page.",
+    "text": "未找到已安装的 CAD Lifeboat AppImage。请打开其发布页面。"
+  },
+  "updates.lifeboat_appimage_no_folder": {
+    "source": "The installed CAD Lifeboat AppImage has no folder.",
+    "text": "已安装的 CAD Lifeboat AppImage 没有所在文件夹。"
+  },
+  "updates.lifeboat_write_failed": {
+    "source": "Could not write the new CAD Lifeboat: {reason}",
+    "text": "无法写入新的 CAD Lifeboat：{reason}"
+  },
+  "updates.app_release_unread": {
+    "source": "Release details could not be read. Try again later.",
+    "text": "无法读取发布详情。请稍后重试。"
+  },
+  "updates.electronics_platform_unsupported": {
+    "source": "Electronics updates are not supported yet on this platform.",
+    "text": "此平台暂不支持电子模块更新。"
+  },
+  "updates.lifeboat_no_installer": {
+    "source": "This CAD Lifeboat release has no installer for this computer yet.",
+    "text": "此 CAD Lifeboat 发布版本暂无适用于此计算机的安装程序。"
+  },
+  "updates.lifeboat_checksum_missing": {
+    "source": "The CAD Lifeboat checksum list does not name its installer.",
+    "text": "CAD Lifeboat 校验和列表中没有列出其安装程序。"
+  },
+  "updates.solidcraft_newer": {
+    "source": "A newer supported SolidCraft release is available.",
+    "text": "有更新的受支持 SolidCraft 版本可用。"
+  },
+  "update_window.title": {
+    "source": "Dutchman update",
+    "text": "Dutchman 更新"
+  },
+  "update_window.checking": {
+    "source": "Checking for updates…",
+    "text": "正在检查更新…"
+  },
+  "update_window.check_failed": {
+    "source": "Could not check for updates.",
+    "text": "无法检查更新。"
+  },
+  "update_window.retry": {
+    "source": "Retry",
+    "text": "重试"
+  },
+  "update_window.download_page": {
+    "source": "Download page",
+    "text": "下载页面"
+  },
+  "update_window.installed": {
+    "source": "Dutchman {version} is installed",
+    "text": "已安装 Dutchman {version}"
+  },
+  "update_window.available": {
+    "source": "Dutchman {version} is available",
+    "text": "Dutchman {version} 可用"
+  },
+  "update_window.notes_unread": {
+    "source": "Release notes could not be read. Open the release page to read them.",
+    "text": "无法读取发布说明。请打开发布页面查看。"
+  },
+  "update_window.release_page": {
+    "source": "Release page",
+    "text": "发布页面"
+  },
+  "update_window.download": {
+    "source": "Download",
+    "text": "下载"
+  },
+  "update_window.skip_version": {
+    "source": "Skip this version",
+    "text": "跳过此版本"
+  },
+  "update_window.remind_later": {
+    "source": "Remind me later",
+    "text": "稍后提醒我"
+  },
+  "update_window.remind_later_hint": {
+    "source": "Hide updates for three days",
+    "text": "三天内不显示更新"
+  },
+  "update_window.scoop_confirm": {
+    "source": "Dutchman closes, Scoop updates it, and Dutchman opens again.",
+    "text": "Dutchman 将关闭，由 Scoop 进行更新，然后重新打开 Dutchman。"
+  },
+  "update_window.update_and_restart": {
+    "source": "Update and restart",
+    "text": "更新并重启"
+  },
+  "update_window.cancel": {
+    "source": "Cancel",
+    "text": "取消"
+  },
+  "update_window.finish_before_updating": {
+    "source": "Finish the current conversion before updating.",
+    "text": "请等当前转换完成后再更新。"
+  },
+  "update_window.updating": {
+    "source": "Updating Dutchman…",
+    "text": "正在更新 Dutchman…"
+  },
+  "update_window.restarting": {
+    "source": "Restarting Dutchman…",
+    "text": "正在重启 Dutchman…"
+  },
+  "update_window.close_window_hint": {
+    "source": "You can close this update window; the update will keep running.",
+    "text": "您可以关闭此更新窗口；更新会继续运行。"
+  },
+  "update_window.finish_before_closing": {
+    "source": "Finish updating before closing Dutchman.",
+    "text": "请等更新完成后再关闭 Dutchman。"
+  },
+  "update_window.finished": {
+    "source": "The update finished.",
+    "text": "更新已完成。"
+  },
+  "update_window.output": {
+    "source": "Update output",
+    "text": "更新输出"
+  },
+  "update_window.restart_dutchman": {
+    "source": "Restart Dutchman",
+    "text": "重启 Dutchman"
+  },
+  "update_window.finish_before_restarting": {
+    "source": "Finish the current conversion before restarting.",
+    "text": "请等当前转换完成后再重启。"
+  },
+  "update_window.run_yourself": {
+    "source": "Or run this command yourself:",
+    "text": "或者自行运行此命令："
+  },
+  "update_window.powershell": {
+    "source": "Close Dutchman before running this command in PowerShell.",
+    "text": "在 PowerShell 中运行此命令前，请先关闭 Dutchman。"
+  },
+  "update_window.copy_command": {
+    "source": "Copy command",
+    "text": "复制命令"
+  },
+  "update_window.installer_steps": {
+    "source": "Download and verify the installer, then close Dutchman, install, and open it again.",
+    "text": "下载并验证安装程序，然后关闭 Dutchman、安装，并重新打开。"
+  },
+  "update_window.appimage_steps": {
+    "source": "Download and verify the new AppImage, replace this file, then restart when you are ready.",
+    "text": "下载并验证新的 AppImage，替换此文件，然后在方便时重启。"
+  },
+  "update_window.zip_steps": {
+    "source": "Download and verify the ZIP, replace the programs, then restart when you are ready.",
+    "text": "下载并验证 ZIP，替换程序文件，然后在方便时重启。"
+  },
+  "update_window.preparing": {
+    "source": "Preparing the update…",
+    "text": "正在准备更新…"
+  },
+  "update_window.finishing_files": {
+    "source": "Finishing the current files before closing and installing. New files will not start. Close any diagnosis window when it finishes.",
+    "text": "正在完成当前文件的处理，之后将关闭并安装。不会开始处理新文件。诊断完成后，请关闭所有诊断窗口。"
+  },
+  "update_window.installer_verified": {
+    "source": "The installer is verified. Finish the current files, then close Dutchman and install?",
+    "text": "安装程序已通过验证。要处理完当前文件后关闭 Dutchman 并安装吗？"
+  },
+  "update_window.close_and_install": {
+    "source": "Close and install",
+    "text": "关闭并安装"
+  },
+  "update_window.finish_files_and_install": {
+    "source": "Finish files and install",
+    "text": "处理完文件后安装"
+  },
+  "update_window.cancel_install": {
+    "source": "Cancel install",
+    "text": "取消安装"
+  },
+  "update_window.programs_ready": {
+    "source": "The new programs are ready. Restart Dutchman to use them.",
+    "text": "新程序已就绪。重启 Dutchman 即可使用。"
+  },
+  "update_window.restart_now": {
+    "source": "Restart now",
+    "text": "立即重启"
+  },
+  "update_window.programs_restart_wait": {
+    "source": "Finish the current conversion before restarting.",
+    "text": "请等当前转换完成后再重启。"
+  },
+  "update_window.programs_restarting": {
+    "source": "Restarting Dutchman…",
+    "text": "正在重启 Dutchman…"
+  },
+  "update_window.try_again": {
+    "source": "Try again",
+    "text": "重试"
+  },
+  "update_window.download_manually": {
+    "source": "Download manually",
+    "text": "手动下载"
+  },
+  "update_window.download_link": {
+    "source": "Download",
+    "text": "下载"
+  },
+  "update_package.with_homebrew": {
+    "source": "Update with Homebrew",
+    "text": "用 Homebrew 更新"
+  },
+  "update_package.with_scoop": {
+    "source": "Update with Scoop",
+    "text": "用 Scoop 更新"
+  },
+  "update_package.install_closes": {
+    "source": "Install (closes Dutchman)",
+    "text": "安装（关闭 Dutchman）"
+  },
+  "update_package.update_now": {
+    "source": "Update now",
+    "text": "立即更新"
+  },
+  "update_package.appimage_helper": {
+    "source": "The AppImage restarts through its own helper.",
+    "text": "AppImage 通过其自带的辅助程序重启。"
+  },
+  "update_package.direct_download": {
+    "source": "This copy uses a direct download. Download and open the new version.",
+    "text": "此副本采用直接下载方式。请下载并打开新版本。"
+  },
+  "update_package.metadata_too_large": {
+    "source": "Package metadata is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "软件包元数据过大。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.metadata_too_large_headline": {
+    "source": "Package metadata is too large.",
+    "text": "软件包元数据过大。"
+  },
+  "update_package.metadata_unread": {
+    "source": "Package metadata could not be read. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法读取软件包元数据。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.metadata_unread_headline": {
+    "source": "Package metadata could not be read.",
+    "text": "无法读取软件包元数据。"
+  },
+  "update_package.no_stable_version": {
+    "source": "No stable package version was found. Try Check now later.",
+    "text": "未找到稳定版软件包。请稍后尝试“立即检查”。"
+  },
+  "update_package.scoop_not_found": {
+    "source": "Scoop was not found. Copy the command and run it in PowerShell.",
+    "text": "未找到 Scoop。请复制命令并在 PowerShell 中运行。"
+  },
+  "update_package.scoop_not_found_headline": {
+    "source": "Scoop was not found.",
+    "text": "未找到 Scoop。"
+  },
+  "update_package.homebrew_not_found": {
+    "source": "Homebrew was not found. Copy the command and run it in a terminal.",
+    "text": "未找到 Homebrew。请复制命令并在终端中运行。"
+  },
+  "update_package.homebrew_not_found_headline": {
+    "source": "Homebrew was not found.",
+    "text": "未找到 Homebrew。"
+  },
+  "update_package.msi_needs_close": {
+    "source": "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman).",
+    "text": "通过 Windows 安装程序更新需要关闭 Dutchman。请选择“安装（关闭 Dutchman）”。"
+  },
+  "update_package.scoop_needs_close": {
+    "source": "Scoop needs Dutchman to close before updating. Choose Update and restart.",
+    "text": "Scoop 需要先关闭 Dutchman 才能更新。请选择“更新并重启”。"
+  },
+  "update_package.zip_update_now": {
+    "source": "Choose Update now to update this portable copy.",
+    "text": "请选择“立即更新”以更新此便携版副本。"
+  },
+  "update_package.appimage_update_now": {
+    "source": "Choose Update now to update this AppImage.",
+    "text": "请选择“立即更新”以更新此 AppImage。"
+  },
+  "update_package.use_download": {
+    "source": "Use Download to update this copy.",
+    "text": "请使用“下载”来更新此副本。"
+  },
+  "update_package.output_unread": {
+    "source": "Could not read package-manager output: {reason}. Copy the command to retry in a terminal.",
+    "text": "无法读取包管理器输出：{reason}。请复制命令，在终端中重试。"
+  },
+  "update_package.output_unread_headline": {
+    "source": "Could not read package-manager output: {reason}.",
+    "text": "无法读取包管理器输出：{reason}。"
+  },
+  "update_package.output_uncaptured": {
+    "source": "Could not capture package-manager output: {reason}. Copy the command to retry in a terminal.",
+    "text": "无法捕获包管理器输出：{reason}。请复制命令，在终端中重试。"
+  },
+  "update_package.output_uncaptured_headline": {
+    "source": "Could not capture package-manager output: {reason}.",
+    "text": "无法捕获包管理器输出：{reason}。"
+  },
+  "update_package.start_failed": {
+    "source": "Could not start {program}: {reason}. Copy the command to retry in a terminal.",
+    "text": "无法启动 {program}：{reason}。请复制命令，在终端中重试。"
+  },
+  "update_package.start_failed_headline": {
+    "source": "Could not start {program}: {reason}.",
+    "text": "无法启动 {program}：{reason}。"
+  },
+  "update_package.stdout_uncaptured": {
+    "source": "Could not capture package-manager stdout. Copy the command to retry in a terminal.",
+    "text": "无法捕获包管理器的 stdout。请复制命令，在终端中重试。"
+  },
+  "update_package.stdout_uncaptured_headline": {
+    "source": "Could not capture package-manager stdout.",
+    "text": "无法捕获包管理器的 stdout。"
+  },
+  "update_package.stderr_uncaptured": {
+    "source": "Could not capture package-manager stderr. Copy the command to retry in a terminal.",
+    "text": "无法捕获包管理器的 stderr。请复制命令，在终端中重试。"
+  },
+  "update_package.stderr_uncaptured_headline": {
+    "source": "Could not capture package-manager stderr.",
+    "text": "无法捕获包管理器的 stderr。"
+  },
+  "update_package.timed_out": {
+    "source": "The update timed out after 15 minutes. Copy the command to finish in a terminal.",
+    "text": "更新超过 15 分钟，已超时。请复制命令，在终端中完成。"
+  },
+  "update_package.timed_out_headline": {
+    "source": "The update timed out after 15 minutes.",
+    "text": "更新超过 15 分钟，已超时。"
+  },
+  "update_package.output_worker_stopped": {
+    "source": "The package output worker stopped. Copy the command to retry.",
+    "text": "读取软件包输出的后台任务已停止。请复制命令后重试。"
+  },
+  "update_package.output_worker_stopped_headline": {
+    "source": "The package output worker stopped.",
+    "text": "读取软件包输出的后台任务已停止。"
+  },
+  "update_package.exited": {
+    "source": "{program} exited with {status}. Copy the command to retry in a terminal.",
+    "text": "{program} 已退出（{status}）。请复制命令，在终端中重试。"
+  },
+  "update_package.exited_headline": {
+    "source": "{program} exited with {status}.",
+    "text": "{program} 已退出（{status}）。"
+  },
+  "update_package.wait_failed": {
+    "source": "Could not wait for the package manager: {reason}. Copy the command to retry in a terminal.",
+    "text": "无法等待包管理器结束：{reason}。请复制命令，在终端中重试。"
+  },
+  "update_package.wait_failed_headline": {
+    "source": "Could not wait for the package manager: {reason}.",
+    "text": "无法等待包管理器结束：{reason}。"
+  },
+  "update_package.worker_stopped": {
+    "source": "The update worker stopped. Copy the command to retry.",
+    "text": "更新后台任务已停止。请复制命令后重试。"
+  },
+  "update_package.worker_stopped_headline": {
+    "source": "The update worker stopped.",
+    "text": "更新后台任务已停止。"
+  },
+  "update_package.worker_start_failed": {
+    "source": "Could not start the update worker: {reason}. Copy the command to retry in a terminal.",
+    "text": "无法启动更新后台任务：{reason}。请复制命令，在终端中重试。"
+  },
+  "update_package.worker_start_failed_headline": {
+    "source": "Could not start the update worker: {reason}.",
+    "text": "无法启动更新后台任务：{reason}。"
+  },
+  "update_package.download_worker_stopped": {
+    "source": "The installer download worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "安装程序下载任务已停止。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.download_worker_stopped_headline": {
+    "source": "The installer download worker stopped.",
+    "text": "安装程序下载任务已停止。"
+  },
+  "update_package.download_worker_start_failed": {
+    "source": "Could not start the download worker: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法启动下载任务：{reason}。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.download_worker_start_failed_headline": {
+    "source": "Could not start the download worker: {reason}.",
+    "text": "无法启动下载任务：{reason}。"
+  },
+  "update_package.installer_worker_stopped": {
+    "source": "The installer worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "安装任务已停止。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.installer_worker_stopped_headline": {
+    "source": "The installer worker stopped.",
+    "text": "安装任务已停止。"
+  },
+  "update_package.download_first": {
+    "source": "Download the installer before installing.",
+    "text": "请先下载安装程序再安装。"
+  },
+  "update_package.helper_start_failed": {
+    "source": "Could not start the update helper: {reason}. Open the release page to retry.",
+    "text": "无法启动更新辅助程序：{reason}。请打开发布页面重试。"
+  },
+  "update_package.helper_start_failed_headline": {
+    "source": "Could not start the update helper: {reason}.",
+    "text": "无法启动更新辅助程序：{reason}。"
+  },
+  "update_package.restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Open it from its installed location.",
+    "text": "无法重启 Dutchman：{reason}。请从其安装位置打开。"
+  },
+  "update_package.restart_worker_start_failed": {
+    "source": "Could not start the restart worker: {reason}. Open Dutchman from its installed location.",
+    "text": "无法启动重启任务：{reason}。请从安装位置打开 Dutchman。"
+  },
+  "update_package.restart_worker_start_failed_headline": {
+    "source": "Could not start the restart worker: {reason}.",
+    "text": "无法启动重启任务：{reason}。"
+  },
+  "update_package.appimage_no_version": {
+    "source": "No stable AppImage version was found. Open the release page.",
+    "text": "未找到稳定版 AppImage。请打开发布页面。"
+  },
+  "update_package.appimage_no_processor": {
+    "source": "There is no AppImage for {arch}. Open the release page.",
+    "text": "没有适用于 {arch} 的 AppImage。请打开发布页面。"
+  },
+  "update_package.appimage_no_folder": {
+    "source": "The AppImage has no folder. Open the release page for a manual update.",
+    "text": "AppImage 没有所在文件夹。请打开发布页面手动更新。"
+  },
+  "update_package.appimage_write_failed": {
+    "source": "Could not write beside the AppImage ({folder}): {reason}. Open the release page to download the new AppImage.",
+    "text": "无法在 AppImage 所在位置写入（{folder}）：{reason}。请打开发布页面下载新的 AppImage。"
+  },
+  "update_package.appimage_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法准备更新：{reason}。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.appimage_replace_failed": {
+    "source": "Could not replace the AppImage: {reason}. Your copy is unchanged. Open the release page to download the new AppImage.",
+    "text": "无法替换 AppImage：{reason}。您的副本未被更改。请打开发布页面下载新的 AppImage。"
+  },
+  "update_package.appimage_not_appimage": {
+    "source": "This copy is not an AppImage.",
+    "text": "此副本不是 AppImage。"
+  },
+  "update_package.appimage_restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Close it and open the updated AppImage.",
+    "text": "无法重启 Dutchman：{reason}。请关闭它，然后打开更新后的 AppImage。"
+  },
+  "update_package.msi_not_installer": {
+    "source": "This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "此副本不是用 Windows 安装程序安装的。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.msi_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法准备更新：{reason}。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.msi_helper_start_failed": {
+    "source": "Could not start the installer helper: {reason}. Open the release page.",
+    "text": "无法启动安装辅助程序：{reason}。请打开发布页面。"
+  },
+  "update_package.msi_not_finished": {
+    "source": "The Windows update did not finish. Read {log} and open the release page to retry.",
+    "text": "Windows 更新未完成。请查看 {log}，并打开发布页面重试。"
+  },
+  "update_package.scoop_not_scoop": {
+    "source": "This copy is not installed with Scoop.",
+    "text": "此副本不是用 Scoop 安装的。"
+  },
+  "update_package.scoop_log_folder_failed": {
+    "source": "Could not create the update log folder: {reason}. Copy the command to retry in PowerShell.",
+    "text": "无法创建更新日志文件夹：{reason}。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_helper_write_failed": {
+    "source": "Could not write the Scoop update helper: {reason}. Copy the command to retry in PowerShell.",
+    "text": "无法写入 Scoop 更新辅助程序：{reason}。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_log_create_failed": {
+    "source": "Could not create the Scoop update log: {reason}. Copy the command to retry in PowerShell.",
+    "text": "无法创建 Scoop 更新日志：{reason}。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_helper_start_failed": {
+    "source": "Could not start the Scoop update helper: {reason}. Copy the command to retry in PowerShell.",
+    "text": "无法启动 Scoop 更新辅助程序：{reason}。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_exited": {
+    "source": "Scoop update exited with code {code}. Copy the command to retry in PowerShell.",
+    "text": "Scoop 更新以代码 {code} 退出。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_no_result": {
+    "source": "Scoop did not report a completed update. Copy the command to retry in PowerShell.",
+    "text": "Scoop 未报告更新已完成。请复制命令，在 PowerShell 中重试。"
+  },
+  "update_package.scoop_log_unread": {
+    "source": "Could not read the Scoop update log: {reason}. Copy the command to retry.",
+    "text": "无法读取 Scoop 更新日志：{reason}。请复制命令后重试。"
+  },
+  "update_package.download_waiting": {
+    "source": "Downloading the update: waiting for the server… ({seconds} seconds elapsed).",
+    "text": "正在下载更新：等待服务器响应…（已用时 {seconds} 秒）。"
+  },
+  "update_package.download_checking": {
+    "source": "Checking the update and getting it ready… ({seconds} seconds elapsed).",
+    "text": "正在检查更新并做好准备…（已用时 {seconds} 秒）。"
+  },
+  "update_package.release_no_version": {
+    "source": "No stable Windows package version was found. Open the release page.",
+    "text": "未找到稳定版 Windows 软件包。请打开发布页面。"
+  },
+  "update_package.release_unreachable": {
+    "source": "The update could not be downloaded: GitHub did not answer in time or the connection was blocked (a firewall or proxy may be in the way). Your installed Dutchman is unchanged. Use the manual download link to get the new version.",
+    "text": "无法下载更新：GitHub 未及时响应，或连接被阻止（可能是防火墙或代理所致）。您已安装的 Dutchman 未被更改。请使用手动下载链接获取新版本。"
+  },
+  "update_package.release_interrupted": {
+    "source": "The update download was interrupted ({detail}). Your installed Dutchman is unchanged. Use the manual download link to get the new version.",
+    "text": "更新下载中断（{detail}）。您已安装的 Dutchman 未被更改。请使用手动下载链接获取新版本。"
+  },
+  "update_package.release_host_not_allowed": {
+    "source": "The update download host is not allowed. Open the release page.",
+    "text": "更新下载服务器不在允许范围内。请打开发布页面。"
+  },
+  "update_package.release_refused": {
+    "source": "The update download was refused (HTTP {code}). Open the release page to download it manually.",
+    "text": "更新下载被拒绝（HTTP {code}）。请打开发布页面手动下载。"
+  },
+  "update_package.release_no_location": {
+    "source": "The update redirect has no location. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新重定向没有目标地址。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_not_finished": {
+    "source": "The update download did not finish. Open the release page.",
+    "text": "更新下载未完成。请打开发布页面。"
+  },
+  "update_package.release_download_unread": {
+    "source": "Could not read the update download. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法读取下载的更新内容。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_prepare_failed": {
+    "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法准备更新：{reason}。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_too_large": {
+    "source": "The update download is too large. Open the release page.",
+    "text": "更新下载内容过大。请打开发布页面。"
+  },
+  "update_package.release_too_many_redirects": {
+    "source": "The update download redirected too many times. Open the release page.",
+    "text": "更新下载重定向次数过多。请打开发布页面。"
+  },
+  "update_package.release_checksum_encoding": {
+    "source": "Could not read the update checksum. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法读取更新校验和。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_checksum_unread": {
+    "source": "Could not read the update checksum. Open the release page.",
+    "text": "无法读取更新校验和。请打开发布页面。"
+  },
+  "update_package.release_no_package": {
+    "source": "This copy does not use a release package. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "此副本未使用发布软件包。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_no_file_name": {
+    "source": "The update has no file name. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新没有文件名。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_checksum_too_large": {
+    "source": "The update checksum is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新校验和内容过大。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_verify_too_large": {
+    "source": "The update download is too large. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新下载内容过大。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.release_checksum_mismatch": {
+    "source": "The update checksum does not match. The download was deleted; your installed copy is unchanged. Open the release page to retry.",
+    "text": "更新校验和不匹配。下载内容已删除；您已安装的副本未被更改。请打开发布页面重试。"
+  },
+  "update_package.zip_not_zip": {
+    "source": "The update is not a ZIP package. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "该更新不是 ZIP 软件包。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.zip_open_failed": {
+    "source": "Could not open the update ZIP: {reason}. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "无法打开更新 ZIP：{reason}。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.zip_too_many_entries": {
+    "source": "The update ZIP has too many entries. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新 ZIP 中的条目过多。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.zip_write_beside_failed": {
+    "source": "Could not write beside Dutchman: {reason}. Open the release page for a manual update.",
+    "text": "无法在 Dutchman 所在位置写入：{reason}。请打开发布页面手动更新。"
+  },
+  "update_package.zip_folder_in_use": {
+    "source": "The portable folder is in use or has unfinished update backups. Close other Dutchman copies and restart before updating this portable folder.",
+    "text": "便携版文件夹正在使用中，或存在未完成的更新备份。请先关闭其他 Dutchman 副本并重启，再更新此便携版文件夹。"
+  },
+  "update_package.zip_missing": {
+    "source": "The update ZIP is missing {name}. Open the release page.",
+    "text": "更新 ZIP 中缺少 {name}。请打开发布页面。"
+  },
+  "update_package.zip_too_big": {
+    "source": "The update ZIP unpacks to more than Dutchman accepts. Open the release page.",
+    "text": "更新 ZIP 解压后的大小超出 Dutchman 可接受的范围。请打开发布页面。"
+  },
+  "update_package.zip_program_entry": {
+    "source": "The update ZIP has an unsupported program entry. Open the release page.",
+    "text": "更新 ZIP 中有不支持的程序条目。请打开发布页面。"
+  },
+  "update_package.zip_program_size": {
+    "source": "The update ZIP program size does not match. Open the release page.",
+    "text": "更新 ZIP 中的程序大小不符。请打开发布页面。"
+  },
+  "update_package.zip_guide_entry": {
+    "source": "The update ZIP has an unsupported guide entry. Open the release page.",
+    "text": "更新 ZIP 中有不支持的指南条目。请打开发布页面。"
+  },
+  "update_package.zip_guide_size": {
+    "source": "The update ZIP guide size does not match. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "更新 ZIP 中的指南大小不符。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.zip_guides_incomplete": {
+    "source": "The update ZIP guidance is incomplete. Open the release page.",
+    "text": "更新 ZIP 中的说明文件不完整。请打开发布页面。"
+  },
+  "update_package.zip_replace_failed_restored": {
+    "source": "Could not replace the portable programs: {reason}. The original programs were restored. Open the release page for a manual update.",
+    "text": "无法替换便携版程序：{reason}。原程序已恢复。请打开发布页面手动更新。"
+  },
+  "update_package.zip_replace_failed_backups": {
+    "source": "Could not replace the portable programs: {reason}. Restore the .dutchman-old backups: {backups}. Open the release page for a manual update.",
+    "text": "无法替换便携版程序：{reason}。请恢复 .dutchman-old 备份：{backups}。请打开发布页面手动更新。"
+  },
+  "update_package.zip_not_portable": {
+    "source": "This copy is not a portable Windows installation. Retry, or download the installer from dutchmancad.xyz.",
+    "text": "此副本不是 Windows 便携版。请重试，或从 dutchmancad.xyz 下载安装程序。"
+  },
+  "update_package.zip_restart_failed": {
+    "source": "Could not restart Dutchman: {reason}. Close it and open the updated copy.",
+    "text": "无法重启 Dutchman：{reason}。请关闭它，然后打开更新后的副本。"
+  },
+  "updates.stopped": {
+    "source": "The update stopped. Try again.",
+    "text": "更新已停止。请重试。"
+  },
+  "updates.exportbusy": {
+    "source": "Finish the Fusion export, then try updating again.",
+    "text": "请先完成 Fusion 导出，然后再尝试更新。"
+  },
+  "updates.choosemodule": {
+    "source": "Choose a module update and try again.",
+    "text": "请选择一个模块更新后重试。"
+  },
+  "updates.moduledownload": {
+    "source": "The module download is unavailable. Try again.",
+    "text": "模块下载不可用。请重试。"
+  },
+  "updates.moduleplatform": {
+    "source": "Module updates are not supported yet on this platform.",
+    "text": "此平台暂不支持模块更新。"
+  },
+  "updates.modulefolder": {
+    "source": "Your modules folder could not be found.",
+    "text": "找不到您的模块文件夹。"
+  },
+  "updates.installing": {
+    "source": "Updating {name}…",
+    "text": "正在更新 {name}…"
+  },
+  "updates.prompt_versions": {
+    "source": "{installed} → {version}",
+    "text": "{installed} → {version}"
+  },
+  "updates.settings_versions": {
+    "source": "{installed} → {version}",
+    "text": "{installed} → {version}"
+  },
+  "updates.prompt_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.prompt_electronics_name": {
+    "source": "Electronics module",
+    "text": "电子模块"
+  },
+  "updates.prompt_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.fusion_note": {
+    "source": "Fusion and Onshape export",
+    "text": "Fusion 和 Onshape 导出"
+  },
+  "updates.lifeboat_installed": {
+    "source": "Installed",
+    "text": "已安装"
+  },
+  "updates.lifeboat_unknown": {
+    "source": "CAD Lifeboat does not record its version, so Dutchman cannot tell whether a newer one exists.",
+    "text": "CAD Lifeboat 不记录其版本号，因此 Dutchman 无法判断是否有更新版本。"
+  },
+  "updates.prompt_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.settings_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.settings_electronics_name": {
+    "source": "Electronics module",
+    "text": "电子模块"
+  },
+  "updates.settings_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.settings_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.progress_app_name": {
+    "source": "Dutchman",
+    "text": "Dutchman"
+  },
+  "updates.progress_electronics_name": {
+    "source": "Electronics module",
+    "text": "电子模块"
+  },
+  "updates.progress_fusion_name": {
+    "source": "CAD Lifeboat",
+    "text": "CAD Lifeboat"
+  },
+  "updates.progress_solidcraft_name": {
+    "source": "SolidCraft",
+    "text": "SolidCraft"
+  },
+  "updates.prompt_fallback": {
+    "source": "A newer release is available.",
+    "text": "有更新的版本可用。"
+  },
+  "updates.settings_fallback": {
+    "source": "A newer release is available.",
+    "text": "有更新的版本可用。"
+  },
+  "updates.row_update": {
+    "source": "Update",
+    "text": "更新"
+  },
+  "updates.row_skip": {
+    "source": "Skip",
+    "text": "跳过"
+  },
+  "updates.automatic": {
+    "source": "Check for updates automatically",
+    "text": "自动检查更新"
+  },
+  "settings.show_buttons": {
+    "source": "Show buttons:",
+    "text": "显示按钮："
+  },
+  "settings.donate": {
+    "source": "Donate",
+    "text": "捐助"
+  },
+  "settings.discord": {
+    "source": "Discord",
+    "text": "Discord"
+  },
+  "settings.donate_accessibility": {
+    "source": "Show the Donate button",
+    "text": "显示“捐助”按钮"
+  },
+  "settings.discord_accessibility": {
+    "source": "Show the Discord button",
+    "text": "显示 Discord 按钮"
+  },
+  "updates.row_update_accessible": {
+    "source": "Update {name}",
+    "text": "更新 {name}"
+  },
+  "updates.row_skip_accessible": {
+    "source": "Skip {name}",
+    "text": "跳过 {name}"
+  },
+  "privacy.notice_title": {
+    "source": "Usage statistics",
+    "text": "使用情况统计"
+  },
+  "privacy.notice": {
+    "source": "Dutchman can send daily counts of your conversions, so we can see which formats need fixing. A count is a format, an outcome, and a rough size and time. Dutchman never sends your files, file names, paths, or design content. Nothing is sent unless you say yes, and you can turn it off at any time in Settings > Privacy.",
+    "text": "Dutchman 可以每天发送您的转换计数，让我们了解哪些格式需要修复。一条计数包含格式、结果，以及大致的大小和耗时。Dutchman 绝不会发送您的文件、文件名、路径或设计内容。只有在您同意后才会发送，并且您可以随时在“设置 > 隐私”中关闭。"
+  },
+  "privacy.notice_settings": {
+    "source": "Settings",
+    "text": "设置"
+  },
+  "privacy.notice_yes": {
+    "source": "Send daily conversion counts",
+    "text": "每天发送转换计数"
+  },
+  "privacy.notice_no": {
+    "source": "No thanks",
+    "text": "不了，谢谢"
+  },
+  "privacy.heading": {
+    "source": "Privacy",
+    "text": "隐私"
+  },
+  "privacy.share": {
+    "source": "Send daily conversion counts",
+    "text": "每天发送转换计数"
+  },
+  "privacy.explain": {
+    "source": "Dutchman sends counts of formats and conversion outcomes with rough sizes and times, once a day's first conversions are done and then at most every six hours. It never sends your files, file names, paths, design content, or error text, and it never sends when Dutchman closes. The counts go to Dutchman's service at dutchmancad.xyz and are kept for 30 days. Turning this off stops sending at once and deletes the counts that were not sent yet.",
+    "text": "Dutchman 会发送格式和转换结果的计数，附带大致的大小和耗时：每天首批转换完成后发送一次，之后最多每六小时一次。它绝不会发送您的文件、文件名、路径、设计内容或错误文本，退出 Dutchman 时也绝不会发送。计数发送到 Dutchman 在 dutchmancad.xyz 的服务，保留 30 天。关闭此项会立即停止发送，并删除尚未发送的计数。"
+  },
+  "privacy.source_build": {
+    "source": "This is a source build. It never counts or sends usage statistics.",
+    "text": "这是从源代码构建的版本。它从不统计或发送使用情况数据。"
+  },
+  "privacy.do_not_track": {
+    "source": "DO_NOT_TRACK is set, so usage statistics are off. Unset it to choose here.",
+    "text": "已设置 DO_NOT_TRACK，因此使用情况统计已关闭。取消设置该变量后即可在此选择。"
+  },
+  "privacy.no_telemetry": {
+    "source": "DUTCHMAN_NO_TELEMETRY is set, so usage statistics are off. Unset it to choose here.",
+    "text": "已设置 DUTCHMAN_NO_TELEMETRY，因此使用情况统计已关闭。取消设置该变量后即可在此选择。"
+  },
+  "privacy.policy": {
+    "source": "Your organization's policy file turns usage statistics off, or it could not be read. Ask your administrator to review policy.json.",
+    "text": "您所在组织的策略文件关闭了使用情况统计，或该文件无法读取。请联系管理员检查 policy.json。"
+  },
+  "privacy.updates_off": {
+    "source": "Automatic update checks are off, so usage statistics are not sent. Turn on Check for updates automatically to send them.",
+    "text": "自动更新检查已关闭，因此不发送使用情况统计。开启“自动检查更新”后才会发送。"
+  },
+  "privacy.show_pending": {
+    "source": "Show the pending report",
+    "text": "显示待发送报告"
+  },
+  "privacy.hide_pending": {
+    "source": "Hide the pending report",
+    "text": "隐藏待发送报告"
+  },
+  "privacy.pending_title": {
+    "source": "Pending report",
+    "text": "待发送报告"
+  },
+  "privacy.pending_intro": {
+    "source": "This is exactly what Dutchman would send for each day, and nothing else.",
+    "text": "这就是 Dutchman 针对每一天会发送的全部内容，除此之外别无其他。"
+  },
+  "privacy.pending_day": {
+    "source": "Report for {day}",
+    "text": "{day} 的报告"
+  },
+  "privacy.nothing_pending": {
+    "source": "Nothing is waiting to be sent.",
+    "text": "没有等待发送的内容。"
+  },
+  "privacy.reset_id": {
+    "source": "Reset ID",
+    "text": "重置 ID"
+  },
+  "privacy.reset_help": {
+    "source": "Creates a new random ID and deletes the counts not sent yet.",
+    "text": "创建一个新的随机 ID，并删除尚未发送的计数。"
+  },
+  "privacy.read_error": {
+    "source": "Usage statistics could not be read: {error}",
+    "text": "无法读取使用情况统计：{error}"
+  },
+  "send_to_app.title": {
+    "source": "From SolidCraft",
+    "text": "来自 SolidCraft"
+  },
+  "send_to_app.close_dialog": {
+    "source": "Close dialog",
+    "text": "关闭对话框"
+  },
+  "send_to_app.not_made": {
+    "source": "Not made by Dutchman",
+    "text": "并非由 Dutchman 生成"
+  },
+  "send_to_app.status_up_to_date": {
+    "source": "Up to date",
+    "text": "已是最新"
+  },
+  "send_to_app.source_changed": {
+    "source": "Source changed",
+    "text": "源文件已更改"
+  },
+  "send_to_app.input_missing": {
+    "source": "Input file missing",
+    "text": "输入文件缺失"
+  },
+  "send_to_app.input_changed": {
+    "source": "Input file changed",
+    "text": "输入文件已更改"
+  },
+  "send_to_app.source_unavailable": {
+    "source": "Source unavailable. Check its location and try again.",
+    "text": "源文件不可用。请检查其位置后重试。"
+  },
+  "send_to_app.source_missing": {
+    "source": "Source unavailable. Looked for {source} relative to {record}, then the stored original path and registered Sync output folders. Restore the source or convert it again.",
+    "text": "源文件不可用。已先按相对于 {record} 的位置查找 {source}，然后查找了记录的原始路径和 Sync 登记的输出文件夹。请恢复源文件或重新转换。"
+  },
+  "send_to_app.not_made_explained": {
+    "source": "This design wasn't made by Dutchman, or its link record is missing.",
+    "text": "此设计并非由 Dutchman 生成，或缺少其链接记录。"
+  },
+  "send_to_app.evidence_changed": {
+    "source": "Source saved {saved} · design converted {converted}",
+    "text": "源文件保存于 {saved} · 设计转换于 {converted}"
+  },
+  "send_to_app.evidence": {
+    "source": "Converted {converted}",
+    "text": "转换于 {converted}"
+  },
+  "send_to_app.show_source": {
+    "source": "Show source",
+    "text": "显示源文件"
+  },
+  "send_to_app.fetch_again": {
+    "source": "Fetch again",
+    "text": "重新获取"
+  },
+  "send_to_app.up_to_date_button": {
+    "source": "Up to date",
+    "text": "已是最新"
+  },
+  "send_to_app.update": {
+    "source": "Update from source",
+    "text": "从源文件更新"
+  },
+  "send_to_app.checking": {
+    "source": "Checking source…",
+    "text": "正在检查源文件…"
+  },
+  "send_to_app.convert_again": {
+    "source": "Convert again with other options",
+    "text": "用其他选项重新转换"
+  },
+  "send_to_app.report": {
+    "source": "Report a problem",
+    "text": "报告问题"
+  },
+  "send_to_app.close": {
+    "source": "Close",
+    "text": "关闭"
+  },
+  "send_to_app.attach_failed": {
+    "source": "Cannot attach {path}: {reason}",
+    "text": "无法附加 {path}：{reason}"
+  },
+  "send_to_app.attachment_too_large": {
+    "source": "The report attachment is too large. Share a smaller reproduction privately.",
+    "text": "报告附件过大。请私密分享一个较小的复现文件。"
+  },
+  "send_to_app.record_no_folder": {
+    "source": "The link record has no folder. Convert the source again to create a new record.",
+    "text": "链接记录没有所在文件夹。请重新转换源文件以创建新记录。"
+  },
+  "send_to_app.record_unreadable": {
+    "source": "Cannot read the link record: {reason}. Convert the source again to create a new record.",
+    "text": "无法读取链接记录：{reason}。请重新转换源文件以创建新记录。"
+  },
+  "send_to_app.record_too_large": {
+    "source": "The link record is too large. Convert the source again to create a new record.",
+    "text": "链接记录过大。请重新转换源文件以创建新记录。"
+  },
+  "platform.cli_only": {
+    "source": "The SolidCraft you chose ({cli}) is a command-line install with no SolidCraft app next to it, so Dutchman cannot open the design in it. Install the SolidCraft app of that release, or choose a different solidcraft-cli in the SolidCraft version window.",
+    "text": "您选择的 SolidCraft（{cli}）是仅含命令行的安装，旁边没有 SolidCraft 应用，因此 Dutchman 无法在其中打开设计。请安装该版本的 SolidCraft 应用，或在“SolidCraft 版本”窗口中选择其他 solidcraft-cli。"
+  },
+  "platform.start_failed": {
+    "source": "could not start {program}: {reason}",
+    "text": "无法启动 {program}：{reason}"
+  },
+  "desktop_instance.path_too_long": {
+    "source": "The design path is too long. Move it to a shorter folder path and try again.",
+    "text": "设计路径过长。请将其移到路径较短的文件夹后重试。"
+  },
+  "instance.not_answering": {
+    "source": "Another Dutchman instance is not answering. Close it and try again.",
+    "text": "另一个 Dutchman 实例没有响应。请关闭它后重试。"
+  },
+  "startup.choose_design": {
+    "source": "Choose a design file to open.",
+    "text": "请选择要打开的设计文件。"
+  },
+  "startup.one_design": {
+    "source": "Choose one design file at a time.",
+    "text": "请一次只选择一个设计文件。"
+  },
+  "startup.choose_link_record": {
+    "source": "Choose a link record to fetch again.",
+    "text": "请选择要重新获取的链接记录。"
+  },
+  "startup.unknown_argument": {
+    "source": "unknown argument '{argument}'. Run dutchman-gui --help for usage.",
+    "text": "未知参数 '{argument}'。运行 dutchman-gui --help 查看用法。"
+  },
+  "startup.locate_design": {
+    "source": "Cannot locate the design: {reason}. Use its full path and try again.",
+    "text": "无法定位设计：{reason}。请使用其完整路径重试。"
+  },
+  "startup.locate_link_record": {
+    "source": "Cannot locate the link record: {reason}. Use its full path and try again.",
+    "text": "无法定位链接记录：{reason}。请使用其完整路径重试。"
+  },
+  "startup.cannot_listen": {
+    "source": "Cannot listen for designs: {reason}",
+    "text": "无法监听设计：{reason}"
+  },
+  "startup.cannot_open": {
+    "source": "Cannot open Dutchman: {reason}",
+    "text": "无法打开 Dutchman：{reason}"
+  },
+  "startup.graphics_help": {
+    "source": "Check that a desktop session and working graphics drivers are available (X11 or Wayland with OpenGL on Linux). Run dutchman-gui from a terminal and include its diagnostics when reporting startup trouble. You can still convert files with dutchman convert.",
+    "text": "请确认有可用的桌面会话和正常工作的显卡驱动（Linux 上为带 OpenGL 的 X11 或 Wayland）。报告启动问题时，请在终端中运行 dutchman-gui 并附上其诊断信息。您仍然可以用 dutchman convert 转换文件。"
+  },
+  "startup.graphics_timeout": {
+    "source": "graphics did not initialize within 30 seconds. {help}",
+    "text": "图形界面在 30 秒内未完成初始化。{help}"
+  },
+  "startup.cannot_monitor_graphics": {
+    "source": "cannot monitor graphics startup: {reason}",
+    "text": "无法监控图形启动：{reason}"
+  },
+  "startup.window_failed": {
+    "source": "cannot run the desktop window: {reason}. {help}",
+    "text": "无法运行桌面窗口：{reason}。{help}"
+  },
+  "sync_startup.no_program": {
+    "source": "cannot find the program: {reason}",
+    "text": "找不到程序：{reason}"
+  },
+  "sync_startup.no_config_folder": {
+    "source": "cannot find the per-user config folder",
+    "text": "找不到当前用户的配置文件夹"
+  },
+  "sync_startup.no_state_folder": {
+    "source": "the state file has no folder",
+    "text": "状态文件没有所在文件夹"
+  },
+  "sync_startup.already_running": {
+    "source": "cannot tell whether Dutchman Sync is already running: {reason}",
+    "text": "无法判断 Dutchman Sync 是否已在运行：{reason}"
+  },
+  "sync_startup.second_launch": {
+    "source": "cannot listen for a second launch: {reason}",
+    "text": "无法监听第二次启动：{reason}"
+  },
+  "sync_startup.window": {
+    "source": "cannot open the window: {reason}",
+    "text": "无法打开窗口：{reason}"
+  },
+  "sync_engine.output_folder": {
+    "source": "cannot create the output folder: {reason}",
+    "text": "无法创建输出文件夹：{reason}"
+  },
+  "sync_engine.converter": {
+    "source": "cannot start the converter: {reason}",
+    "text": "无法启动转换器：{reason}"
+  },
+  "sync_login.no_folder": {
+    "source": "the login entry has no folder",
+    "text": "登录启动项没有所在文件夹"
+  },
+  "sync_login.cannot_create": {
+    "source": "cannot create {path}: {reason}",
+    "text": "无法创建 {path}：{reason}"
+  },
+  "sync_login.cannot_write": {
+    "source": "cannot write {path}: {reason}",
+    "text": "无法写入 {path}：{reason}"
+  },
+  "sync_login.cannot_remove": {
+    "source": "cannot remove {path}: {reason}",
+    "text": "无法删除 {path}：{reason}"
+  },
+  "sync_login.reg_failed": {
+    "source": "reg failed: {status}",
+    "text": "reg 执行失败：{status}"
+  },
+  "sync_login.cannot_run_reg": {
+    "source": "cannot run reg: {reason}",
+    "text": "无法运行 reg：{reason}"
+  },
+  "sync_login.no_home": {
+    "source": "cannot find the home folder",
+    "text": "找不到主文件夹"
+  },
+  "sync_args.add_usage": {
+    "source": "--add takes a source folder and an output folder. Run dutchman-sync --help for usage.",
+    "text": "--add 需要一个源文件夹和一个输出文件夹。运行 dutchman-sync --help 查看用法。"
+  },
+  "sync_args.cannot_add": {
+    "source": "cannot keep {folder} up to date: {reason}",
+    "text": "无法保持 {folder} 为最新状态：{reason}"
+  },
+  "sync_args.unknown_argument": {
+    "source": "unknown argument '{argument}'. Run dutchman-sync --help for usage.",
+    "text": "未知参数 '{argument}'。运行 dutchman-sync --help 查看用法。"
+  },
+  "sync_controller.cannot_save_pause": {
+    "source": "Dutchman Sync could not save pause or resume: {reason}",
+    "text": "Dutchman Sync 无法保存暂停或继续状态：{reason}"
+  },
+  "sync_window.explain": {
+    "source": "Sync watches a folder. When a CAD file in it changes, it converts it again, and SolidCraft's Update Links picks up the new design with your placements and joints kept.",
+    "text": "Sync 监视一个文件夹。当其中的 CAD 文件发生变化时，它会重新转换，SolidCraft 的 Update Links 会载入新设计，并保留您的放置位置和联接。"
+  },
+  "sync_offer.note": {
+    "source": "Will you keep editing this file? Dutchman Sync converts it again whenever it changes.",
+    "text": "您还会继续编辑此文件吗？每当它发生变化，Dutchman Sync 都会重新转换。"
+  },
+  "sync_offer.button": {
+    "source": "Keep it up to date",
+    "text": "保持最新"
+  },
+  "sync_offer.cannot_open": {
+    "source": "Cannot open Dutchman Sync: {reason}",
+    "text": "无法打开 Dutchman Sync：{reason}"
+  },
+  "help_menu.about_sync": {
+    "source": "About Dutchman Sync",
+    "text": "关于 Dutchman Sync"
+  },
+  "expect.fusion": {
+    "source": "* Linked components need a .f3z export.",
+    "text": "* 链接零部件需要导出为 .f3z。"
+  },
+  "expect.onshape": {
+    "source": "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.",
+    "text": "* 装配体实例保持保存时的位置；暂不转换 Onshape 的配合。"
+  },
+  "expect.fusion_more": {
+    "source": "Learn more about exporting from Fusion",
+    "text": "详细了解如何从 Fusion 导出"
+  },
+  "expect.onshape_more": {
+    "source": "Learn more about exporting from Onshape",
+    "text": "详细了解如何从 Onshape 导出"
+  },
+  "onshape.batch_title": {
+    "source": "Onshape API calls",
+    "text": "Onshape API 调用"
+  },
+  "onshape.batch_continue": {
+    "source": "Continue",
+    "text": "继续"
+  },
+  "onshape.batch_cancel": {
+    "source": "Cancel",
+    "text": "取消"
+  },
+  "onshape.batch_question": {
+    "source": "Fetching the {links} queued links uses about {calls} of your yearly Onshape API calls (2,500 on Free plans) and takes about {time}, plus network and processing time. Continue?",
+    "text": "获取队列中的 {links} 个链接约使用您每年 Onshape API 调用额度中的 {calls} 次（Free 套餐为 2,500 次），耗时约 {time}，另加网络和处理时间。是否继续？"
+  },
+  "onshape.pace_seconds": {
+    "source": "{count} seconds",
+    "text": "{count} 秒"
+  },
+  "onshape.pace_minutes": {
+    "source": "{count} minutes",
+    "text": "{count} 分钟"
+  },
+  "onshape.pace_second": {
+    "source": "1 second",
+    "text": "1 秒"
+  },
+  "onshape.pace_minute": {
+    "source": "1 minute",
+    "text": "1 分钟"
+  },
+  "result.losses": {
+    "source": "Losses",
+    "text": "损失项"
+  },
+  "result.details": {
+    "source": "Details",
+    "text": "详情"
+  },
+  "result.developer": {
+    "source": "Developer details",
+    "text": "开发者详情"
+  },
+  "result.info": {
+    "source": "Info",
+    "text": "信息"
+  },
+  "result.degraded": {
+    "source": "Degraded",
+    "text": "降级"
+  },
+  "result.dropped": {
+    "source": "Dropped",
+    "text": "丢弃"
+  },
+  "result.note_0": {
+    "source": "This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.",
+    "text": "无法读取此零件的特征历史，因此它以实体形状导入：可以查看，但不能按特征逐个编辑。"
+  },
+  "result.note_1": {
+    "source": "A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+    "text": "某个特征无法根据其草图重建，因此将其存储的结果以实体形状导入；该特征不可编辑，后续特征在此形状上继续构建。"
+  },
+  "result.note_2": {
+    "source": "A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+    "text": "某个终止于曲面的特征无法重建，因此将其存储的结果以实体形状导入；该特征不可编辑，后续特征在此形状上继续构建。"
+  },
+  "result.note_3": {
+    "source": "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
+    "text": "重建此历史未能复现原始形状，因此保留了原始形状；在依赖此结果之前，请与您的源文件进行比较。"
+  },
+  "result.note_4": {
+    "source": "SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.",
+    "text": "SolidCraft 无法重建某个特征，因此可编辑历史中缺少这一部分，改为保留原始形状。"
+  },
+  "result.note_5": {
+    "source": "Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.",
+    "text": "无法与源文件对应确认某个特征使用了草图的哪一部分，因此该特征未保留为可编辑特征。"
+  },
+  "result.note_6": {
+    "source": "Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.",
+    "text": "Dutchman 推算出某个特征使用了草图的哪一部分，结果与源文件一致；如果形状看起来不对，请检查。"
+  },
+  "result.note_7": {
+    "source": "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
+    "text": "Dutchman 通过在 SolidCraft 中逐一尝试候选项，推算出某个特征使用了草图的哪一部分；如果形状看起来不对，请检查。"
+  },
+  "result.note_8": {
+    "source": "A modeled thread was kept in the shape but is not an editable thread feature yet.",
+    "text": "建模的螺纹已保留在形状中，但尚不是可编辑的螺纹特征。"
+  },
+  "result.note_9": {
+    "source": "Dutchman confirmed which bodies a feature acts on; there is nothing to do.",
+    "text": "Dutchman 已确认某个特征作用于哪些实体；无需任何操作。"
+  },
+  "result.note_10": {
+    "source": "The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.",
+    "text": "设计的材料和外观未被带过来，如有需要请在 SolidCraft 中重新设置。"
+  },
+  "result.note_11": {
+    "source": "A face color that repeated its body's color was not written; nothing looks different.",
+    "text": "与所属实体颜色相同的面颜色未写出；外观没有任何变化。"
+  },
+  "result.note_12": {
+    "source": "Some colors or appearances weren't carried over to the converted design.",
+    "text": "部分颜色或外观未被带到转换后的设计中。"
+  },
+  "result.note_13": {
+    "source": "Bodies that belong to configurations that aren't active were left out of the converted design.",
+    "text": "属于未激活配置的实体未包含在转换后的设计中。"
+  },
+  "result.note_14": {
+    "source": "The saved configuration couldn't be read, so bodies from other configurations may be included; check them.",
+    "text": "无法读取保存的配置，因此可能包含了其他配置的实体；请检查。"
+  },
+  "result.note_15": {
+    "source": "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
+    "text": "部分草图尺寸无法读取，可能缺失；如有需要请在 SolidCraft 中重新添加。"
+  },
+  "result.note_16": {
+    "source": "Some of the file's internal records were kept but not interpreted; the shape and features are not affected.",
+    "text": "文件的部分内部记录已保留但未解读；形状和特征不受影响。"
+  },
+  "result.note_18": {
+    "source": "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "文件的部分内部记录没有对应的 STEP 表示，未写入 STEP 副本；形状不受影响。"
+  },
+  "result.note_20": {
+    "source": "Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "文件的部分内部属性没有对应的 STEP 表示，未写入 STEP 副本；形状不受影响。"
+  },
+  "result.note_21": {
+    "source": "Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.",
+    "text": "文件的部分标准 STEP 记录已保留但未解读；形状不受影响。"
+  },
+  "result.note_22": {
+    "source": "Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "部分边公差没有对应的 STEP 表示，未写入 STEP 副本；形状不受影响。"
+  },
+  "result.note_23": {
+    "source": "The features of each part were grouped into a folder in the timeline.",
+    "text": "每个零件的特征在时间线中归入一个文件夹。"
+  },
+  "result.note_24": {
+    "source": "Parts were placed with the position rule chosen for this conversion.",
+    "text": "零件按为本次转换选择的位置规则放置。"
+  },
+  "result.note_25": {
+    "source": "Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.",
+    "text": "部分零件因无法读取其放置信息而位于各自设计的原点，因此可能不在源文件中的位置。"
+  },
+  "result.note_26": {
+    "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
+    "text": "部分零件使用了没有其他依据可佐证的存储位置；如有零件看起来位置不对，请检查。"
+  },
+  "result.reportfile": {
+    "source": "Report this file…",
+    "text": "报告此文件…"
+  },
+  "result.jointitle": {
+    "source": "Join our Discord",
+    "text": "加入我们的 Discord"
+  },
+  "result.joinbutton": {
+    "source": "Open invite",
+    "text": "打开邀请"
+  },
+  "result.joinnote": {
+    "source": "Already in? Skip this step.",
+    "text": "已经加入？跳过此步骤。"
+  },
+  "result.dmtitle": {
+    "source": "DM Dutchy",
+    "text": "私信 Dutchy"
+  },
+  "result.dmbutton": {
+    "source": "Copy and open DM",
+    "text": "复制并打开私信"
+  },
+  "result.steptitle": {
+    "source": "Please add a STEP export",
+    "text": "请添加 STEP 导出文件"
+  },
+  "result.drag": {
+    "source": "Drag the file in (its folder is open).",
+    "text": "将文件拖进去（其所在文件夹已打开）。"
+  },
+  "result.geometry": {
+    "source": "geometry not supported yet",
+    "text": "暂不支持该几何"
+  },
+  "result.dm_link": {
+    "source": "Paste the message. Dutchy replies with a private upload link (up to {limit}).",
+    "text": "粘贴这条消息。Dutchy 会回复一个私密上传链接（最大 {limit}）。"
+  },
+  "result.dm_tools": {
+    "source": "Paste the message. Dutchy replies with a private upload link for the tool library ({hours} hours).",
+    "text": "粘贴这条消息。Dutchy 会回复一个用于刀具库的私密上传链接（有效期 {hours} 小时）。"
+  },
+  "result.unsupported": {
+    "source": "{feature} is not supported yet.",
+    "text": "暂不支持 {feature}。"
+  },
+  "result.history_partial": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt; the rest is one imported body.",
+    "text": "部分可编辑历史：共 {total} 个特征，已重建 {rebuilt} 个；其余部分是一个导入实体。"
+  },
+  "result.history_partial_reapplied": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
+    "text": "部分可编辑历史：共 {total} 个特征，已重建 {rebuilt} 个，保留并重新应用到最终实体的有 {count} 个；其余部分是一个导入实体。"
+  },
+  "result.history_partial_bare": {
+    "source": "Partial editable history; the rest is one imported body.",
+    "text": "部分可编辑历史；其余部分是一个导入实体。"
+  },
+  "result.converted_intro": {
+    "source": "If the converted result has lost features, wrong placement, or missing colors, help us fix it:",
+    "text": "如果转换结果丢失了特征、放置位置错误或缺少颜色，请帮助我们修复："
+  },
+  "result.status_failed": {
+    "source": "Failed",
+    "text": "失败"
+  },
+  "result.status_not_supported": {
+    "source": "Not supported yet",
+    "text": "暂不支持"
+  },
+  "result.status_no_history": {
+    "source": "Converted, no history",
+    "text": "已转换，无历史"
+  },
+  "result.status_some_tools_left_out": {
+    "source": "Converted, some tools left out",
+    "text": "已转换，部分刀具被略去"
+  },
+  "result.status_partly": {
+    "source": "Partly converted",
+    "text": "部分转换"
+  },
+  "result.status_stopped": {
+    "source": "Stopped",
+    "text": "已停止"
+  },
+  "result.status_waiting": {
+    "source": "Waiting",
+    "text": "等待中"
+  },
+  "result.status_converting": {
+    "source": "Converting",
+    "text": "正在转换"
+  },
+  "result.status_not_started": {
+    "source": "Not started",
+    "text": "未开始"
+  },
+  "result.status_skipped": {
+    "source": "Skipped",
+    "text": "已跳过"
+  },
+  "format.reads_geometry": {
+    "source": "reads geometry",
+    "text": "可读取几何"
+  },
+  "format.reads_with_module": {
+    "source": "reads geometry with the electronics module",
+    "text": "可借助电子模块读取几何"
+  },
+  "format.open_directly": {
+    "source": "open it in SolidCraft directly",
+    "text": "请直接在 SolidCraft 中打开"
+  },
+  "format.drawing": {
+    "source": "recognized, but reading its sheets isn't supported yet. The report lists what was found.",
+    "text": "可识别，但暂不支持读取其图纸页。报告会列出找到的内容。"
+  },
+  "format.opens_no_geometry": {
+    "source": "opens, no geometry yet",
+    "text": "可打开，暂无几何"
+  },
+  "format.not_read_yet": {
+    "source": "recognized, not read yet",
+    "text": "可识别，尚不能读取"
+  },
+  "pitch.programs": {
+    "source": "Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {fixtures} or type /volunteer in our Discord ({discord}). ",
+    "text": "想帮助 Dutchman 更好地读取 {programs} 吗？如果您有 {programs}，可以按照简短的步骤制作几个小测试文件：{fixtures}，或在我们的 Discord（{discord}）中输入 /volunteer。"
+  },
+  "pitch.onshape_only": {
+    "source": "Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({discord}). ",
+    "text": "想帮助 Dutchman 更好地读取 Onshape 吗？用 Dutchman 应用下载一个您自己的、转换效果不好的 Onshape 设计，并通过我们的 Discord（{discord}）私信将该文件发给 Dutchy。"
+  },
+  "pitch.onshape_also": {
+    "source": "Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ",
+    "text": "在使用 Onshape？用 Dutchman 应用下载一个您自己的、转换效果不好的 Onshape 设计，并通过私信将该文件发给 Dutchy。"
+  },
+  "pitch.wrong_file": {
+    "source": "Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.",
+    "text": "有转换结果不对的文件？请在我们的 Discord 中私信发给 Dutchy；如果有完全相同设计的 STEP 导出文件，一并发来也很有帮助。"
+  },
+  "pitch.any_program": {
+    "source": "CAD programs",
+    "text": "CAD 软件"
+  },
+  "header.theme_night": {
+    "source": "Night",
+    "text": "夜间"
+  },
+  "header.theme_day": {
+    "source": "Day",
+    "text": "日间"
+  },
+  "header.theme_system": {
+    "source": "System",
+    "text": "跟随系统"
+  },
+  "header.subtitle": {
+    "source": "Converts native CAD designs into SolidCraft designs.",
+    "text": "将原生 CAD 设计转换为 SolidCraft 设计。"
+  },
+  "result.rest_none": {
+    "source": "No feature is editable; from {from} on, the part is one imported body.",
+    "text": "没有可编辑的特征；从 {from} 起，该零件是一个导入实体。"
+  },
+  "result.rest_one": {
+    "source": "Feature 1 is editable; from {from} on, the part is one imported body.",
+    "text": "特征 1 可编辑；从 {from} 起，该零件是一个导入实体。"
+  },
+  "result.rest_many": {
+    "source": "Features 1–{count} are editable; from {from} on, the part is one imported body.",
+    "text": "特征 1–{count} 可编辑；从 {from} 起，该零件是一个导入实体。"
+  },
+  "left.label_2": {
+    "source": "From this computer",
+    "text": "来自此计算机"
+  },
+  "left.label_6": {
+    "source": "From a link",
+    "text": "来自链接"
+  },
+  "left.label_9": {
+    "source": "From Onshape",
+    "text": "来自 Onshape"
+  },
+  "left.label_31": {
+    "source": "Add designs to convert.",
+    "text": "请添加要转换的设计。"
+  },
+  "left.label_32": {
+    "source": "Choose an output folder.",
+    "text": "请选择输出文件夹。"
+  },
+  "left.label_36": {
+    "source": "More about Dutchman and your files",
+    "text": "进一步了解 Dutchman 与您的文件"
+  },
+  "left.label_37": {
+    "source": "Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
+    "text": "Dutchman 仍在积极开发中，按“原样”提供。请在其他地方保留您设计的副本，以防万一。"
+  },
+  "left.counts": {
+    "source": "{converted} converted, {failed} failed",
+    "text": "已转换 {converted} 个，失败 {failed} 个"
+  },
+  "left.checker": {
+    "source": "Checks with {path}.",
+    "text": "使用 {path} 检查。"
+  },
+  "left.no_checker": {
+    "source": "No solidcraft-cli found, so history is written unchecked: install SolidCraft, choose its solidcraft-cli under SolidCraft version…, or set {env} to its full path.",
+    "text": "未找到 solidcraft-cli，因此历史会在未经检查的情况下写出：请安装 SolidCraft，在“SolidCraft 版本…”中选择其 solidcraft-cli，或将 {env} 设置为其完整路径。"
+  },
+  "left.custom": {
+    "source": "Custom (based on {preset})",
+    "text": "自定义（基于 {preset}）"
+  },
+  "sync_window.status_onshape": {
+    "source": "Onshape source: refresh it by fetching again",
+    "text": "Onshape 源：重新获取即可刷新"
+  },
+  "batch.problems": {
+    "source": "Real problems: {count}",
+    "text": "实际问题：{count}"
+  },
+  "batch.notes": {
+    "source": "Notes only: {count}",
+    "text": "仅有备注：{count}"
+  },
+  "batch.notes_shape": {
+    "source": "These notes don't change the shape.",
+    "text": "这些备注不改变形状。"
+  },
+  "batch.send": {
+    "source": "Send privately: {count}",
+    "text": "私密发送：{count}"
+  },
+  "batch.consent": {
+    "source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
+    "text": "请检查下面的每个摘要和文件。在您按下“发送”之前不会上传任何内容。点击“发送”会将它们私密上传给我们；您的日志保留在此计算机上，这些文件绝不会用作公开测试。"
+  },
+  "batch.confirm": {
+    "source": "Send",
+    "text": "发送"
+  },
+  "batch.cancel": {
+    "source": "Cancel",
+    "text": "取消"
+  },
+  "batch.ready": {
+    "source": "Sent privately to the cloud inbox",
+    "text": "已私密发送到云端收件箱"
+  },
+  "batch.perfect": {
+    "source": "Converted perfectly: {count}",
+    "text": "完美转换：{count}"
+  },
+  "batch.open": {
+    "source": "Open",
+    "text": "打开"
+  },
+  "solidcraft_panel.title": {
+    "source": "SolidCraft version",
+    "text": "SolidCraft 版本"
+  },
+  "solidcraft_panel.missing": {
+    "source": "SolidCraft not found. Install SolidCraft to check feature history and open designs.",
+    "text": "未找到 SolidCraft。请安装 SolidCraft 以检查特征历史并打开设计。"
+  },
+  "solidcraft_panel.places": {
+    "source": "Looked in:",
+    "text": "查找过的位置："
+  },
+  "solidcraft_panel.help": {
+    "source": "To use another copy, choose it below or set the SOLIDCRAFT_CLI environment variable to its full path.",
+    "text": "若要使用其他副本，请在下方选择，或将环境变量 SOLIDCRAFT_CLI 设置为其完整路径。"
+  },
+  "solidcraft_panel.unset": {
+    "source": "not set",
+    "text": "未设置"
+  },
+  "solidcraft_panel.missing_file": {
+    "source": "set, but the file is missing",
+    "text": "已设置，但文件缺失"
+  },
+  "solidcraft_panel.not_found": {
+    "source": "not found",
+    "text": "未找到"
+  },
+  "solidcraft_panel.found": {
+    "source": "found",
+    "text": "已找到"
+  },
+  "solidcraft_panel.found_version": {
+    "source": "found {version}",
+    "text": "已找到 {version}"
+  },
+  "solidcraft_panel.using": {
+    "source": "Using: {path} (from {place})",
+    "text": "当前使用：{path}（来源：{place}）"
+  },
+  "solidcraft_panel.chosen": {
+    "source": "chosen",
+    "text": "手动选择"
+  },
+  "solidcraft_panel.target": {
+    "source": "Target SolidCraft {version}",
+    "text": "目标 SolidCraft {version}"
+  },
+  "solidcraft_panel.automatic": {
+    "source": "Match installed SolidCraft ({version} if none is found)",
+    "text": "与已安装的 SolidCraft 一致（未找到时用 {version}）"
+  },
+  "solidcraft_panel.default": {
+    "source": "SolidCraft {version}",
+    "text": "SolidCraft {version}"
+  },
+  "solidcraft_panel.newest": {
+    "source": "SolidCraft {version} (newest)",
+    "text": "SolidCraft {version}（最新）"
+  },
+  "solidcraft_panel.legacy": {
+    "source": "Opens in SolidCraft 0.25 and newer",
+    "text": "可在 SolidCraft 0.25 及更高版本中打开"
+  },
+  "solidcraft_panel.choose": {
+    "source": "Choose solidcraft-cli…",
+    "text": "选择 solidcraft-cli…"
+  },
+  "solidcraft_panel.download": {
+    "source": "Download SolidCraft",
+    "text": "下载 SolidCraft"
+  },
+  "solidcraft_panel.find": {
+    "source": "Find automatically",
+    "text": "自动查找"
+  },
+  "solidcraft_panel.installed": {
+    "source": "SolidCraft {version} is installed.",
+    "text": "已安装 SolidCraft {version}。"
+  },
+  "solidcraft_panel.app_only": {
+    "source": "Found the SolidCraft app, but not solidcraft-cli, which checks feature history. On Windows, the single-file SolidCraft download leaves it out; the portable ZIP and the MSI installer include it.",
+    "text": "找到了 SolidCraft 应用，但未找到用于检查特征历史的 solidcraft-cli。在 Windows 上，单文件版 SolidCraft 下载不含它；便携版 ZIP 和 MSI 安装程序包含它。"
+  },
+  "solidcraft_panel.update": {
+    "source": "Update Dutchman",
+    "text": "更新 Dutchman"
+  },
+  "batch.perfect_action": {
+    "source": "Open them in SolidCraft",
+    "text": "在 SolidCraft 中打开"
+  },
+  "batch.problems_action": {
+    "source": "Send them so Dutchman can fix them",
+    "text": "发送给 Dutchman 以便修复"
+  },
+  "batch.review_title": {
+    "source": "Review private batch upload",
+    "text": "检查私密批量上传"
+  },
+  "batch.attached_source": {
+    "source": "File: {size} (limit {limit})",
+    "text": "文件：{size}（上限 {limit}）"
+  },
+  "batch.summary": {
+    "source": "Summary to send",
+    "text": "将要发送的摘要"
+  },
+  "batch.unsent": {
+    "source": "Ready; nothing sent yet",
+    "text": "已就绪；尚未发送任何内容"
+  },
+  "batch.perfect_action_one": {
+    "source": "Open it in SolidCraft",
+    "text": "在 SolidCraft 中打开"
+  },
+  "batch.problems_action_one": {
+    "source": "Send it so Dutchman can fix it",
+    "text": "发送给 Dutchman 以便修复"
+  },
+  "ui.audit_0": {
+    "source": "Download file",
+    "text": "下载文件"
+  },
+  "ui.audit_3": {
+    "source": "The last run didn't finish.",
+    "text": "上次运行未完成。"
+  },
+  "ui.audit_4": {
+    "source": "Open its log folder",
+    "text": "打开其日志文件夹"
+  },
+  "ui.audit_5": {
+    "source": "Dismiss",
+    "text": "忽略"
+  },
+  "ui.audit_6": {
+    "source": "Join the Dutchman Discord",
+    "text": "加入 Dutchman Discord"
+  },
+  "ui.audit_7": {
+    "source": "Support Dutchman (opens dutchmancad.xyz)",
+    "text": "支持 Dutchman（打开 dutchmancad.xyz）"
+  },
+  "ui.audit_8": {
+    "source": "SolidCraft target and installed version",
+    "text": "SolidCraft 目标版本和已安装版本"
+  },
+  "ui.audit_9": {
+    "source": "Drop design files, folders, ZIPs, or link shortcuts here",
+    "text": "将设计文件、文件夹、ZIP 或链接快捷方式拖放到这里"
+  },
+  "ui.audit_10": {
+    "source": "Remove",
+    "text": "移除"
+  },
+  "ui.audit_12": {
+    "source": "Add files…",
+    "text": "添加文件…"
+  },
+  "ui.audit_15": {
+    "source": "Onshape, public Fusion, or Google Drive file link",
+    "text": "Onshape、公开的 Fusion 或 Google Drive 文件链接"
+  },
+  "ui.audit_16": {
+    "source": "Add link",
+    "text": "添加链接"
+  },
+  "ui.audit_17": {
+    "source": "Downloading shared files…",
+    "text": "正在下载共享文件…"
+  },
+  "ui.audit_18": {
+    "source": "Onshape connected ✓",
+    "text": "Onshape 已连接 ✓"
+  },
+  "ui.audit_20": {
+    "source": "Save your Onshape API keys, or open a Part Studio from its link",
+    "text": "保存您的 Onshape API 密钥，或通过链接打开 Part Studio"
+  },
+  "ui.audit_21": {
+    "source": "Drop, or paste files or links (⌘V)",
+    "text": "拖放或粘贴文件或链接（⌘V）"
+  },
+  "ui.audit_22": {
+    "source": "Drop, or paste files or links (Ctrl+V)",
+    "text": "拖放或粘贴文件或链接（Ctrl+V）"
+  },
+  "ui.audit_23": {
+    "source": "Preset",
+    "text": "预设"
+  },
+  "ui.audit_24": {
+    "source": "Advanced",
+    "text": "高级"
+  },
+  "ui.audit_25": {
+    "source": "Part positions",
+    "text": "零件位置"
+  },
+  "ui.audit_26": {
+    "source": "Up axis",
+    "text": "向上轴"
+  },
+  "ui.audit_27": {
+    "source": "Keep",
+    "text": "保留"
+  },
+  "ui.audit_28": {
+    "source": "Feature history",
+    "text": "特征历史"
+  },
+  "ui.audit_29": {
+    "source": "Sketches",
+    "text": "草图"
+  },
+  "ui.audit_30": {
+    "source": "Joints",
+    "text": "联接"
+  },
+  "ui.audit_31": {
+    "source": "Copper layers",
+    "text": "铜层"
+  },
+  "ui.audit_32": {
+    "source": "Inner copper layers",
+    "text": "内层铜层"
+  },
+  "ui.audit_33": {
+    "source": "Circuit boards: also read each inner copper layer. Needs a recent electronics module; without it only the top and bottom copper is read.",
+    "text": "电路板：同时读取每个内层铜层。需要较新的电子模块；否则只读取顶层和底层铜。"
+  },
+  "ui.audit_34": {
+    "source": "Add a circuit board to use this.",
+    "text": "添加电路板后可使用此项。"
+  },
+  "ui.audit_35": {
+    "source": "Solder mask",
+    "text": "阻焊层"
+  },
+  "ui.audit_36": {
+    "source": "Conformal (follows the copper)",
+    "text": "随形（贴合铜箔）"
+  },
+  "ui.audit_37": {
+    "source": "Flat sheet",
+    "text": "平面薄片"
+  },
+  "ui.audit_38": {
+    "source": "Artwork layers",
+    "text": "图形层"
+  },
+  "ui.audit_39": {
+    "source": "Layers…",
+    "text": "层…"
+  },
+  "ui.audit_40": {
+    "source": "Layers",
+    "text": "层"
+  },
+  "ui.audit_41": {
+    "source": "Default",
+    "text": "默认"
+  },
+  "ui.audit_42": {
+    "source": "Reading board layers…",
+    "text": "正在读取电路板层…"
+  },
+  "ui.audit_43": {
+    "source": "Choose a board file to list its layers.",
+    "text": "选择电路板文件以列出其层。"
+  },
+  "ui.audit_44": {
+    "source": "Standard (realistic part bodies)",
+    "text": "标准（逼真的元件实体）"
+  },
+  "ui.audit_45": {
+    "source": "None (placed parts only)",
+    "text": "无（仅放置的元件）"
+  },
+  "ui.audit_46": {
+    "source": "Standard gives every part a realistic package body.",
+    "text": "“标准”会为每个元件提供逼真的封装实体。"
+  },
+  "ui.audit_47": {
+    "source": "Placed parts only; no part bodies are added.",
+    "text": "只放置元件；不添加元件实体。"
+  },
+  "ui.audit_48": {
+    "source": "Inventor project",
+    "text": "Inventor 项目"
+  },
+  "ui.audit_49": {
+    "source": "Where an assembly's part files are searched for when they are not at the paths it stores. Found from each assembly: the nearest folder above it holding an .ipj, else two folders up; a folder you add is its files' project.",
+    "text": "当装配体的零件文件不在其记录的路径时的查找位置。从每个装配体出发：向上查找最近的含 .ipj 的文件夹，否则取上两级文件夹；您添加的文件夹即作为其中文件的项目。"
+  },
+  "ui.audit_50": {
+    "source": "Automatic",
+    "text": "自动"
+  },
+  "ui.audit_51": {
+    "source": "Output format",
+    "text": "输出格式"
+  },
+  "ui.audit_53": {
+    "source": "FreeCAD macro (experimental)",
+    "text": "FreeCAD 宏（实验性）"
+  },
+  "ui.audit_54": {
+    "source": "FreeCAD document (experimental)",
+    "text": "FreeCAD 文档（实验性）"
+  },
+  "ui.audit_55": {
+    "source": "DXF (convert command only)",
+    "text": "DXF（仅限 convert 命令）"
+  },
+  "ui.audit_56": {
+    "source": "SolidWorks macro (not supported yet)",
+    "text": "SolidWorks 宏（暂不支持）"
+  },
+  "ui.audit_57": {
+    "source": "Existing files",
+    "text": "已有文件"
+  },
+  "ui.audit_58": {
+    "source": "Replace existing files",
+    "text": "替换已有文件"
+  },
+  "ui.audit_59": {
+    "source": "You choose per file before it starts",
+    "text": "开始前逐个文件选择"
+  },
+  "ui.audit_60": {
+    "source": "Checks",
+    "text": "检查"
+  },
+  "ui.audit_61": {
+    "source": "Check feature history in SolidCraft",
+    "text": "在 SolidCraft 中检查特征历史"
+  },
+  "ui.audit_62": {
+    "source": "Convert and check history even if memory is low",
+    "text": "即使内存不足也转换并检查历史"
+  },
+  "ui.audit_63": {
+    "source": "Force the conversion and history check despite the memory estimate. This can run out of memory. Checking history off stays off.",
+    "text": "无视内存估计，强制进行转换和历史检查。这可能导致内存耗尽。如果历史检查已关闭，则保持关闭。"
+  },
+  "ui.audit_64": {
+    "source": "SolidCraft version…",
+    "text": "SolidCraft 版本…"
+  },
+  "ui.audit_65": {
+    "source": "Open diagnostics folder",
+    "text": "打开诊断文件夹"
+  },
+  "ui.audit_66": {
+    "source": "Batch report",
+    "text": "批量报告"
+  },
+  "ui.audit_67": {
+    "source": "Save to",
+    "text": "保存到"
+  },
+  "ui.audit_68": {
+    "source": "Not chosen yet",
+    "text": "尚未选择"
+  },
+  "ui.audit_69": {
+    "source": "Change…",
+    "text": "更改…"
+  },
+  "ui.audit_70": {
+    "source": "Refresh",
+    "text": "刷新"
+  },
+  "ui.audit_71": {
+    "source": "Look at the sources again",
+    "text": "重新检查源文件"
+  },
+  "ui.audit_72": {
+    "source": "Re-convert changed",
+    "text": "重新转换已更改项"
+  },
+  "ui.audit_73": {
+    "source": "Convert each changed source again. A design that fails keeps its previous file.",
+    "text": "重新转换每个已更改的源文件。转换失败的设计保留其原有文件。"
+  },
+  "ui.audit_75": {
+    "source": "Keep this folder up to date",
+    "text": "使此文件夹保持最新"
+  },
+  "ui.audit_76": {
+    "source": "Dutchman Sync converts a design again when its source is saved.",
+    "text": "源文件保存后，Dutchman Sync 会重新转换设计。"
+  },
+  "ui.audit_77": {
+    "source": "Convert",
+    "text": "转换"
+  },
+  "ui.audit_78": {
+    "source": "Formats",
+    "text": "格式"
+  },
+  "ui.audit_79": {
+    "source": "L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.",
+    "text": "L0–L9：cadmpeg 公布的格式支持级别；每次转换的报告会说明该文件保留了哪些内容。"
+  },
+  "ui.audit_80": {
+    "source": "Fusion tool library (.tools, .json)",
+    "text": "Fusion 刀具库（.tools、.json）"
+  },
+  "ui.audit_81": {
+    "source": "Export from Fusion…",
+    "text": "从 Fusion 导出…"
+  },
+  "ui.audit_82": {
+    "source": "Ask the Fusion exporter in your Fusion to export designs, then convert them. If the exporter is missing, you can install it from here",
+    "text": "让您 Fusion 中的 Fusion 导出器导出设计，然后进行转换。如果缺少导出器，可在此安装"
+  },
+  "ui.audit_83": {
+    "source": "Converted designs appear here. Add a design, then press Convert.",
+    "text": "转换后的设计会显示在这里。添加设计后，按“转换”。"
+  },
+  "ui.audit_84": {
+    "source": "Convert a variant…",
+    "text": "转换某个变体…"
+  },
+  "ui.audit_85": {
+    "source": "Continue fetching",
+    "text": "继续获取"
+  },
+  "ui.audit_86": {
+    "source": "Replace the original",
+    "text": "替换原文件"
+  },
+  "ui.audit_87": {
+    "source": "Rename converted file",
+    "text": "重命名转换后的文件"
+  },
+  "ui.audit_89": {
+    "source": "Show in folder",
+    "text": "在文件夹中显示"
+  },
+  "ui.audit_90": {
+    "source": "Run macro in FreeCAD",
+    "text": "在 FreeCAD 中运行宏"
+  },
+  "ui.audit_91": {
+    "source": "In FreeCAD, choose Macro > Macros… > Execute.",
+    "text": "在 FreeCAD 中选择 Macro > Macros… > Execute。"
+  },
+  "ui.audit_92": {
+    "source": "Open in SolidCraft",
+    "text": "在 SolidCraft 中打开"
+  },
+  "ui.audit_93": {
+    "source": "Rename…",
+    "text": "重命名…"
+  },
+  "ui.audit_94": {
+    "source": "Show bundle",
+    "text": "显示数据包"
+  },
+  "ui.audit_95": {
+    "source": "Send to Dutchman",
+    "text": "发送给 Dutchman"
+  },
+  "ui.audit_97": {
+    "source": "Search a folder…",
+    "text": "在文件夹中搜索…"
+  },
+  "ui.audit_98": {
+    "source": "Find a file…",
+    "text": "查找文件…"
+  },
+  "ui.audit_99": {
+    "source": "Save the full log…",
+    "text": "保存完整日志…"
+  },
+  "ui.audit_100": {
+    "source": "Ask your AI about this file",
+    "text": "就此文件询问您的 AI"
+  },
+  "ui.audit_101": {
+    "source": "Copied. Paste it into your AI assistant.",
+    "text": "已复制。请粘贴到您的 AI 助手中。"
+  },
+  "ui.audit_102": {
+    "source": "Copy",
+    "text": "复制"
+  },
+  "ui.audit_104": {
+    "source": "Choose this file in \"Is there a problem? Is something missing?\"",
+    "text": "在“有问题吗？缺了什么吗？”中选择此文件"
+  },
+  "ui.audit_105": {
+    "source": "Add designs",
+    "text": "添加设计"
+  },
+  "ui.audit_106": {
+    "source": "Add a folder of designs",
+    "text": "添加设计文件夹"
+  },
+  "ui.audit_107": {
+    "source": "Choose the output folder",
+    "text": "选择输出文件夹"
+  },
+  "ui.audit_108": {
+    "source": "Choose the project folder for assemblies' part files",
+    "text": "选择装配体零件文件的项目文件夹"
+  },
+  "ui.audit_109": {
+    "source": "Choose a folder holding the missing part files",
+    "text": "选择包含缺失零件文件的文件夹"
+  },
+  "ui.audit_110": {
+    "source": "Save the full log",
+    "text": "保存完整日志"
+  },
+  "ui.audit_111": {
+    "source": "Choose solidcraft-cli",
+    "text": "选择 solidcraft-cli"
+  },
+  "ui.audit_112": {
+    "source": "Find a missing part file",
+    "text": "查找缺失的零件文件"
+  },
+  "ui.formatted_0": {
+    "source": "Download {a0} ({size}) from {a1}?",
+    "text": "要从 {a1} 下载 {a0}（{size}）吗？"
+  },
+  "ui.formatted_1": {
+    "source": "{a0} GB of memory free",
+    "text": "可用内存 {a0} GB"
+  },
+  "ui.formatted_2": {
+    "source": "This board has variants: {a0}.",
+    "text": "此电路板有以下变体：{a0}。"
+  },
+  "ui.formatted_3": {
+    "source": "Opens with the system's app for this design. Set {a0} to choose SolidCraft.",
+    "text": "使用系统中处理此类设计的应用打开。设置 {a0} 可指定使用 SolidCraft。"
+  },
+  "ui.formatted_4": {
+    "source": "Job: file {a0} of {a1} · design {a2} of {a3}",
+    "text": "任务：第 {a0} 个文件（共 {a1} 个）· 第 {a2} 个设计（共 {a3} 个）"
+  },
+  "ui.formatted_5": {
+    "source": "Assembly: {a0}, {a1} of {a2} parts",
+    "text": "装配体：{a0}，零件 {a1}/{a2}"
+  },
+  "ui.formatted_6": {
+    "source": "Part: {name}, {feature}",
+    "text": "零件：{name}，{feature}"
+  },
+  "ui.formatted_7": {
+    "source": "Too large: {a0} Use this original file with the private-send card's DM/upload-link route.",
+    "text": "过大：{a0} 请通过私密发送卡片中的私信或上传链接方式发送此原始文件。"
+  },
+  "ui.SettingsTitle": {
+    "source": "Settings",
+    "text": "设置"
+  },
+  "ui.SettingsUpdates": {
+    "source": "Updates",
+    "text": "更新"
+  },
+  "ui.SettingsHeader": {
+    "source": "Header buttons",
+    "text": "标题栏按钮"
+  },
+  "ui.updates_disabled": {
+    "source": "Dutchman {version}. Update checks are off ({reason}).",
+    "text": "Dutchman {version}。更新检查已关闭（{reason}）。"
+  },
+  "ui.helper_0": {
+    "source": "Fast",
+    "text": "快速"
+  },
+  "ui.helper_1": {
+    "source": "Full",
+    "text": "完整"
+  },
+  "ui.helper_2": {
+    "source": "Standard",
+    "text": "标准"
+  },
+  "ui.helper_3": {
+    "source": "Stand up (Y-up to Z-up)",
+    "text": "立起（Y 轴向上转为 Z 轴向上）"
+  },
+  "ui.helper_4": {
+    "source": "Keep the file's axes",
+    "text": "保持文件的坐标轴"
+  },
+  "ui.helper_5": {
+    "source": "Stands a design up when its source says it is Y-up; keeps the axes when it is Z-up or says nothing.",
+    "text": "当源文件表明其为 Y 轴向上时将设计立起；若为 Z 轴向上或未说明，则保持坐标轴不变。"
+  },
+  "ui.helper_6": {
+    "source": "Always rotates so +Y becomes +Z.",
+    "text": "始终旋转，使 +Y 变为 +Z。"
+  },
+  "ui.helper_7": {
+    "source": "Never rotates, even for a design that is Y-up.",
+    "text": "从不旋转，即使设计是 Y 轴向上的。"
+  },
+  "ui.helper_8": {
+    "source": "1. Add your designs",
+    "text": "1. 添加设计"
+  },
+  "ui.helper_9": {
+    "source": "2. Choose where to save them",
+    "text": "2. 选择保存位置"
+  },
+  "ui.helper_10": {
+    "source": "3. Pick how to convert them",
+    "text": "3. 选择转换方式"
+  },
+  "ui.helper_11": {
+    "source": "Changed since last convert",
+    "text": "自上次转换后已更改"
+  },
+  "ui.helper_12": {
+    "source": "Results",
+    "text": "结果"
+  },
+  "ui.helper_13": {
+    "source": "Report this design…",
+    "text": "报告此设计…"
+  },
+  "ui.helper_14": {
+    "source": "Report a problem…",
+    "text": "报告问题…"
+  },
+  "ui.helper_15": {
+    "source": "Shape only; no feature history, sketches, parameters, or joints. Least memory.",
+    "text": "仅形状；不含特征历史、草图、参数或联接。占用内存最少。"
+  },
+  "ui.helper_16": {
+    "source": "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory.",
+    "text": "包含可对应的特征历史、草图、参数和联接；如果可用内存容纳不下历史，则略去历史。"
+  },
+  "ui.helper_17": {
+    "source": "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory.",
+    "text": "包含可对应的特征历史、草图、参数和联接。占用内存最多；无论可用内存多少都保留历史。"
+  },
+  "ui.helper_18": {
+    "source": "size unknown",
+    "text": "大小未知"
+  },
+  "activity.title": {
+    "source": "Activity",
+    "text": "活动"
+  },
+  "activity.open_file": {
+    "source": "Open activity.log",
+    "text": "打开 activity.log"
+  },
+  "activity.explain": {
+    "source": "What Dutchman ran, wrote, and downloaded on this computer.",
+    "text": "Dutchman 在此计算机上运行、写入和下载过的内容。"
+  },
+  "activity.show": {
+    "source": "Show activity",
+    "text": "显示活动"
+  },
+  "check.summary": {
+    "source": "{count} designs need {memory} of memory at peak.",
+    "text": "{count} 个设计在峰值时需要 {memory} 内存。"
+  },
+  "check.unknown": {
+    "source": "{name} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.",
+    "text": "{name} 需要 {memory} 内存；转换耗时 {time}。之后会运行 SolidCraft 检查；检查运行时会显示其已用时间。"
+  },
+  "check.included": {
+    "source": "{memory}, about {minutes} minutes, including the SolidCraft check",
+    "text": "{memory}，约 {minutes} 分钟（含 SolidCraft 检查）"
+  },
+  "check.file": {
+    "source": "{name} needs {details} to convert.",
+    "text": "转换 {name} {details}。"
+  },
+  "check.running": {
+    "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "正在 SolidCraft 中检查 {target}：{elapsed}。关闭“在 SolidCraft 中检查特征历史”可跳过此步骤。"
+  },
+  "check.still": {
+    "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "仍在 SolidCraft 中检查 {target}：{elapsed}。关闭“在 SolidCraft 中检查特征历史”可跳过此步骤。"
+  },
+  "check.history": {
+    "source": "{name} (rebuilt history)",
+    "text": "{name}（重建的历史）"
+  },
+  "check.limit": {
+    "source": "{name}: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "{name}：SolidCraft 检查超过了 {limit} 的时限并已停止；{outcome}。"
+  },
+  "check.kept": {
+    "source": "the history is kept unverified",
+    "text": "历史予以保留，但未经验证"
+  },
+  "check.summary_one": {
+    "source": "1 design needs {memory} of memory at peak.",
+    "text": "1 个设计在峰值时需要 {memory} 内存。"
+  },
+  "estimate.under_minute": {
+    "source": "under a minute",
+    "text": "不到 1 分钟"
+  },
+  "estimate.about": {
+    "source": "about {value}",
+    "text": "约 {value}"
+  },
+  "estimate.under": {
+    "source": "under {value}",
+    "text": "不到 {value}"
+  },
+  "estimate.roughly": {
+    "source": "roughly {value}",
+    "text": "大约 {value}"
+  },
+  "estimate.up_to": {
+    "source": "up to {value}",
+    "text": "最多 {value}"
+  },
+  "estimate.range": {
+    "source": "{low} to {high}",
+    "text": "{low} 至 {high}"
+  },
+  "addins.heading": {
+    "source": "Export from inside Fusion and Inventor",
+    "text": "在 Fusion 和 Inventor 内部导出"
+  },
+  "addins.explain": {
+    "source": "These add-ins save the design open in Fusion or Inventor as a SolidCraft design with its feature history.",
+    "text": "这些插件将 Fusion 或 Inventor 中打开的设计连同其特征历史保存为 SolidCraft 设计。"
+  },
+  "addins.fusion": {
+    "source": "Fusion add-in",
+    "text": "Fusion 插件"
+  },
+  "addins.inventor": {
+    "source": "Inventor add-in (early test)",
+    "text": "Inventor 插件（早期测试版）"
+  },
+  "addins.not_available": {
+    "source": "Not available on this computer.",
+    "text": "在此计算机上不可用。"
+  },
+  "addins.program_not_found": {
+    "source": "{program} was not found. Install it and start it once.",
+    "text": "未找到 {program}。请安装并启动一次。"
+  },
+  "addins.not_installed": {
+    "source": "Not installed.",
+    "text": "未安装。"
+  },
+  "addins.installed": {
+    "source": "Installed ({version}).",
+    "text": "已安装（{version}）。"
+  },
+  "addins.installed_unknown": {
+    "source": "Installed.",
+    "text": "已安装。"
+  },
+  "addins.install_fusion": {
+    "source": "Install Fusion add-in",
+    "text": "安装 Fusion 插件"
+  },
+  "addins.install_inventor": {
+    "source": "Install Inventor add-in",
+    "text": "安装 Inventor 插件"
+  },
+  "addins.reinstall": {
+    "source": "Reinstall",
+    "text": "重新安装"
+  },
+  "addins.installing": {
+    "source": "Downloading and installing…",
+    "text": "正在下载并安装…"
+  },
+  "addins.next_fusion": {
+    "source": "In Fusion, open Utilities > Add-Ins, select DutchmanExport, and press Run.",
+    "text": "在 Fusion 中打开 Utilities > Add-Ins，选择 DutchmanExport，然后按 Run。"
+  },
+  "addins.next_inventor": {
+    "source": "Start Inventor. If the add-in isn't loaded, open Tools > Add-Ins, select Dutchman Export to SolidCraft, and check Loaded.",
+    "text": "启动 Inventor。如果插件未加载，请打开 Tools > Add-Ins，选择 Dutchman Export to SolidCraft，并勾选 Loaded。"
+  },
+  "addins.no_release": {
+    "source": "No release of the add-in has a download for this computer yet.",
+    "text": "该插件尚无任何发布版本提供适用于此计算机的下载。"
+  },
+  "addins.download_failed": {
+    "source": "The add-in could not be downloaded ({detail}). Check the connection and try again.",
+    "text": "无法下载插件（{detail}）。请检查网络连接后重试。"
+  },
+  "addins.checksum": {
+    "source": "The download does not match the release's checksum, so nothing was installed. Try again later.",
+    "text": "下载内容与发布版本的校验和不匹配，因此未安装任何内容。请稍后重试。"
+  },
+  "addins.package": {
+    "source": "The download is not an add-in package Dutchman can install ({detail}).",
+    "text": "下载内容不是 Dutchman 可安装的插件包（{detail}）。"
+  },
+  "addins.write_failed": {
+    "source": "The add-in could not be written: {detail}.",
+    "text": "无法写入插件：{detail}。"
+  },
+  "addins.in_use": {
+    "source": "{program} is using the old add-in. Close {program} and try again.",
+    "text": "{program} 正在使用旧插件。请关闭 {program} 后重试。"
+  },
+  "addins.script": {
+    "source": "The add-in's installer stopped: {detail}",
+    "text": "插件安装程序已停止：{detail}"
+  },
+  "check.details": {
+    "source": "{memory} of memory and {time}",
+    "text": "需要 {memory} 内存，耗时 {time}"
+  },
+  "language.no_chinese_font": {
+    "source": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman.",
+    "text": "已选择中文，但 Dutchman 在此计算机上未找到中文字体，因此以英文显示。请安装简体中文字体（例如 Windows 上的 Microsoft YaHei 或 Linux 上的 Noto Sans CJK），然后重启 Dutchman。"
+  }
+}

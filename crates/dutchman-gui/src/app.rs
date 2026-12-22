@@ -3072,7 +3072,10 @@ impl App {
                     )),
             )
             .show_separator_line(false)
-            .show(ctx, |ui| self.title(ui));
+            .show(ctx, |ui| {
+                self.title(ui);
+                crate::cjk::notice(ui);
+            });
         self.header_bottom = header.response.rect.bottom();
 
         if let Some(page) = &mut self.doctor {
@@ -5803,7 +5806,12 @@ impl App {
                                 ui.label(crate::i18n::format(
                                     crate::i18n::current_locale(),
                                     crate::i18n::Text::ThisBoardHasVariants,
-                                    &[("a0", &names.join(", "))],
+                                    &[(
+                                        "a0",
+                                        &names.join(crate::i18n::list_separator(
+                                            crate::i18n::current_locale(),
+                                        )),
+                                    )],
                                 ));
                                 ui.menu_button(
                                     crate::i18n::current_text(crate::i18n::Text::ConvertAVariant),
@@ -7416,6 +7424,14 @@ fn report_this_file(ui: &mut egui::Ui) -> bool {
 /// The button on every finished card that chooses its file in the report panel.
 pub const REPORT_THIS_FILE: &str = "Report this file…";
 
+/// Where the web address at the start of `from` stops: at a space, and in Chinese also at a
+/// Chinese character or full-width mark, which follows an address without one.
+fn url_end(locale: crate::i18n::Locale, from: &str) -> usize {
+    let chinese = locale == crate::i18n::Locale::ZhCn;
+    from.find(|c: char| c.is_whitespace() || (chinese && crate::i18n::is_wide(c)))
+        .unwrap_or(from.len())
+}
+
 /// `text` in `color`, with each web address in it as a link that opens it.
 fn text_with_links(ui: &mut egui::Ui, text: &str, colour: egui::Color32) {
     let mut parts = Vec::new();
@@ -7423,7 +7439,7 @@ fn text_with_links(ui: &mut egui::Ui, text: &str, colour: egui::Color32) {
     while let Some(at) = rest.find("https://") {
         let before = rest.get(..at).unwrap_or_default();
         let from = rest.get(at..).unwrap_or_default();
-        let end = from.find(char::is_whitespace).unwrap_or(from.len());
+        let end = url_end(crate::i18n::current_locale(), from);
         // A sentence's closing punctuation is not part of the address.
         let url = from
             .get(..end)
@@ -7771,6 +7787,19 @@ fn invitation_parts(pitch: &str) -> Vec<InvitationPart<'_>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn only_chinese_ends_an_address_at_a_chinese_character() {
+        use crate::i18n::Locale;
+        let address = "https://a.example";
+        let chinese = "https://a.example，然后";
+        assert_eq!(super::url_end(Locale::ZhCn, chinese), address.len());
+        assert_eq!(super::url_end(Locale::En, chinese), chinese.len());
+        assert_eq!(
+            super::url_end(Locale::De, "https://a.example und"),
+            address.len()
+        );
+    }
+
     /// Inspect the save path, including fields omitted from a fresh app's settings.
     #[test]
     fn serialized_settings_are_documented() {

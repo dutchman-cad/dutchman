@@ -234,7 +234,7 @@ mod backend {
             .spawn(move || controller(control))
             .map_err(|e| format!("cannot start the controller: {e}"))?;
         let mut tray = Tray {
-            locale: i18n::current_locale(),
+            locale: i18n::chosen_locale(),
             messages,
             proxy,
             items: None,
@@ -335,7 +335,7 @@ mod backend {
             .map(|rgba| icon::argb(&rgba))
             .unwrap_or_default();
         let tray = SyncTray {
-            locale: i18n::current_locale(),
+            locale: i18n::chosen_locale(),
             messages,
             paused: false,
             pixmap,

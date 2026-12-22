@@ -401,7 +401,7 @@ impl Page {
                             .flatten()
                             .filter_map(Value::as_str)
                             .collect::<Vec<_>>()
-                            .join(", ");
+                            .join(i18n::list_separator(locale));
                         let codes = if codes.is_empty() {
                             t(Text::DoctorConversionStopped)
                         } else {

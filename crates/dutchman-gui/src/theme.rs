@@ -13,6 +13,9 @@ use eframe::egui::{
     Theme, Visuals,
 };
 
+use crate::cjk::SystemFont;
+use crate::i18n::Locale;
+
 /// One theme's color tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -217,7 +220,29 @@ fn fonts() -> FontDefinitions {
         list.extend(fallbacks.iter().cloned());
         fonts.families.insert(FontFamily::Name(name.into()), list);
     }
+    add_chinese_font(&mut fonts, crate::i18n::chosen_locale(), crate::cjk::font);
     fonts
+}
+
+/// Adds the computer's Chinese font when Chinese is chosen, last in every family, so it draws
+/// only what the fonts before it lack. It is looked for only then.
+fn add_chinese_font(
+    fonts: &mut FontDefinitions,
+    locale: Locale,
+    find: impl FnOnce() -> Option<&'static SystemFont>,
+) {
+    if locale != Locale::ZhCn {
+        return;
+    }
+    let Some(cjk) = find() else {
+        return;
+    };
+    let mut data = FontData::from_static(&cjk.bytes);
+    data.index = cjk.index;
+    fonts.font_data.insert("CJK".to_owned(), Arc::new(data));
+    for list in fonts.families.values_mut() {
+        list.push("CJK".to_owned());
+    }
 }
 
 fn text_styles() -> BTreeMap<TextStyle, FontId> {
@@ -396,6 +421,33 @@ mod shared_tests {
             state.theme = name.into();
             apply_shared(&ctx, &state);
             assert_eq!(ctx.options(|o| o.theme_preference), expected);
+        }
+    }
+
+    #[test]
+    fn the_chinese_font_comes_last_in_every_family_and_only_for_chinese() {
+        static FONT: SystemFont = SystemFont {
+            bytes: Vec::new(),
+            index: 1,
+        };
+        let plain = fonts();
+        for &locale in Locale::ALL {
+            let mut fonts = plain.clone();
+            add_chinese_font(&mut fonts, locale, || Some(&FONT));
+            let chinese = locale == Locale::ZhCn;
+            assert_eq!(
+                fonts.font_data.get("CJK").map(|data| data.index),
+                chinese.then_some(1),
+                "{locale:?}"
+            );
+            assert!(!fonts.families.is_empty());
+            for (family, list) in &fonts.families {
+                assert_eq!(
+                    list.last().is_some_and(|name| name == "CJK"),
+                    chinese,
+                    "{locale:?} {family:?}"
+                );
+            }
         }
     }
 }

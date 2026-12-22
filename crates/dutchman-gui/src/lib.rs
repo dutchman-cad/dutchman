@@ -230,6 +230,8 @@ mod diagnose;
 
 mod i18n;
 
+mod cjk;
+
 mod module_update;
 
 pub mod send_to_app;

@@ -4226,5 +4226,9 @@
   "check.details": {
     "source": "{memory} of memory and {time}",
     "text": "{memory} de memória e {time}"
+  },
+  "language.no_chinese_font": {
+    "source": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman.",
+    "text": "O chinês está selecionado, mas o Dutchman não encontrou nenhuma fonte chinesa neste computador, por isso está em inglês. Instale uma fonte de chinês simplificado, como a Microsoft YaHei no Windows ou a Noto Sans CJK no Linux, e reinicie o Dutchman."
   }
 }
