@@ -15,6 +15,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 use dutchman_core::{Check, Mode, Model, Report, Severity, Writer};
+use dutchman_solidcraft::SolidCraftEvaluator as _;
 use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -33328,4 +33329,162 @@ fn solidworks_imported_single_body_converts_as_an_import() {
         "{report:?}"
     );
     assert_eq!(document["features"][0]["type"], "import");
+}
+
+#[test]
+/// Synthetic historical cube with a SolidWorks identity and an unstated shell direction.
+fn unstated_shell() -> Model {
+    let model = historical_shell(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][2]["definition"]["value"]["value"]["outward"] = Value::Null;
+    Model {
+        ir: common::legacy::from_str(
+            &wire
+                .to_string()
+                .replace("f3d:model:feature#3", "sldprt:design:feature#3"),
+        )
+        .unwrap(),
+        ..model
+    }
+}
+
+#[derive(Debug)]
+struct ShellDirectionEvaluator {
+    matching: Vec<&'static str>,
+    unavailable: bool,
+    directions: std::sync::Mutex<Vec<String>>,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for ShellDirectionEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let direction = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell" && f["suppressed"] != true)
+            .and_then(|f| f["direction"].as_str());
+        if let Some(direction) = direction {
+            self.directions.lock().unwrap().push(direction.to_owned());
+            if self.unavailable && direction == "outside" {
+                return Err("Synthetic measurement unavailable".to_owned());
+            }
+        }
+        RecordedEvaluator {
+            different_history: direction.is_some_and(|d| !self.matching.contains(&d)),
+            ..RecordedEvaluator::default()
+        }
+        .evaluate(design, timeout, label)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if commands
+            .iter()
+            .any(|c| c["command"] == "inspect.compare" || c["command"] == "timeline.suppress")
+        {
+            MeasuringEvaluator::default().run(design, commands, timeout, label)
+        } else {
+            RecordedEvaluator::default().run(design, commands, timeout, label)
+        }
+    }
+}
+
+#[test]
+fn shells_infer_only_a_unique_measured_direction() {
+    let _integration_test = crate::parallel_test();
+    for matching in [
+        vec!["inside"],
+        vec!["outside"],
+        vec![],
+        vec!["inside", "outside"],
+    ] {
+        let host = std::sync::Arc::new(ShellDirectionEvaluator {
+            matching: matching.clone(),
+            unavailable: false,
+            directions: Default::default(),
+        });
+        let (document, report) = convert(
+            &unstated_shell(),
+            &SolidCraftWriter::new()
+                .target_version(Some("0.69.0".parse().unwrap()))
+                .evaluator(host.clone()),
+        );
+        let outcome = report.outcome().unwrap();
+        let shell = outcome.features.iter().find(|f| f.kind == "shell").unwrap();
+        let written = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell");
+        let directions = host.directions.lock().unwrap();
+        assert!(directions.iter().any(|d| d == "inside"), "{report:?}");
+        assert!(directions.iter().any(|d| d == "outside"), "{report:?}");
+        if matching.len() == 1 {
+            assert_eq!(written.unwrap()["direction"], matching[0], "{report:?}");
+            assert_eq!(
+                shell.status,
+                dutchman_core::FeatureStatus::Mapped,
+                "{report:?}"
+            );
+            let inferred = shell.inferred.unwrap();
+            assert_eq!(
+                inferred.selection,
+                dutchman_core::InferredSelection::ShellDirection
+            );
+            assert_eq!((inferred.candidates, inferred.matches), (2, 1));
+        } else {
+            assert!(written.is_none(), "{report:?}");
+            assert_eq!(
+                shell.reason.as_deref(),
+                Some("its shell direction is not resolved")
+            );
+            assert!(shell.inferred.is_none());
+        }
+    }
+}
+
+#[test]
+fn shells_stop_when_direction_cannot_be_checked() {
+    let _integration_test = crate::parallel_test();
+    for writer in [
+        SolidCraftWriter::new().verification(Verification::Off),
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(ShellDirectionEvaluator {
+            matching: vec!["inside"],
+            unavailable: true,
+            directions: Default::default(),
+        })),
+    ] {
+        let (document, report) = convert(
+            &unstated_shell(),
+            &writer.target_version(Some("0.69.0".parse().unwrap())),
+        );
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "shell"));
+        assert!(
+            history_line(&report).contains("its shell direction is not resolved"),
+            "{report:?}"
+        );
+        assert!(report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .all(|f| f.inferred.is_none()));
+    }
 }
