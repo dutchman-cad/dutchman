@@ -348,10 +348,36 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 /// layer keeps one only when a later feature changes the body. None for a base feature of
 /// several bodies, or when the source keeps none or more than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let id = feature.get("id")?.as_str()?;
+    let states = ctx.states()?;
+    // Producer evidence, including ambiguity, takes precedence over any fallback.
+    if !states.made_by(id).is_empty() {
+        return produced(feature, ctx);
+    }
+    let base_at = feature.get("ordinal")?.as_u64()?;
+    let changes = later_changes(feature, ids, ctx);
+    let first = changes.first()?;
+    let consumer = first.get("id")?.as_str()?;
+    let consumer_at = first.get("ordinal")?.as_u64()?;
+    if ctx.arena("features").iter().any(|row| {
+        row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row.get("id").and_then(Value::as_str) != Some(id)
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_none_or(|at| at > base_at && at < consumer_at)
+            && !reads_only(row, ids)
+            && !matches!(
+                super::operation_kind(row),
+                Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
+            )
+    }) {
+        return None;
+    }
+    states.captured_input_body(consumer, body)
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
@@ -580,6 +606,35 @@ fn reapplies(row: &Value) -> bool {
             && matches!(op, "join" | "cut" | "intersect"))
 }
 
+/// Output lists can retain an input body even when the operation only reads it.
+/// Only explicit operation semantics establish that it is unchanged; dependencies and
+/// face membership alone do not prove that a modifying operation leaves a body intact.
+fn reads_only(row: &Value, ids: &[&str]) -> bool {
+    let definition = super::operation(row);
+    match super::operation_kind(row) {
+        Some("extrude" | "revolve" | "sweep" | "loft") => {
+            definition.get("op").and_then(Value::as_str) == Some("new_body")
+        }
+        Some("move_body") => {
+            let resolved =
+                definition.pointer("/bodies/kind").and_then(Value::as_str) == Some("resolved");
+            let bodies = definition
+                .pointer("/bodies/value/bodies")
+                .and_then(Value::as_array);
+            resolved
+                && bodies.is_some_and(|bodies| {
+                    !bodies.is_empty()
+                        && bodies.iter().all(|body| body.as_str().is_some())
+                        && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                            || bodies
+                                .iter()
+                                .all(|body| body.as_str().is_some_and(|body| !ids.contains(&body))))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
@@ -601,6 +656,7 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
                 .and_then(Value::as_u64)
                 .is_some_and(|at| at > ordinal)
         })
+        .filter(|row| !reads_only(row, ids))
         .filter(|row| {
             row.get("outputs")
                 .and_then(Value::as_array)
@@ -1022,6 +1078,61 @@ mod tests {
             }]});
             let ctx = Context::testing(&model);
             assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
+        }
+    }
+
+    #[test]
+    fn readers_do_not_make_an_unchanged_base_look_modified() {
+        let reader = |kind: &str, definition: Value| {
+            json!({
+                "id": "reader", "name": "Consumer", "ordinal": 2,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}
+            })
+        };
+        for row in [
+            reader("extrude", json!({"op": "new_body"})),
+            reader("revolve", json!({"op": "new_body"})),
+            reader("sweep", json!({"op": "new_body"})),
+            reader("loft", json!({"op": "new_body"})),
+            reader(
+                "move_body",
+                json!({"copies": 1, "bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#1"]}}}),
+            ),
+            reader(
+                "move_body",
+                json!({"bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#2"]}}}),
+            ),
+        ] {
+            let model = json!({"features": [base(1), row]});
+            let ctx = Context::testing(&model);
+            assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+        }
+        // A read before a real change does not hide that later change.
+        let model = json!({"features": [base(1),
+            reader("extrude", json!({"op": "new_body"})),
+            {"id": "move", "name": "Later move", "ordinal": 3,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": "move_body", "value": {}}}}
+        ]});
+        let ctx = Context::testing(&model);
+        let changes = later_changes(&base(1), &["body#1"], &ctx);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(name(changes[0]), Some("Later move"));
+        for definition in [json!({"op": "join"}), json!({"op": "cut"}), json!({})] {
+            assert!(!reads_only(&reader("extrude", definition), &["body#1"]));
+        }
+        for bodies in [
+            json!({"kind": "native"}),
+            json!({"kind": "resolved", "value": {"bodies": [null]}}),
+            json!({"kind": "resolved", "value": {"bodies": []}}),
+        ] {
+            assert!(!reads_only(
+                &reader("move_body", json!({"bodies": bodies})),
+                &["body#1"]
+            ));
         }
     }
 
