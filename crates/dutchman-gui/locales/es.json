@@ -4854,5 +4854,57 @@
   "board_models.part_line": {
     "source": "{part} ({footprint}): {detail} {link}",
     "text": "{part} ({footprint}): {detail} {link}"
+  },
+  "result.history_head": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt",
+    "text": "Historial editable, {rebuilt} de {total} operaciones reconstruidas"
+  },
+  "result.history_head_reapplied": {
+    "source": "Editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body",
+    "text": "Historial editable, {rebuilt} de {total} operaciones reconstruidas, {count} conservadas y vueltas a aplicar al cuerpo final"
+  },
+  "result.history_head_bare": {
+    "source": "Editable history",
+    "text": "Historial editable"
+  },
+  "result.history_join": {
+    "source": "{history}; {check}",
+    "text": "{history}; {check}"
+  },
+  "result.checked_solidcraft": {
+    "source": "verified in SolidCraft.",
+    "text": "comprobado en SolidCraft."
+  },
+  "result.checked_freecad": {
+    "source": "verified in FreeCAD.",
+    "text": "comprobado en FreeCAD."
+  },
+  "result.unverified": {
+    "source": "unverified.",
+    "text": "sin comprobar."
+  },
+  "result.unverified_why": {
+    "source": "unverified",
+    "text": "sin comprobar"
+  },
+  "result.rebuild_differs": {
+    "source": "rebuild differs",
+    "text": "la reconstrucción difiere"
+  },
+  "result.no_history": {
+    "source": "Geometry without history.",
+    "text": "Geometría sin historial."
+  },
+  "result.no_history_head": {
+    "source": "Geometry without history",
+    "text": "Geometría sin historial"
+  },
+  "result.board_converted": {
+    "source": "Circuit board converted.",
+    "text": "Placa convertida."
+  },
+  "result.retried_memory": {
+    "source": "Converted on its own after running out of memory alongside other files.",
+    "text": "Se convirtió por separado después de quedarse sin memoria junto a otros archivos."
   }
 }

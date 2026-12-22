@@ -1436,6 +1436,19 @@ texts! {
     BoardCardSummary => "board_models.summary" [count, subject, list],
     BoardCardList => "board_models.list" [all, next],
     BoardCardPartLine => "board_models.part_line" [part, footprint, detail, link],
+    ResultHistoryHead => "result.history_head" [rebuilt, total],
+    ResultHistoryHeadReapplied => "result.history_head_reapplied" [rebuilt, total, count],
+    ResultHistoryHeadBare => "result.history_head_bare",
+    ResultHistoryJoin => "result.history_join" [history, check],
+    ResultCheckedSolidCraft => "result.checked_solidcraft",
+    ResultCheckedFreeCad => "result.checked_freecad",
+    ResultUnverified => "result.unverified",
+    ResultUnverifiedWhy => "result.unverified_why",
+    ResultRebuildDiffers => "result.rebuild_differs",
+    ResultNoHistory => "result.no_history",
+    ResultNoHistoryHead => "result.no_history_head",
+    ResultBoardConverted => "result.board_converted",
+    ResultRetriedMemory => "result.retried_memory",
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -2040,6 +2053,9 @@ fn result_text_in(locale: Locale, source: &str) -> String {
     if let Some(translated) = history_summary_in(locale, source) {
         return translated;
     }
+    if let Some(translated) = outcome_in(locale, source) {
+        return translated;
+    }
     if let Some(translated) = rest_imported_in(locale, source) {
         return translated;
     }
@@ -2331,6 +2347,62 @@ fn history_summary_in(locale: Locale, source: &str) -> Option<String> {
             &[("rebuilt", rebuilt), ("total", total)],
         ),
     })
+}
+
+/// The shared presenter's outcome line for a design with its whole history or none. The
+/// converter's reasons and the notes after the line stay as it wrote them.
+fn outcome_in(locale: Locale, source: &str) -> Option<String> {
+    if locale == Locale::En {
+        return None;
+    }
+    let retried = text(Locale::En, Text::ResultRetriedMemory);
+    let source = source.replace(retried, text(locale, Text::ResultRetriedMemory));
+    for id in [Text::ResultNoHistory, Text::ResultBoardConverted] {
+        if let Some(rest) = source.strip_prefix(text(Locale::En, id)) {
+            return Some(std::format!("{}{rest}", text(locale, id)));
+        }
+    }
+    let why = |id: Text, rest: &str| {
+        let reason = rest
+            .strip_prefix(text(Locale::En, id))?
+            .strip_prefix(": ")?;
+        Some(std::format!(
+            "{}{}{reason}",
+            text(locale, id),
+            colon(locale)
+        ))
+    };
+    if let Some(translated) = why(Text::ResultNoHistoryHead, &source) {
+        return Some(translated);
+    }
+    let (head, rest) = source.split_once("; ")?;
+    let history = [
+        Text::ResultHistoryHeadReapplied,
+        Text::ResultHistoryHead,
+        Text::ResultHistoryHeadBare,
+    ]
+    .into_iter()
+    .find_map(|id| match take_template(text(Locale::En, id), head) {
+        Some((values, "")) => Some(filled(locale, id, &values)),
+        _ => None,
+    })?;
+    let check = [
+        Text::ResultCheckedSolidCraft,
+        Text::ResultCheckedFreeCad,
+        Text::ResultUnverified,
+    ]
+    .into_iter()
+    .find_map(|id| {
+        let after = rest.strip_prefix(text(Locale::En, id))?;
+        Some(std::format!("{}{after}", text(locale, id)))
+    })
+    .or_else(|| why(Text::ResultUnverifiedWhy, rest))
+    .or_else(|| why(Text::ResultRebuildDiffers, rest))?;
+    Some(format(
+        locale,
+        Text::ResultHistoryJoin,
+        &[("history", &history), ("check", &check)],
+    ))
 }
 
 pub(crate) fn board_text(source: &str) -> String {
@@ -3570,6 +3642,33 @@ mod budget_stop_tests {
             let chinese = result_text_in(Locale::ZhCn, &english);
             assert!(!chinese.contains("\u{3002} "), "{chinese}");
             assert_eq!(result_text_in(Locale::En, &english), english);
+        }
+    }
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::{result_text_in, Locale};
+
+    #[test]
+    fn the_outcome_line_is_translated_and_reasons_are_kept() {
+        for (english, german) in [
+            (
+                "Editable history, 3 of 5 features rebuilt; verified in SolidCraft.",
+                "Bearbeitbarer Verlauf, 3 von 5 Features neu aufgebaut; in SolidCraft geprüft.",
+            ),
+            (
+                "Editable history; unverified: no CLI.",
+                "Bearbeitbarer Verlauf; ungeprüft: no CLI.",
+            ),
+            (
+                "Geometry without history: 1.5 mm gap.",
+                "Geometrie ohne Verlauf: 1.5 mm gap.",
+            ),
+            ("Geometry without history.", "Geometrie ohne Verlauf."),
+        ] {
+            assert_eq!(result_text_in(Locale::De, english), german);
+            assert_eq!(result_text_in(Locale::En, english), english);
         }
     }
 }

@@ -1212,5 +1212,18 @@
   "check.no_output": "conversion stopped, and no output document was written",
   "board_models.summary": "{count} {subject}: {list}.",
   "board_models.list": "{all}, {next}",
-  "board_models.part_line": "{part} ({footprint}): {detail} {link}"
+  "board_models.part_line": "{part} ({footprint}): {detail} {link}",
+  "result.history_head": "Editable history, {rebuilt} of {total} features rebuilt",
+  "result.history_head_reapplied": "Editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body",
+  "result.history_head_bare": "Editable history",
+  "result.history_join": "{history}; {check}",
+  "result.checked_solidcraft": "verified in SolidCraft.",
+  "result.checked_freecad": "verified in FreeCAD.",
+  "result.unverified": "unverified.",
+  "result.unverified_why": "unverified",
+  "result.rebuild_differs": "rebuild differs",
+  "result.no_history": "Geometry without history.",
+  "result.no_history_head": "Geometry without history",
+  "result.board_converted": "Circuit board converted.",
+  "result.retried_memory": "Converted on its own after running out of memory alongside other files."
 }
