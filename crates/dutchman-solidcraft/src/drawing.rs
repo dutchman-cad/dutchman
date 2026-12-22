@@ -8,11 +8,19 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use dutchman_core::drawing::{NotePlan, Plan, Projected, SheetPlan, Side, ViewPlan};
+use dutchman_core::drawing::{
+    DimensionPlan, Measure, NotePlan, Plan, Projected, SheetPlan, Side, ViewPlan,
+};
 use serde_json::{json, Value};
 
 /// The first SolidCraft release with drawings (drawing format 5).
 pub const FIRST_DRAWING_MINOR: u64 = 47;
+
+/// The oldest SolidCraft release Dutchman writes drawing dimensions for.
+pub const FIRST_DIMENSION_MINOR: u64 = 59;
+
+/// How far SolidCraft's reading of a dimension may lie from the source's, in millimeters.
+const VALUE_TOLERANCE_MM: f64 = 1e-4;
 
 /// The drawing format name SolidCraft saves.
 pub const DRAWING_FORMAT_PREFIX: &str = "solidcraft-drawing/";
@@ -38,6 +46,16 @@ pub struct Written {
     pub notes: usize,
     /// Notes SolidCraft refused, as (note name, sheet name, why).
     pub notes_refused: Vec<(String, String, String)>,
+    /// Dimensions in the saved drawing.
+    pub dimensions: usize,
+    /// Dimensions SolidCraft refused, as (dimension name, sheet name, why).
+    pub dimensions_refused: Vec<(String, String, String)>,
+    /// Dimensions left out because SolidCraft did not read the source's value, as
+    /// (dimension name, sheet name, what it read).
+    pub dimensions_mismatched: Vec<(String, String, String)>,
+    /// Dimensions placed where SolidCraft puts them because it refused the source's place,
+    /// as (dimension name, sheet name).
+    pub dimensions_moved: Vec<(String, String)>,
 }
 
 const STANDARD: [(&str, f64, f64); 6] = [
@@ -311,6 +329,98 @@ fn note_script(
     (script, steps)
 }
 
+/// One dimension still to write.
+#[derive(Clone, Debug, PartialEq)]
+struct DimensionJob<'a> {
+    sheet: usize,
+    plan: &'a DimensionPlan,
+    /// The written view it measures.
+    view: String,
+    /// Which of a circle's picks is tried.
+    pick: usize,
+    /// Whether its text goes where the source put it.
+    placed: bool,
+}
+
+fn dimension_command(job: &DimensionJob) -> Value {
+    let dimension = job.plan;
+    let kind = match &dimension.measure {
+        Measure::Linear { a, b, along } => {
+            json!({"linear": {"a": a, "b": b, "direction": along.as_str()}})
+        }
+        Measure::Radial { picks, diameter } => {
+            json!({"radial": {"edge": picks.get(job.pick), "diameter": diameter}})
+        }
+    };
+    let mut params = json!({"view": job.view, "kind": kind});
+    if let Some(map) = params.as_object_mut() {
+        if let (true, Some(at)) = (job.placed, dimension.text_mm) {
+            map.insert("text_to_mm".to_owned(), json!(at));
+        }
+        if let Some(height) = dimension.text_height_mm {
+            map.insert("text_height".to_owned(), json!(height));
+        }
+        if let Some(decimals) = dimension.decimals {
+            map.insert("decimals".to_owned(), json!(decimals));
+        }
+        if let Some(text) = &dimension.override_text {
+            map.insert("override_text".to_owned(), json!(text));
+        }
+        if let Some((upper, lower)) = dimension.tolerance {
+            map.insert(
+                "tolerance".to_owned(),
+                json!({"upper": upper, "lower": lower}),
+            );
+        }
+        if dimension.exact {
+            map.insert("role".to_owned(), json!("exact"));
+        }
+    }
+    json!({"command": "drawing.dimension.add", "params": params})
+}
+
+/// The script that adds `jobs`, each job's step being its index after the drawing is opened.
+fn dimension_script(drawing: &str, jobs: &[DimensionJob]) -> Vec<Value> {
+    std::iter::once(json!({"command": "drawing.open", "params": {"drawing": drawing}}))
+        .chain(jobs.iter().map(dimension_command))
+        .collect()
+}
+
+/// What SolidCraft read for an added dimension, when it is not the source's value.
+fn misread(reply: Option<&Value>, expected: f64) -> Option<String> {
+    let status = reply.and_then(|r| r.get("status")).and_then(Value::as_str);
+    let value = reply.and_then(|r| r.get("value")).and_then(Value::as_f64);
+    match (status, value) {
+        (Some("ok" | "overridden"), Some(value))
+            if (value - expected).abs() <= VALUE_TOLERANCE_MM =>
+        {
+            None
+        }
+        (_, Some(value)) => Some(format!("{value} where the file states {expected}")),
+        (status, None) => Some(format!(
+            "no value ({})",
+            status.unwrap_or("no status given")
+        )),
+    }
+}
+
+/// Changes a refused job to try next, or says there is nothing else to try.
+fn retry(job: &mut DimensionJob) -> bool {
+    let picks = match &job.plan.measure {
+        Measure::Radial { picks, .. } => picks.len(),
+        Measure::Linear { .. } => 1,
+    };
+    if job.pick + 1 < picks {
+        job.pick += 1;
+    } else if job.placed && job.plan.text_mm.is_some() {
+        job.pick = 0;
+        job.placed = false;
+    } else {
+        return false;
+    }
+    true
+}
+
 /// The failed step's index in the script and SolidCraft's reason, or `None` when every step ran.
 fn failure(result: &Value) -> Option<(Option<usize>, String)> {
     let error = result.get("error").filter(|e| !e.is_null())?;
@@ -380,6 +490,7 @@ pub fn add(
     let bases = dir.path().join("bases.sc");
     let projected = dir.path().join("projected.sc");
     let scaled = dir.path().join("scaled.sc");
+    let dimensioned = dir.path().join("dimensions.sc");
     let noted = dir.path().join("notes.sc");
     'attempt: for _ in 0..=40 {
         // A view whose parent is no longer a base view of its own is written as one itself.
@@ -472,6 +583,105 @@ pub fn add(
                 }
             }
         }
+        // Dimensions are added to the written views, and each is kept only when SolidCraft
+        // reads the source's value on it.
+        let mut dimensions = Vec::new();
+        let mut dimensions_refused = Vec::new();
+        let mut dimensions_mismatched = Vec::new();
+        for (s, sheet) in plan.sheets.iter().enumerate() {
+            for dimension in &sheet.dimensions {
+                let view = job_index(&jobs, s, dimension.view)
+                    .and_then(|index| ids.get(index))
+                    .and_then(Option::as_ref);
+                match view {
+                    Some(view) => dimensions.push(DimensionJob {
+                        sheet: s,
+                        plan: dimension,
+                        view: view.clone(),
+                        pick: 0,
+                        placed: true,
+                    }),
+                    None => dimensions_refused.push((
+                        dimension.name.clone(),
+                        names.get(s).cloned().unwrap_or_default(),
+                        "its view was not written".to_owned(),
+                    )),
+                }
+            }
+        }
+        let describe_dimension = |job: &DimensionJob, why: String| {
+            (
+                job.plan.name.clone(),
+                names.get(job.sheet).cloned().unwrap_or_default(),
+                why,
+            )
+        };
+        // Each pass keeps them all, or changes or drops one that failed, so this ends.
+        while !dimensions.is_empty() {
+            let script = dimension_script(&drawing, &dimensions);
+            let result = match crate::verify::run_and_save(
+                cli,
+                deadline,
+                dir.path(),
+                last,
+                &dimensioned,
+                &script,
+            ) {
+                Ok(result) => result,
+                Err(why) => {
+                    dimensions_refused.extend(
+                        dimensions
+                            .drain(..)
+                            .map(|job| describe_dimension(&job, why.clone())),
+                    );
+                    break;
+                }
+            };
+            if let Some((step, why)) = failure(&result) {
+                // Step 0 opens the drawing; when it fails none can be written.
+                let failed = step
+                    .and_then(|step| step.checked_sub(1))
+                    .filter(|index| *index < dimensions.len());
+                match failed {
+                    Some(index) => {
+                        if !dimensions.get_mut(index).is_some_and(retry) {
+                            let job = dimensions.remove(index);
+                            dimensions_refused.push(describe_dimension(&job, why));
+                        }
+                    }
+                    None => dimensions_refused.extend(
+                        dimensions
+                            .drain(..)
+                            .map(|job| describe_dimension(&job, why.clone())),
+                    ),
+                }
+                continue;
+            }
+            let count = dimensions.len();
+            let mut step = 0;
+            dimensions.retain(|job| {
+                step += 1;
+                match misread(result.get(step), job.plan.value) {
+                    Some(read) => {
+                        dimensions_mismatched.push(describe_dimension(job, read));
+                        false
+                    }
+                    None => true,
+                }
+            });
+            if dimensions.len() == count {
+                last = dimensioned.as_path();
+                break;
+            }
+        }
+        let dimensions_moved: Vec<_> = dimensions
+            .iter()
+            .filter(|job| !job.placed && job.plan.text_mm.is_some())
+            .map(|job| {
+                let (name, sheet, _) = describe_dimension(job, String::new());
+                (name, sheet)
+            })
+            .collect();
         // Notes go on last; a note SolidCraft refuses is left out and the rest are written.
         let describe_note = |(s, n): (usize, usize)| {
             (
@@ -543,6 +753,10 @@ pub fn add(
             scale_dropped,
             notes,
             notes_refused,
+            dimensions: dimensions.len(),
+            dimensions_refused,
+            dimensions_mismatched,
+            dimensions_moved,
         });
     }
     Err("SolidCraft refused too many views of the drawing".to_owned())
@@ -613,6 +827,7 @@ mod tests {
             size_mm: None,
             views: vec![],
             notes: vec![],
+            dimensions: vec![],
         };
         let names = sheet_names(&[sheet("Page"), sheet("Page"), sheet("  ")]);
         assert_eq!(names, ["Page", "Page 2", "Sheet 3"]);
@@ -657,6 +872,7 @@ mod tests {
                     projected(plan_view("Left", [70.0, 100.0], None), 0, Side::Left),
                 ],
                 notes: vec![],
+                dimensions: vec![],
             }],
             projection: Some(Angle::Third),
             ..Plan::default()
@@ -795,6 +1011,60 @@ mod tests {
         assert!(script[2]["params"].get("cap_mm").is_none());
         let (_, steps) = note_script(&plan, &names, "d", &[(0, 0)]);
         assert_eq!(steps, [(1, (0, 1))]);
+    }
+
+    #[test]
+    fn dimensions_carry_their_text_and_try_each_pick_before_their_place() {
+        let plan = DimensionPlan {
+            name: "Hole".to_owned(),
+            view: 0,
+            measure: Measure::Radial {
+                picks: vec![[4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+                diameter: true,
+            },
+            value: 8.0,
+            text_mm: Some([90.0, 40.0]),
+            text_height_mm: None,
+            decimals: Some(0),
+            override_text: Some("2x {value}".to_owned()),
+            tolerance: Some((0.1, -0.2)),
+            exact: false,
+        };
+        let mut job = DimensionJob {
+            sheet: 0,
+            plan: &plan,
+            view: "v".to_owned(),
+            pick: 0,
+            placed: true,
+        };
+        assert_eq!(
+            dimension_command(&job)["params"],
+            json!({
+                "view": "v",
+                "kind": {"radial": {"edge": [4.0, 0.0, 0.0], "diameter": true}},
+                "text_to_mm": [90.0, 40.0], "decimals": 0, "override_text": "2x {value}",
+                "tolerance": {"upper": 0.1, "lower": -0.2},
+            })
+        );
+        assert!(retry(&mut job));
+        assert_eq!((job.pick, job.placed), (1, true));
+        assert!(retry(&mut job));
+        assert_eq!((job.pick, job.placed), (0, false));
+        assert!(dimension_command(&job)["params"]
+            .get("text_to_mm")
+            .is_none());
+        assert!(retry(&mut job));
+        assert!(!retry(&mut job));
+    }
+
+    #[test]
+    fn a_dimension_is_kept_only_when_it_reads_the_source_value() {
+        let reply = |status: &str, value: f64| json!({"status": status, "value": value});
+        assert_eq!(misread(Some(&reply("ok", 30.0)), 30.0), None);
+        assert_eq!(misread(Some(&reply("overridden", 30.00001)), 30.0), None);
+        assert!(misread(Some(&reply("ok", 29.0)), 30.0).is_some());
+        assert!(misread(Some(&json!({"status": "lost"})), 30.0).is_some());
+        assert!(misread(None, 30.0).is_some());
     }
 
     #[test]

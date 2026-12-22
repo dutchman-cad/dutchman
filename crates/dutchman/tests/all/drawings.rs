@@ -228,3 +228,62 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
         String::from_utf8_lossy(&check.stderr)
     );
 }
+
+#[test]
+fn freecad_techdraw_dimensions_become_drawing_dimensions_behind_their_setting() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft_cli() else {
+        eprintln!("skipped: SOLIDCRAFT_CLI is not set");
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let input = folder.path().join("parts.FCStd");
+    std::fs::copy(fixture("cadmpeg-techdraw-dimensions.FCStd"), &input).unwrap();
+    let output = folder.path().join("parts.sc");
+    let result = dutchman(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--json",
+        ],
+        &[
+            ("SOLIDCRAFT_CLI", cli.to_str().unwrap()),
+            ("DUTCHMAN_FEATURE_DRAWING_DIMENSIONS", "1"),
+        ],
+    );
+    let report = json_of(&result);
+    assert_eq!(report["ok"], true, "{report}");
+    let drawing = &report["drawing"];
+    // All but the angle.
+    assert_eq!(
+        drawing["dimensions"],
+        serde_json::json!({"read": 6, "written": 5}),
+        "{drawing}"
+    );
+    // The saved design is opened again and its drawing checked: no dimension is lost,
+    // ambiguous, or failed.
+    let checked = folder.path().join("check.json");
+    // `check` exits with 1 when it finds anything, such as a title block field left empty.
+    Command::new(&cli)
+        .arg("check")
+        .arg(&output)
+        .arg("--json-out")
+        .arg(&checked)
+        .output()
+        .unwrap();
+    let checked: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&checked).unwrap()).unwrap();
+    let findings = checked["drawings"][0]["check"]["findings"]
+        .as_array()
+        .unwrap();
+    for finding in findings {
+        if finding["object"]["kind"] == "dimension" {
+            let kind = finding["kind"].as_str().unwrap();
+            assert!(
+                ["overlapping_views", "outside_sheet"].contains(&kind),
+                "{finding}"
+            );
+        }
+    }
+}

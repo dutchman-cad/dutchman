@@ -72,6 +72,16 @@ pub fn with_drawing_effective_scale<T>(enabled: bool, run: impl FnOnce() -> T) -
     run()
 }
 
+/// Whether TechDraw linear, radius and diameter dimensions are written as SolidCraft drawing
+/// dimensions, where their edges are found on the model. Only an explicit "1" in
+/// `DUTCHMAN_FEATURE_DRAWING_DIMENSIONS` enables it while drawing support grows.
+pub fn drawing_dimensions() -> bool {
+    std::env::var("DUTCHMAN_FEATURE_DRAWING_DIMENSIONS")
+        .ok()
+        .as_deref()
+        == Some("1")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

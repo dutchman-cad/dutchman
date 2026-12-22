@@ -15,6 +15,9 @@ use cadmpeg_ir::pmi::{Placement, PmiAnnotation, PmiDefinition, Presentation, Pre
 
 use crate::{Format, Model, Report, Severity, Stage};
 
+mod dimension;
+pub use dimension::{Along, DimensionPlan, Measure};
+
 /// The schema of the `drawing` section of a report.
 pub const SCHEMA: &str = "dutchman.drawing/1";
 
@@ -50,8 +53,12 @@ pub mod code {
     pub const VIEW_NOT_WRITTEN: &str = "drawing.view.not_written";
     /// A view draws the whole converted model, not only the objects the source named.
     pub const VIEW_SOURCE_WHOLE_MODEL: &str = "drawing.view.source_whole_model";
-    /// Dimensions are not written yet.
+    /// A dimension of a kind, or in a place, that is not written yet.
     pub const DIMENSION_UNSUPPORTED: &str = "drawing.dimension.unsupported";
+    /// What a dimension measures was not confirmed on the converted model.
+    pub const DIMENSION_NOT_VERIFIED: &str = "drawing.dimension.not_verified";
+    /// A dimension is written without some of its tolerance, text or style.
+    pub const DIMENSION_FORMAT_NOT_CARRIED: &str = "drawing.dimension.format_not_carried";
     /// Notes, balloons, leaders, symbols and images are not written yet.
     pub const ANNOTATION_UNSUPPORTED: &str = "drawing.annotation.unsupported";
     /// A page template (border and title block) is not carried; SolidCraft's own is used.
@@ -85,6 +92,8 @@ pub struct Options {
     /// Give each view its effective scale: the page's when the view follows the page, its
     /// projection group's when it has none of its own, and a named loss when none is found.
     pub effective_scale: bool,
+    /// Plan the linear, radius and diameter dimensions whose edges are found on the model.
+    pub dimensions: bool,
 }
 
 /// The most sheets, views and drawing objects read from one file.
@@ -306,6 +315,8 @@ pub struct SheetPlan {
     pub views: Vec<ViewPlan>,
     /// The free text notes kept, in source order.
     pub notes: Vec<NotePlan>,
+    /// The dimensions to write, in source order.
+    pub dimensions: Vec<DimensionPlan>,
 }
 
 /// What a file's drawing holds that can be written, and counts of what was read.
@@ -574,9 +585,11 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
 
 /// [`plan`] with rollout settings.
 pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
+    let shapes = options.dimensions.then(|| dimension::Shapes::of(&model.ir));
     plan_records(
         &model.ir.model.drawings,
         &model.ir.model.pmi,
+        shapes.as_ref(),
         report,
         options,
     )
@@ -585,6 +598,7 @@ pub fn plan_with(model: &Model, report: &mut Report, options: Options) -> Plan {
 fn plan_records(
     drawings: &[Drawing],
     pmi: &[PmiAnnotation],
+    shapes: Option<&dimension::Shapes>,
     report: &mut Report,
     options: Options,
 ) -> Plan {
@@ -660,6 +674,7 @@ fn plan_records(
             size_mm: size.map(|s| [s.width.get(), s.height.get()]),
             views: Vec::new(),
             notes: Vec::new(),
+            dimensions: Vec::new(),
         };
         if sheet_plan.size_mm.is_none() {
             report.push_coded(
@@ -867,8 +882,25 @@ fn plan_records(
             };
             let subject = annotation_name(annotation);
             match &presentation.form {
-                Some(PresentationForm::Dimension(_)) => {
+                Some(PresentationForm::Dimension(display)) => {
                     plan.dimensions_read += 1;
+                    if let Some(shapes) = shapes {
+                        let context = dimension::Context {
+                            shapes,
+                            arena: &arena,
+                            by_pmi: &by_pmi,
+                            views: &index_of,
+                        };
+                        sheet_plan.dimensions.extend(dimension::plan(
+                            &context,
+                            annotation,
+                            presentation,
+                            display,
+                            &located,
+                            report,
+                        ));
+                        continue;
+                    }
                     let semantic: Vec<_> = presentation
                         .semantics
                         .iter()
@@ -1640,6 +1672,7 @@ mod tests {
             &mut report,
             Options {
                 effective_scale: true,
+                ..Options::default()
             },
         );
         assert_eq!(
@@ -1669,6 +1702,7 @@ mod tests {
         }
         let settings = Options {
             effective_scale: true,
+            ..Options::default()
         };
         let mut report = Report::default();
         let plan = plan_with(&model, &mut report, settings);

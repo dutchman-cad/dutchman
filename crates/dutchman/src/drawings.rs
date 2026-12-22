@@ -110,7 +110,7 @@ fn not_decoded(format: Format, input: &Path) -> Value {
         format,
         "not_decoded",
         &Plan::default(),
-        (0, 0, 0),
+        (0, 0, 0, 0),
         None,
         &notes,
         None,
@@ -123,7 +123,7 @@ fn section(
     format: Format,
     status: &str,
     plan: &Plan,
-    written: (usize, usize, usize),
+    written: (usize, usize, usize, usize),
     output: Option<&Path>,
     notes: &Report,
     model_source: Option<&str>,
@@ -144,7 +144,7 @@ fn section(
             "by_kind": {"base": base, "projected": projected, "section": section,
                         "detail": detail, "other": other},
         },
-        "dimensions": counts(plan.dimensions_read, 0),
+        "dimensions": counts(plan.dimensions_read, written.3),
         "annotations": counts(plan.annotations_read, written.2),
         "model": {"source": model_source, "converted": model_converted},
         "first_stop": first_stop,
@@ -220,7 +220,7 @@ fn fusion_section(input: &Path) -> Option<Value> {
         Format::FusionDrawing,
         "not_decoded",
         &plan,
-        (0, 0, 0),
+        (0, 0, 0, 0),
         None,
         &notes,
         None,
@@ -233,8 +233,9 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
     let model = dutchman_core::read_drawings(input, &mut Report::default()).ok()?;
     let settings = drawing::Options {
         effective_scale: crate::features::drawing_effective_scale(),
+        dimensions: crate::features::drawing_dimensions(),
     };
-    let plan = drawing::plan_with(&model, &mut notes, settings);
+    let mut plan = drawing::plan_with(&model, &mut notes, settings);
     if plan.sheets_read == 0 {
         return None;
     }
@@ -261,7 +262,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
             Format::FreeCadDocument,
             "failed",
             &plan,
-            (0, 0, 0),
+            (0, 0, 0, 0),
             None,
             &notes,
             source.as_deref(),
@@ -287,7 +288,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 "failed",
                 &plan,
-                (0, 0, 0),
+                (0, 0, 0, 0),
                 None,
                 &notes,
                 source.as_deref(),
@@ -309,12 +310,26 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
             Format::FreeCadDocument,
             "failed",
             &plan,
-            (0, 0, 0),
+            (0, 0, 0, 0),
             None,
             &notes,
             source.as_deref(),
             true,
         ));
+    }
+    if minor.is_some_and(|minor| minor < dutchman_solidcraft::drawing::FIRST_DIMENSION_MINOR) {
+        for dimension in plan
+            .sheets
+            .iter_mut()
+            .flat_map(|sheet| sheet.dimensions.drain(..))
+        {
+            notes.push_coded(
+                Severity::Dropped,
+                dimension.name,
+                code::WRITE_UNAVAILABLE,
+                "drawing dimensions need SolidCraft 0.59 or newer; the dimension was left out",
+            );
+        }
     }
     let name = input
         .file_stem()
@@ -355,9 +370,33 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                     format!("SolidCraft refused this note ({why}); it is left out"),
                 );
             }
+            for (dimension, _sheet, why) in &written.dimensions_refused {
+                notes.push_coded(
+                    Severity::Dropped,
+                    dimension,
+                    code::WRITE_REFUSED,
+                    format!("SolidCraft refused this dimension ({why}); it is left out"),
+                );
+            }
+            for (dimension, _sheet, read) in &written.dimensions_mismatched {
+                notes.push_coded(
+                    Severity::Dropped,
+                    dimension,
+                    code::DIMENSION_NOT_VERIFIED,
+                    format!("SolidCraft reads {read}; the dimension was left out"),
+                );
+            }
+            for (dimension, _sheet) in &written.dimensions_moved {
+                notes.push_coded(
+                    Severity::Degraded,
+                    dimension,
+                    code::DIMENSION_FORMAT_NOT_CARRIED,
+                    "SolidCraft did not take the dimension's place on the page; it is placed by SolidCraft",
+                );
+            }
             let complete = written.sheets == plan.sheets_read
                 && written.views == plan.views_read
-                && plan.dimensions_read == 0
+                && written.dimensions == plan.dimensions_read
                 && written.notes == plan.annotations_read
                 && !notes
                     .losses()
@@ -367,7 +406,12 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 if complete { "converted" } else { "partial" },
                 &plan,
-                (written.sheets, written.views, written.notes),
+                (
+                    written.sheets,
+                    written.views,
+                    written.notes,
+                    written.dimensions,
+                ),
                 Some(&design),
                 &notes,
                 source.as_deref(),
@@ -385,7 +429,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
                 Format::FreeCadDocument,
                 "failed",
                 &plan,
-                (0, 0, 0),
+                (0, 0, 0, 0),
                 None,
                 &notes,
                 source.as_deref(),
