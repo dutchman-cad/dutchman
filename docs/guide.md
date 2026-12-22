@@ -2192,6 +2192,19 @@ permissions for other files. If access is unavailable, the message names the pat
 and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
 only for folders you want to share, then retry. Dutchman does not change overrides.
 
+### Saved cylindrical hole supports
+
+A hole referring to a saved cylindrical face can be rebuilt when the solid
+operation just before it proves the entire entry wall: a full cylinder primitive,
+or a blind, undrafted new-body solid extrusion of one filled circle. Reference
+geometry and suppressed features in between do not count. The face must share the
+cylinder's axis and radius, and the hole must enter within the height that
+operation made. Directed placements retain their entry point and drilling
+direction. Unsigned axes retain the radial-entry rule, including refusal when the
+origin cannot choose an entry side. Other intervening operations, reversed faces,
+annular profiles, thin walls, sheets, draft, and unmatched cylinders are not
+supported yet by this saved-face proof.
+
 ## Activity log
 
 Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
