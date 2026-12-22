@@ -484,12 +484,18 @@ mod tests {
             face["shell"] = json!("test:design:shell#1");
             face["sense"] = json!("forward");
         }
+        for boundary in records["loops"].as_array_mut().unwrap() {
+            boundary["face"] = boundary["id"].clone();
+            boundary["boundary"]["kind"] = json!("ring");
+            boundary["boundary"]["vertex_uses"] = json!([]);
+        }
         for curve in records["curves"].as_array_mut().unwrap() {
             curve["geometry"] = json!({"kind":"solved","value":{"kind":"line",
                 "origin":{"x":0.,"y":0.,"z":0.},"direction":{"x":1.,"y":0.,"z":0.}}});
         }
         for surface in records["surfaces"].as_array_mut().unwrap() {
             surface["geometry"]["kind"] = json!("solved");
+            surface["geometry"]["value"]["u_axis"] = json!({"x":1.,"y":0.,"z":0.});
         }
         for coedge in records["coedges"].as_array_mut().unwrap() {
             let id = coedge["id"].as_str().unwrap();

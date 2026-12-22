@@ -4,6 +4,45 @@ use serde_json::{json, Value};
 #[path = "legacy_loci.rs"]
 mod loci;
 
+/// Whether the carriers a loop follows exactly once are straight lines forming a closed ring:
+/// every end point is shared by two of them.
+fn closes_once_traced(edges: &[Value], entity_rows: &Value) -> bool {
+    let mut points: Vec<[i64; 2]> = Vec::new();
+    let mut lines = 0usize;
+    for edge in edges {
+        let count = edges
+            .iter()
+            .filter(|other| other["entity"] == edge["entity"])
+            .count();
+        if count != 1 {
+            continue;
+        }
+        let Some(line) = entity_rows
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == edge["entity"]))
+            .map(|row| &row["definition"]["value"])
+            .filter(|curve| curve["kind"] == "line")
+        else {
+            return false;
+        };
+        for end in ["start", "end"] {
+            let (Some(u), Some(v)) = (
+                line["value"][end]["u"].as_f64(),
+                line["value"][end]["v"].as_f64(),
+            ) else {
+                return false;
+            };
+            // Micrometre buckets are ample for synthetic fixtures.
+            points.push([(u * 1e6).round() as i64, (v * 1e6).round() as i64]);
+        }
+        lines += 1;
+    }
+    lines >= 3
+        && points
+            .iter()
+            .all(|point| points.iter().filter(|other| *other == point).count() == 2)
+}
+
 fn operand(id: &Value) -> Value {
     json!({"kind": "entity", "value": id})
 }
@@ -30,21 +69,45 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             }
         }
         wire["design"]["sketch_constraints"] = json!(translated);
+        // A dimension the source does not drive holds a parameter that geometry determines.
+        let driven: Vec<&str> = rows
+            .iter()
+            .filter(|row| row["driving"] == false)
+            .filter_map(|row| row["definition"]["parameter"].as_str())
+            .collect();
+        for parameter in wire["design"]["parameters"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|parameter| {
+                parameter["id"]
+                    .as_str()
+                    .is_some_and(|id| driven.contains(&id))
+            })
+        {
+            parameter["definition"] = json!({"kind": "driven"});
+        }
     }
     let entities: Vec<
         cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
     > = serde_json::from_value(wire["design"]["sketch_entities"].clone()).unwrap_or_default();
+    let entity_rows = wire["design"]["sketch_entities"].clone();
     let Some(features) = wire
         .pointer_mut("/design/features")
         .and_then(Value::as_array_mut)
     else {
         return;
     };
+    let source_features: std::collections::BTreeMap<_, _> = source["model"]["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str().map(|id| (id, row)))
+        .collect();
     for feature in features {
-        let Some(row) = source
-            .pointer("/model/features")
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
+        let Some(row) = feature["id"]
+            .as_str()
+            .and_then(|id| source_features.get(id))
         else {
             continue;
         };
@@ -168,8 +231,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             };
             // Keep loop grouping so the projector can recover profile indices and
             // the writer can classify curves outside the selected boundaries.
-            // Retraced carriers cannot name a region; keep their entity selection
-            // so the existing ambiguity checks still see the complete operand.
+            // A loop that retraces carriers and is not a closed ring of the carriers it
+            // follows once cannot name a region; keep its entity selection so the existing
+            // ambiguity checks still see the complete operand. A closed ring with retraced
+            // cut lines states its boundary as a region, which the mapper splits at them.
             let retraced_selection = indices.iter().any(|index| {
                 index
                     .as_u64()
@@ -177,12 +242,13 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     .and_then(|i| sketch_row["profiles"].get(i))
                     .and_then(Value::as_array)
                     .is_some_and(|edges| {
-                        edges.iter().enumerate().any(|(i, edge)| {
+                        let retraced = edges.iter().enumerate().any(|(i, edge)| {
                             edges
                                 .iter()
                                 .skip(i + 1)
                                 .any(|other| other["entity"] == edge["entity"])
-                        })
+                        });
+                        retraced && !closes_once_traced(edges, &entity_rows)
                     })
             });
             let mut picks = Vec::new();
@@ -204,6 +270,14 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                 } else {
                     let outer: Vec<_> = edges
                         .iter()
+                        // A retraced interior cut contributes no exterior boundary.
+                        .filter(|edge| {
+                            edges
+                                .iter()
+                                .filter(|other| other["entity"] == edge["entity"])
+                                .count()
+                                == 1
+                        })
                         .map(|edge| json!({"entity":edge["entity"]}))
                         .collect();
                     picks.push(json!({"target":{"kind":"sketch_region","value":{
@@ -318,7 +392,8 @@ fn region_picks(
         } else if r["kind"] == "loops" {
             let ring = |index: &Value| -> Option<Value> {
                 let edges = sketch_row["profiles"].get(usize::try_from(index.as_u64()?).ok()?)?.as_array()?;
-                Some(json!(edges.iter().map(|e| json!({"entity":e["entity"]})).collect::<Vec<_>>()))
+                let closed = closes_once_traced(edges, &serde_json::to_value(entities).ok()?);
+                Some(json!(edges.iter().filter(|e| !closed || edges.iter().filter(|other| other["entity"] == e["entity"]).count() == 1).map(|e| json!({"entity":e["entity"]})).collect::<Vec<_>>()))
             };
             let outer = ring(r.get("outer")?)?;
             let holes: Option<Vec<_>> = r.get("holes")?.as_array()?.iter().map(ring).collect();
@@ -358,6 +433,46 @@ fn axis_angle(row: &Value, index: usize) -> Option<(Value, Vec<Value>)> {
 // number or replacing the source parameter with an inferred equality.
 fn constraints(row: &Value) -> Vec<Value> {
     let definition = &row["definition"];
+    if definition["kind"] == "at_intersection" {
+        return ["first", "second"]
+            .into_iter()
+            .map(|key| {
+                let mut member = row.clone();
+                member["id"] = json!(format!("{}-{key}", row["id"].as_str().unwrap()));
+                member["definition"] = json!({"kind":"coincident_loci","loci":[
+                    definition["point"], operand(&definition[key])
+                ]});
+                constraint(&member)
+            })
+            .collect();
+    }
+    if definition["kind"] == "repeated_distance" {
+        return definition["measurements"].as_array().unwrap().iter().enumerate()
+            .filter_map(|(index, measurement)| {
+                let along = match measurement["kind"].as_str().unwrap() {
+                    "horizontal" => "horizontal",
+                    "vertical" => "vertical",
+                    "aligned" => "aligned",
+                    _ => return None,
+                };
+                Some(json!({"id":format!("{}-{index}", row["id"].as_str().unwrap()),
+                    "sketch":row["sketch"],"relation":{"kind":"distance","value":{
+                        "a":measurement["first"],"b":measurement["second"],
+                        "along":{"kind":along},"value":{"kind":"parameter","value":definition["parameter"]}}},
+                    "native_options":{},"source_settings":{}}))
+            }).collect();
+    }
+    if definition["kind"] == "coradial" {
+        return ["concentric", "equal"]
+            .into_iter()
+            .map(|kind| {
+                let mut member = row.clone();
+                member["id"] = json!(format!("{}-{kind}", row["id"].as_str().unwrap()));
+                member["definition"]["kind"] = json!(kind);
+                constraint(&member)
+            })
+            .collect();
+    }
     let measure = match definition["kind"].as_str() {
         Some("repeated_radius") => "radius",
         Some("repeated_diameter") => "diameter",
@@ -382,6 +497,27 @@ fn constraints(row: &Value) -> Vec<Value> {
         .collect()
 }
 
+// The projected view calls the sketch origin a locus; neutral relations name its frame.
+fn neutral_loci(mut value: Value) -> Value {
+    if value == json!({"kind":"origin"}) {
+        return json!({"kind":"frame","value":"origin"});
+    }
+    match &mut value {
+        Value::Array(rows) => {
+            for row in rows {
+                *row = neutral_loci(row.take());
+            }
+        }
+        Value::Object(fields) => {
+            for row in fields.values_mut() {
+                *row = neutral_loci(row.take());
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
 fn constraint(row: &Value) -> Value {
     let d = &row["definition"];
     let kind = d["kind"].as_str().unwrap_or("unknown");
@@ -394,10 +530,43 @@ fn constraint(row: &Value) -> Value {
     }
     let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
     let (kind, value) = match kind {
+        "arc_angle" => (
+            "native",
+            json!({"kind":"arc_angle", "operands":[operand(&d["entity"])], "values":[{"kind":"angle","value":super::lit(d["angle"].clone())}]}),
+        ),
+        "polar_distance" => (
+            "native",
+            json!({"kind":"polar_distance", "operands":[d["first"],d["second"]], "values":[{"kind":"length","value":super::lit(d["distance"].clone())},{"kind":"angle","value":super::lit(d["angle"].clone())},{"kind":"length","value":{"kind":"parameter","value":d["distance_parameter"]}}]}),
+        ),
+        "equal_distance" => (
+            "native",
+            json!({"kind":"equal_distance", "operands":[d["first"]["first"],d["first"]["second"],d["second"]["first"],d["second"]["second"]],"values":[]}),
+        ),
+        "midpoint_coordinate" => (
+            "native",
+            json!({"kind":"midpoint_coordinate", "operands":[d["first"],d["second"]],"values":[{"kind":"ratio","value":super::lit(json!(if d["axis"] == "u" {0.0} else {1.0}))},{"kind":"length","value":super::lit(d["value"].clone())}]}),
+        ),
+        "parallel_line_set_distance" => (
+            "native",
+            json!({"kind":"parallel_line_set_distance", "operands":d["first"].as_array().unwrap().iter().chain(d["second"].as_array().unwrap()).map(operand).collect::<Vec<_>>(),"values":[{"kind":"ratio","value":super::lit(json!(d["first"].as_array().unwrap().len() as f64))},{"kind":"length","value":{"kind":"parameter","value":d["parameter"]}}]}),
+        ),
         "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
+        // Two points at one coordinate are a horizontal or vertical relation between them.
+        "same_coordinate" => (
+            if d["relation"]["axis"] == "u" {
+                "vertical"
+            } else {
+                "horizontal"
+            },
+            json!({"a": d["relation"]["first"], "b": d["relation"]["second"]}),
+        ),
         "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature" => {
             (kind, pair())
         }
+        "polygon" => (
+            "native",
+            json!({"kind":"polygon", "operands": d["polygon"]["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values":[]}),
+        ),
         "equal" => (
             kind,
             json!({"members": [operand(&d["first"]), operand(&d["second"])]}),
@@ -409,6 +578,10 @@ fn constraint(row: &Value) -> Value {
             "b":operand(&d["second_curve"]),"contact":{"kind":"ends","value":[d["first"]["value"],d["second"]["value"]]}}),
         ),
         "fixed" => (kind, json!({"of": operand(&d["entity"])})),
+        "midpoint" => (
+            kind,
+            json!({"point":d["point"]["value"],"of":operand(&d["entity"])}),
+        ),
         "distance" => (
             "length",
             json!({"of": d["entities"], "value": {"kind": "parameter", "value": d["parameter"]}}),
@@ -436,12 +609,39 @@ fn constraint(row: &Value) -> Value {
             json!({"of": d["entity"], "measure": kind,
             "value": {"kind": "parameter", "value": d["parameter"]}}),
         ),
+        // cadmpeg states Inventor's angle dimension as an angle between its two lines.
+        "native"
+            if d["native_kind"] == "angle_dimension"
+                && d["entities"].as_array().is_some_and(|e| e.len() == 2)
+                && d.get("parameter").is_some_and(|p| !p.is_null()) =>
+        {
+            (
+                "angle",
+                json!({"between": {"kind": "between",
+                    "value": [operand(&d["entities"][0]), operand(&d["entities"][1])]},
+                "value": {"kind": "parameter", "value": d["parameter"]}}),
+            )
+        }
+        // cadmpeg states Inventor's dimension to an axis line as a doubled distance.
+        "native"
+            if d["native_kind"] == "axis_distance_dimension"
+                && d["entities"].as_array().is_some_and(|e| e.len() == 2)
+                && d.get("parameter").is_some_and(|p| !p.is_null()) =>
+        {
+            (
+                "distance",
+                json!({"a": operand(&d["entities"][0]), "b": operand(&d["entities"][1]),
+                "doubled": true,
+                "value": {"kind": "parameter", "value": d["parameter"]}}),
+            )
+        }
         _ => (
             "native",
             json!({"kind": d["native_kind"].as_str().unwrap_or(kind),
             "operands": d["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values": []}),
         ),
     };
+    let value = neutral_loci(value);
     let mut translated = json!({"id": row["id"], "sketch": row["sketch"], "relation": {"kind": kind, "value": value},
         "native_options": {}, "source_settings": {}});
     if let Some(active) = row.get("active") {
@@ -460,12 +660,32 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         .cloned()
         .unwrap_or_default();
     for feature in features {
-        let history = source
+        let histories: Vec<_> = source
             .pointer("/model/history_bodies")
             .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
+            .into_iter()
+            .flatten()
+            .filter(|row| row["produced_by"] == feature["id"])
+            .collect();
+        if histories.len() > 1 {
+            // Ambiguous retained tools cannot supply one privileged checkpoint.
+            // consumed_captures installs each independent capture below.
+            evaluations.retain(|evaluation| {
+                evaluation["of"] != json!({"kind":"tool","value":feature["id"]})
+                    && evaluation["of"]
+                        != json!({"kind":"state","value":{
+                        "kind":"after","value":{"kind":"feature","value":feature["id"]}}})
+            });
+            continue;
+        }
+        let history = histories.first().copied();
         let outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
-        if outputs.is_empty() && history.is_none() {
+        if outputs.is_empty()
+            && history.is_none()
+            && !source["model"]["feature_result_topologies"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["output_of"] == feature["id"]))
+        {
             // An explicit fixture edit clearing a producer must clear its old
             // checkpoints too. Otherwise the next projection resurrects its body.
             if feature["outputs"].as_array().is_some_and(Vec::is_empty) {

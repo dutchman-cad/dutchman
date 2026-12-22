@@ -47,7 +47,7 @@ Add `--build` only to build the image from the checkout instead, which takes muc
 
 Then open `http://<server>:8080` and sign in as `dutchman` with that password.
 
-Linux release and nightly archives include `dutchman-web`. Or build it with Rust 1.88 or newer:
+Linux release and nightly archives include `dutchman-web`. Or build it with Rust 1.89 or newer:
 
 ```sh
 cargo install --git https://github.com/dutchman-cad/dutchman dutchman-web
@@ -60,7 +60,7 @@ It checks histories in SolidCraft when it finds `solidcraft-cli`, as the command
 its path, or put it on the server's `PATH`. The form's **Target SolidCraft version**
 accepts x.y.z, at least 0.18.2. Leave it empty to target the found CLI's version, else
 the default (currently 0.60). The rolling 14-day window is currently
-0.56–0.68; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
+0.58–0.69; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
 the original geometry and report the required version.
 
 ## Settings
