@@ -807,7 +807,8 @@ impl Plan {
                 {
                     continue;
                 }
-                for pick in json::rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+                let picks = json::rows(selection.get("picks").unwrap_or(&Value::Null), "value");
+                for (index, pick) in picks.enumerate() {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     let sketch = match kind(target) {
                         Some("sketch") => payload(target)
@@ -819,6 +820,12 @@ impl Plan {
                         Some("sketch_entity") => payload(target)
                             .as_str()
                             .and_then(|s| sketch_index.sketch_of(s)),
+                        // A first pick that states only its sketch.
+                        Some("native") if index == 0 && pick.get("resolved").is_none() => target
+                            .pointer("/value/within")
+                            .filter(|within| kind(within) == Some("sketch"))
+                            .and_then(|within| payload(within).as_str())
+                            .and_then(|s| sketch_index.resolve(s)),
                         _ => None,
                     };
                     let Some(sketch) = sketch else { continue };
@@ -1264,7 +1271,10 @@ fn sort_scopes(
             }
         }
     }
-    let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    // `named` holds the needs that a sketch id states as written, `needs` also those found
+    // through another spelling or a sketch entity.
+    let mut named: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    let mut needs = named.clone();
     for (index, scope) in order.scopes.iter().enumerate() {
         for id in &scope.members {
             let Some(feature) = features.get(id) else {
@@ -1272,6 +1282,13 @@ fn sort_scopes(
             };
             let mut refs = Vec::new();
             crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+            if let Some(need) = named.get_mut(index) {
+                need.extend(
+                    refs.iter()
+                        .filter_map(|id| builder.get(*id).copied())
+                        .filter(|there| *there != index),
+                );
+            }
             if let Some(need) = needs.get_mut(index) {
                 need.extend(
                     refs.into_iter()
@@ -1282,17 +1299,10 @@ fn sort_scopes(
             }
         }
     }
-    let mut done: BTreeSet<usize> = BTreeSet::new();
-    let mut sorted = Vec::new();
-    while sorted.len() < order.scopes.len() {
-        let next = (0..order.scopes.len())
-            .find(|index| {
-                !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
-            })
-            .ok_or("the components' histories use each other's sketches, so they have no order")?;
-        done.insert(next);
-        sorted.push(next);
-    }
+    // A wider reading must not decline a history that the stated sketch ids can order.
+    let sorted = dependency_order(&needs)
+        .or_else(|| dependency_order(&named))
+        .ok_or("the components' histories use each other's sketches, so they have no order")?;
     let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
         .into_iter()
         .map(Some)
@@ -1307,6 +1317,21 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// The scopes in an order where each follows the ones it needs, else as given. `None` when
+/// they need each other.
+fn dependency_order(needs: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    let mut sorted = Vec::new();
+    while sorted.len() < needs.len() {
+        let next = (0..needs.len()).find(|index| {
+            !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
+        })?;
+        done.insert(next);
+        sorted.push(next);
+    }
+    Some(sorted)
 }
 
 /// Says which entities of a sketch the design defines without a curve: they carry no

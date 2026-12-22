@@ -1298,5 +1298,7 @@ Opaque native tokens are never interpreted as geometry. A pick explicitly bound 
 can also use a complete convex line boundary or disjoint circles: without a point there must
 be exactly one region; a point must lie strictly inside one region and in the sketch plane.
 A pick that states only the sketch's own plane counts as one without a point.
+A surface does not use this rule, because such a pick does not say which curves it takes.
+The pick must be read in the feature's input state.
 Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
 original geometry. Witnessed explicit resolutions still require a supported proof.

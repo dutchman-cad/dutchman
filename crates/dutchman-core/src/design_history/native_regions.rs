@@ -134,8 +134,10 @@ impl Sketches<'_> {
             .iter()
             .filter(|(_, value)| !value.is_null() && value.as_array().is_none_or(|v| !v.is_empty()))
             .collect::<Vec<_>>();
-        let [(field, value)] = stated.as_slice() else {
-            return Err(REFUSAL.into());
+        let (field, value) = match stated.as_slice() {
+            [] => return Ok(None),
+            [one] => *one,
+            _ => return Err(REFUSAL.into()),
         };
         let placed = self.placement(self.sketches.get(sketch).ok_or(REFUSAL)?);
         let frame = placed.get("frame").ok_or(REFUSAL)?;

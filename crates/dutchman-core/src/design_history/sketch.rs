@@ -39,22 +39,40 @@ pub(super) fn normalized(id: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| id.to_owned())
 }
 
-fn identity<'a>(ids: impl Iterator<Item = &'a str> + Clone, id: &str) -> Option<&'a str> {
-    if let Some(exact) = ids.clone().find(|candidate| *candidate == id) {
-        return Some(exact);
+/// The ids of one arena by their decoded and unqualified spellings, so that a lookup that
+/// misses the exact id does not scan the arena. A spelling two ids share names neither.
+struct Spellings<'a> {
+    decoded: BTreeMap<String, Option<&'a str>>,
+    local: BTreeMap<String, Option<&'a str>>,
+}
+
+impl<'a> Spellings<'a> {
+    fn new(ids: impl Iterator<Item = &'a str>) -> Self {
+        let mut decoded = BTreeMap::new();
+        let mut local = BTreeMap::new();
+        for id in ids {
+            let spelled = normalized(id);
+            let unqualified = super::parameters::unqualified(&spelled).into_owned();
+            for (map, key) in [(&mut decoded, spelled), (&mut local, unqualified)] {
+                map.entry(key)
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(id));
+            }
+        }
+        Self { decoded, local }
     }
-    let wanted = normalized(id);
-    let mut same = ids
-        .clone()
-        .filter(|candidate| normalized(candidate) == wanted);
-    if let Some(found) = same.next() {
-        return same.next().is_none().then_some(found);
+
+    fn find(&self, id: &str) -> Option<&'a str> {
+        let wanted = normalized(id);
+        if let Some(found) = self.decoded.get(&wanted) {
+            return *found;
+        }
+        let local = super::parameters::unqualified(&wanted);
+        let found = (*self.local.get(local.as_ref())?)?;
+        // Two qualified ids that differ name two members' geometry.
+        let qualified = |spelled: &str| super::parameters::unqualified(spelled) != spelled;
+        (!qualified(&wanted) || !qualified(&normalized(found))).then_some(found)
     }
-    let wanted = super::parameters::unqualified(&wanted);
-    let mut same =
-        ids.filter(|candidate| super::parameters::unqualified(&normalized(candidate)) == wanted);
-    let found = same.next()?;
-    same.next().is_none().then_some(found)
 }
 
 /// The planar sketches of a design, projected on demand.
@@ -64,6 +82,8 @@ pub(super) struct Sketches<'a> {
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    sketch_spellings: Spellings<'a>,
+    entity_spellings: Spellings<'a>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -75,6 +95,14 @@ impl<'a> Sketches<'a> {
         let sketches: BTreeMap<&str, &Value> = rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
+        let sketch_spellings = Spellings::new(sketches.keys().copied());
+        let canonical = |sketch: &'a str| {
+            sketches
+                .get_key_value(sketch)
+                .map(|(id, _)| *id)
+                .or_else(|| sketch_spellings.find(sketch))
+                .unwrap_or(sketch)
+        };
         let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         let mut entity_by_id = BTreeMap::new();
         for entity in rows(design, "sketch_entities") {
@@ -82,8 +110,7 @@ impl<'a> Sketches<'a> {
                 entity_by_id.insert(id, entity);
             }
             if let Some(sketch) = text(entity, "sketch") {
-                let canonical = identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
-                entities.entry(canonical).or_default().push(entity);
+                entities.entry(canonical(sketch)).or_default().push(entity);
             }
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -117,9 +144,7 @@ impl<'a> Sketches<'a> {
                                 text(payload(target), "sketch"),
                                 payload(target).get("region"),
                             ) {
-                                let canonical =
-                                    identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
-                                let list = regions.entry(canonical).or_default();
+                                let list = regions.entry(canonical(sketch)).or_default();
                                 if !list.contains(&region) {
                                     list.push(region);
                                 }
@@ -146,12 +171,15 @@ impl<'a> Sketches<'a> {
                 ))
             })
             .collect();
+        let entity_spellings = Spellings::new(entity_by_id.keys().copied());
         Self {
             planes,
             sketches,
             entities,
             regions,
             entity_by_id,
+            sketch_spellings,
+            entity_spellings,
         }
     }
 
@@ -189,19 +217,25 @@ impl<'a> Sketches<'a> {
 
     /// Resolve a member-qualified sketch only when its local identity is unique.
     pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
-        identity(self.sketches.keys().copied(), id)
+        self.sketches
+            .get_key_value(id)
+            .map(|(id, _)| *id)
+            .or_else(|| self.sketch_spellings.find(id))
     }
 
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
-        let row = self.entity(entity)?;
-        self.resolve(text(row, "sketch")?)
+        let sketch = text(self.entity(entity)?, "sketch")?;
+        // An entity can name a sketch the design states no row for; keep its own spelling.
+        Some(self.resolve(sketch).unwrap_or(sketch))
     }
 
     /// Exact identities win; a member qualifier may be omitted only for a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
-        let key = identity(self.entity_by_id.keys().copied(), id)?;
-        self.entity_by_id.get(key).copied()
+        self.entity_by_id.get(id).copied().or_else(|| {
+            let id = self.entity_spellings.find(id)?;
+            self.entity_by_id.get(id).copied()
+        })
     }
 
     /// Points bound no region, regardless of their position or endpoint roles.
@@ -1496,6 +1530,17 @@ mod curve_tests {
         let sketches = Sketches::new(&design);
         assert!(sketches.resolve("x:sketch#A%3AB").is_none());
         assert_eq!(sketches.resolve("x:sketch#A:B"), Some("x:sketch#A:B"));
+    }
+
+    #[test]
+    fn a_reference_to_one_member_never_reads_another_members_sketch() {
+        let design = json!({"sketches":[{"id":"f3d:other.f3d@model:sketch#1"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(sketches.resolve("f3d:member.f3d@model:sketch#1"), None);
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#1"),
+            Some("f3d:other.f3d@model:sketch#1")
+        );
     }
 
     #[test]
