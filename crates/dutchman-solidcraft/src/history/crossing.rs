@@ -1507,54 +1507,61 @@ pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
 const HORIZONTAL: &str = "sldprt:sketch-relation:4";
 const VERTICAL: &str = "sldprt:sketch-relation:5";
 
+/// A rectangle joined in stored order: which of its lines get other ends, and which side its
+/// loop then runs backwards.
+struct Restored {
+    sketch: String,
+    name: String,
+    moved: [(String, P2, P2); 2],
+    backwards: String,
+}
+
 /// Puts the corners of rectangles the reader joined in stored order (see
 /// [`corners_out_of_order`]) back in the order their outline runs, and names those sketches.
-/// Nothing is guessed: the sketch must be one loop of four such lines that cross, whose corners
-/// span exactly two positions each way, and the file must hold exactly two lines horizontal and
-/// two vertical. Only the rectangle through those corners has such sides. Any other crossed
-/// outline is left as it is, and refused later.
-pub(super) fn restore_rectangles(model: &mut Value) -> Vec<String> {
-    let restored: Vec<(String, [(String, P2, P2); 4])> = rows(model, "sketches")
-        .filter_map(|sketch| {
-            let id = sketch.get("id")?.as_str()?;
-            let lines = restored_rectangle(sketch, id, model)?;
-            Some((
-                sketch
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_owned(),
-                lines,
-            ))
+/// Nothing is guessed: the sketch must be one loop of exactly four such lines, two of them sides
+/// of one rectangle along the sketch axes and the other two its diagonals, and the file must
+/// hold exactly two lines horizontal and two vertical.
+///
+/// The two sides keep their names and ends, so whatever refers to them still means the same
+/// line. Which of the other two sides a diagonal's name belongs to is not known, so nothing may
+/// refer to a diagonal. Any other crossed outline is left as it is, and refused later.
+pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
+    let Some(model) = document.get("model") else {
+        return Vec::new();
+    };
+    let restored: Vec<Restored> = rows(model, "sketches")
+        .filter_map(|sketch| restored_rectangle(sketch, model))
+        .filter(|found| {
+            !found.moved.iter().any(|(id, ..)| {
+                ["model", "design", "geometry"]
+                    .iter()
+                    .filter_map(|part| document.get(part))
+                    .any(|part| refers_to(part, id))
+            })
         })
         .collect();
-    let mut names = Vec::with_capacity(restored.len());
-    let Some(entities) = model
-        .get_mut("sketch_entities")
-        .and_then(Value::as_array_mut)
-    else {
-        return names;
+    let Some(model) = document.get_mut("model") else {
+        return Vec::new();
     };
-    for (name, lines) in restored {
-        for (id, start, end) in lines {
-            let Some(entity) = entities
-                .iter_mut()
-                .find(|entity| entity.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            else {
-                continue;
-            };
-            let Some(fields) = entity.as_object_mut() else {
-                continue;
-            };
-            // The points it named were the ends of the line as it was joined.
-            fields.remove("endpoint_refs");
-            fields.insert(
-                "geometry".to_owned(),
-                json!({"kind": "line", "start": {"u": start[0], "v": start[1]},
-                    "end": {"u": end[0], "v": end[1]}}),
-            );
+    let mut names = Vec::with_capacity(restored.len());
+    for found in restored {
+        for (id, start, end) in found.moved {
+            if let Some(entity) = row_mut(model, "sketch_entities", &id) {
+                entity.insert(
+                    "geometry".to_owned(),
+                    json!({"kind": "line", "start": {"u": start[0], "v": start[1]},
+                        "end": {"u": end[0], "v": end[1]}}),
+                );
+                // The points it named were the ends of the line as it was joined.
+                entity.remove("endpoint_refs");
+            }
         }
-        names.push(name);
+        if let Some(profiles) =
+            row_mut(model, "sketches", &found.sketch).and_then(|sketch| sketch.get_mut("profiles"))
+        {
+            run_backwards(profiles, &found.backwards);
+        }
+        names.push(found.name);
     }
     names
 }
@@ -1567,7 +1574,82 @@ fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
         .flatten()
 }
 
-fn restored_rectangle(sketch: &Value, id: &str, model: &Value) -> Option<[(String, P2, P2); 4]> {
+fn row_mut<'a>(
+    model: &'a mut Value,
+    arena: &str,
+    id: &str,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    model
+        .get_mut(arena)?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .as_object_mut()
+}
+
+/// Reverses the use of `entity` in a profile loop.
+fn run_backwards(profiles: &mut Value, entity: &str) {
+    match profiles {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| run_backwards(item, entity)),
+        Value::Object(fields) => {
+            if fields.get("entity").and_then(Value::as_str) == Some(entity) {
+                fields.insert("reversed".to_owned(), Value::Bool(true));
+            } else {
+                fields
+                    .values_mut()
+                    .for_each(|item| run_backwards(item, entity));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether anything in `part` names the sketch entity `id`, alone or inside a longer name, other
+/// than the entity's own row and the loops of the sketches.
+fn refers_to(part: &Value, id: &str) -> bool {
+    let named = |text: &str| {
+        text.match_indices(id).any(|(at, _)| {
+            !text
+                .get(at + id.len()..)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    };
+    fn any_text(value: &Value, named: &impl Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(text) => named(text),
+            Value::Array(items) => items.iter().any(|item| any_text(item, named)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, item)| named(key) || any_text(item, named)),
+            _ => false,
+        }
+    }
+    let Some(arenas) = part.as_object() else {
+        return any_text(part, &named);
+    };
+    arenas.iter().any(|(arena, rows)| {
+        let (Some(rows), "sketch_entities" | "sketches") = (rows.as_array(), arena.as_str()) else {
+            return any_text(rows, &named);
+        };
+        rows.iter().any(|row| {
+            let Some(fields) = row.as_object() else {
+                return any_text(row, &named);
+            };
+            if arena == "sketch_entities" && fields.get("id").and_then(Value::as_str) == Some(id) {
+                return false;
+            }
+            fields.iter().any(|(key, item)| {
+                !(arena == "sketches" && matches!(key.as_str(), "profiles" | "loops"))
+                    && any_text(item, &named)
+            })
+        })
+    })
+}
+
+fn restored_rectangle(sketch: &Value, model: &Value) -> Option<Restored> {
+    let id = sketch.get("id")?.as_str()?;
     let [ring] = *loops(sketch).as_slice() else {
         return None;
     };
@@ -1589,15 +1671,15 @@ fn restored_rectangle(sketch: &Value, id: &str, model: &Value) -> Option<[(Strin
         .iter()
         .map(|member| entity_named(&entities, member))
         .collect::<Option<_>>()?;
-    let drawn = |entity: &&&Value| {
+    let solid = |entity: &&&Value| {
         joined_in_stored_order(entity)
             && entity.get("construction").and_then(Value::as_bool) != Some(true)
     };
     // The loop is all the reader joined in this sketch, and every side of it is solid.
-    if joined.iter().filter(drawn).count() != 4
+    if joined.iter().filter(solid).count() != 4
         || entities
             .iter()
-            .filter(|e| joined_in_stored_order(e))
+            .filter(|entity| joined_in_stored_order(entity))
             .count()
             != 4
         || !corners_out_of_order(&joined)
@@ -1617,39 +1699,61 @@ fn restored_rectangle(sketch: &Value, id: &str, model: &Value) -> Option<[(Strin
     if held(HORIZONTAL) != 2 || held(VERTICAL) != 2 {
         return None;
     }
-    let corners: Vec<P2> = joined
+    let lines: [(&str, P2, P2); 4] = members
         .iter()
-        .map(|entity| super::sketch::p2(entity.pointer("/geometry/start")))
-        .collect::<Option<_>>()?;
-    let [u, v] = [0, 1].map(|axis| {
-        let mut values: Vec<f64> = corners
-            .iter()
-            .filter_map(|corner| corner.get(axis).copied())
-            .collect();
-        values.sort_by(f64::total_cmp);
-        values.dedup_by(|a, b| (*a - *b).abs() <= EPS);
-        values
-    });
-    let ([left, right], [low, high]) = (u.as_slice(), v.as_slice()) else {
-        return None;
-    };
-    let outline = [
-        [*left, *low],
-        [*right, *low],
-        [*right, *high],
-        [*left, *high],
-    ];
-    // Each of the four must be one of the stored corners.
-    if !outline.iter().all(|corner| {
-        corners
-            .iter()
-            .any(|stored| super::sketch::distance(*corner, *stored) <= 2.0 * EPS)
-    }) {
-        return None;
-    }
-    let [a, b, c, d] = outline;
-    let [first, second, third, fourth] = members.map(str::to_owned);
-    Some([(first, a, b), (second, b, c), (third, c, d), (fourth, d, a)])
+        .zip(&joined)
+        .map(|(member, entity)| {
+            Some((
+                *member,
+                super::sketch::p2(entity.pointer("/geometry/start"))?,
+                super::sketch::p2(entity.pointer("/geometry/end"))?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    // Sides and diagonals take turns: the loop starts with either.
+    let [a, b, c, d] = lines;
+    let (side, from, other, to) = [(a, b, c, d), (b, c, d, a)]
+        .into_iter()
+        .find(|(side, from, other, to)| sides_of_one_rectangle(*side, *from, *other, *to))?;
+    // The loop ran side, diagonal, side, diagonal. With the second side run backwards, each
+    // diagonal keeps the corner it shares with the first side and ends at the second's other one.
+    Some(Restored {
+        sketch: id.to_owned(),
+        name: sketch
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_owned(),
+        moved: [
+            (from.0.to_owned(), side.2, other.2),
+            (to.0.to_owned(), other.1, side.1),
+        ],
+        backwards: other.0.to_owned(),
+    })
+}
+
+/// Whether, in the loop `side`, `from`, `other`, `to`, the first and third lines are opposite
+/// sides of a rectangle along the sketch axes and the other two its diagonals.
+fn sides_of_one_rectangle(
+    side: (&str, P2, P2),
+    from: (&str, P2, P2),
+    other: (&str, P2, P2),
+    to: (&str, P2, P2),
+) -> bool {
+    let same = |p: P2, q: P2| super::sketch::distance(p, q) <= EPS;
+    let level = |p: f64, q: f64| (p - q).abs() <= EPS;
+    let ([u0, v0], [u1, v1]) = (side.1, side.2);
+    // The second side runs the same way as the first, straight across from it.
+    let ([u2, v2], [u3, v3]) = (other.1, other.2);
+    let across = level(u0, u2) && level(u1, u3) && level(v0, v1) && level(v2, v3)
+        || level(v0, v2) && level(v1, v3) && level(u0, u1) && level(u2, u3);
+    across
+        && same(side.2, from.1)
+        && same(from.2, other.1)
+        && same(other.2, to.1)
+        && same(to.2, side.1)
 }
 
 /// Whether two closed rings cross or run along each other: some edge of one meets an edge of

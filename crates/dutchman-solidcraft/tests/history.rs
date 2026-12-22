@@ -6965,6 +6965,119 @@ fn solidcraft_proves_the_rectangle_its_relations_state_against_the_original() {
     );
 }
 
+/// A 20 x 30 rectangle joined out of order: its lines 2 (top) and 4 (bottom) are sides, 1 and 3
+/// are diagonals, which belong on the right and on the left.
+const OBLONG_OUT_OF_ORDER: [[f64; 2]; 4] = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
+/// The same rectangle with the same line in each place.
+const OBLONG: [[f64; 2]; 4] = [[20.0, 0.0], [20.0, 30.0], [0.0, 30.0], [0.0, 0.0]];
+
+/// The outline's line `key`, dimensioned to 20 mm.
+fn dimensioned(model: Model, key: u32) -> Model {
+    changed(model, |m| {
+        let id = m["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .find(|id| id.ends_with(&format!("#{key}")) || id.ends_with(&format!(":{key}")))
+            .unwrap()
+            .to_owned();
+        m["sketch_constraints"].as_array_mut().unwrap().push(
+            json!({"id": "f3d:model:sketch-constraint#99", "sketch": SKETCH, "definition":
+                {"kind": "distance", "entities": [id], "parameter": "f3d:model:parameter#2"}}),
+        );
+        for parameter in m["parameters"].as_array_mut().unwrap() {
+            if parameter["id"] == "f3d:model:parameter#2" {
+                parameter["expression"] = json!("20 mm");
+                parameter["value"]["value"] = json!(20.0);
+            }
+        }
+    })
+}
+
+/// A 1 mm round of the upper edge the block's extrude made from the sketch's line `entity`.
+fn round_from(entity: &str) -> Value {
+    later_step(json!({"kind": "fillet", "value": {"groups": [{
+        "edges": {"kind": "generated", "value": {"edges": [{"feature": "f3d:model:feature#2",
+            "local_id": format!("block:sketch-entity:{entity}:role:10")}],
+            "native": "synthetic selection"}},
+        "radius": {"kind": "constant", "radius": 1.0}}]}}))
+}
+
+const RELATIONS: &[u32] = &[5, 4, 5, 4];
+
+#[test]
+fn the_sides_of_a_rejoined_rectangle_keep_their_names_and_nothing_may_name_a_diagonal() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let stop = "its corners were read in the wrong order";
+    let unordered = |ends: Vec<[[f64; 2]; 2]>| {
+        ends.into_iter()
+            .map(|[a, b]| if a <= b { [a, b] } else { [b, a] })
+            .collect::<Vec<_>>()
+    };
+    let (drawn, _) = convert(&outline_history(&OBLONG, false, &[]), &writer);
+    for key in 1..=4 {
+        let model = held_by(outline_history(&OBLONG_OUT_OF_ORDER, true, &[]), RELATIONS);
+        let (document, report) = convert(&dimensioned(model, key), &writer);
+        let line = history_line(&report);
+        if key % 2 == 1 {
+            assert!(line.contains(stop), "{key}: {line}");
+            continue;
+        }
+        assert!(line.starts_with("2 of 2 features rebuilt"), "{key}: {line}");
+        assert_eq!(
+            unordered(written_ends(&document)),
+            unordered(written_ends(&drawn))
+        );
+    }
+    for key in 1..=4 {
+        let round = round_from(&format!("sldprt:model:sketch-entity#compact:9:1:{key}"));
+        let model = held_by(
+            outline_history(&OBLONG_OUT_OF_ORDER, true, &[round]),
+            RELATIONS,
+        );
+        let line = history_line(&convert(&model, &writer).1);
+        assert_eq!(line.contains(stop), key % 2 == 1, "{key}: {line}");
+    }
+}
+
+#[test]
+fn solidcraft_rounds_the_edge_of_the_side_that_was_named() {
+    let Some(cli) = solidcraft() else { return };
+    let measured = |model: &Model| {
+        let (bytes, report) = written_with(model, &replaying(&cli));
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        evaluated(&cli, &bytes)["bodies"][0]["center_of_mass"].clone()
+    };
+    for key in [2, 4] {
+        let round = round_from(&format!("sldprt:model:sketch-entity#compact:9:1:{key}"));
+        let restored = measured(&held_by(
+            outline_history(&OBLONG_OUT_OF_ORDER, true, &[round]),
+            RELATIONS,
+        ));
+        let round = round_from(&format!("f3d:model:sketch-entity#{key}"));
+        let drawn = measured(&outline_history(&OBLONG, false, &[round]));
+        for axis in 0..3 {
+            let (a, b) = (restored[axis].as_f64(), drawn[axis].as_f64());
+            assert!((a.unwrap() - b.unwrap()).abs() < 1e-6, "{restored} {drawn}");
+        }
+        // The round takes material off one side only, so the center tells which.
+        let across = restored[1].as_f64().unwrap() - 15.0;
+        assert!(
+            if key == 2 {
+                across < -1e-4
+            } else {
+                across > 1e-4
+            },
+            "{key} {across}"
+        );
+    }
+}
+
 #[test]
 fn a_crossed_outline_that_is_not_stated_as_one_rectangle_stops() {
     let crossed = |corners: &[[f64; 2]], relations: &[u32]| {
