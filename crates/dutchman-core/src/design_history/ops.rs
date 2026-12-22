@@ -753,6 +753,20 @@ pub(super) fn refuse_body_count_contradiction(plan: &Plan) -> Result<(), String>
     Ok(())
 }
 
+/// Whether the timeline alone proves one input body for a feature whose source
+/// stores no input state. A stored state always decides over the timeline.
+pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    timeline_body_without_state(feature, plan) && refuse_body_count_contradiction(plan).is_ok()
+}
+
+fn timeline_body_without_state(feature: &str, plan: &Plan) -> bool {
+    !plan
+        .input_topologies
+        .iter()
+        .any(|state| text(state, "input_of") == Some(feature))
+        && single_body_proof(feature, plan).unwrap_or(false)
+}
+
 /// The exact unread selection admitted as an existing single body, excluding
 /// the separate empty-part join that starts a new body.
 pub(super) fn inferred_boolean_target(output: &Value, feature: &str, plan: &Plan) -> bool {
@@ -834,13 +848,10 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                refuse_body_count_contradiction(plan)?;
-                if !plan
-                    .input_topologies
-                    .iter()
-                    .any(|state| text(state, "input_of") == Some(feature))
-                    && single_body_proof(feature, plan)?
+                if timeline_body_without_state(feature, plan)
+                    && !plan.proven_joins.contains_key(feature)
                 {
+                    refuse_body_count_contradiction(plan)?;
                     return Ok(match op {
                         "join" => "join",
                         "cut" => "cut",
@@ -3741,6 +3752,21 @@ mod base_mesh_tests {
 #[cfg(test)]
 mod timeline_body_tests {
     use super::*;
+
+    #[test]
+    fn a_stored_input_state_decides_over_the_timeline() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.positions.insert("seed".into(), 0);
+        plan.positions.insert("consumer".into(), 1);
+        plan.features.insert("seed".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}}));
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+        assert!(sole_body_without_state("consumer", &plan));
+        plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["body-1","body-2"]})];
+        assert!(!sole_body_without_state("consumer", &plan));
+        assert!(!inferred_boolean_target(&output, "consumer", &plan));
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+    }
 
     #[test]
     fn preserving_steps_and_merge_off_bodies() {

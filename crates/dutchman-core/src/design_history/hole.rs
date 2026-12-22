@@ -1026,14 +1026,17 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 #[cfg(test)]
 mod tests;
 
-/// Unread body operands may use only the one body of a unique stored input state.
+/// An unread or whole-part body operand may use only the one body before the hole. A stored
+/// input state decides; without one, the reader's "all bodies" or the timeline must prove it.
 fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(targets) = targets else {
         return Ok(false);
     };
-    if targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
-        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
+    let all = kind(targets) == Some("all");
+    if !all
+        && (targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
+            || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+            || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread"))
     {
         return Ok(false);
     }
@@ -1042,8 +1045,8 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
         .iter()
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
     let Some(state) = states.next() else {
-        super::ops::refuse_body_count_contradiction(plan)?;
-        return super::ops::single_body_proof(feature, plan);
+        // The writer checks the body that the hole enters.
+        return Ok(all || super::ops::sole_body_without_state(feature, plan));
     };
     if states.next().is_some() {
         return Err(
@@ -1178,7 +1181,8 @@ mod timeline_target_tests {
         let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
         assert!(unread_target_body(Some(&targets), "hole", &plan).unwrap());
         plan.final_body_count = Some(2);
-        assert!(unread_target_body(Some(&targets), "hole", &plan).is_err());
+        assert!(!unread_target_body(Some(&targets), "hole", &plan).unwrap());
+        assert!(unread_target_body(Some(&json!({"kind":"all"})), "hole", &plan).unwrap());
         plan.final_body_count = None;
         plan.positions.insert("other".into(), 0);
         plan.features.insert("other".into(), seed);

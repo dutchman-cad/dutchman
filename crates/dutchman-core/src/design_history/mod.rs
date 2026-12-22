@@ -333,7 +333,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         plan.references = reference::references(ir, &plan.features);
     }
     if plan.order.scopes.len() == 1 && plan.owners.values().collect::<BTreeSet<_>>().len() <= 1 {
-        plan.final_body_count = Some(ir.geometry.bodies.len());
+        plan.final_body_count = Some(
+            ir.geometry
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+        );
     }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
@@ -1097,7 +1103,7 @@ impl Plan {
                         == Some(
                             &json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}),
                         )
-                        && ops::single_body_proof(id, self).unwrap_or(false)
+                        && ops::sole_body_without_state(id, self)
                 }
                 _ => false,
             };
