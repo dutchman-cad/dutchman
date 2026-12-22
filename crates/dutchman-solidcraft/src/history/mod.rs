@@ -42,6 +42,7 @@ mod sheet;
 mod shell;
 mod sketch;
 mod spatial;
+pub(crate) mod spline_loft;
 mod sweep;
 mod thin;
 mod thread;
