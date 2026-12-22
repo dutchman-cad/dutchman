@@ -962,3 +962,141 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
+
+fn pinned_at(feature: u32) -> Value {
+    json!({"kind":"pinned","value":{"kind":"after",
+        "value":{"kind":"feature","value":feature_id(feature)}}})
+}
+
+/// The id and surface of a face of `records` that faces up or down.
+fn level_face(records: &Value) -> (String, Value) {
+    records["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|face| {
+            let surface = records["surfaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|surface| surface["id"] == face["surface"])?;
+            let plane = &surface["geometry"]["value"];
+            (plane["normal"]["z"].as_f64()?.abs() > 0.5)
+                .then(|| (face["id"].as_str().unwrap().to_owned(), plane.clone()))
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_pinned_state_proves_only_the_faces_it_holds_after_an_earlier_feature() {
+    let face = level_face(&elsewhere(&history(|_, _| Vec::new())));
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let wanted: std::collections::BTreeSet<&str> = [face.0.as_str(), "synthetic:absent:face#0"]
+        .into_iter()
+        .collect();
+    let index = super::StateIndex::new(&ir);
+    let held = index
+        .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
+        .unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[&face.0], Ok(face.1.clone()));
+    // The consumer itself and a later feature do not come before it.
+    for (consumer, pin) in [(2, 2), (1, 2)] {
+        assert!(index
+            .pinned_faces(&feature_id(consumer), &pinned_at(pin), &wanted)
+            .is_none());
+    }
+    // No state at the position, or only a stale one, holds nothing.
+    for stale in [false, true] {
+        let ir = history(|earlier, _| {
+            let mut evaluation = state(1, 1, earlier);
+            evaluation["status"] = json!("stale");
+            if stale {
+                vec![evaluation]
+            } else {
+                Vec::new()
+            }
+        });
+        let held = super::StateIndex::new(&ir)
+            .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
+            .unwrap();
+        assert!(held.is_empty(), "stale: {stale}");
+    }
+    // A moved body's surfaces are not the design's planes.
+    let ir = history(|earlier, _| {
+        let mut moved = earlier.clone();
+        moved["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        vec![state(1, 1, &moved)]
+    });
+    let held = super::StateIndex::new(&ir)
+        .pinned_faces(&feature_id(2), &pinned_at(1), &wanted)
+        .unwrap();
+    assert!(held[&face.0].clone().unwrap_err().contains("moved body"));
+}
+
+#[test]
+fn an_extrude_ends_and_starts_on_a_face_pinned_to_an_earlier_state() {
+    let base = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Between", extrude(2, Some(blind(2.0)), new_body())),
+            feature(3, "To face", extrude(3, Some(blind(1.0)), new_body())),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let earlier = elsewhere(&base);
+    let (face, plane) = level_face(&earlier);
+    for agrees in [true, false] {
+        let mut recorded = plane.clone();
+        if !agrees {
+            let z = recorded["origin"]["z"].as_f64().unwrap();
+            recorded["origin"]["z"] = json!(z + 1.0);
+        }
+        let selection = json!({"at":pinned_at(1),"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"witness":{"curves":[],"surface":recorded},
+            "resolved":[{"kind":"face","value":face}]}]}});
+        let mut wire = crate::ir_wire::to_value(&base).unwrap();
+        let operation = &mut wire["design"]["features"][2]["definition"]["operation"]["value"];
+        operation["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_geometry","value":{"target":selection}}});
+        operation["origin"] = json!({"kind":"faces","value":{"faces":selection}});
+        wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let view = crate::ir_wire::to_value(&ir).unwrap();
+        let row = view["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "To face")
+            .unwrap();
+        let extrude = &row["definition"]["value"]["value"];
+        if agrees {
+            assert_eq!(extrude["start"]["kind"], "from_plane", "{row}");
+            let end = &extrude["extent"]["side"]["termination"];
+            assert_eq!(end["kind"], "to_plane", "{row}");
+            assert_eq!(end["plane"]["origin"], plane["origin"]);
+        } else {
+            assert!(extrude.get("extent").is_none(), "{row}");
+        }
+        // The pinned state is a proof only: the extrude keeps its one input topology.
+        let inputs = view["model"]["feature_input_topologies"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            inputs
+                .iter()
+                .filter(|state| state["input_of"] == feature_id(3))
+                .count(),
+            1
+        );
+    }
+}

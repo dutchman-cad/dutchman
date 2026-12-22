@@ -24293,6 +24293,71 @@ fn a_design_only_sketch_and_blind_extrude_are_mapped() {
 }
 
 #[test]
+fn a_design_only_extrude_ends_on_a_face_pinned_to_an_earlier_state() {
+    let _integration_test = crate::parallel_test();
+    let plane = |z: f64| {
+        json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": z},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}})
+    };
+    let block = |n: u32, name: &str, span: Value| {
+        design_feature(
+            n,
+            name,
+            design_extrude(n, span, json!({"kind": "new_body"})),
+        )
+    };
+    let blind = |length: f64| design_span(json!({"kind": "at_origin"}), design_amount(length));
+    // The pinned face is not in the final geometry, and is pinned past the extrude between.
+    for (witness, built) in [(None, true), (Some(10.0), true), (Some(8.0), false)] {
+        let mut pick = json!({"target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "face", "value": "synthetic:earlier:face#top"}]});
+        if let Some(z) = witness {
+            pick["witness"] = json!({"curves": [], "surface": plane(z)});
+        }
+        let to_face = design_span(
+            json!({"kind": "at_origin"}),
+            json!({"kind": "to_geometry", "value": {"target": {
+                "at": {"kind": "pinned", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": "se:design:feature#1"}}},
+                "picks": {"kind": "named", "value": [pick]}}}}),
+        );
+        let mut model = design_cube(
+            vec![
+                block(1, "Base", blind(10.0)),
+                block(2, "Between", blind(4.0)),
+                block(3, "To face", to_face),
+            ],
+            &[(1, 1), (2, 2), (3, 3)],
+            None,
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let cube = serde_json::to_value(&model.ir.geometry).unwrap();
+        let earlier: Value = serde_json::from_str(
+            &cube
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:earlier:"),
+        )
+        .unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "se:design:evaluation#1", "scope": "se:design:product-definition#1",
+            "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": "se:design:feature#1"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": earlier, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        let line = history_line(&report);
+        if built {
+            assert!(line.starts_with("6 of 6 features rebuilt"), "{line}");
+            assert_eq!(document["features"][5]["extent"]["distance"], "10 mm");
+        } else {
+            assert!(line.contains("plane its pick records"), "{line}");
+        }
+    }
+}
+
+#[test]
 fn a_design_only_extrude_maps_like_the_same_extrude_stated_as_model_rows() {
     let _integration_test = crate::parallel_test();
     let legacy = cube_with_history(10.0, first_profile(), None);

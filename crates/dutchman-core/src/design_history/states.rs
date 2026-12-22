@@ -40,6 +40,10 @@ pub struct StateBody {
     pub state_of: Option<String>,
 }
 
+/// The surface of each picked face a pinned state holds, by face id, or why it cannot prove
+/// anything about that face.
+pub(super) type PinnedFaces = BTreeMap<String, Result<Value, &'static str>>;
+
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
@@ -785,6 +789,86 @@ impl<'a> StateIndex<'a> {
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
+    /// The surfaces of `faces` in the state after an earlier feature that `at` pins a pick of
+    /// `feature` to. `None` unless that feature comes before `feature` in its own timeline. A
+    /// face the state does not hold, and every face when no current state is stored at exactly
+    /// that position, is absent.
+    pub(super) fn pinned_faces(
+        &self,
+        feature: &str,
+        at: &Value,
+        faces: &BTreeSet<&str>,
+    ) -> Option<PinnedFaces> {
+        let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
+        let Position::After(Member::Feature(after)) = &position else {
+            return None;
+        };
+        let place = self.outputs.places.get(feature)?;
+        let earlier = self.outputs.places.get(after.as_str())?;
+        let pin_rank = self.outputs.positions.get(&position)?;
+        if earlier.scope.definition != place.scope.definition
+            || pin_rank > self.outputs.positions.get(&place.before)?
+        {
+            return None;
+        }
+        let state = input_evaluation(self, feature, Some(&position))
+            .filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.status
+                        == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            })
+            .and_then(|evaluation| self.resolve(evaluation));
+        let Some(state) = state else {
+            return Some(PinnedFaces::new());
+        };
+        let records = state.state.records();
+        if holds_later_body(self, place.scope, records, *pin_rank) {
+            return Some(PinnedFaces::new());
+        }
+        let held = records
+            .faces
+            .iter()
+            .filter(|face| faces.contains(face.id.as_str()))
+            .map(|face| {
+                let body = records
+                    .shells
+                    .iter()
+                    .find(|shell| shell.id.as_str() == face.shell.as_str())
+                    .and_then(|shell| {
+                        records
+                            .regions
+                            .iter()
+                            .find(|region| region.id.as_str() == shell.region.as_str())
+                    })
+                    .and_then(|region| {
+                        records
+                            .bodies
+                            .iter()
+                            .find(|body| body.id.as_str() == region.body.as_str())
+                    });
+                let surface = match body {
+                    None => Err("its pinned extent face has no owning body"),
+                    Some(body)
+                        if body.transform.is_some_and(|transform| {
+                            transform != cadmpeg_ir::transform::Transform::identity()
+                        }) =>
+                    {
+                        Err("its pinned extent face is on a moved body, which is not supported yet")
+                    }
+                    Some(_) => records
+                        .surfaces
+                        .iter()
+                        .find(|surface| surface.id.as_str() == face.surface.as_str())
+                        .and_then(|surface| serde_json::to_value(surface).ok())
+                        .and_then(|surface| surface.pointer("/geometry/value").cloned())
+                        .ok_or("its pinned extent face has no stored surface"),
+                };
+                (face.id.as_str().to_owned(), surface)
+            })
+            .collect();
+        Some(held)
+    }
+
     /// A pinned selection names an exact position, never a nearest-state fallback.
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
         let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
@@ -1049,17 +1133,7 @@ fn input_topology_in(
     }
     if let Some(position) = pinned {
         let pin_rank = index.outputs.positions.get(position)?;
-        // A complete capture is not proof of an input body when that body's
-        // declared new-body extrude has not executed at the pinned position.
-        if state.state.records().bodies.iter().any(|body| {
-            index
-                .outputs
-                .new_body_births
-                .get(body.id.as_str())
-                .is_some_and(|(scope, birth)| {
-                    scope == place.scope.definition.as_str() && birth > pin_rank
-                })
-        }) {
+        if holds_later_body(index, place.scope, state.state.records(), *pin_rank) {
             return None;
         }
     }
@@ -1085,6 +1159,23 @@ fn input_topology_in(
         fields.insert("input_after".to_owned(), json!(previous.as_str()));
     }
     Some(state)
+}
+
+/// A complete capture is not proof of an input body when that body's declared new-body
+/// extrude has not executed at the pinned position.
+fn holds_later_body(
+    index: &StateIndex<'_>,
+    scope: &DesignScope,
+    records: &Topology,
+    pin_rank: usize,
+) -> bool {
+    records.bodies.iter().any(|body| {
+        index
+            .outputs
+            .new_body_births
+            .get(body.id.as_str())
+            .is_some_and(|(owner, birth)| owner == scope.definition.as_str() && *birth > pin_rank)
+    })
 }
 
 /// Geometry sampling depends only on the resolved state, not the requesting feature.
