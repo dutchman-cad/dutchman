@@ -335,3 +335,10 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+Shell projection keeps resolved uniform wall thickness and its stated side. Face
+thickness overrides equal to the default wall are accepted only when their face
+selections belong to the feature's input topology. Unequal face thicknesses remain
+not supported yet. Face and full-round fillets remain not supported yet and are
+reported by form; they are never treated as edge-radius fillets. Native picks
+still require the shared input-state resolver. Replay verification remains required.

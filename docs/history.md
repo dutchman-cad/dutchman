@@ -971,3 +971,8 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Shell face overrides equal to the default thickness use the uniform wall only
+after proving every selected face in the feature's input topology. Unequal walls
+remain unsupported. Face and full-round fillet sets receive a named refusal before
+edge operands are read; their support faces cannot be inferred from final geometry.
