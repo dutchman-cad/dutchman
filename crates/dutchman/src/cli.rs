@@ -1209,8 +1209,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 println!("{done}");
                 ExitCode::SUCCESS
             }
-            Err(message) => {
-                eprintln!("dutchman: {message}");
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
                 ExitCode::FAILURE
             }
         },

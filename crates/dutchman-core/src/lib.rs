@@ -45,6 +45,8 @@ mod joints;
 mod locate;
 mod memory;
 pub mod module;
+pub mod module_host;
+mod module_process;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;

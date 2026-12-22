@@ -706,6 +706,35 @@ With an explicit target (`--solidcraft-version` or the desktop target selector) 
 verification off, Dutchman does not run the version command. Reports reuse a matching
 cached version, or leave `solidcraft.found` null when it has not been checked.
 
+## Hand a design to a module: module export and module write
+
+For people who write [modules that write](modules.md#modules-that-write) another program's files.
+
+```sh
+dutchman module export part.FCStd --out handover
+dutchman module write part.FCStd --with workpiece
+dutchman module write part.FCStd --with ./target/debug/dutchman-workpiece --out part.wpc --force --json
+```
+
+`module export FILE --out DIR` writes the folder a module receives: `manifest.json`,
+`history.json`, and `shape.step` (see [The history a module gets](module-history.md)). The folder
+must be empty or not exist yet. Assemblies and OpenSCAD scripts are not supported yet.
+
+`module write FILE --with NAME_OR_PATH` exports the design into a temporary folder, runs the module,
+and puts the file it wrote beside the input, named like the input with the module's extension. It
+prints where the file is, how many steps the module mapped, froze, or dropped and how many it did
+not report, and each step that was not mapped with the module's reason (the first 20, then "and N
+more").
+
+| Option | Meaning |
+|---|---|
+| `--with NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. |
+| `--force` | Replace the file when it is already there. Without it, nothing that exists is replaced. |
+| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). |
+
+When anything fails, the output file is as it was and nothing is left behind.
+
 ## Other Dutchman CAD tools
 
 Install `dutchman-pilot` or `dutchman-fixtures` next to `dutchman` or on `PATH`; the copy
@@ -832,6 +861,7 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
 | `dutchman module` | Work with modules: separate programs that add a file format. |
 | `dutchman module export` | Write the folder a module gets for a design. |
+| `dutchman module write` | Write a design as another program's file, with a module. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

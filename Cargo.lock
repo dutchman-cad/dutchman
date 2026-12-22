@@ -1976,6 +1976,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dutchman-summary"
+version = "0.6.2"
+dependencies = [
+ "dutchman-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dutchman-telemetry"
 version = "0.6.2"
 dependencies = [

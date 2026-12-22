@@ -2572,6 +2572,42 @@ add-in was installed:
 | `next_step` | When `ok`: what to do in the program to start the add-in. |
 | `message` | When not `ok`: why nothing was installed, and what to do. |
 
+## Modules that write: `dutchman.module-write/1`
+
+`dutchman module write FILE --with MODULE --json` prints one object, and exits 0 only when the
+file was written. See [Modules that write](modules.md#modules-that-write).
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.module-write/1`. |
+| `ok` | True when the file was written. |
+| `module` | `{"name", "version"}` of the module, or null when it was not found or did not answer. |
+| `input` | The design file. |
+| `output` | The file written (or that would have been), or null when none was chosen. |
+| `message` | When not `ok`: why nothing was written, and what to do. |
+| `history` | When `ok`: `kept`, `partly`, or `none`. |
+| `counts` | When `ok`: `{"mapped", "frozen", "dropped", "not_reported"}`, the number of steps that ended each way. |
+| `steps` | When `ok`: every step of the history, in its order, as `{"id", "name", "outcome", "reason"?}`. `outcome` is `mapped`, `frozen`, `dropped`, or `not_reported`. `name` is null when the history has none. |
+| `notes` | When `ok`: `{"severity", "message"}`, with `severity` `Info`, `Degraded`, or `Dropped`: the module's own notes, then Dutchman's about its reply. |
+
+```json
+{
+  "schema": "dutchman.module-write/1",
+  "ok": true,
+  "module": {"name": "summary", "version": "0.6.2"},
+  "input": "plate.FCStd",
+  "output": "plate.txt",
+  "history": "none",
+  "counts": {"mapped": 2, "frozen": 0, "dropped": 1, "not_reported": 0},
+  "steps": [
+    {"id": "s1", "name": "Sketch", "outcome": "mapped"},
+    {"id": "s2", "name": "Pad", "outcome": "mapped"},
+    {"id": "s3", "name": "Loft", "outcome": "dropped", "reason": "lofts are not read yet"}
+  ],
+  "notes": [{"severity": "Info", "message": "A summary is plain text and holds no geometry."}]
+}
+```
+
 ## Preflight
 
 `dutchman preflight <file> --json` returns `dutchman.preflight/1`.
