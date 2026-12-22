@@ -28,6 +28,8 @@ use super::sketch::{cross, dot, synthesized, unit, v3, V3};
 use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
+pub(crate) mod carried;
+
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
 const EDGES: usize = 4096;
@@ -123,6 +125,8 @@ pub(crate) struct Proof {
     input_faces: Vec<Proof>,
     pub(crate) inferred_target: bool,
     pub(crate) inferred_body: bool,
+    /// Faces known only by their planes, to find on the replayed input ([`carried`]).
+    pub(crate) carried: Option<carried::Carried>,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -189,6 +193,7 @@ pub(super) fn map(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        carried: None,
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -418,6 +423,7 @@ pub(super) fn transform_proof(
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
+                carried: None,
             },
         }
         .existing(),
@@ -913,6 +919,7 @@ fn entry_face(
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            carried: None,
         },
     }))
 }
@@ -1350,6 +1357,7 @@ pub(super) fn cylinder_end(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        carried: None,
     });
     Ok(point)
 }
@@ -2394,6 +2402,7 @@ mod tests {
                     input_faces: Vec::new(),
                     inferred_target: false,
                     inferred_body: false,
+                    carried: None,
                 },
             }
         };
@@ -2747,6 +2756,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            carried: None,
         };
         let rebuilt = edges
             .iter()
@@ -3020,6 +3030,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            carried: None,
         }
     }
 
@@ -3176,6 +3187,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            carried: None,
         };
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),
@@ -3454,6 +3466,7 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         input_faces: Vec::new(),
         inferred_target: true,
         inferred_body: false,
+        carried: None,
     };
     Ok(EntryFace {
         point: proof.origin,

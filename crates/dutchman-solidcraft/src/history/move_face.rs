@@ -44,12 +44,26 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         _ => return Err("the motion of its faces is not resolved".to_owned()),
     };
     let selection = definition.get("faces").ok_or("its faces are not given")?;
+    let carried = selection.get("kind").and_then(Value::as_str) == Some("carrier_face");
     let owner = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
         owner_body(feature, selection, ctx)?
     } else {
         None
     };
     let points = match selection.get("kind").and_then(Value::as_str) {
+        Some("carrier_face") => {
+            // Its points and body are those of the faces found on the rebuilt body.
+            face_profile::carried::queue(
+                selection,
+                ctx,
+                if affine {
+                    face_profile::carried::Fill::Face
+                } else {
+                    face_profile::carried::Fill::Faces { body: true }
+                },
+            )?;
+            Vec::new()
+        }
         Some("historical") if affine => {
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
@@ -71,7 +85,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     // the pick to its live historical body, never to a body inferred from the point
     // or the feature's final output. Older targets retain their existing encoding.
     let body = if ctx.target_version >= crate::SolidCraftVersion::V0_45_0 {
-        if owner.is_some() {
+        if owner.is_some() || carried {
             owner
         } else {
             // Import and historical source IDs can name the same live written body.
@@ -92,8 +106,10 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         None
     };
     if affine {
-        let [point] = points.as_slice() else {
-            return Err("transforming several faces is not supported yet".into());
+        let point = match points.as_slice() {
+            [point] => *point,
+            [] if carried => [0.0; 3],
+            _ => return Err("transforming several faces is not supported yet".into()),
         };
         let mut fields = Map::new();
         fields.insert("translate".into(), json!(["0 mm", "0 mm", "0 mm"]));
@@ -125,16 +141,18 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             fields.insert("origin".into(), json!(origin));
             fields.insert("angle".into(), json!(format!("{angle} rad")));
         }
-        face_profile::transform_proof(
-            feature,
-            selection.get("value").unwrap_or(&Value::Null),
-            ctx,
-            if kind == Some("rotate") {
-                ROTATE_REFUSAL
-            } else {
-                TRANSLATE_REFUSAL
-            },
-        )?;
+        if !carried {
+            face_profile::transform_proof(
+                feature,
+                selection.get("value").unwrap_or(&Value::Null),
+                ctx,
+                if kind == Some("rotate") {
+                    ROTATE_REFUSAL
+                } else {
+                    TRANSLATE_REFUSAL
+                },
+            )?;
+        }
         let id = ctx.id();
         fields.insert("id".into(), json!(id));
         fields.insert("type".into(), json!("transform_face"));

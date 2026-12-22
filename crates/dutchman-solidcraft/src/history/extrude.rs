@@ -52,10 +52,12 @@ pub(crate) fn map(
     let thin = super::thin::map(feature, ctx)?;
     let definition = thin.as_ref().map_or(&normalized, |thin| &thin.definition);
     let reference = definition.get("profile").map(super::profile::planar);
-    let face_profile = reference
+    let profile_kind = reference
         .and_then(|profile| profile.get("kind"))
-        .and_then(Value::as_str)
-        == Some("historical_faces");
+        .and_then(Value::as_str);
+    // A face known only by its plane takes the rules of a face known by its input state.
+    let carried = profile_kind == Some("carrier_face");
+    let face_profile = carried || profile_kind == Some("historical_faces");
     if face_profile
         && feature
             .get("id")
@@ -68,6 +70,15 @@ pub(crate) fn map(
         return Err(
             "an extrude of a face, re-applied to a base body stored only as the design ends, \
              is not mapped yet: the face's side is known only on the body before it"
+                .to_owned(),
+        );
+    }
+    // A start plane is measured along the face's normal as written, and a face found by its
+    // plane gets its outward side only from the replay.
+    if carried && definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane") {
+        return Err(
+            "an extrude of a face the source states only by its plane, starting at a plane, is \
+             not mapped yet"
                 .to_owned(),
         );
     }
@@ -94,14 +105,18 @@ pub(crate) fn map(
                 "an extrude of a face in a direction of its own is not mapped yet".to_owned(),
             );
         }
-        super::face_profile::map(
-            feature,
-            reference
-                .and_then(|profile| profile.get("value"))
-                .unwrap_or(&Value::Null),
-            ctx,
-            None,
-        )?
+        if carried {
+            super::face_profile::carried::profile(feature, reference.unwrap_or(&Value::Null), ctx)?
+        } else {
+            super::face_profile::map(
+                feature,
+                reference
+                    .and_then(|profile| profile.get("value"))
+                    .unwrap_or(&Value::Null),
+                ctx,
+                None,
+            )?
+        }
     } else {
         profile(reference, ctx).map_err(|why| {
             if surface {
@@ -170,6 +185,15 @@ pub(crate) fn map(
     if split_extent(definition, forward)
         && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
     {
+        // The second side would search for the face on the body the first side changed, where
+        // another face may lie on the same plane.
+        if carried {
+            return Err(
+                "a two-sided extrude of a face the source states only by its plane, with an end \
+                 that is not a set distance, is not mapped yet"
+                    .to_owned(),
+            );
+        }
         return map_split(feature, definition, ctx, preceding);
     }
     let mut reduced_definition = definition.clone();

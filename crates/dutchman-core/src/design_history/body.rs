@@ -262,7 +262,7 @@ pub(super) fn project(
                 }
                 json!({"kind":"translate","direction":xyz(translation.map(|n| n / distance)),"distance":distance})
             };
-            json!({"kind":"move_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"motion":motion}})
+            json!({"kind":"move_face","value":{"faces":historical_or_carried(value.get("faces"), feature, plan)?,"motion":motion}})
         }
         "delete_faces" => {
             super::ops::refuse_stated(
@@ -275,7 +275,7 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+            json!({"kind":"delete_face","value":{"faces":historical_or_carried(value.get("faces"), feature, plan)?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -325,6 +325,21 @@ pub(super) fn historical(
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
     )
+}
+/// The picked input faces, or, where the design stores no state at all, the planes the picks
+/// state for the writer to find the faces by.
+fn historical_or_carried(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    match selection
+        .filter(|_| plan.unevaluated.contains(feature))
+        .and_then(super::carrier::faces)
+    {
+        Some(faces) => faces,
+        None => historical(selection, feature, plan),
+    }
 }
 fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;

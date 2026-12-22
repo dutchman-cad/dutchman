@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod datum;
@@ -427,8 +428,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    // Blends with neither a stored state of their scope nor one found elsewhere.
-    plan.unevaluated_blends = plan
+    // Features with neither a stored state of their scope nor one found elsewhere.
+    plan.unevaluated = plan
         .order
         .members
         .iter()
@@ -680,7 +681,7 @@ struct Plan {
     input_topologies: Vec<Value>,
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
-    unevaluated_blends: BTreeSet<String>,
+    unevaluated: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -785,7 +786,7 @@ impl Plan {
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
-            unevaluated_blends: BTreeSet::new(),
+            unevaluated: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
