@@ -35,6 +35,7 @@ fn placed_twice() -> Model {
         source_file: Some("pair.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -668,6 +669,7 @@ fn nested() -> Model {
         source_file: Some("top.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -3035,6 +3037,7 @@ fn holder(
         source_file: Some("repeats.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {

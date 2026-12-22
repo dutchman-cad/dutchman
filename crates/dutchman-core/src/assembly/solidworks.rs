@@ -50,6 +50,9 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
     }
     if saved {
         crate::design_history::project(&mut selected, report);
+    } else {
+        // The mesh shows the saved configuration.
+        model.preview = None;
     }
     model.ir = selected;
     model.name = format!("{} [{requested}]", model.name);
@@ -428,6 +431,38 @@ mod tests {
 
     // Minimal synthetic references and placeholder files; the decoder supplies the
     // existing encoder-generated cube rather than reading a native assembly.
+    #[test]
+    fn only_the_saved_configuration_keeps_the_measures_of_the_display_mesh() {
+        let preview = crate::Preview {
+            size: [1.0; 3],
+            area: 6.0,
+            corners: [1.0; 3],
+            apart: 0.0,
+        };
+        let mut part = cube();
+        let body = part.ir.geometry.bodies[0].id.clone();
+        part.ir.model.configurations.clear();
+        for (ordinal, name) in ["Short", "Tall"].iter().enumerate() {
+            part.ir.model.configurations.push(
+                serde_json::from_value(json!({
+                    "id": format!("synthetic:design:configuration#{ordinal}"), "ordinal": ordinal,
+                    "name": name, "active": ordinal == 0, "bodies": [body],
+                    "properties": {}, "parameter_overrides": {}, "parameter_values": {},
+                    "feature_states": {}
+                }))
+                .unwrap(),
+            );
+        }
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.preview = Some(preview);
+        for (requested, expected) in [("Short", Some(preview)), ("Tall", None)] {
+            let mut selected = part.clone();
+            select_configuration(&mut selected, requested, &mut Report::default());
+            assert!(selected.name.ends_with(&format!("[{requested}]")));
+            assert_eq!(selected.display_preview(), expected, "{requested}");
+        }
+    }
+
     #[test]
     fn missing_parts_report_names_search_and_recovery_while_present_parts_convert() {
         let dir = tempfile::tempdir().unwrap();

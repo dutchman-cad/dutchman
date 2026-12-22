@@ -48,6 +48,7 @@ fn model(wire: &Value) -> Model {
         source_file: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         assembly: None,

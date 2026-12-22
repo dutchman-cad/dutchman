@@ -172,6 +172,7 @@ fn legacy_contents_and_design_read_the_same_synthetic_document() {
         source_file: None,
         assembly: None,
         source_step: None,
+        preview: None,
         merge_bodies: false,
         openscad: None,
         configuration_geometry: Default::default(),

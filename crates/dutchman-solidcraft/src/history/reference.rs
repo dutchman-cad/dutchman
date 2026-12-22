@@ -42,6 +42,7 @@ pub(super) fn map(
                 .into(),
         ),
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
         name: reference

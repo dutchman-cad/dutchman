@@ -131,6 +131,7 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            preview: None,
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),

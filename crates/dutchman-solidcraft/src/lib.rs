@@ -32,6 +32,7 @@ pub use evaluator::SolidCraftEvaluator;
 mod historical_profiles;
 mod history;
 mod placements;
+mod preview;
 mod repeats;
 mod replay;
 mod step;
@@ -3221,6 +3222,7 @@ mod mesh_only_tests {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
             merge_bodies: false,
             openscad: None,
         };

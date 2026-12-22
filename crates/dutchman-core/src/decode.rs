@@ -500,6 +500,7 @@ pub(crate) fn onshape_step(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
         merge_bodies: false,
         openscad: None,
     })
@@ -902,6 +903,7 @@ fn decode_unguarded(
             .then(|| String::from_utf8(bytes.to_vec()).ok())
             .flatten(),
         configuration_geometry,
+        preview: None,
         merge_bodies: false,
         openscad: None,
     };
@@ -1249,6 +1251,7 @@ pub fn repro_members(
                         assembly: None,
                         source_step: None,
                         configuration_geometry: Default::default(),
+                        preview: None,
                         merge_bodies: false,
                         openscad: None,
                     })
