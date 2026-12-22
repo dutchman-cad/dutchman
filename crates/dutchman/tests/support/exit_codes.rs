@@ -9,7 +9,10 @@ pub fn documented_exit_codes() -> std::collections::BTreeMap<u8, &'static str> {
         if let Ok(code) = cells.next().unwrap().parse::<u8>() {
             let meaning = cells.next().unwrap();
             assert!(!meaning.is_empty(), "exit {code} needs a meaning");
-            assert!(codes.insert(code, meaning).is_none(), "duplicate exit {code}");
+            assert!(
+                codes.insert(code, meaning).is_none(),
+                "duplicate exit {code}"
+            );
         }
     }
     assert!(!codes.is_empty(), "exit-code table was not found");
