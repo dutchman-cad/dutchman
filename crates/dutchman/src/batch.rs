@@ -805,10 +805,11 @@ fn line_of(result: &Value) -> String {
                     .unwrap_or(0)
             };
             let (written, left) = (count("written"), count("not_written"));
+            let tools = if written == 1 { "tool" } else { "tools" };
             let words = if left == 0 {
-                format!("{written} tools")
+                format!("{written} {tools}")
             } else {
-                format!("{written} tools; {left} not written, see the losses")
+                format!("{written} {tools}; {left} not written, see the losses")
             };
             return format!("converted  {input} -> {output} ({words})");
         }

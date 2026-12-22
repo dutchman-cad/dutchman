@@ -263,6 +263,11 @@ pub fn developer_detail(loss: &Value) -> bool {
         return false;
     }
     let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    // Notes about tools are Dutchman's own sentences for the person, such as why a tool was not
+    // written.
+    if code.starts_with("camtools/") {
+        return false;
+    }
     let message = loss
         .get("message")
         .and_then(Value::as_str)
@@ -3539,6 +3544,20 @@ mod plain_note_tests {
         // Unknown internal codes wait under Developer details.
         assert_eq!(listed_losses(&report, false).len(), 1);
         assert_eq!(developer_details(&report).len(), 4);
+    }
+
+    #[test]
+    fn a_tool_that_was_not_written_is_listed_with_its_reason() {
+        let report = json!({"ok": true, "losses": [
+            {"level": "Dropped", "code": "camtools/design.tool-not-written",
+             "subject": "design tool number 2 (spot drill)",
+             "message": "Not written to the .camtools: its angle is not confirmed."}]});
+        assert!(developer_details(&report).is_empty());
+        let losses = listed_losses(&report, false);
+        assert_eq!(losses.len(), 1);
+        assert!(loss_lines(&losses, false)[0]
+            .0
+            .contains("its angle is not confirmed"));
     }
 
     #[test]
