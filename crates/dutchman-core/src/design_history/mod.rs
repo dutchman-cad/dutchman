@@ -64,6 +64,7 @@ pub(crate) mod timeline;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
@@ -429,7 +430,6 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    plan.index_input_states();
     // Read from the states themselves: a state too large to sample has no topology row,
     // and still holds its bodies.
     plan.stored_inputs = plan
@@ -696,12 +696,13 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
-    /// Features whose only input topology holds exactly one body.
-    single_body_inputs: BTreeSet<String>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
+    /// Positions in `input_topologies` by the feature that reads the state, built at the first
+    /// lookup, after every state is collected.
+    input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -764,25 +765,6 @@ impl Plan {
         self.target_producers = named
             .into_iter()
             .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
-            .collect();
-    }
-
-    fn index_input_states(&mut self) {
-        let mut states: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
-        for state in &self.input_topologies {
-            if let Some(id) = text(state, "input_of") {
-                states
-                    .entry(id)
-                    .and_modify(|only| *only = None)
-                    .or_insert(Some(state));
-            }
-        }
-        self.single_body_inputs = states
-            .into_iter()
-            .filter_map(|(id, state)| {
-                let bodies = state?.get("bodies")?.as_array()?;
-                matches!(bodies.as_slice(), [body] if body.is_string()).then(|| id.to_owned())
-            })
             .collect();
     }
 
@@ -942,9 +924,9 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
-            single_body_inputs: BTreeSet::new(),
             stored_inputs: BTreeSet::new(),
             after_possible_body,
+            input_index: OnceCell::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
@@ -960,6 +942,24 @@ impl Plan {
             borrowed,
             owners,
         })
+    }
+
+    /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
+    fn input_states<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a Value> {
+        self.input_index
+            .get_or_init(|| {
+                let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (row, state) in self.input_topologies.iter().enumerate() {
+                    if let Some(consumer) = text(state, "input_of") {
+                        index.entry(consumer.to_owned()).or_default().push(row);
+                    }
+                }
+                index
+            })
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| self.input_topologies.get(*row))
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.
@@ -1268,6 +1268,18 @@ impl Plan {
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
+            if normalized
+                .pointer("/value/helix/shape/value/taper/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "parameter" | "negated"))
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-taper-resolved",
+                    "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
+                );
+            }
             header.bound = bound;
             for option in ignored {
                 report.push_coded(

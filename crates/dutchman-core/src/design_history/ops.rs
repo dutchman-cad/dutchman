@@ -666,6 +666,25 @@ pub(super) fn unread_join_output(output: &Value) -> bool {
     })
 }
 
+/// The operation of a helical sweep. A join with unread targets follows the extrusion rule:
+/// it joins the one body a stored input state holds, and it makes a new body only when the
+/// timeline has no earlier possible body producer and no stored input state holds a body. A source
+/// without stored states has no empty state to show.
+pub(super) fn scoped_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
+    let boolean = output.get("boolean").unwrap_or(&Value::Null);
+    if boolean.get("targets").is_none() {
+        return required_op(output);
+    }
+    if boolean.get("op").and_then(kind) != Some("join") {
+        return Err("its helix target bodies are not supported yet for cut or intersect".into());
+    }
+    extrude_op(output, feature, plan)
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -699,12 +718,21 @@ pub(super) fn extrude_op(
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                if plan.single_body_inputs.contains(feature) {
-                    return Ok(match op {
-                        "join" => "join",
-                        "cut" => "cut",
-                        _ => "intersect",
-                    });
+                let mut inputs = plan.input_states(feature);
+                if let (Some(input), None) = (inputs.next(), inputs.next()) {
+                    if input
+                        .get("bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|bodies| {
+                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
+                        })
+                    {
+                        return Ok(match op {
+                            "join" => "join",
+                            "cut" => "cut",
+                            _ => "intersect",
+                        });
+                    }
                 }
             }
         }
@@ -716,9 +744,16 @@ pub(super) fn extrude_op(
         return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
+    let cached_body = plan.input_states(feature).any(|state| {
+        state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .is_some_and(|b| !b.is_empty())
+    });
     if !plan.positions.contains_key(feature)
         || plan.after_possible_body.contains(feature)
         || plan.stored_inputs.contains(feature)
+        || cached_body
     {
         return Err(refusal.into());
     }
@@ -3547,14 +3582,14 @@ mod boolean_target_tests {
             "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));
-        plan.index_input_states();
+        plan.input_index.take();
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
         plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
-        plan.index_input_states();
+        plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);
         plan.input_topologies.push(plan.input_topologies[0].clone());
-        plan.index_input_states();
+        plan.input_index.take();
         assert!(extrude_op(&output, "consumer", &plan).is_err());
     }
 

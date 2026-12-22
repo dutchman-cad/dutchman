@@ -375,3 +375,13 @@ creates a new body only when the shared extrusion timeline proof rules out every
 earlier possible body producer and every stored input body. Earlier shape,
 unread, or imported steps, stored bodies, cuts, intersects, and stated picks keep
 their existing handling. Section and path support and replay verification still apply.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles, growth taper, and flat spirals remain unsupported. Flat start and end
+options must be off and their angles zero. A join with unread input targets
+joins the one body that a stored input state holds. It can make a new body only when its scope has no earlier possible body-producing step
+and no stored input state holds a body. Earlier unread steps or imported
+bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
