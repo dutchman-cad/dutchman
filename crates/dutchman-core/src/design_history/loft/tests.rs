@@ -56,6 +56,15 @@ fn projects_source_operands_and_refuses_unknown_settings() {
 }
 
 #[test]
+fn recorded_dependencies_do_not_stop_a_loft() {
+    let mut doc = document();
+    let plain = operand(&doc).unwrap();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert_eq!(operand(&doc).unwrap(), plain);
+}
+
+#[test]
 fn unread_topological_edge_rails_keep_the_named_refusal() {
     let mut doc = document();
     let path =

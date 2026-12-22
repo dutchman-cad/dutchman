@@ -250,3 +250,11 @@ fn explicit_sweep_targets_keep_source_order() {
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
 }
+
+#[test]
+fn recorded_dependencies_are_no_sweep_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]},
+        "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
+    assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+}

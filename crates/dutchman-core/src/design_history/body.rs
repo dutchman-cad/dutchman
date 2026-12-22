@@ -732,10 +732,10 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     // vertices only to name both pieces; that is not a rebuilt-result check.
     // Keep opaque options refused even when their values look like typed facts.
     for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .is_none_or(|v| v.as_object().is_none_or(|v| !v.is_empty()))
-        {
+        if value.get(key).and_then(Value::as_object).is_none_or(|v| {
+            v.keys()
+                .any(|k| key != "source_settings" || !super::json::records_dependencies(k))
+        }) {
             return Err(format!("split {key} is not supported yet"));
         }
     }
