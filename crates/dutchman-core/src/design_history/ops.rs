@@ -3786,6 +3786,7 @@ mod timeline_body_tests {
         plan.positions.insert("middle".into(), 1);
         plan.positions.insert("consumer".into(), 2);
         plan.features.insert("seed".into(), seed.clone());
+        plan.features.insert("consumer".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"apply","op":{"kind":"join"}}}}}}}));
         for middle in ["fillet", "chamfer", "hole"] {
             plan.features.insert("middle".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":middle}}}));
             assert!(single_body_proof("consumer", &plan).unwrap());

@@ -1178,6 +1178,10 @@ mod timeline_target_tests {
         plan.positions.insert("hole".into(), 1);
         let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
         plan.features.insert("seed".into(), seed.clone());
+        plan.features.insert(
+            "hole".into(),
+            json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"hole"}}}),
+        );
         let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
         assert!(unread_target_body(Some(&targets), "hole", &plan).unwrap());
         plan.final_body_count = Some(2);
