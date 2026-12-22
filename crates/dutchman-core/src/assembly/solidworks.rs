@@ -117,9 +117,10 @@ pub(super) fn resolve(
                     Stage::Input,
                     format!(
                         "{stored}: {err}; also looked beside the assembly in {}; \
-                         copy the referenced parts beside the assembly with their referenced \
-                         names, or zip the project with its parts and convert the ZIP",
-                        folder.display()
+                         add the missing part file \"{}\" to the assembly's folder and convert again, \
+                         or zip the project with its parts and convert the ZIP",
+                        folder.display(),
+                        file.unwrap_or(stored)
                     ),
                 )
             })?;
@@ -399,6 +400,49 @@ mod tests {
     }
 
     #[test]
+    fn missing_part_names_the_file_to_add_in_a_nine_part_assembly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        // Nine distinct synthetic part references, plus a repeat of the missing ninth.
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("Part{i}.SLDPRT")), []).unwrap();
+        }
+        let rows = (0..10)
+            .map(|i| {
+                occurrence(
+                    i,
+                    &format!(r"C:\Synthetic\part{}.sldprt", i.min(8)),
+                    json!({"kind":"root"}),
+                )
+            })
+            .collect();
+        let source = assembly(&cube, rows);
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.completeness().placed, 8);
+        assert_eq!(result.completeness().placements(), 10);
+        assert_eq!(result.left_out.len(), 2);
+        for left in &result.left_out {
+            assert_eq!(left.file.as_deref(), Some("part8.sldprt"));
+            assert!(left.reason.contains("not found"));
+            assert!(left
+                .reason
+                .contains("add the missing part file \"part8.sldprt\""));
+        }
+    }
+
+    #[test]
     fn resolved_configurations_place_distinct_bodies_and_components() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("part.sldprt"), []).unwrap();
@@ -514,7 +558,7 @@ mod tests {
             assert!(loss.detail.contains("looked beside the assembly"));
             assert!(loss
                 .detail
-                .contains("copy the referenced parts beside the assembly"));
+                .contains(&format!("add the missing part file \"{name}\"")));
             assert!(loss.detail.contains("zip the project with its parts"));
             assert!(result
                 .left_out

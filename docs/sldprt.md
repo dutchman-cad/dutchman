@@ -430,3 +430,6 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+When a referenced part cannot be found, the report names the missing file to add beside the assembly before converting again.
