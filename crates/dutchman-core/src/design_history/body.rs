@@ -347,7 +347,13 @@ fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec
         super::ops::refuse_stated(
             pick,
             &[
-                "target", "resolved", "native", "witness", "context", "domain",
+                "target",
+                "resolved",
+                "native",
+                "witness",
+                "context",
+                "domain",
+                "resolution",
             ],
             &[],
         )?;
@@ -462,15 +468,7 @@ pub(super) fn input_bodies(
             .flatten()
             .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
         if body.is_none() && kind(entity) == Some("face") {
-            body = state
-                .get("face_owners")
-                .and_then(Value::as_array)
-                .and_then(|owners| {
-                    owners
-                        .iter()
-                        .find(|row| row.get("face") == Some(payload(entity)))
-                })
-                .and_then(|row| text(row, "body"));
+            body = sole_owner(state, Some(payload(entity)));
         }
         if body.is_none() {
             let face_selection =
@@ -479,11 +477,7 @@ pub(super) fn input_bodies(
                 super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
             {
                 let face = faces.pointer("/value/faces/0");
-                body = state
-                    .get("face_owners")
-                    .and_then(Value::as_array)
-                    .and_then(|owners| owners.iter().find(|row| row.get("face") == face))
-                    .and_then(|row| text(row, "body"));
+                body = sole_owner(state, face);
             }
         }
         if body.is_none() {
@@ -523,6 +517,18 @@ pub(super) fn input_bodies(
         }
     }
     Ok(bodies.into_iter().collect())
+}
+
+/// The one body every ownership row of `face` names.
+fn sole_owner<'a>(state: &'a Value, face: Option<&Value>) -> Option<&'a str> {
+    let mut owners = state
+        .get("face_owners")?
+        .as_array()?
+        .iter()
+        .filter(|row| row.get("face") == face)
+        .filter_map(|row| text(row, "body"));
+    let first = owners.next()?;
+    owners.all(|owner| owner == first).then_some(first)
 }
 
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
