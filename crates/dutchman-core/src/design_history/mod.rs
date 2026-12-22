@@ -53,6 +53,7 @@ mod reference;
 pub mod retention;
 mod shape_binder;
 mod sheet;
+mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
@@ -786,13 +787,39 @@ impl Plan {
             if sketch_features.contains_key(sketch) || !in_timeline.contains(owner) {
                 continue;
             }
-            // A stored body is a snapshot, not a recipe using its owned sketch.
-            // Keep that sketch for reference without inventing a timeline row.
+            // A stored body is not a recipe. A later sheet may nevertheless
+            // explicitly consume its owned sketch's own solved curves.
+            let sheet_consumes = features.values().any(|feature| {
+                feature
+                    .pointer("/definition/operation/value/kind/value/profile/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        picks.iter().any(|pick| {
+                            let target = pick.get("target").unwrap_or(&Value::Null);
+                            match kind(target) {
+                                Some("sketch") => payload(target).as_str() == Some(sketch),
+                                Some("sketch_region") => {
+                                    text(payload(target), "sketch") == Some(sketch)
+                                }
+                                Some("sketch_entity") => {
+                                    payload(target).as_str().is_some_and(|id| {
+                                        json::rows(design, "sketch_entities").any(|entity| {
+                                            text(entity, "id") == Some(id)
+                                                && text(entity, "sketch") == Some(sketch)
+                                        })
+                                    })
+                                }
+                                _ => false,
+                            }
+                        })
+                    })
+            });
             if features
                 .get(owner)
                 .and_then(|feature| feature.pointer("/definition/operation/kind"))
                 .and_then(Value::as_str)
                 == Some("stored")
+                && !sheet_consumes
             {
                 continue;
             }

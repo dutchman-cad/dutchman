@@ -33887,3 +33887,29 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn a_refused_sheet_keeps_the_earlier_sketch() {
+    let _integration_test = crate::parallel_test();
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"] = json!({
+        "kind":"native", "value":{"kind":"sheet_metal", "projection_reason":"its sheet profile boundary is not supported yet"}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&model, &writer);
+    assert_eq!(
+        types(&document),
+        [("sketch".to_owned(), false), ("import".to_owned(), false)]
+    );
+    assert_eq!(
+        writer.plan(&model, &mut Report::default()).mode,
+        Mode::PartialHistory
+    );
+    assert!(report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
+}
