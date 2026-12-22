@@ -983,3 +983,8 @@ Inventor solid splits also accept a typed plane construction coincident with exa
 earlier datum plane. Extra construction constraints and unknown source controls still stop
 the history. The solid split’s recorded side Boolean does not discard either result piece;
 trim operations with a kept-side choice are not mapped by this rule.
+
+Extrusion Boolean body selections can carry source collection names alongside
+explicit members. These names do not replace the input-state body proof: every
+member must resolve, and the selection must cover all input bodies before the
+Boolean maps. A collection name alone never establishes a target.

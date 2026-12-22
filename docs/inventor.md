@@ -342,3 +342,9 @@ An unstated output body form remains unresolved; Dutchman does not infer a solid
 from closed profiles. Sweep targets whose members are unread remain unresolved
 even when the input contains a single body. These cases need typed operands from
 cadmpeg; replay verification remains required for supported histories.
+
+Extrusion Boolean targets may retain the source body collection's native name
+alongside explicit body picks. That collection name is provenance; it does not
+resolve any pick. The selected bodies must still resolve in the feature's unique
+input state and equal the complete input body set. Subsets, unread members, and
+unresolved native body picks remain unsupported. Replay verification remains required.

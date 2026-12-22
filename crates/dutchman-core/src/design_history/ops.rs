@@ -602,6 +602,25 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     if let Some(fields) = selection.as_object_mut() {
         if fields.get("kind").and_then(Value::as_str) == Some("selected") {
             fields.remove("kind");
+            // The design selection's native strings name its source collection,
+            // not additional targets. Explicit members still have to resolve in
+            // this input state and equal its complete body set below.
+            if fields.get("picks").and_then(kind) == Some("named")
+                && fields
+                    .get("native")
+                    .and_then(Value::as_array)
+                    .is_some_and(|names| {
+                        !names.is_empty()
+                            && names.len() <= 10_000
+                            && names.iter().all(|name| {
+                                name.as_str().is_some_and(|name| {
+                                    !name.trim().is_empty() && name.len() <= 100_000
+                                })
+                            })
+                    })
+            {
+                fields.remove("native");
+            }
         }
     }
     let selected = super::body::input_bodies(&selection, feature, plan)?;
@@ -3218,6 +3237,36 @@ mod boolean_target_tests {
         plan.input_topologies[0]["bodies"] = json!(["body-a"]);
         plan.input_topologies.push(plan.input_topologies[0].clone());
         assert!(extrude_op(&output, "consumer", &plan).is_err());
+    }
+
+    #[test]
+    fn grouped_boolean_targets_still_require_the_complete_proven_input_set() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["body-a"]})];
+        let targets = json!({"kind":"selected","at":{"kind":"input"},
+            "native":["synthetic body collection"],"picks":{"kind":"named","value":[
+                {"target":{"kind":"feature_result","value":"test:design:feature#1"},
+                 "resolved":[{"kind":"body","value":"body-a"}]}]}});
+        for op in ["join", "cut", "intersect"] {
+            let mut output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":targets}});
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
+            assert!(extrude_op(&output, "consumer", &plan).is_err());
+            plan.input_topologies[0]["bodies"] = json!(["body-a"]);
+            for native in [json!([""]), json!({"rule":"synthetic"})] {
+                output["boolean"]["targets"]["native"] = native;
+                assert!(extrude_op(&output, "consumer", &plan).is_err());
+            }
+            output["boolean"]["targets"] = targets.clone();
+            output["boolean"]["targets"]["picks"] = json!({"kind":"unread"});
+            assert!(extrude_op(&output, "consumer", &plan).is_err());
+            output["boolean"]["targets"] = targets.clone();
+            output["boolean"]["targets"]["picks"]["value"][0] = json!({"target":{"kind":"native"}});
+            assert!(extrude_op(&output, "consumer", &plan).is_err());
+        }
     }
 
     #[test]
