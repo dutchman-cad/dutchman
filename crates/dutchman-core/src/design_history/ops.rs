@@ -1742,6 +1742,9 @@ fn blend(
             Some(edges) => edges,
             None => blend_edges(edges, feature, topologies)?,
         };
+        if lists_only_its_picks(group.get("edges")) {
+            row.insert("tangent_chain".to_owned(), json!(false));
+        }
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
@@ -1925,6 +1928,23 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
         return Err(EMPTY.to_owned());
     }
     Ok(picks)
+}
+
+/// Whether the source states that the blend stops at its picks: a rule whose every term has
+/// propagation off. SolidCraft otherwise runs a blend on along tangent edges.
+fn lists_only_its_picks(selection: Option<&Value>) -> bool {
+    selection
+        .filter(|selection| {
+            selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule")
+        })
+        .and_then(|selection| selection.pointer("/picks/value/terms"))
+        .and_then(Value::as_array)
+        .is_some_and(|terms| {
+            !terms.is_empty()
+                && terms.iter().all(|term| {
+                    term.pointer("/propagation/kind").and_then(Value::as_str) == Some("off")
+                })
+        })
 }
 
 /// The seeds of a rule that states no result, where they are the whole selection.
@@ -2721,6 +2741,56 @@ mod blend_tests {
         let mut scoped = selection;
         scoped["picks"]["value"][0]["domain"] = json!({});
         assert!(blend_edges(&scoped, "blend", &[]).is_err());
+    }
+
+    #[test]
+    fn a_blend_with_propagation_off_stops_at_its_listed_edges() {
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let seed = json!({"target":{"kind":"edge","value":"edge"}});
+        let rule = |propagations: &[Value]| {
+            let terms: Vec<Value> = propagations
+                .iter()
+                .map(|value| json!({"rule":{"kind":"explicit"},"seeds":[seed],"propagation":value}))
+                .collect();
+            json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":terms,"excluded":[]}}})
+        };
+        let off = json!({"kind":"off"});
+        let connected = json!({"kind":"connected","value":{}});
+        let named = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[seed]}});
+        for (edges, listed) in [
+            (rule(std::slice::from_ref(&off)), Some(false)),
+            (rule(std::slice::from_ref(&connected)), None),
+            (rule(&[off, connected]), None),
+            (named, None),
+        ] {
+            for (kind, set) in [
+                (
+                    "fillet",
+                    json!({"kind":"edges","edges":edges,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}),
+                ),
+                (
+                    "chamfer",
+                    json!({"edges":edges,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}),
+                ),
+            ] {
+                let (row, _) = blend(
+                    kind,
+                    &json!({"sets":[set]}),
+                    "blend",
+                    std::slice::from_ref(&state),
+                    false,
+                    &Binder::new(&Value::Null),
+                )
+                .unwrap();
+                assert_eq!(
+                    row["value"]["groups"][0]
+                        .get("tangent_chain")
+                        .and_then(Value::as_bool),
+                    listed,
+                    "{kind}: {edges}"
+                );
+            }
+        }
     }
 
     #[test]

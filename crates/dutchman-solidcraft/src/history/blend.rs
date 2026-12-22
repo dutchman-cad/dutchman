@@ -353,8 +353,13 @@ pub(super) fn map(
                 fields.insert("dutchman_curvature".to_owned(), json!(curvature));
                 fields.insert("dutchman_set_index".to_owned(), json!(index));
             }
-            if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
-                fields.insert(LISTED.to_owned(), json!(true));
+            if let Some(fields) = group.as_object_mut() {
+                let stated = fields
+                    .remove("tangent_chain")
+                    .and_then(|chain| chain.as_bool());
+                if chain.or(stated) == Some(false) {
+                    fields.insert(LISTED.to_owned(), json!(true));
+                }
             }
             group
         })
@@ -454,7 +459,14 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
-            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+            if ![
+                "edges",
+                "radius",
+                "spec",
+                "tangency_weight",
+                "tangent_chain",
+            ]
+            .contains(&key.as_str())
                 && stated(value)
             {
                 return Err(what(key));
@@ -4999,6 +5011,32 @@ mod tests {
         curved.length += 1.0;
         assert!(!super::curvature_geometry(&curved, &edges, &faces));
         assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn a_group_whose_source_turns_propagation_off_blends_only_its_listed_edges() {
+        let group = |chain: Option<bool>| {
+            let mut group =
+                json!({"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 2.0}});
+            if let Some(chain) = chain {
+                group["tangent_chain"] = json!(chain);
+            }
+            json!([group])
+        };
+        for (stated, written) in [(Some(false), Some(false)), (Some(true), None), (None, None)] {
+            let (main, extra) = blend("chamfer", group(stated), json!({}), None).unwrap();
+            assert!(extra.is_empty(), "{extra:?}");
+            assert_eq!(main["distance"], "2 mm");
+            assert_eq!(
+                main.get("tangent_chain").and_then(Value::as_bool),
+                written,
+                "{main}"
+            );
+        }
+        // The source's own set record is the closer statement.
+        let sets = set_records("chamfer:sets", &[(Some(true), None)]);
+        let (main, _) = blend("chamfer", group(Some(false)), sets, None).unwrap();
+        assert!(main.get("tangent_chain").is_none(), "{main}");
     }
 
     #[test]
