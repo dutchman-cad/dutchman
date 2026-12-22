@@ -1204,20 +1204,16 @@ impl SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<Check, Error> {
-        let mut compared = false;
+        let mut confirmed = history::Confirmed::new();
         let check =
-            self.partial_prefix(model, mapping, step, why, report, progress, &mut compared)?;
+            self.partial_prefix(model, mapping, step, why, report, progress, &mut confirmed)?;
         let Check::Partial(message) = check else {
             return Ok(check);
         };
-        let unchecked = if compared {
-            0
-        } else {
-            history::mark_unchecked(mapping)
-        };
+        let unchecked = history::mark_unchecked(mapping, &confirmed);
         Ok(Check::Partial(match unchecked {
             // Said only here: a count of 0 without a comparison proves nothing.
-            0 if compared => format!(
+            0 if !confirmed.is_empty() => format!(
                 "{message}; the bodies they make match the ones the original stores at that point"
             ),
             0 => message,
@@ -1232,9 +1228,9 @@ impl SolidCraftWriter {
         }))
     }
 
-    /// [`Self::partial`]'s check. `compared` is set only when every body the kept features
-    /// make was measured against the bodies the source stores at that point: replaying
-    /// successfully cannot establish that a differing body is correct.
+    /// [`Self::partial`]'s check. `confirmed_rows` takes the source rows whose bodies were measured
+    /// against the source's: all kept ones when every body they make matches the ones stored at
+    /// that point. Replaying successfully cannot establish that a differing body is correct.
     #[allow(clippy::too_many_arguments)]
     fn partial_prefix(
         &self,
@@ -1244,7 +1240,7 @@ impl SolidCraftWriter {
         why: Option<String>,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
-        compared: &mut bool,
+        confirmed_rows: &mut history::Confirmed,
     ) -> Result<Check, Error> {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
@@ -1449,7 +1445,11 @@ impl SolidCraftWriter {
                         history.replayed_bodies = names;
                         history.rest_from = rest;
                     }
-                    *compared = measured;
+                    if measured {
+                        if let Ok(history) = &mapping.result {
+                            confirmed_rows.extend(history.sources.values());
+                        }
+                    }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
                 verify::Outcome::Unverified(why) => {
