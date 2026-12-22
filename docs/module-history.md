@@ -54,7 +54,7 @@ can't read, suppressed steps, and steps after the point the source was rolled ba
 | `uses` | The earlier steps this one refers to, as far as we know them. |
 | `uses_parameters` | The parameters its sizes are bound to. |
 | `bodies_before` | The bodies just before this step, when the file stores that shape. |
-| `makes` | The bodies this step makes or changes. |
+| `makes` | The bodies this step makes or changes, when we know them. |
 | `operation` | What the step does. |
 
 `operation.kind` is one of:
