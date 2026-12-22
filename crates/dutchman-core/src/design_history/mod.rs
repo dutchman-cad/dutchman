@@ -64,6 +64,7 @@ pub(crate) mod timeline;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
@@ -702,6 +703,10 @@ struct Plan {
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
+
+    /// Positions in `input_topologies` by the feature that reads the state, built at the first
+    /// lookup, after every state is collected.
+    input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -944,6 +949,8 @@ impl Plan {
             single_body_inputs: BTreeSet::new(),
             stored_inputs: BTreeSet::new(),
             after_possible_body,
+
+            input_index: OnceCell::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             target_windows: BTreeMap::new(),
@@ -959,6 +966,24 @@ impl Plan {
             borrowed,
             owners,
         })
+    }
+
+    /// Every stored input state of the feature. More than one is ambiguous, so all are kept.
+    fn input_states<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a Value> {
+        self.input_index
+            .get_or_init(|| {
+                let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (row, state) in self.input_topologies.iter().enumerate() {
+                    if let Some(consumer) = text(state, "input_of") {
+                        index.entry(consumer.to_owned()).or_default().push(row);
+                    }
+                }
+                index
+            })
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| self.input_topologies.get(*row))
     }
 
     /// The feature the consumer's single stored input state follows, when it states one.
@@ -1267,6 +1292,18 @@ impl Plan {
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
+            if normalized
+                .pointer("/value/helix/shape/value/taper/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "parameter" | "negated"))
+            {
+                report.push_coded(
+                    Severity::Degraded,
+                    &header.name,
+                    "design-history/helix-taper-resolved",
+                    "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
+                );
+            }
             header.bound = bound;
             for option in ignored {
                 report.push_coded(
