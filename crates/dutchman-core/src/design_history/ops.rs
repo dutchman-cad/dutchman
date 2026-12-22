@@ -644,9 +644,10 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
-/// The one extrude whose body a feature meets: the only step before it that builds geometry,
-/// making a new body. A later step that could move one of its faces rules it out too, as the
-/// source states a face's surface only as the design ends.
+/// The one extrude whose body a feature meets: the only step before it that makes a body, and
+/// a new one. Fillets and chamfers between them trim that body's faces and leave each on its
+/// surface. A later step that could move one of its faces rules it out too, as the source
+/// states a face's surface only as the design ends.
 fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
     let position = plan.positions.get(feature)?;
     let mut producer = None;
@@ -660,13 +661,18 @@ fn sole_earlier_extrude<'p>(feature: &str, plan: &'p Plan) -> Option<&'p str> {
         if matches!(kind, "sketch" | "datum") || super::suppressed(row).ok()? == Some(true) {
             continue;
         }
+        if matches!(kind, "fillet" | "chamfer") {
+            continue;
+        }
         if at > position {
-            if !matches!(kind, "hole" | "fillet" | "chamfer") {
+            if kind != "hole" {
                 return None;
             }
         } else if producer.is_none()
             && kind == "extrude"
-            && operation.pointer("/value/output/boolean/kind").and_then(Value::as_str)
+            && operation
+                .pointer("/value/output/boolean/kind")
+                .and_then(Value::as_str)
                 == Some("new_body")
         {
             producer = Some(id.as_str());
@@ -3688,7 +3694,13 @@ mod sole_extrude_tests {
         let hole = ("hole", step(json!({"kind":"hole","value":{}})));
         let proven = [sketch, block.clone(), shell.clone(), hole.clone()];
         assert_eq!(producer(&proven).as_deref(), Some("block"));
-        // A step between them may have changed the face.
+        // A chamfer or fillet between them leaves the face on its surface.
+        for edge in ["chamfer", "fillet"] {
+            let edge = ("edge", step(json!({"kind":edge,"value":{}})));
+            let steps = [block.clone(), edge, shell.clone()];
+            assert_eq!(producer(&steps).as_deref(), Some("block"));
+        }
+        // Another step between them may have changed the face.
         assert_eq!(producer(&[block.clone(), hole, shell.clone()]), None);
         // Two extrudes, or one that does not make the body.
         let other = ("other", extrude("new_body"));
