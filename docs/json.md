@@ -1780,6 +1780,9 @@ Reason codes: `drawing.format.not_decoded`, `drawing.format.content_mismatch`,
 `drawing.view.unsupported_kind`, `drawing.view.model_missing`, `drawing.view.no_direction`,
 `drawing.view.scale_fitted`, `drawing.view.rotation_dropped`, `drawing.view.up_assumed`,
 `drawing.view.source_whole_model`, `drawing.dimension.unsupported`,
+`drawing.dimension.not_verified` (what a dimension measures, or its value, is not confirmed on
+the converted model), `drawing.dimension.format_not_carried` (Degraded: a dimension is written
+without some of its tolerance, text, place, or style),
 `drawing.annotation.unsupported`, `drawing.template.not_carried`, `drawing.write.unavailable`,
 `drawing.write.refused`, `drawing.write.no_design`, `drawing.limit`,
 `drawing.view.written_as_base` (Info: a projection group's view is written as a view of its
@@ -1795,9 +1798,8 @@ line with no path and no sheet or view name; names go in `item`.
 For FreeCAD TechDraw to SolidCraft, `drawing.dimension.unsupported` and
 `drawing.annotation.unsupported` losses identify each omitted source object in `item`,
 rather than combining all dimensions or annotations into a count-only loss. Dimension messages
-distinguish missing or ambiguous semantic records, absent model references, and source
-references whose SolidCraft geometry-name mapping is not supported yet. Counts retain their
-existing meaning; no associative dimensions are reported as written. `annotations.written`
+say which kind or reference is not supported yet. `dimensions.written` counts the dimensions in
+the saved drawing, each attached to the model. `annotations.written`
 counts the notes in the saved drawing: free text annotations are written as notes, and rich
 text annotations, balloons, symbols, images, and leaders are not written yet.
 

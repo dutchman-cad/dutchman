@@ -233,7 +233,7 @@ fn freecad_section(input: &Path, options: &crate::ConvertOptions, report: &Value
     let model = dutchman_core::read_drawings(input, &mut Report::default()).ok()?;
     let settings = drawing::Options {
         effective_scale: crate::features::drawing_effective_scale(),
-        dimensions: crate::features::drawing_dimensions(),
+        dimensions: true,
     };
     let mut plan = drawing::plan_with(&model, &mut notes, settings);
     if plan.sheets_read == 0 {

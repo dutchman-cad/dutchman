@@ -326,12 +326,26 @@ or that is longer than 10000 characters is left out with `drawing.note.not_writt
 note SolidCraft refuses is left out with `drawing.write.refused`; the other notes are still
 written.
 
-Dimensions and the other annotations are still omitted from SolidCraft drawings. Each omitted
-object has its own loss entry: dimensions distinguish missing semantic records, missing
-model references, ambiguous records, and references whose mapping to saved SolidCraft geometry
-names is not supported yet. A measurement or paper anchor alone is insufficient for an
-associative dimension. Rich text annotations, balloons, manufacturing symbols, images and
-leaders identify the unsupported content separately with `drawing.annotation.unsupported`.
+Distance (aligned, horizontal, and vertical), radius, and diameter dimensions are written as
+SolidCraft drawing dimensions that stay attached to the model (SolidCraft 0.59 or newer). One
+is written only when all of this holds:
+
+- it measures one straight edge or one full circle, picked in a view (`Projected`),
+- the saved reference geometry in the file confirms its value,
+- that edge or circle is found on the model among the objects the view shows (where several
+  are drawn on top of each other, the one nearest the viewer), and
+- SolidCraft reads the same value on it.
+
+Its place on the page, text size, decimal places, prefix, suffix, typed text, plus and minus
+deviations, and theoretically exact mark are carried. What is not, such as a rounding step or
+a typed tolerance text, is named in `drawing.dimension.format_not_carried`. A dimension whose
+edge or value is not confirmed is left out with `drawing.dimension.not_verified`.
+
+Angle, area, and extent dimensions, dimensions between picked points or on arcs, and true
+(3D) measurements are not supported yet: each is left out with
+`drawing.dimension.unsupported`, and its message says why. Rich text annotations, balloons,
+manufacturing symbols, images, and leaders are not supported yet either, and each is named
+with `drawing.annotation.unsupported`.
 
 ## TechDraw to DXF
 

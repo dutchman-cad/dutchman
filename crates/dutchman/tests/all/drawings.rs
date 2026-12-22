@@ -181,7 +181,7 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
     assert_eq!(report["ok"], true, "{report}");
     let drawing = &report["drawing"];
     assert_eq!(drawing["format"], "freecad-techdraw", "{drawing}");
-    assert_eq!(drawing["status"], "partial", "{drawing}");
+    assert_eq!(drawing["status"], "converted", "{drawing}");
     assert_eq!(
         drawing["sheets"],
         serde_json::json!({"read": 1, "written": 1})
@@ -189,7 +189,7 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
     assert_eq!(drawing["views"]["read"], 2);
     assert_eq!(drawing["views"]["written"], 2);
     assert_eq!(drawing["dimensions"]["read"], 1);
-    assert_eq!(drawing["dimensions"]["written"], 0);
+    assert_eq!(drawing["dimensions"]["written"], 1);
     // The page's free text note is written as a SolidCraft note.
     assert_eq!(
         drawing["annotations"],
@@ -202,7 +202,7 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
         .map(|l| l["code"].as_str().unwrap().to_owned())
         .collect();
     assert!(
-        codes.contains(&"drawing.dimension.unsupported".to_owned()),
+        !codes.iter().any(|c| c.starts_with("drawing.dimension.")),
         "{codes:?}"
     );
     assert!(
@@ -230,7 +230,7 @@ fn freecad_techdraw_pages_become_a_solidcraft_drawing() {
 }
 
 #[test]
-fn freecad_techdraw_dimensions_become_drawing_dimensions_behind_their_setting() {
+fn freecad_techdraw_dimensions_become_drawing_dimensions() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft_cli() else {
         eprintln!("skipped: SOLIDCRAFT_CLI is not set");
@@ -247,10 +247,7 @@ fn freecad_techdraw_dimensions_become_drawing_dimensions_behind_their_setting() 
             output.to_str().unwrap(),
             "--json",
         ],
-        &[
-            ("SOLIDCRAFT_CLI", cli.to_str().unwrap()),
-            ("DUTCHMAN_FEATURE_DRAWING_DIMENSIONS", "1"),
-        ],
+        &[("SOLIDCRAFT_CLI", cli.to_str().unwrap())],
     );
     let report = json_of(&result);
     assert_eq!(report["ok"], true, "{report}");
