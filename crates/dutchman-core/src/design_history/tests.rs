@@ -672,6 +672,65 @@ fn operation_kind(ir: &CadIr) -> String {
     operation(&rows(ir)[1])["kind"].as_str().unwrap().to_owned()
 }
 
+/// A blind extrude of one region picked as four fragments with no hole, with the
+/// operands `change` sets.
+fn one_region_extrude(change: impl FnOnce(&mut Value)) -> Value {
+    let (sketch, entities) = square_sketch(1, 1);
+    let outer: Vec<Value> = entities
+        .iter()
+        .map(|entity| json!({"entity":entity["id"],"fragment":{"index":0,"count":1}}))
+        .collect();
+    let mut op = extrude(1, Some(blind(5.0)), new_body());
+    op["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+            "value":{"sketch":sketch_id(1),"region":{"outer":outer,"holes":[]}}}}]}});
+    change(&mut op["value"]);
+    let mut ir = design_only(
+        vec![feature(1, "Block", op)],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{:?}", report.losses());
+    let projected = rows(&ir);
+    let row = projected
+        .iter()
+        .find(|row| operation(row)["kind"] == "extrude")
+        .unwrap();
+    operation(row)["value"].clone()
+}
+
+#[test]
+fn an_end_on_a_native_named_work_plane_projects() {
+    let value = one_region_extrude(|op| {
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{
+                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},
+                            "native":{"codec":"inventor",
+                                "value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+                "after":[],
+                "mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},
+                    "native_options":{},"source_settings":{}},
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":12.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}},
+                "resolved_in":{}}}});
+    });
+    let termination = &value["extent"]["side"]["termination"];
+    assert_eq!(termination["kind"], "to_plane", "{value}");
+    assert_eq!(termination["plane"]["origin"]["z"], 12.0);
+}
+
+#[test]
+fn a_taper_of_one_region_without_holes_needs_no_hole_policy() {
+    let value = one_region_extrude(|op| {
+        op["draft"] = json!({"end":lit(json!(0.0872664626)),"neutral":"origin"});
+    });
+    assert_eq!(value["extent"]["side"]["draft"], -0.0872664626, "{value}");
+}
+
 #[test]
 fn alternate_loops_keep_the_existing_nesting_projection() {
     let ir = block(Some(blind(5.0)));

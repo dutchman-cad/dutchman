@@ -33317,3 +33317,120 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+#[test]
+fn resolved_inventor_work_plane_start_and_end_verify_in_solidcraft() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for (start, end, reversed) in [(0.0, 10.0, false), (10.0, 0.0, true)] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let construction = |z: f64| {
+            json!({
+            "mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},"native_options":{},"source_settings":{}},
+            "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},"native":{"codec":"inventor","value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+            "after":[],"resolved_in":{},"resolved":{"origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1},"x_axis":{"x":1,"y":0,"z":0}}})
+        };
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["operation"]["kind"] == "extrude")
+            .unwrap();
+        let op = &mut feature["definition"]["operation"]["value"];
+        op["origin"] = json!({"kind":"plane","value":construction(start)});
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_plane","value":construction(end)}});
+        if reversed {
+            op["direction"] =
+                json!({"kind":"profile_normal","reversed":{"kind":"literal","value":true}});
+        }
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (_, report) = written_with(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        assert!(
+            matches!(report.outcome().unwrap().check, Check::Verified),
+            "{report:?}"
+        );
+    }
+}
+
+/// The cube's history with its profile picked as one region of four fragments and
+/// no hole, the form the Inventor reader writes, and the operands `change` sets.
+fn one_region_document(change: impl FnOnce(&mut Value)) -> (Value, Report) {
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sketch = wire["design"]["sketches"][0]["id"].clone();
+    let outer: Vec<Value> = wire["design"]["sketches"][0]["loops"][0]["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| json!({"entity":edge["entity"],"fragment":{"index":0,"count":1}}))
+        .collect();
+    assert_eq!(outer.len(), 4);
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == "extrude")
+        .unwrap();
+    let op = &mut feature["definition"]["operation"]["value"];
+    op["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_region","value":{"sketch":sketch,
+            "region":{"outer":outer,"holes":[]}}}}]}});
+    change(op);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (bytes, report) = written(&model);
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let document = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    (document, report)
+}
+
+fn extrude_of<'a>(document: &'a Value, report: &Report) -> &'a Value {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "extrude")
+        .unwrap_or_else(|| panic!("{report:?}"))
+}
+
+#[test]
+fn a_one_region_extrude_to_an_inventor_work_plane_is_written() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = one_region_document(|op| {
+        op["span"] = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_plane","value":{
+                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}},
+                            "native":{"codec":"inventor",
+                                "value":{"kind":"text","value":"synthetic datum"}}}]}}}}],
+                "after":[],
+                "mode":{"codec":"inventor","method":{"kind":"text","value":"work_plane"},
+                    "native_options":{},"source_settings":{}},
+                "resolved":{"origin":{"x":0.0,"y":0.0,"z":12.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}},
+                "resolved_in":{}}}});
+    });
+    // The first body: SolidCraft ends it at a fixed point on the plane.
+    let extrude = extrude_of(&document, &report);
+    assert_eq!(extrude["extent"]["to"][2], json!(12.0), "{extrude}");
+}
+
+#[test]
+fn a_one_region_taper_without_a_hole_policy_is_written() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = one_region_document(|op| {
+        op["draft"] = json!({"end":{"kind":"literal","value":0.0872664626},"neutral":"origin"});
+    });
+    let extrude = extrude_of(&document, &report);
+    let taper: f64 = extrude["extent"]["taper"]
+        .as_str()
+        .and_then(|taper| taper.strip_suffix(" deg"))
+        .unwrap_or_else(|| panic!("{extrude}"))
+        .parse()
+        .unwrap();
+    assert!((taper + 5.0).abs() < 1e-6, "{extrude}");
+}
