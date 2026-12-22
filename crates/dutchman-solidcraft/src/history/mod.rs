@@ -2374,6 +2374,24 @@ fn map_into(
             ));
             continue;
         }
+        // A joint the design reader could not decode builds nothing, but it is not a row the
+        // target has no use for: what it holds together is missing. The design projection
+        // has already noted it.
+        if feature
+            .pointer("/source_properties/projected_from")
+            .and_then(Value::as_str)
+            == Some("design")
+            && feature
+                .pointer("/source_properties/unread_joint")
+                .and_then(Value::as_str)
+                == Some("true")
+        {
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some(dutchman_core::design_history::UNREAD_JOINT.to_owned()),
+            ));
+            continue;
+        }
         if unchanged_geometry(feature) {
             report.push(
                 Severity::Info,
@@ -6469,7 +6487,7 @@ mod tests {
     }
 
     #[test]
-    fn native_canvases_are_not_needed_and_history_continues() {
+    fn a_native_row_is_not_skipped_for_being_called_a_canvas() {
         let model = with(
             cube(),
             vec![
@@ -6484,7 +6502,7 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. The
+        // Another source's kind of this name is not proven to build nothing. The
         // refusal names the feature once and includes its typed kind.
         assert_eq!(
             mapping.result.unwrap_err(),

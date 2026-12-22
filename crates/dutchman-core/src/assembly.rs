@@ -3074,9 +3074,20 @@ fn joints(
     };
     for (index, (row, result)) in rows.iter().zip(resolved).enumerate() {
         let family = family(row);
+        // A step that could not be read is noted by the history too: name it here, so that
+        // it does not read as one more lost joint. Anonymous reports take quoted names out,
+        // and a quote inside the name would end that early.
+        let step = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| id.contains(":unread:"))
+            .and_then(|_| row.get("name").and_then(Value::as_str))
+            .filter(|name| !name.is_empty())
+            .map(|name| format!(" (\"{}\")", name.replace('"', "'")))
+            .unwrap_or_default();
         let mut note = |text: String| {
             notes.push(JointNote {
-                text: format!("joint {}: {text}", index + 1),
+                text: format!("joint {}{step}: {text}", index + 1),
                 family: family.clone(),
             });
         };
@@ -7962,6 +7973,35 @@ mod tests {
             }]
         );
         assert_eq!(notes, ["joint 1: cylindrical joints are not converted yet"]);
+    }
+
+    #[test]
+    fn a_step_that_could_not_be_read_is_noted_by_its_quoted_name() {
+        let row = joint(
+            1,
+            json!({"kind": "fixed"}),
+            connector_at(2, &[], IDENTITY),
+            connector_at(1, &[], IDENTITY),
+        );
+        let mut model = with_joints(nested(false, None), json!([row]));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // The design states the joint; drop the rows read from it, so that they are read
+        // again from the changed step.
+        wire["model"]
+            .as_object_mut()
+            .unwrap()
+            .remove("assembly_joints");
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            if feature["definition"]["operation"]["kind"] == "joint" {
+                feature["name"] = json!("Rigid \"1\"");
+                feature["definition"]["operation"] = json!({"kind":"unresolved",
+                    "value":{"family":"joint","native_options":{},"source_settings":{}}});
+            }
+        }
+        model.ir = crate::test_products::read(&wire);
+        let (_, notes) = local_components(&model).unwrap().unwrap();
+        let expected = "joint 1 (\"Rigid '1'\"): what it holds together can't be read yet";
+        assert!(notes.iter().any(|note| note == expected), "{notes:?}");
     }
 
     #[test]

@@ -144,6 +144,17 @@ fn feature_rows(
     // Export reads mixed part and assembly timelines. Only these steps can hold parts
     // together; the history projection reads the others and reports their gaps.
     if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        // A suppressed joint that can't be read holds nothing, so nothing is missing. Its
+        // stored state is the real one here: a configuration that overrides it never gets
+        // this far.
+        if operation_kind == "unresolved"
+            && feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Ok(());
+        }
         out.extend(unread_feature(
             id,
             feature,

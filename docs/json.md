@@ -3087,6 +3087,15 @@ after are exactly equal and it has no consumers. Its detail is "the feature was
 left out because it makes no solid geometry; its complete stored states before
 and after are equal". The subject is the feature name.
 
+The `design-history/joint-not-read` loss identifies a joint or rigid group that
+the reader typed but could not decode. The step is projected as an assembly joint
+row with `source_properties.unread_joint` set to `"true"`, so it does not stop the
+part's history, and the history reports it as left out. Its detail is "left out:
+this joint can't be read yet. It changes no body, but parts may not sit where the
+joint puts them." The subject is the feature name. A suppressed or rolled back step
+gets no loss. In an assembly the joint list also names the step, in quotes:
+`joint 3 ("Rigid 1"): what it holds together can't be read yet`.
+
 Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry
