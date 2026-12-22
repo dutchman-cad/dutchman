@@ -1021,6 +1021,18 @@ mod history_tests {
 
     #[test]
     fn a_sketch_a_hole_drills_at_stays_before_the_hole() {
+        keeps_its_sketch_before_it(
+            json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
+        );
+    }
+
+    #[test]
+    fn a_sketch_a_pattern_follows_stays_before_the_pattern() {
+        keeps_its_sketch_before_it(json!({"id": 5, "type": "pattern",
+            "pattern": {"type": "path", "path_sketch": 3, "path": ["c1"]}}));
+    }
+
+    fn keeps_its_sketch_before_it(user: Value) {
         let model = crate::testing::cube();
         let mut stopped = history();
         stopped.features = vec![
@@ -1028,7 +1040,7 @@ mod history_tests {
             json!({"id": 2, "type": "extrude", "sketch": 1}),
             json!({"id": 3, "type": "sketch", "name": "Hole points"}),
             json!({"id": 4, "type": "sketch", "name": "Folded"}),
-            json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
+            user,
         ];
         stopped.next_id = 6;
         assert_eq!(stopped.folded_sketches(), [4]);
