@@ -74,7 +74,11 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .and_then(|original| original.pointer("/model/features"))
                 .and_then(Value::as_array)
                 .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
-                .is_some_and(|row| row.get("outputs") != feature.get("outputs"))
+                .is_some_and(|row| {
+                    row.get("outputs") != feature.get("outputs")
+                        || row.pointer("/source_properties/body_centers")
+                            != feature.pointer("/source_properties/body_centers")
+                })
         })
         .filter_map(|feature| feature["id"].as_str())
         .collect();
@@ -109,6 +113,10 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .and_then(Value::as_str)
                 .is_some_and(|feature| changed_outputs.contains(feature)))
     });
+    let features_by_id: std::collections::BTreeMap<_, _> = features
+        .iter()
+        .filter_map(|feature| feature["id"].as_str().map(|id| (id, feature)))
+        .collect();
     let geometry = wire["geometry"].clone();
     for (index, container) in containers.iter().enumerate() {
         let Some(scope) = scopes.iter().find(|s| {
@@ -125,7 +133,10 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             .flatten()
             .enumerate()
         {
-            let Some(feature) = features.iter().find(|f| f["id"] == member["value"]) else {
+            let Some(feature) = member["value"]
+                .as_str()
+                .and_then(|id| features_by_id.get(id))
+            else {
                 continue;
             };
             let mut outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
@@ -154,6 +165,18 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             }
             if outputs.is_empty() && declared.is_none() {
                 continue;
+            }
+            if let Some(op) =
+                base.filter(|op| op["kind"] == "combine" && op["value"]["keep_tools"] == false)
+            {
+                let tools = &op["value"]["operands"]["tools"];
+                if tools["kind"] == "generated" {
+                    for tool in tools["value"]["bodies"].as_array().into_iter().flatten() {
+                        if let Some(id) = tool["local_id"].as_str() {
+                            held.remove(id);
+                        }
+                    }
+                }
             }
             for output in outputs.iter().filter_map(Value::as_str) {
                 held.insert(output.to_owned());
@@ -285,6 +308,8 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 .iter_mut()
                 .find(|e| e["scope"] == scope["definition"] && e["of"] == position)
             {
+                // Explicit checkpoint edits apply to the retained capture too.
+                capture_checkpoint(feature, &mut captured["content"]["delta"]["records"]);
                 captured["content"]["delta"]["names"] = json!(binding_names);
             } else {
                 evaluation["content"]["delta"]["names"] = json!(binding_names);
@@ -323,6 +348,15 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             })
             .collect();
         let tool_of = json!({"kind":"tool","value":result["output_of"]});
+        // A projected identity cache cannot replace an independently captured B-rep.
+        if evaluations.iter().any(|e| {
+            e["of"] == tool_of
+                && e.pointer("/content/delta/records/faces")
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| !faces.is_empty())
+        }) {
+            continue;
+        }
         let declared: BTreeSet<_> = records["bodies"]
             .as_array()
             .unwrap()
@@ -350,7 +384,7 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
     super::store_evaluations(wire, evaluations);
 }
 
-/// The old synthetic checkpoint shorthand names box centres rather than storing
+/// The old synthetic checkpoint shorthand names box centers rather than storing
 /// another copy of the topology. Materialize that copy in the captured state.
 pub(super) fn capture_checkpoint(feature: &Value, records: &mut Value) {
     let Some(text) = feature
@@ -419,18 +453,27 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    // Look features up by id: a search per evaluation was quadratic on fixtures with
+    // thousands of positions.
+    let mut by_id = std::collections::HashMap::new();
+    for feature in &features {
+        if let Some(id) = feature.get("id").and_then(Value::as_str) {
+            by_id.entry(id).or_insert(feature);
+        }
+    }
     for evaluation in wire["design"]["evaluations"]
         .as_array_mut()
         .into_iter()
         .flatten()
     {
-        let Some(feature) = features
-            .iter()
-            .find(|feature| evaluation.pointer("/of/value/value/value") == feature.get("id"))
+        let Some(&feature) = evaluation
+            .pointer("/of/value/value/value")
+            .and_then(Value::as_str)
+            .and_then(|id| by_id.get(id))
         else {
             continue;
         };
-        // The fixture's centre inventory describes the whole checkpoint, even
+        // The fixture's center inventory describes the whole checkpoint, even
         // when its sampled input view contains only the operated body. Carry
         // the other declared bodies as identities, without inventing topology.
         let count = feature
@@ -468,6 +511,39 @@ pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
             .flatten()
             .enumerate()
         {
+            // A consumed result may have no final B-rep, but its producer still
+            // declares this identity at its historical checkpoint.
+            // Input captures have their own identities; output names may only bind
+            // bodies actually present in that capture.
+            if evaluation["id"]
+                .as_str()
+                .is_some_and(|id| !id.starts_with("test:legacy-output-"))
+                && !evaluation["content"]["delta"]["records"]["bodies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["id"] == *body)
+            {
+                continue;
+            }
+            let records = &mut evaluation["content"]["delta"]["records"]["bodies"];
+            if !records
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == *body)
+            {
+                records
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":body,"kind":"solid"}));
+                records
+                    .as_array_mut()
+                    .unwrap()
+                    .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+            }
+            evaluation["content"]["delta"]["owners"][body.as_str().unwrap()] =
+                evaluation["scope"].clone();
             let entity = json!({"kind":"body","value":body});
             names.retain(|entry| entry[0] != entity);
             names.push(json!([entity, {"name":{"kind":"generated","value":{

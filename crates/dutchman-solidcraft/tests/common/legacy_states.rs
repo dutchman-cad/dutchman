@@ -1,9 +1,81 @@
 //! Synthetic stored states for the sampled input topology used by history fixtures.
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+/// A historical pick names a particular capture, not whichever state happens
+/// to be at its consumer after an edit. Retain that capture's timeline anchor.
+pub(super) fn anchor_selections(wire: &mut Value) {
+    let mut features = rows(&wire["model"], "features");
+    features.sort_by_key(|feature| feature["ordinal"].as_u64().unwrap_or(0));
+    let mut last = BTreeMap::new();
+    let mut before = BTreeMap::new();
+    for feature in features {
+        let Some(id) = feature["id"].as_str() else {
+            continue;
+        };
+        let owner = feature["product_definition"]
+            .as_str()
+            .unwrap_or("root")
+            .to_owned();
+        if let Some(previous) = last.insert(owner, id.to_owned()) {
+            before.insert(
+                id.to_owned(),
+                json!({"kind":"pinned","value":{
+                "kind":"after","value":{"kind":"feature","value":previous}}}),
+            );
+        }
+    }
+    let anchors: BTreeMap<_, _> = arr(&wire["model"], "feature_input_topologies")
+        .iter()
+        .filter_map(|state| {
+            Some((
+                state["id"].as_str()?.to_owned(),
+                (
+                    state["input_of"].as_str()?.to_owned(),
+                    before.get(state["input_of"].as_str()?)?.clone(),
+                ),
+            ))
+        })
+        .collect();
+    fn visit(value: &mut Value, anchors: &BTreeMap<String, (String, Value)>, consumer: &str) {
+        if value["kind"] == "historical" {
+            if let Some(at) = value
+                .pointer("/value/state")
+                .and_then(Value::as_str)
+                .and_then(|id| anchors.get(id))
+                .filter(|(owner, _)| owner != consumer)
+                .map(|(_, at)| at.clone())
+            {
+                value["value"]["test_selection_at"] = at;
+            }
+        }
+        match value {
+            Value::Array(rows) => rows
+                .iter_mut()
+                .for_each(|row| visit(row, anchors, consumer)),
+            Value::Object(fields) => fields
+                .values_mut()
+                .for_each(|row| visit(row, anchors, consumer)),
+            _ => {}
+        }
+    }
+    if let Some(features) = wire
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            let id = feature["id"].as_str().unwrap_or_default().to_owned();
+            visit(feature, &anchors, &id);
+        }
+    }
+}
 
 fn rows(v: &Value, key: &str) -> Vec<Value> {
     v[key].as_array().cloned().unwrap_or_default()
+}
+/// The array under `key` without copying it.
+fn arr<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map(Vec::as_slice).unwrap_or_default()
 }
 fn point(v: &Value) -> [f64; 3] {
     ["x", "y", "z"].map(|k| v[k].as_f64().unwrap())
@@ -30,8 +102,68 @@ fn xyz(a: [f64; 3]) -> Value {
 }
 
 /// Recover the line or circular carrier from the three synthetic samples.
+/// Whether a stated carrier still passes through the row's own `interior` and runs along its
+/// `tangent`. A test that edits those samples of a regenerated row states a new edge; the carrier
+/// written beside them is then the old one and must not win. The ends are not checked: a row may
+/// state a carrier and two vertices that disagree on purpose.
+fn carrier_holds(curve: &Value, s: &Value) -> bool {
+    let vector = |v: &Value| {
+        let p = ["x", "y", "z"].map(|k| v.get(k).and_then(Value::as_f64));
+        Some([p[0]?, p[1]?, p[2]?])
+    };
+    let Some(interior) = s.get("interior").and_then(vector) else {
+        return true;
+    };
+    let tangent = s.get("tangent").and_then(vector);
+    match curve.get("kind").and_then(Value::as_str) {
+        Some("line") => {
+            let (Some(origin), Some(direction)) = (
+                curve.get("origin").and_then(vector),
+                curve.get("direction").and_then(vector),
+            ) else {
+                return true;
+            };
+            let length = dot(direction, direction).sqrt();
+            if length < 1e-12 {
+                return true;
+            }
+            let d = sub(interior, origin);
+            let along = dot(d, direction) / length;
+            let straight = tangent.is_none_or(|t| {
+                let c = cross(t, direction);
+                dot(c, c).sqrt() < 1e-6 * length * dot(t, t).sqrt().max(1e-12)
+            });
+            straight && dot(d, d) - along * along < 1e-9
+        }
+        Some("circle") => {
+            let (Some(center), Some(axis), Some(radius)) = (
+                curve.get("center").and_then(vector),
+                curve.get("axis").and_then(vector),
+                curve.get("radius").and_then(Value::as_f64),
+            ) else {
+                return true;
+            };
+            let length = dot(axis, axis).sqrt();
+            if length < 1e-12 {
+                return true;
+            }
+            let d = sub(interior, center);
+            (dot(d, axis) / length).abs() < 1e-6
+                && (dot(d, d).sqrt() - radius).abs() < 1e-6
+                && tangent.is_none_or(|t| {
+                    let tl = dot(t, t).sqrt();
+                    let radial = dot(d, d).sqrt();
+                    tl < 1e-12
+                        || ((dot(t, axis) / (tl * length)).abs() < 1e-6
+                            && (radial < 1e-12 || (dot(t, d) / (tl * radial)).abs() < 1e-6))
+                })
+        }
+        _ => true,
+    }
+}
+
 fn carrier(s: &Value) -> (Value, [f64; 2]) {
-    if let Some(curve) = s.pointer("/carrier/curve") {
+    if let Some(curve) = s.pointer("/carrier/curve").filter(|c| carrier_holds(c, s)) {
         if let Some(range) = s.pointer("/carrier/range").and_then(Value::as_array) {
             if let (Some(a), Some(b)) = (
                 range.first().and_then(Value::as_f64),
@@ -92,26 +224,43 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .is_some_and(|id| id.starts_with("test:input-"))
     });
 
+    // Index each feature's container and position once: fixtures with thousands of
+    // positions made a per-input search over every container member quadratic.
+    let design = &wire["design"];
+    let mut placed: HashMap<&str, (&Value, usize)> = HashMap::new();
+    for container in arr(design, "containers") {
+        let members = arr(&container["value"], "members");
+        let mut first: HashMap<&str, usize> = HashMap::new();
+        for (at, member) in members.iter().enumerate() {
+            if let Some(value) = member["value"].as_str() {
+                first.entry(value).or_insert(at);
+            }
+        }
+        for member in members.iter().filter(|m| m["kind"] == "feature") {
+            if let Some(value) = member["value"].as_str() {
+                placed.entry(value).or_insert((container, first[value]));
+            }
+        }
+    }
+    // The newest evaluation per (scope, position): replacing in a list scanned per
+    // input was quadratic too.
+    let mut fresh: Vec<Option<Value>> = Vec::new();
+    let mut fresh_at: HashMap<String, usize> = HashMap::new();
+
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
-        let containers = rows(&wire["design"], "containers");
-        let Some(container) = containers.iter().find(|c| {
-            rows(&c["value"], "members")
-                .iter()
-                .any(|m| m["kind"] == "feature" && &m["value"] == feature)
-        }) else {
+        let Some(&(container, at)) = feature.as_str().and_then(|f| placed.get(f)) else {
             continue;
         };
-        let members = rows(&container["value"], "members");
-        let at = members.iter().position(|m| &m["value"] == feature).unwrap();
+        let members = arr(&container["value"], "members");
         let position = if at == 0 {
             json!({"kind":"start","value":container["value"]["id"]})
         } else {
             json!({"kind":"after","value":members[at-1]})
         };
-        let scope = rows(&wire["design"], "scopes")
-            .into_iter()
-            .find(|s| rows(s, "roots").contains(&container["value"]["id"]))
+        let scope = arr(design, "scopes")
+            .iter()
+            .find(|s| arr(s, "roots").contains(&container["value"]["id"]))
             .unwrap();
         let id = |kind: &str, n: usize| format!("test:input-{index}:{kind}#{n}");
         let mut bodies = rows(input, "bodies");
@@ -262,11 +411,14 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         {
             arena.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
-        evaluations.retain(|e| {
-            e["scope"] != scope["definition"] || e["of"] != json!({"kind":"state","value":position})
-        });
-        evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
+        let key = json!([scope["definition"], {"kind":"state","value":position}]).to_string();
+        if let Some(old) = fresh_at.insert(key, fresh.len()) {
+            fresh[old] = None;
+        }
+        fresh.push(Some(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}})));
     }
+    evaluations.retain(|e| !fresh_at.contains_key(&json!([e["scope"], e["of"]]).to_string()));
+    evaluations.extend(fresh.into_iter().flatten());
     super::store_evaluations(wire, evaluations);
 }
 

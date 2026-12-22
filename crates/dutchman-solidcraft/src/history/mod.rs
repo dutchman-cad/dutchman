@@ -62,6 +62,9 @@ const IR_VERSIONS: [&str; 6] = ["6", "7", "8", "9", "10", "11"];
 pub(crate) const AFTER_BLOCKER: &str =
     "after the first blocking feature; kept in the imported final shape";
 
+/// Where a history cut short on request stops, read as "history stopped at ...".
+const CUT_STOP: &str = "the feature where its history was cut on request";
+
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
@@ -80,7 +83,7 @@ pub(crate) struct History {
     pub(crate) sources: BTreeMap<u64, usize>,
     /// Native sketch identities for emitted sketches, including independent references.
     pub(crate) sketch_sources: BTreeMap<u64, String>,
-    /// The centres of the bodies the source stores in the state right after a feature, by the
+    /// The centers of the bodies the source stores in the state right after a feature, by the
     /// id of the feature it became. Absent when the source doesn't say, which is not "none".
     pub(crate) stored_bodies: BTreeMap<u64, Vec<crate::verify::StoredBody>>,
     pub(crate) params: Vec<Value>,
@@ -233,7 +236,6 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    let limits = cadmpeg_core::decode::ResourceLimits::default();
     if ir.design.evaluations.len() > 100_000 {
         return None;
     }
@@ -266,7 +268,7 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let state = ctx.states()?.resolved_state(evaluation)?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -514,11 +516,11 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
-/// The bodies the source stores in the state right after `feature`: the centres of their
+/// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
-/// read, or when `body_centers_incomplete` names any body whose centre rests on incomplete
-/// edge evidence, even if that body has a centre entry.
+/// read, or when `body_centers_incomplete` names any body whose center rests on incomplete
+/// edge evidence, even if that body has a center entry.
 fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>> {
     let property = |name: &str| {
         feature
@@ -595,8 +597,8 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     {
         return;
     }
-    // A complete captured single-body checkpoint has no legacy centre string.
-    // Its one body supplies the identity corresponding to the one proven centre.
+    // A complete captured single-body checkpoint has no legacy center string.
+    // Its one body supplies the identity corresponding to the one proven center.
     let captured_entry = match (records.bodies.as_slice(), centers.len()) {
         ([body], 1) => Some(format!("{}:", body.id.as_str())),
         _ => None,
@@ -746,7 +748,7 @@ pub(crate) fn imported(
 }
 
 /// Like [`imported`], for a part whose `step` was restated from its geometry (an assembly
-/// part, whatever text it was read from): the model's own bindings and colours describe it.
+/// part, whatever text it was read from): the model's own bindings and colors describe it.
 pub(crate) fn imported_restated(
     model: &Model,
     step: &str,
@@ -805,7 +807,7 @@ enum Mapped {
 
 impl History {
     /// Names inferred from a STEP default select looks, but must not override
-    /// the import's existing naming behaviour or its automatic body numbering.
+    /// the import's existing naming behavior or its automatic body numbering.
     pub(crate) fn preserve_import_names(&mut self) {
         for feature in &mut self.features {
             if feature
@@ -831,6 +833,36 @@ impl History {
                 }
             }
         }
+    }
+
+    /// Keep a multi-root original distinct from the editable prefix's body names.
+    pub(crate) fn namespace_import_bodies(&mut self, document: &str) {
+        let rename = |name: &str| format!("{document} ({name})");
+        for feature in &mut self.features {
+            if let Some(names) = feature.get_mut("body_names").and_then(Value::as_array_mut) {
+                for name in names {
+                    if let Some(old) = name.as_str() {
+                        *name = Value::String(rename(old));
+                    }
+                }
+            }
+        }
+        self.looks = std::mem::take(&mut self.looks)
+            .into_iter()
+            .map(|(name, look)| (rename(&name), look))
+            .collect();
+        for name in &mut self.hidden_bodies {
+            *name = rename(name);
+        }
+        for face in &mut self.face_looks {
+            if let Some(name) = face.get_mut("body") {
+                if let Some(old) = name.as_str() {
+                    *name = Value::String(rename(old));
+                }
+            }
+        }
+        // The new names are explicit; they must not be removed as STEP defaults.
+        self.default_bodies.clear();
     }
 
     pub(crate) fn import_body_names(&self) -> Option<&Value> {
@@ -1426,6 +1458,11 @@ impl<'a> Context<'a> {
         }
         let producer = feature.get("id")?.as_str()?;
         let made = self.states()?.made_by(producer);
+        // Naming a consumed result requires the producer's sole stored body.
+        // Matching one identity must not discard competing captured results.
+        if made.len() != 1 {
+            return None;
+        }
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
@@ -2081,6 +2118,7 @@ fn map_into(
         return Err("planning time budget reached".to_owned());
     }
     if crate::design_only_history(model) {
+        let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
@@ -2135,6 +2173,12 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
+    // A history cut short on request (`--stop-at-feature`) still carries the finished design's
+    // stored shape. No feature it keeps is the source's last, so none is checked against it:
+    // the kept prefix stops there, and the rest is that stored shape.
+    let cut = source_losses
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
     let rollback = rollback_position(&ctx, &features);
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
@@ -2149,6 +2193,7 @@ fn map_into(
                 || is_assembly_feature(feature)
                 || helpers::is_helper(feature))
     });
+    let last_builder = last_builder.filter(|_| !cut);
     // Sketches the source keeps without a timeline row of their own (cadmpeg gives some only in
     // its sketch arena). One a feature uses is mapped just before that feature; the others are
     // added after the timeline, below.
@@ -2200,9 +2245,12 @@ fn map_into(
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
+        let blend_diagnostics = blend::diagnostics(feature, &ctx);
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: blend_diagnostics.clone(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -2285,6 +2333,28 @@ fn map_into(
             continue;
         }
         history.total += 1;
+        // Weld annotations consume no body state. Report unsupported beads independently
+        // of the body-building prefix, even when cadmpeg orders them before that prefix.
+        if operation_kind(feature) == Some("native") {
+            match operation(feature).get("kind").and_then(Value::as_str) {
+                Some("sldprt:Weld Folder" | "sldprt:Weld Sub Folder" | "sldprt:Detail Folder") => {
+                    history.mapped += 1;
+                    history.not_needed += 1;
+                    out.push(outcome(
+                        FeatureStatus::NotNeeded,
+                        Some("a folder".to_owned()),
+                    ));
+                    continue;
+                }
+                Some("sldprt:Weld Bead") => {
+                    let reason = "SolidWorks weld beads are not supported yet; later features continue because beads change no body state";
+                    refusal::report(feature, reason, report);
+                    out.push(outcome(FeatureStatus::Blocked, Some(reason.to_owned())));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let structural = matches!(
             operation_kind(feature),
             Some("datum_principal_plane" | "tree_node" | "reference_image")
@@ -2746,7 +2816,7 @@ fn map_into(
             }
         }));
     }
-    history.stop = blocked;
+    history.stop = blocked.or_else(|| cut.then(|| CUT_STOP.to_owned()));
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
@@ -3044,7 +3114,11 @@ fn orient_unequal(
                     .get_mut(index)
                     .and_then(Value::as_object_mut)
                 {
-                    fields.insert("flip".to_owned(), Value::Bool(true));
+                    // A two-offset fillet keeps its face order in its style.
+                    match fields.get_mut("style").and_then(Value::as_object_mut) {
+                        Some(style) => style.insert("flip".to_owned(), Value::Bool(true)),
+                        None => fields.insert("flip".to_owned(), Value::Bool(true)),
+                    };
                 }
             }
             match replay(history, &[id], false)?.first() {
@@ -3379,6 +3453,18 @@ pub(crate) fn prove_blends(
             }
             proven => proven,
         };
+        if let Some(unequal) = pending.unequal.as_ref().filter(|u| u.fillet) {
+            if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                outcome.fillet_order_evidence = Some(
+                    if proven.is_ok() {
+                        unequal.evidence
+                    } else {
+                        "none"
+                    }
+                    .to_owned(),
+                );
+            }
+        }
         // The face of a face extrude on an imported base may be recorded at either end of a prism
         // of that profile. When the next feature starts from a face the extrude must have
         // grown, the extrude is written from the end that puts its own end on that face.
@@ -4264,6 +4350,7 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         return;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for feature in features {
         let Some(id) = feature.get("id").and_then(Value::as_str) else {
             continue;
@@ -4354,8 +4441,8 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
             continue;
         }
         let (Ok(input), Ok(output)) = (
-            ir.resolved_evaluation_state(&input.id, &limits),
-            ir.resolved_evaluation_state(&output.id, &limits),
+            resolver.resolve(&input.id, &limits),
+            resolver.resolve(&output.id, &limits),
         ) else {
             continue;
         };
@@ -4433,6 +4520,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         return None;
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     for base in features.iter().filter(|base| {
         operation_kind(base) == Some("base_feature")
             && base.get("suppressed").and_then(Value::as_bool) != Some(true)
@@ -4515,7 +4603,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+        let Ok(state) = resolver.resolve(&cache.id, &limits) else {
             continue;
         };
         if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
@@ -4581,6 +4669,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
 fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let mut resolver = ir.evaluation_resolver();
     if ir.design.evaluations.len() > 100_000 {
         return;
     }
@@ -4621,7 +4710,7 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        let Ok(state) = resolver.resolve(&evaluation.id, &limits) else {
             continue;
         };
         if let [body] = state.records().bodies.as_slice() {
@@ -4789,11 +4878,8 @@ fn map_feature(
         }
         return Ok(Mapped::Nothing);
     }
-    // A coordinate frame (a joint origin) builds no geometry; the joints that use it carry
-    // their own frames.
-    if operation_kind(feature) == Some("datum_frame") {
-        return Ok(Mapped::Nothing);
-    }
+    // Coordinate frames build no geometry, but history consumers still need the
+    // same resolved-placement proof as users of other construction helpers.
     if is_assembly_feature(feature) {
         return Ok(Mapped::Nothing);
     }
@@ -4878,7 +4964,7 @@ fn map_feature(
         Some("shell") => shell::map(feature, definition, ctx).map(Mapped::Feature),
         Some("draft") => draft::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
-        Some("split_face") => modify::split_face(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
@@ -5269,6 +5355,8 @@ mod tests {
             .map(|_| FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -6085,7 +6173,7 @@ mod tests {
     }
 
     #[test]
-    fn unordered_modelling_group_keeps_the_built_prefix() {
+    fn unordered_modeling_group_keeps_the_built_prefix() {
         let mut model = design::with_design(
             cube(),
             vec![
@@ -6287,6 +6375,35 @@ mod tests {
         assert_eq!(
             err,
             "feature \"Earlier\": the source states only its own kind (\"test:Mystery\")"
+        );
+    }
+
+    #[test]
+    fn solidworks_weld_rows_keep_their_individual_status() {
+        let model = with(
+            cube(),
+            vec![
+                design::native(1, "Renamed", "sldprt:Weld Folder"),
+                design::native(2, "Bead", "sldprt:Weld Bead"),
+                opaque(3, "Real blocker"),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(mapping.features[0].status, FeatureStatus::NotNeeded);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        assert!(mapping.features[1]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("weld beads are not supported yet"));
+        assert_eq!(
+            mapping.features[2].reason.as_deref(),
+            Some("the source states only its own kind (\"test:Mystery\")")
         );
     }
 
@@ -6516,8 +6633,14 @@ mod tests {
             .result
             .unwrap_err();
         assert_eq!(err, "no feature in the history builds geometry");
-        let loss = report.losses().first().unwrap();
-        assert_eq!(loss.subject, "feature \"Hidden\"");
+        // The design layer's own notes about the feature may come first; the suppression is
+        // reported under the feature's described name.
+        let loss = report
+            .losses()
+            .iter()
+            .find(|loss| loss.subject == "feature \"Hidden\"")
+            .unwrap_or_else(|| panic!("{:?}", report.losses()));
+        assert!(loss.detail.contains("suppressed in the source"), "{loss:?}");
     }
 
     #[test]
@@ -6666,6 +6789,8 @@ mod tests {
         let outcome = |final_body: bool| FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
@@ -6755,6 +6880,79 @@ mod tests {
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
     }
+
+    /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.
+    #[test]
+    fn two_offset_fillets_keep_their_flip_in_the_style() {
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "fillet", "body": "A",
+                "style": {"type": "two_distance", "distance2": "3 mm"}})],
+            ..History::default()
+        };
+        let cuts = [blend::Cut::testing(
+            "A",
+            [1.0, 0.0, 0.0],
+            [[0.0, 1.0, 10.0], [0.0, 0.0, 7.0]],
+            ([0.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+        )];
+        let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
+            let flipped = history.features.iter().any(|f| f["style"]["flip"] == true);
+            let edges = [[1.0, 10.0], [0.0, 7.0]].map(|[y, z]| crate::verify::ReplayedEdge {
+                start: [0.0, y, z],
+                end: [10.0, y, z],
+                mid: [5.0, y, z],
+                length: 10.0,
+                name: String::new(),
+                index: None,
+                circle: None,
+            });
+            let edges = if flipped { edges.to_vec() } else { Vec::new() };
+            Ok(vec![Ok(crate::verify::Replay {
+                bodies: vec![("A".to_owned(), edges)],
+                faces: Vec::new(),
+            })])
+        };
+        assert_eq!(
+            orient_unequal(&mut history, 0, 0, &cuts, &mut replay),
+            Ok(true)
+        );
+        assert!(history.features[0].get("flip").is_none());
+    }
+}
+
+#[cfg(test)]
+mod original_root_names {
+    use super::*;
+
+    #[test]
+    fn freecad_multi_root_original_names_keep_appearance_bindings() {
+        let mut looks = History {
+            features: vec![serde_json::json!({"body_names":["First", "Second"]})],
+            looks: BTreeMap::from([("First".into(), serde_json::json!({"color":[1,2,3]}))]),
+            face_looks: vec![serde_json::json!({"body":"Second","color":[4,5,6]})],
+            hidden_bodies: vec!["Second".into()],
+            ..History::default()
+        };
+        looks.namespace_import_bodies("Assembly part");
+        assert_eq!(
+            looks.import_body_names(),
+            Some(&serde_json::json!([
+                "Assembly part (First)",
+                "Assembly part (Second)"
+            ]))
+        );
+        assert!(looks.looks.contains_key("Assembly part (First)"));
+        assert_eq!(
+            looks.face_looks.first().unwrap()["body"],
+            "Assembly part (Second)"
+        );
+        assert_eq!(looks.hidden_bodies, ["Assembly part (Second)"]);
+    }
+}
+
+#[cfg(test)]
+mod end_face_chain_tests {
+    use super::*;
     /// A drum of radius 10 along z whose ends, a face each, are at `low` and `high`.
     fn drum_between(low: f64, high: f64) -> crate::verify::Replay {
         use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
@@ -6792,12 +6990,17 @@ mod tests {
             outcome,
             subject: format!("Extrude {outcome}"),
             edges: Vec::new(),
+            named_edges: Vec::new(),
+            carriers: Vec::new(),
+            curvature: false,
+            square_faces: false,
             angle_chamfer: false,
             unequal: None,
             face: Some(proof),
             extra: None,
             trimmed: false,
             path: false,
+            chain: false,
         };
         let first = face_profile::testing_disc(0.0, 2);
         let second = face_profile::testing_disc(95.0, 4);
@@ -6820,6 +7023,10 @@ mod tests {
             ..History::default()
         };
         let outcome = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: None,
             kind: kind.to_owned(),
@@ -6881,8 +7088,8 @@ mod tests {
     #[test]
     fn a_face_extrude_chain_takes_the_end_the_next_face_shows_and_is_judged_by_the_last_result() {
         let mut mapping = base_face_chain();
-        prove_blends(&mut mapping, replay_chain, matching, |_, _, _| {
-            infer::Fit::Unknown
+        prove_blends(&mut mapping, replay_chain, matching, |_, _, _, _| {
+            Ok(infer::Fit::Unknown)
         });
         assert!(
             mapping
@@ -6911,7 +7118,7 @@ mod tests {
             |_, _| {
                 infer::Fit::Differs("a body sits 55.000 mm from the original's position".to_owned())
             },
-            |_, _, _| infer::Fit::Unknown,
+            |_, _, _, _| Ok(infer::Fit::Unknown),
         );
         for (row, status) in [(2, FeatureStatus::Blocked), (4, FeatureStatus::Blocked)] {
             let outcome = &mapping.features[row];
@@ -6936,8 +7143,8 @@ mod tests {
             history.blends.truncate(1);
             history.features.truncate(3);
         }
-        prove_blends(&mut mapping, replay_chain, matching, |_, _, _| {
-            infer::Fit::Unknown
+        prove_blends(&mut mapping, replay_chain, matching, |_, _, _, _| {
+            Ok(infer::Fit::Unknown)
         });
         let outcome = &mapping.features[2];
         assert_eq!(outcome.status, FeatureStatus::Blocked);

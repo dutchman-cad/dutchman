@@ -264,6 +264,22 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests select one synthetic input; release builds have no abort hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_ABORT_WORKER")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        std::process::abort();
+    }
+    // Integration tests can stall one synthetic input without slowing other conversions or
+    // depending on the decoder's speed. Release builds never consult this hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_STALL_INPUT")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        eprintln!("{STAGE_MARK}decode");
+        std::thread::sleep(Duration::from_secs(120));
+    }
     let callback = |event| eprintln!("{}", json::progress(&parsed.input, event));
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")
@@ -285,6 +301,10 @@ pub fn run_if_worker() -> Option<ExitCode> {
         )
     });
     println!("{report}");
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_EXIT_AFTER_REPORT").is_some() {
+        return Some(ExitCode::from(3));
+    }
     Some(ExitCode::SUCCESS)
 }
 
@@ -819,6 +839,24 @@ fn convert_once(
     // This process writes the link record, naming the file the job was asked to convert and not
     // a private copy with a stuck design left out.
     options.no_link_record = true;
+    // The supervisor owns scratch: a killed worker cannot run TempDir destructors.
+    // Keep this guard until after the child and its output readers have finished.
+    let scratch = match tempfile::Builder::new()
+        .prefix("dutchman-worker-")
+        .tempdir()
+    {
+        Ok(scratch) => scratch,
+        Err(err) => {
+            return (
+                json::failure(
+                    CONVERT,
+                    json::input(&job.input),
+                    &format!("cannot create a temporary conversion folder: {err}. Check free disk space and temporary folder permissions."),
+                ),
+                None,
+            );
+        }
+    };
     // CREATE_NEW_PROCESS_GROUP lets cancellation reach the worker's children.
     let mut command = dutchman_core::background_command_with_flags(
         program,
@@ -836,6 +874,9 @@ fn convert_once(
         if let Ok(text) = serde_json::to_string(checked) {
             command.env("DUTCHMAN_CHECKED_OUTPUT", text);
         }
+    }
+    for variable in ["TMPDIR", "TMP", "TEMP"] {
+        command.env(variable, scratch.path());
     }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
@@ -1047,10 +1088,15 @@ fn describe_exit(
         } else {
             format!(" {name}")
         };
+        let advice = if signal == 15 {
+            ""
+        } else {
+            "the converter stopped unexpectedly; try --max-memory or report it. "
+        };
         return (
             format!("signal_{signal}"),
             format!(
-                "the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
+                "{advice}the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
             ),
         );
     }
@@ -1072,10 +1118,15 @@ fn describe_exit(
                 .last()
                 .map(|line| format!(": {}", line.trim()))
                 .unwrap_or_default();
+            let advice = if printed.is_empty() {
+                "the converter stopped unexpectedly; try --max-memory or report it. "
+            } else {
+                ""
+            };
             (
                 format!("exit_{code}"),
                 format!(
-                    "the converter stopped unexpectedly (exit code {code}, no report{said}) while \
+                    "{advice}the converter stopped unexpectedly (exit code {code}, no report{said}) while \
                      at the {stage} stage"
                 ),
             )
@@ -1830,15 +1881,15 @@ mod left_out_tests {
         let none = Duration::ZERO;
         assert_eq!(reading.stuck(none), None);
         reading.stage(Stage::Decode);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(None));
         reading.start("Part.f3d");
         assert_eq!(reading.stuck(Duration::from_secs(60)), None);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         assert_eq!(reading.stuck(none), Some(Some("Part.f3d".into())));
         // Memory that moves is work, not a stuck design; a small wobble is not.
         reading.memory(1 << 30);
-        std::thread::sleep(Duration::from_millis(5));
+        reading.since = Instant::now() - Duration::from_secs(1);
         reading.memory((1 << 30) + (1 << 20));
         assert!(reading.stuck(Duration::from_millis(2)).is_some());
         reading.memory(2 << 30);
@@ -1849,58 +1900,33 @@ mod left_out_tests {
 
     #[test]
     fn a_design_that_keeps_moving_memory_still_stops_at_three_times_the_limit() {
-        // Long against the loop's 5 ms sleeps: a busy CI runner can stretch one sleep past a few
-        // tens of ms, which would read as "no progress" and stop an archive that is still moving.
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(false);
         reading.stage(Stage::Decode);
         reading.start("Runaway.f3d");
-        let began = Instant::now();
-        let mut bytes = 1u64 << 30;
-        // Memory grows past the progress mark every few ms, as a runaway allocation would.
-        let stopped = loop {
-            bytes += PROGRESS_BYTES;
-            reading.memory(bytes);
-            if let Some(design) = reading.stuck(limit) {
-                break (design, began.elapsed());
-            }
-            assert!(began.elapsed() < Duration::from_secs(5), "never stopped");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(stopped.0.as_deref(), Some("Runaway.f3d"));
-        assert!(stopped.1 >= limit * 3, "{:?}", stopped.1);
-        // A new design starts its own allowance.
+        reading.memory(1 << 30);
+        // Move only the stored clock: scheduling cannot masquerade as stalled memory.
+        reading.designs[0].1 = Instant::now() - limit * 2;
+        reading.memory((1 << 30) + PROGRESS_BYTES);
+        assert_eq!(reading.stuck(limit), None);
+        reading.designs[0].1 = Instant::now() - limit * 4;
+        reading.memory((1 << 30) + PROGRESS_BYTES * 2);
+        assert_eq!(reading.stuck(limit), Some(Some("Runaway.f3d".into())));
         reading.end("Runaway.f3d");
         reading.start("Next.f3d");
         assert_eq!(reading.stuck(limit), None);
 
-        // An archive's preparation before its first design, memory moving all the while, runs
-        // past the ceiling without being stopped (a 396 MB archive took 54 minutes); a single
-        // file's decode does not get that pass.
         for archive in [true, false] {
             let mut reading = Reading::new(archive);
             reading.stage(Stage::Decode);
-            let began = Instant::now();
-            let mut bytes = 1u64 << 30;
-            while began.elapsed() < limit * 4 {
-                bytes += PROGRESS_BYTES;
-                reading.memory(bytes);
-                if !archive && reading.stuck(limit).is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(
-                reading.stuck(limit).is_some(),
-                !archive,
-                "archive={archive}: {:?}",
-                began.elapsed()
-            );
+            reading.began = Instant::now() - limit * 4;
+            reading.memory(1 << 30);
+            reading.memory((1 << 30) + PROGRESS_BYTES);
+            assert_eq!(reading.stuck(limit).is_some(), !archive);
             if archive {
-                // Its first design gets the ceiling from the moment it starts.
                 reading.start("Heavy.f3d");
-                std::thread::sleep(limit * 3 + Duration::from_millis(10));
-                reading.memory(bytes + PROGRESS_BYTES);
+                reading.designs[0].1 = Instant::now() - limit * 4;
+                reading.memory((1 << 30) + PROGRESS_BYTES * 2);
                 assert_eq!(reading.stuck(limit), Some(Some("Heavy.f3d".into())));
             }
         }
@@ -1908,18 +1934,15 @@ mod left_out_tests {
 
     #[test]
     fn designs_read_at_once_keep_their_own_allowance() {
-        let limit = Duration::from_millis(250);
+        let limit = Duration::from_secs(60);
         let mut reading = Reading::new(true);
         reading.stage(Stage::Decode);
         reading.start("Slow.f3d");
-        std::thread::sleep(limit * 2);
-        // A design read alongside finishes: the slow one keeps its start and its name.
+        reading.designs[0].1 = Instant::now() - limit * 4;
         reading.start("Quick.f3d");
         reading.end("Quick.f3d");
-        std::thread::sleep(limit + Duration::from_millis(10));
         reading.progress();
         assert_eq!(reading.stuck(limit), Some(Some("Slow.f3d".into())));
-        // With every design finished, the archive is between designs again: no ceiling.
         reading.end("Slow.f3d");
         assert_eq!(reading.stuck(limit), None);
     }
@@ -1995,6 +2018,7 @@ mod output_kept_tests {
             output: output.to_path_buf(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2013,6 +2037,28 @@ mod output_kept_tests {
             ..ConvertOptions::default()
         };
         convert_isolated(program, job, &options, limits)
+    }
+
+    #[test]
+    fn temporary_folders_are_removed_after_a_worker_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("scratch-path");
+        let output = dir.path().join("out.sc");
+        let program = fake_child(
+            dir.path(),
+            &format!(
+                "printf '%s' \"$TMPDIR\" > \"$2\"\nmkdir \"$TMPDIR/unzip\"\n\
+                 printf private > \"$TMPDIR/unzip/member\"\n{WRITE_STAGE}\nsleep 30"
+            ),
+        );
+        let report = run_until_write_stage(&program, &job(&input, &output));
+        assert_eq!(report["ok"], false);
+        let scratch = std::fs::read_to_string(input).unwrap();
+        assert!(!scratch.is_empty());
+        assert!(
+            !Path::new(&scratch).exists(),
+            "worker scratch left: {scratch}"
+        );
     }
 
     /// The progress line a fake child prints when it reaches the write stage.
@@ -2152,6 +2198,7 @@ mod model_folder_tests {
             output: "board.solidcraft".into(),
             replace: false,
             requested: None,
+            planned_output: None,
             search: Default::default(),
         }];
         crate::batch::prepare_options(&mut jobs, &options);

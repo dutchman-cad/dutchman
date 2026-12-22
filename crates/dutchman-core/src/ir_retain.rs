@@ -46,6 +46,54 @@ topology_arenas!(
     procedural_curves,
 );
 
+/// Drops the shells that no kept body owns, with their faces, loops and coedges. A slice follows
+/// a reference from a feature into topology (a sketch drawn on a face of another component's
+/// body); the body itself is not followed, so the region, shell and faces would stay behind as a
+/// shell with no body, and a STEP restatement of the part would count it as one more body.
+pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
+    use std::collections::BTreeSet;
+    let bodies: BTreeSet<String> = topology
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str().to_owned())
+        .collect();
+    topology
+        .regions
+        .retain(|region| bodies.contains(region.body.as_str()));
+    let regions: BTreeSet<String> = topology
+        .regions
+        .iter()
+        .map(|region| region.id.as_str().to_owned())
+        .collect();
+    topology
+        .shells
+        .retain(|shell| regions.contains(shell.region.as_str()));
+    let shells: BTreeSet<String> = topology
+        .shells
+        .iter()
+        .map(|shell| shell.id.as_str().to_owned())
+        .collect();
+    topology
+        .faces
+        .retain(|face| shells.contains(face.shell.as_str()));
+    let faces: BTreeSet<String> = topology
+        .faces
+        .iter()
+        .map(|face| face.id.as_str().to_owned())
+        .collect();
+    topology
+        .loops
+        .retain(|boundary| faces.contains(boundary.face.as_str()));
+    let loops: BTreeSet<String> = topology
+        .loops
+        .iter()
+        .map(|boundary| boundary.id.as_str().to_owned())
+        .collect();
+    topology
+        .coedges
+        .retain(|coedge| loops.contains(coedge.owner_loop.as_str()));
+}
+
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
         #[cfg(test)]

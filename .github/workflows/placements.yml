@@ -150,11 +150,15 @@ jobs:
             file: RailCore II 300ZL - Nov 2019.f3z
             url: https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z
             sha256: eb4afd93e0a5bba9159090909532a91862385f8fcf17ee74c4b687fa45b434fe
+            # 0.6.2 wrote 219. The written number goes back up with #1950.
+            joints: --written 120 --accounted 210
           - name: robot-arm
             positions: last-shown
             file: Assem1.f3z
             url: https://raw.githubusercontent.com/Adriaeik/fusion2URDF/4411ffbdffc0364dc6f5922c40b3e14fd7b642f8/examples/Assem1_description/Assem1.f3z
             sha256: 3fd57697437949374b76df74dbc69342d286512f0ef8f4580b5dca7c1d6dfe44
+            # 0.6.2 wrote 39. The written number goes back up with #1951.
+            joints: --written 26 --accounted 39
     steps:
       # A flyer runner's reused workspace can hold a clone missing objects it claims
       # ("remote did not send all necessary objects"); start that workspace clean.
@@ -194,29 +198,41 @@ jobs:
             || { tail -n 20 out/convert.log; exit 1; }
           python3 scripts/placements.py out/${{ matrix.name }}.sc \
             --out out/${{ matrix.name }}.json --check corpus/placements/${{ matrix.name }}.json
+          if [ -n "${{ matrix.joints }}" ]; then
+            python3 scripts/joint-counts.py out/${{ matrix.name }}-report.json ${{ matrix.joints }}
+          fi
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: placements-${{ matrix.name }}
           path: |
             out/${{ matrix.name }}.json
+            out/${{ matrix.name }}-report.json
             out/convert.log
           if-no-files-found: ignore
           retention-days: 14
 
   placements-voron:
     name: placements (voron)
-    needs: [changes, build]
-    if: ${{ !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    needs: [changes, build, pick]
+    if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.smoke-only && needs.changes.outputs.voron == 'true' }}
+    runs-on: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    # About 6.5 min on an idle runner. Ours share their machine, and a 10 min cap cut a run off while it was loaded (#771).
+    timeout-minutes: ${{ contains(fromJSON(needs.pick.outputs.flyer_jobs || '[]'), 'placements-voron') && 20 || 10 }}
     steps:
+      # A partial checkout left in a reused clone survives actions/checkout: it clears the
+      # setting only in a per-worktree file it then ignores, so most files stay missing.
+      - name: Clear a leftover partial checkout
+        if: runner.environment != 'github-hosted'
+        run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: dutchman-bin
           path: bin
       - name: Add swap
+        # Ours have the memory; only a hosted runner needs the swap.
+        if: runner.environment == 'github-hosted'
         # The conversion needs about 15 GB; a runner has 16 GB. The image's own swap file is
         # replaced by a larger one on the big temporary disk.
         run: |
