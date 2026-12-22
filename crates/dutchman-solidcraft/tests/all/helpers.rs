@@ -247,7 +247,6 @@ fn two_body_shape_binder() -> dutchman_core::Model {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1907: a design with a second modeling root loses its editable history"]
 fn a_two_body_shape_binder_design_keeps_its_editable_history() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
@@ -275,11 +274,11 @@ fn shape_binder_source_plane_is_carried_in_the_attached_sketch() {
     // declining the independent solid recipe, rather than joining the timelines.
     let mut report = Report::default();
     let mapping = dutchman_solidcraft::mapped_history(&model, &mut report);
-    assert!(mapping
-        .features
-        .as_ref()
-        .unwrap_err()
-        .contains("multiple modeling timelines"));
+    assert!(
+        mapping.features.is_ok(),
+        "{:?}",
+        mapping.features.as_ref().err()
+    );
     let helper = mapping
         .outcomes
         .iter()

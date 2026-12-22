@@ -284,6 +284,10 @@ If one part alone is too large, simplify it in the source application and conver
 converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 
+A design can hold several modeling timelines, such as two bodies built side by side. Dutchman keeps the
+first one editable and imports the shapes of the others beside it, on SolidCraft 0.60 and newer. A step
+that uses another timeline's result stops the history there, with the reason in the report.
+
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted

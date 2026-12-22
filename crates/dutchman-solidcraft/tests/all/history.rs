@@ -33263,3 +33263,85 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+// Synthetic roots share a solved profile, but never a body-building recipe.
+fn two_pad_roots(consumer: bool) -> Model {
+    let model = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let primary = wire["design"]["containers"][0]["value"]["id"].clone();
+    let mut pad = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f.pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("extrude")
+        })
+        .unwrap()
+        .clone();
+    pad["id"] = json!("synthetic:design:feature#other");
+    pad["name"] = json!("Other pad");
+    // Give the independent pad its own profile identities and owner.
+    let copy = |value: &Value| -> Value {
+        serde_json::from_str(
+            &value
+                .to_string()
+                .replace("f3d:model:sketch", "synthetic:other:sketch"),
+        )
+        .unwrap()
+    };
+    for arena in ["sketches", "sketch_entities", "sketch_constraints"] {
+        let mut copied: Vec<Value> = wire["design"][arena]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(copy)
+            .collect();
+        for row in &mut copied {
+            if arena == "sketches" {
+                row["owner"] = json!("synthetic:design:feature#other");
+            }
+        }
+        wire["design"][arena].as_array_mut().unwrap().extend(copied);
+    }
+    pad = copy(&pad);
+    if consumer {
+        pad["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+            "kind":"apply", "op":{"kind":"join"},
+            "targets":{"kind":"selected", "at":{"kind":"input"},
+                "picks":{"kind":"named", "value":[{"target":{"kind":"body",
+                    "value":wire["geometry"]["bodies"][0]["id"]}}]}}});
+    }
+    wire["design"]["features"].as_array_mut().unwrap().push(pad);
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "kind":"ordered", "value":{"id":"synthetic:design:container#other", "kind":"body",
+        "members":[{"kind":"feature","value":"synthetic:design:feature#other"}],
+        "folders":[],"rollback":{"kind":"end"}}}));
+    wire["design"]["scopes"][0]["roots"] = json!([primary, "synthetic:design:container#other"]);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn two_roots_keep_only_the_first_pad() {
+    let _integration_test = crate::parallel_test();
+    for consumer in [false, true] {
+        let model = two_pad_roots(consumer);
+        let mapped = dutchman_solidcraft::mapped_history(&model, &mut Report::default());
+        let features = mapped.features.unwrap();
+        assert_eq!(
+            features.iter().filter(|f| f["type"] == "extrude").count(),
+            1
+        );
+        assert!(mapped
+            .outcomes
+            .iter()
+            .any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
+    }
+}
