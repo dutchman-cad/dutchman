@@ -661,6 +661,14 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         if let Some((name, _)) = options.iter().find(|(name, option)| {
             !(by_plane && key == "source_settings" && extends_plane(name, option))
         }) {
+            if key == "source_settings" && name == EXTEND_TOOL {
+                return Err(if by_plane {
+                    "its \"Extend Splitting Tool\" setting is not supported yet: it is not simply on or off; set it to one of the two in Fusion and convert again"
+                } else {
+                    "splitting by anything but a plane with an \"Extend Splitting Tool\" setting is not supported yet; split by a construction plane in Fusion and convert again"
+                }
+                .into());
+            }
             return Err(format!("split {key} is not supported yet: {name}"));
         }
     }
@@ -804,10 +812,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     Ok(json!({"kind":label,"value":mapped}))
 }
 
+/// Fusion's "Extend Splitting Tool", as cadmpeg names it.
+const EXTEND_TOOL: &str = "f3d:extend_splitting_tool";
+
 /// Whether the source setting `name` only says that a plane tool is extended. A plane has no
 /// end, so the setting changes nothing there: Fusion splits alike with it on and off.
 fn extends_plane(name: &str, option: &Value) -> bool {
-    name == "f3d:extend_splitting_tool"
+    name == EXTEND_TOOL
         && kind(option) == Some("bool")
         && super::json::literal(payload(option)).is_some_and(Value::is_boolean)
 }

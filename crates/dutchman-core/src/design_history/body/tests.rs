@@ -218,10 +218,15 @@ fn a_split_that_states_anything_else_is_refused_by_name() {
         ),
     ] {
         let why = refusal(&|split| split["source_settings"] = json!({option: value}));
-        assert!(
-            why.contains("source_settings") && why.contains(option),
-            "{why}"
-        );
+        if option == "f3d:other" {
+            assert!(
+                why.contains("source_settings") && why.contains(option),
+                "{why}"
+            );
+        } else {
+            assert!(why.contains("set it to one of the two"), "{why}");
+            assert!(!why.contains(option), "{why}");
+        }
         let why = refusal(&|split| {
             split["source_settings"] = json!({});
             split["native_options"] = json!({option: value});
@@ -270,7 +275,9 @@ fn a_split_that_states_anything_else_is_refused_by_name() {
     operation["value"]["source_settings"] =
         fusion_split("body", "bodies", datum_target(), true)["value"]["source_settings"].clone();
     let why = normalize(&operation).unwrap_err();
-    assert!(why.contains("f3d:extend_splitting_tool"), "{why}");
+    assert!(why.contains("\"Extend Splitting Tool\""), "{why}");
+    assert!(why.contains("split by a construction plane"), "{why}");
+    assert!(!why.contains("f3d:"), "{why}");
 }
 
 /// A Fusion split by a face, as cadmpeg states it: every piece kept, the extension beside the
