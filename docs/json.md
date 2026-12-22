@@ -1429,7 +1429,7 @@ it contains paths and full reports, so keep it private.
 
 For example (the build version and identity values are illustrative):
 
-```json
+```jsonl
 {"dutchman":"0.1.0","journal":2,"file":"/library/part.f3d\u007c128\u007c1700000000000000000","report":{"schema":"dutchman.convert/1","ok":false,"input":{"path":"/library/part.f3d"},"error":{"message":"Conversion is not supported yet"},"elapsed_ms":1}}
 ```
 

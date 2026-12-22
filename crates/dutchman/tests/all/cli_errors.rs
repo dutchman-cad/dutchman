@@ -143,8 +143,8 @@ fn unwritable_output_folder_explains_recovery() {
     check(
         result,
         1,
-        "out.solidcraft",
-        "Check file and folder permissions",
+        "cannot write to output folder",
+        "choose a writable output folder",
     );
     assert!(!output.exists());
 }
