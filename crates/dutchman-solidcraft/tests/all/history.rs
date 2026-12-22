@@ -33337,3 +33337,66 @@ fn solidcraft_builds_both_material_sides_of_an_open_l_cut() {
             .contains("extension and boundary lines are helper lines")));
     }
 }
+
+#[test]
+fn solidcraft_verifies_both_sides_when_open_extensions_meet_outside_the_body() {
+    let Some(cli) = solidcraft() else { return };
+    for (side, ring, expected) in [
+        ("left", vec![[0.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 500.0),
+        ("right", vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], 500.0),
+    ] {
+        let base = cube_with_history(10.0, whole_sketch(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+        let m = &mut wire["model"];
+        m["parameters"] = json!([]);
+        m["sketch_constraints"] = json!([]);
+        let profile = "synthetic:open:sketch#profile";
+        for (i, (a, b)) in [
+            ([2.0, 2.0], [0.0, 0.0]),
+            ([0.0, 0.0], [10.5, 0.0]),
+            ([10.5, 0.0], [10.5, 2.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut curve = line(100 + i as u32, a, b);
+            curve["sketch"] = json!(profile);
+            m["sketch_entities"].as_array_mut().unwrap().push(curve);
+        }
+        m["sketches"].as_array_mut().unwrap().push(json!({"id":profile,"name":"Open profile",
+            "placement":{"kind":"resolved","frame":{"origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}},"profiles":[]}));
+        m["features"].as_array_mut().unwrap().extend([
+            json!({"id":"synthetic:open:feature#sketch","ordinal":2,"name":"Open sketch","suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":profile}}}}}),
+            json!({"id":"synthetic:open:feature#cut","ordinal":3,"name":"Open cut","suppressed":false,"dependencies":[],"outputs":[],"source_properties":{},"source_content":[],"definition":{"kind":"operation","value":{"kind":"extrude","value":{"profile":{"kind":"planar","value":{"kind":"sketch","value":profile}},"direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},"op":"cut","extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}}}}}}),
+        ]);
+        let final_model = with_prism_body(cube_model(&wire), &ring, 0.0, 10.0, |p| p);
+        let mut wire = serde_json::to_value(&final_model.ir).unwrap();
+        let cut = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == "Open cut")
+            .unwrap();
+        cut["definition"]["operation"]["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ..final_model
+        };
+        let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{report:?}"
+        );
+        let got = volumes(&cli, &bytes);
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - expected).abs() < 1e-3, "{side}: {got:?}");
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_no_internal_history_keys(&document);
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("extension and boundary lines are helper lines")));
+    }
+}

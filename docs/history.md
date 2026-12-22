@@ -1004,3 +1004,9 @@ Extrudes require blind, symmetric, or through-all limits. Intersections, thin ou
 sheet outputs, tapers, next limits, face limits, mixed selections, and sketches on
 different planes retain the original geometry with a reason. This is shared
 history projection and does not add native selection decoding.
+
+When the two tangent extensions of one open chain meet, their meeting point can
+close the cut. The stated material side selects the enclosed region or its
+complement. The rebuilt cut must agree with the stored result of the step. When the
+file stores no result there, the meeting point must lie outside the measured body
+before the cut. Otherwise the original geometry stays, with a reason.

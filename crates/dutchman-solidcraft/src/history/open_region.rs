@@ -203,11 +203,13 @@ struct Chain {
     end: f64,
 }
 
+/// The closed region of an open profile, and the point where its two extensions meet when that
+/// point closes it.
 pub(super) fn enclose(
     entities: &[Value],
     corners: [P; 4],
     side: Option<&str>,
-) -> Result<Vec<Value>, String> {
+) -> Result<(Vec<Value>, Option<P>), String> {
     let left = match side {
         Some("left") => true,
         Some("right") => false,
@@ -335,6 +337,32 @@ pub(super) fn enclose(
                 .into(),
         );
     }
+    // Only the two ends of a single chain can close at their meeting point.
+    // Other crossings still go through the ordinary intersection refusal below.
+    let mut crossing_loop = None;
+    if chains.len() == 1 {
+        let chain = chains.first_mut().ok_or("an open chain is empty")?;
+        let begin = chain.curves.first().ok_or("an open chain is empty")?;
+        let end = chain.curves.last().ok_or("an open chain is empty")?;
+        let hits = intersections(begin, end);
+        if hits.len() == 1 {
+            let meeting = *hits.first().ok_or("an open chain has no meeting point")?;
+            if near(meeting, begin.b) || near(meeting, end.a) {
+                return Err(
+                    "an open profile extension meets a source endpoint; not supported yet".into(),
+                );
+            }
+            let first = line(meeting, begin.b, entities.len());
+            let last = line(end.a, meeting, entities.len() + 1);
+            if let Some(c) = chain.curves.first_mut() {
+                *c = first;
+            }
+            if let Some(c) = chain.curves.last_mut() {
+                *c = last;
+            }
+            crossing_loop = Some(meeting);
+        }
+    }
     for (i, a) in chains.iter().enumerate() {
         for (j, b) in chains.iter().enumerate().skip(i) {
             for (u, c) in a.curves.iter().enumerate() {
@@ -344,6 +372,13 @@ pub(super) fn enclose(
                     }
                     let hits = intersections(c, d);
                     let adjacent = i == j && v == u + 1;
+                    if crossing_loop.is_some()
+                        && u == 0
+                        && v + 1 == a.curves.len()
+                        && hits.iter().all(|p| near(*p, c.a) && near(*p, d.b))
+                    {
+                        continue;
+                    }
                     if hits
                         .iter()
                         .any(|p| !adjacent || !near(*p, c.b) || !near(*p, d.a))
@@ -360,6 +395,42 @@ pub(super) fn enclose(
                 }
             }
         }
+    }
+    if crossing_loop.is_some() {
+        let chain = chains.first().ok_or("an open chain is empty")?;
+        // Signed area includes the circular segment, so an arc endpoint uses
+        // the same material-side rule as a line endpoint.
+        let area: f64 = chain
+            .curves
+            .iter()
+            .map(|c| {
+                let chord = cross(c.a, c.b);
+                if let Some((_, r, s, e)) = c.arc {
+                    chord + r * r * ((e - s) - (e - s).sin())
+                } else {
+                    chord
+                }
+            })
+            .sum();
+        if !area.is_finite() || area.abs() <= EPS * EPS {
+            return Err(
+                "an open profile crossing has no resolved enclosed area; not supported yet".into(),
+            );
+        }
+        let mut rows: Vec<Value> = chain.curves.iter().map(|c| c.row.clone()).collect();
+        if left != (area > 0.0) {
+            for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
+                let mut edge = line(*a, *b, rows.len());
+                if let Some(fields) = edge.row.as_object_mut() {
+                    fields.insert(
+                        "id".into(),
+                        json!(format!("outside-boundary-{}", rows.len())),
+                    );
+                }
+                rows.push(edge.row);
+            }
+        }
+        return Ok((rows, crossing_loop));
     }
     // A kept rectangle interval must be in the closing boundary of every chain.
     let closing = |chain: &Chain, t: f64| {
@@ -435,13 +506,68 @@ pub(super) fn enclose(
     if !near(p, origin) {
         return Err(ambiguous.into());
     }
-    Ok(result)
+    Ok((result, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn enclose(rows: &[Value], corners: [P; 4], side: Option<&str>) -> Result<Vec<Value>, String> {
+        super::enclose(rows, corners, side).map(|(rows, _)| rows)
+    }
     const BOX: [P; 4] = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    fn assert_crossing_sides(rows: &[Value], expected: f64) {
+        for (side, complement) in [("left", false), ("right", true)] {
+            let result = enclose(rows, BOX, Some(side)).unwrap();
+            let rectangle = result
+                .iter()
+                .filter(|r| r["id"].as_str().unwrap().starts_with("outside-boundary-"))
+                .count();
+            assert_eq!(rectangle, if complement { 4 } else { 0 });
+            let curves: Vec<_> = result
+                .iter()
+                .take(result.len() - rectangle)
+                .map(|r| Curve::read(r).unwrap())
+                .collect();
+            assert!(near(curves.first().unwrap().a, curves.last().unwrap().b));
+            let area: f64 = curves
+                .iter()
+                .map(|c| {
+                    cross(c.a, c.b)
+                        + c.arc
+                            .map_or(0.0, |(_, r, s, e)| r * r * ((e - s) - (e - s).sin()))
+                })
+                .sum::<f64>()
+                / 2.0;
+            assert!((area - expected).abs() < EPS);
+        }
+    }
+    #[test]
+    fn meeting_line_extensions_preserve_both_material_sides() {
+        let rows = vec![
+            line([-1.0, 0.0], [-2.0, 1.0], 0).row,
+            line([-2.0, 1.0], [2.0, 1.0], 1).row,
+            line([2.0, 1.0], [1.0, 0.0], 2).row,
+        ];
+        // The directed loop is clockwise; reversing the chain swaps the sides.
+        let reversed: Vec<_> = rows
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, r)| {
+                let c = Curve::read(r).unwrap();
+                line(c.b, c.a, i).row
+            })
+            .collect();
+        assert_crossing_sides(&reversed, 4.0);
+    }
+    #[test]
+    fn meeting_arc_tangents_preserve_both_material_sides() {
+        let arc = json!({"id":"arc","geometry":{"kind":"arc",
+            "center":{"u":0.0,"v":0.0},"radius":1.0,
+            "start_angle":0.0,"end_angle":3.0 * std::f64::consts::FRAC_PI_2}});
+        assert_crossing_sides(&[arc], 1.0 + 3.0 * std::f64::consts::PI / 4.0);
+    }
     #[test]
     fn l_chain_sides_partition_the_rectangle() {
         let rows = vec![
@@ -507,12 +633,14 @@ mod tests {
     fn extensions_reversed_curves_and_mixed_loops_are_refused() {
         let crossing = vec![
             line([-1.0, 0.0], [-2.0, 1.0], 0).row,
-            line([-2.0, 1.0], [2.0, 1.0], 1).row,
+            line([-2.0, 1.0], [2.0, -1.0], 1).row,
+            line([2.0, -1.0], [-2.0, -1.0], 3).row,
+            line([-2.0, -1.0], [2.0, 1.0], 4).row,
             line([2.0, 1.0], [1.0, 0.0], 2).row,
         ];
         assert!(enclose(&crossing, BOX, Some("left"))
             .unwrap_err()
-            .contains("extension crosses"));
+            .contains("cross"));
         let reversed = vec![
             line([-1.0, 0.0], [0.0, 0.0], 0).row,
             line([1.0, 1.0], [0.0, 0.0], 1).row,

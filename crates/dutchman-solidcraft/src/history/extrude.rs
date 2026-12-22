@@ -1817,8 +1817,9 @@ fn enclosed_sketch_side(
         [high_u + pad, high_v + pad],
         [low_u - pad, high_v + pad],
     ];
+    let mut meeting = None;
     if let Some(side) = open_side {
-        entities = super::open_region::enclose(&entities, corners, side.as_str())?;
+        (entities, meeting) = super::open_region::enclose(&entities, corners, side.as_str())?;
     } else {
         for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
             let [u, v] = *a;
@@ -1835,9 +1836,28 @@ fn enclosed_sketch_side(
     }
     let (mut copy, mapped) =
         super::sketch::synthesized(id, "Outside cut region", frame, &entities)?;
-    let selection = source
-        .filter(|_| open_side.is_none())
-        .and_then(|row| super::profile::outside_selection(row, &entities, &mapped));
+    let crossing_source = json!({"profiles": [entities.iter()
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .filter(|id| !id.starts_with("outside-boundary-"))
+        .map(|id| json!({"entity": id, "reversed": false}))
+        .collect::<Vec<_>>() ]});
+    let complement = open_side.is_some()
+        && entities.iter().any(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("outside-boundary-"))
+        });
+    let selection = if complement {
+        Some(
+            super::profile::outside_selection(&crossing_source, &entities, &mapped).ok_or(
+                "an open profile crossing has no resolved complementary region; not supported yet",
+            )?,
+        )
+    } else {
+        source
+            .filter(|_| open_side.is_none())
+            .and_then(|row| super::profile::outside_selection(row, &entities, &mapped))
+    };
     if let Some(fields) = copy.as_object_mut() {
         if let Some(selection) = selection {
             fields.insert(OUTSIDE_PROFILES.to_owned(), selection);
@@ -1855,6 +1875,9 @@ fn enclosed_sketch_side(
     if let Some(side) = open_side {
         if let Some(bounds) = copy.get_mut(OUTSIDE_BOUNDS).and_then(Value::as_object_mut) {
             bounds.insert("open_side".to_owned(), side.clone());
+            if let Some(meeting) = meeting {
+                bounds.insert("meeting".to_owned(), json!(meeting));
+            }
         }
     }
     Ok(copy)
@@ -2025,6 +2048,9 @@ pub(crate) fn rebuild_outside(
         None,
         bounds.get("open_side"),
     )?;
+    let crossing_selection = copy
+        .as_object_mut()
+        .and_then(|fields| fields.remove(OUTSIDE_PROFILES));
     let bounds = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_BOUNDS))
@@ -2046,6 +2072,12 @@ pub(crate) fn rebuild_outside(
         .get_mut(at)
         .and_then(Value::as_object_mut)
         .ok_or(refused)?;
+    if bounds.get("open_side").is_some() {
+        cut.insert(
+            "profiles".to_owned(),
+            crossing_selection.unwrap_or_else(|| json!({"type":"all"})),
+        );
+    }
     cut.insert(OUTSIDE_BOUNDS.to_owned(), bounds);
     Ok(())
 }
@@ -2120,6 +2152,33 @@ mod measured_outside_tests {
 mod open_cut_tests {
     use super::*;
 
+    #[test]
+    fn crossing_complement_uses_a_hole_selection() {
+        let arc = json!({"id":"arc","geometry":{"kind":"arc",
+            "center":{"u":0.0,"v":0.0},"radius":1.0,
+            "start_angle":0.0,"end_angle":3.0 * std::f64::consts::FRAC_PI_2}});
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let region = enclosed_sketch_side(
+            1,
+            frame,
+            vec![arc],
+            vec![[-3.0; 3], [3.0; 3]],
+            0.01,
+            None,
+            Some(&json!("right")),
+        )
+        .unwrap();
+        let selection = &region[OUTSIDE_PROFILES];
+        let meeting: [f64; 2] =
+            serde_json::from_value(region[OUTSIDE_BOUNDS]["meeting"].clone()).unwrap();
+        assert!((meeting[0] - 1.0).abs() < 1e-9 && (meeting[1] + 1.0).abs() < 1e-9);
+        assert_eq!(selection["type"], "whole_boundaries");
+        assert_eq!(selection["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            selection["profiles"][0]["holes"].as_array().unwrap().len(),
+            1
+        );
+    }
     #[test]
     fn full_l_cut_row_maps_and_rebuilds_after_body_growth() {
         let entities = vec![
