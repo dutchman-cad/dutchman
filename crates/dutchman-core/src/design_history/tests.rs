@@ -4465,7 +4465,7 @@ fn design_history_body_free_markers_are_explicit() {
 #[test]
 fn design_history_coordinate_axis_reference_is_named_unless_resolved() {
     let frame = feature(1, "Frame", native("f3d:CoordinateSystem"));
-    let features = [(feature_id(1), frame)].into_iter().collect();
+    let features = [(feature_id(1), &frame)].into_iter().collect();
     let mut axis = json!({"inputs":[{"kind":"datum","value":{"feature":feature_id(1)}}],
         "after":[],"resolved_in":{}});
     assert!(super::unresolved_body_free_reference(&axis, &features)

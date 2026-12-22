@@ -4603,10 +4603,14 @@ mod only_body_tests {
             plan.positions.insert(id.into(), at);
             plan.owners.insert(id.into(), Some(owner.into()));
         }
-        plan.features
-            .insert("seed".into(), solid(json!({"kind":"new_body"})));
-        plan.features
-            .insert("between".into(), step(json!({"kind":"sketch"})));
+        plan.features.insert(
+            "seed".into(),
+            Box::leak(Box::new(solid(json!({"kind":"new_body"})))),
+        );
+        plan.features.insert(
+            "between".into(),
+            Box::leak(Box::new(step(json!({"kind":"sketch"})))),
+        );
         plan.final_solids = 1;
         plan
     }
@@ -4733,7 +4737,8 @@ mod only_body_tests {
             json!({"definition":{"operation":{"kind":"extrude"}}}),
         ] {
             let mut plan = part();
-            plan.features.insert("between".into(), between);
+            plan.features
+                .insert("between".into(), Box::leak(Box::new(between)));
             assert_eq!(refused(&plan), UNIDENTIFIED_TARGET);
         }
         // A stored input state decides instead.
@@ -4755,8 +4760,10 @@ mod only_body_tests {
         assert_eq!(extrude_op(&join, "consumer", &plan), Ok("new_body"));
         assert_eq!(only_body(&join, "consumer", &plan), Some(OnlyBody::First));
         // The other component only holds a sketch.
-        plan.features
-            .insert("seed".into(), step(json!({"kind":"sketch"})));
+        plan.features.insert(
+            "seed".into(),
+            Box::leak(Box::new(step(json!({"kind":"sketch"})))),
+        );
         assert_eq!(only_body(&join, "consumer", &plan), None);
         // The other components are not in a part cut out of the design.
         plan.split_out = true;
@@ -4851,7 +4858,7 @@ mod timeline_body_tests {
         {
             plan.positions.insert(id.clone(), at);
             plan.owners.insert(id.clone(), None);
-            plan.features.insert(id, row);
+            plan.features.insert(id, Box::leak(Box::new(row)));
         }
         plan
     }
@@ -4951,7 +4958,8 @@ mod sole_extrude_tests {
         .unwrap();
         for (at, (id, row)) in steps.iter().enumerate() {
             plan.positions.insert((*id).to_owned(), at);
-            plan.features.insert((*id).to_owned(), row.clone());
+            plan.features
+                .insert((*id).to_owned(), Box::leak(Box::new(row.clone())));
         }
         sole_earlier_extrude("shell", &plan).map(str::to_owned)
     }

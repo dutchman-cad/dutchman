@@ -1093,7 +1093,7 @@ impl<'a> StateIndex<'a> {
         if records.bodies.is_empty()
             || records.bodies.len() > SAMPLED_EDGES
             || records.faces.len() > SAMPLED_EDGES
-            || state.name_count > SAMPLED_EDGES
+            || state.state.names().len() > SAMPLED_EDGES
         {
             return None;
         }

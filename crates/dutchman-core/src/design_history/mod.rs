@@ -2315,7 +2315,7 @@ pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Valu
 /// helper must otherwise be refused by its consumer, rather than cutting at the helper.
 fn unresolved_body_free_reference(
     value: &Value,
-    features: &BTreeMap<String, Value>,
+    features: &BTreeMap<String, &Value>,
 ) -> Option<String> {
     match value {
         Value::String(id) => {

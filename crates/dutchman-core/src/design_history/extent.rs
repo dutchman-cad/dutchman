@@ -484,7 +484,6 @@ fn pinned_plane(
 
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
-#[cfg(test)]
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     // Check the inventory before inspecting selections or walking any state.
     if states.len() > 10_000 {

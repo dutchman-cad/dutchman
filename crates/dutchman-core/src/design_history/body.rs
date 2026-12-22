@@ -892,6 +892,7 @@ fn named_with_resolved_native(
         } else if !seen.insert(id.to_owned()) {
             return Err("its body selection repeats a body".into());
         }
+        out.push(id.to_owned());
     }
     Ok(out)
 }

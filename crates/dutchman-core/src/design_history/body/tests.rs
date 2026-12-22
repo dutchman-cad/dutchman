@@ -438,8 +438,10 @@ fn a_split_by_a_face_uses_its_input_topology_and_is_refused_when_partly_read() {
         json!(["test:model:face#tool"])
     );
 
-    plan.features
-        .insert("split".into(), json!({"id":"split","unstated":"members"}));
+    plan.features.insert(
+        "split".into(),
+        Box::leak(Box::new(json!({"id":"split","unstated":"members"}))),
+    );
     assert!(project(&operation, "split", &plan, &sketches, &binder)
         .unwrap_err()
         .contains("part of its split is not read"));
@@ -504,7 +506,9 @@ fn a_split_depends_on_its_plane_and_refuses_another_components() {
     let mut plan = Plan::new(&design).unwrap();
     plan.features.insert(
         plane.into(),
-        json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        Box::leak(Box::new(
+            json!({"id":plane,"definition":{"operation":{"kind":"datum","value":{}}}}),
+        )),
     );
     plan.input_topologies =
         vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
@@ -530,8 +534,10 @@ fn a_split_depends_on_its_plane_and_refuses_another_components() {
         .insert("split".into(), Some("test:model:component#other".into()));
     assert!(project(&operation, "split", &plan, &sketches, &binder).is_ok());
 
-    plan.features
-        .insert("split".into(), json!({"id":"split","unstated":"members"}));
+    plan.features.insert(
+        "split".into(),
+        Box::leak(Box::new(json!({"id":"split","unstated":"members"}))),
+    );
     assert!(project(&operation, "split", &plan, &sketches, &binder)
         .unwrap_err()
         .contains("part of its split is not read"));
