@@ -53,6 +53,7 @@ def pinned_rev(cargo_toml):
 FEWER_STEPS = (
     "**This build rebuilds fewer shape steps than Dutchman 0.6.2** (extrudes, holes, fillets). More\n"
     "parts arrive as finished shapes without editable steps. For editable history, use 0.6.2.\n\n"
+    "**Some SolidWorks and NX parts are refused; 0.6.2 opens them.**\n\n"
 )
 
 
