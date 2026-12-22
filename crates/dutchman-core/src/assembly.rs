@@ -7100,12 +7100,14 @@ mod tests {
                 .find(|part| part.name == name)
                 .unwrap()
                 .ir;
-            let position = serde_json::from_value(after(n)).unwrap();
+            let state = cadmpeg_ir::design::refs::Evaluated::State(
+                serde_json::from_value(after(n)).unwrap(),
+            );
             let row = part
                 .design
                 .evaluations
                 .iter()
-                .find(|row| row.of == cadmpeg_ir::design::refs::Evaluated::State(position))
+                .find(|row| row.of == state)
                 .unwrap_or_else(|| panic!("{name} holds no state after step {n}"));
             let records = part
                 .resolved_evaluation_state(
