@@ -489,7 +489,9 @@ rebuilt faces (same plane, same area, every boundary edge on it and named for it
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. A face it cannot find exactly once, an edge that is
+proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
+plane parallel to the face starts on that plane whichever side the sketch was first written on:
+its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
 without edge geometry for the face, a direction of its own, unresolved object ends or starts, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
@@ -499,8 +501,8 @@ SolidCraft CLI to replay the history, the extrude waits for one like a blend doe
 On SolidCraft 0.52 and newer, face profiles can end at a resolved face or parallel work plane
 and start from a resolved face. A start at a parallel plane is a start offset, on every target.
 Object travel and plane start offsets stay in world space when replay mirrors the profile
-sketch. An object end after a starting face with an offset, and body targets with multiple
-candidate faces, remain unsupported.
+sketch. An object end after a starting face with an offset, object ends that need the two sides
+written as two features, and body targets with multiple candidate faces remain unsupported.
 
 ### Draft history
 

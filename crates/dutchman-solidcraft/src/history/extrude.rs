@@ -27,9 +27,6 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
 
-/// Object geometry stays fixed when replay mirrors the profile sketch.
-pub(super) const OBJECT_FRAME: &str = "_face_object_frame";
-
 /// Maps an extrude feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -173,6 +170,20 @@ pub(crate) fn map(
     if split_extent(definition, forward)
         && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
     {
+        // The two halves share one face sketch, whose side the replay proves once.
+        let object_end = ["/extent/first", "/extent/second"].iter().any(|side| {
+            definition
+                .pointer(side)
+                .and_then(|side| side.pointer("/termination/kind"))
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "to_face" | "to_shape" | "to_plane"))
+        });
+        if face_profile && object_end {
+            return Err(
+                "an extrude of a face to or from an object on two sides is not supported yet"
+                    .to_owned(),
+            );
+        }
         return map_split(feature, definition, ctx, preceding);
     }
     let mut reduced_definition = definition.clone();
@@ -413,10 +424,23 @@ pub(crate) fn map(
             .zip(sketch.normal)
             .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
             .sum();
+        // The plane's distance turns with the sketch normal, the base does not: it is part of
+        // the span, which follows the face's outward side.
+        let mirrored = base - offset;
         let offset = offset + base;
         if offset.abs() > 1e-9 || same_side.is_some() {
             start_height = offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            // A face's sketch is written on a side the replay has yet to confirm.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face_profile && face.sketch == sketch_feature)
+            {
+                face.mirrored_start = Some(mirrored);
+            }
         }
     }
     let mut slanted_start = false;
@@ -450,8 +474,6 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
-    // The end's side is read from world geometry here, not from the profile normal.
-    let mut world_side = false;
     if object_frame {
         if let Some(point) = extent.get("to").or_else(|| extent.get(PLANE_END)) {
             // The start offset follows the true travel, which only the replay settles.
@@ -463,7 +485,6 @@ pub(crate) fn map(
                         .to_owned(),
                 );
             }
-            world_side = true;
             let point = v3(Some(point))
                 .or_else(|| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
                 .ok_or("its terminating object point is malformed")?;
@@ -484,6 +505,16 @@ pub(crate) fn map(
                 "direction".to_owned(),
                 json!(if travel > 0.0 { "positive" } else { "negative" }),
             );
+            // The end stays where it is when the replay mirrors the face's sketch.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face.sketch == sketch_feature)
+            {
+                face.world_side = true;
+            }
         }
     }
     if let Some(plane) = extent.remove(PLANE_END) {
@@ -648,16 +679,6 @@ pub(crate) fn map(
             fields.insert("curves".to_owned(), json!(curves));
         }
     }
-    if object_frame {
-        if let Some(fields) = out.as_object_mut() {
-            let offset =
-                definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_plane");
-            fields.insert(
-                OBJECT_FRAME.to_owned(),
-                json!({"offset": offset, "base": base, "terminal": world_side}),
-            );
-        }
-    }
     if outside_proof {
         let targets = definition
             .get("targets")
@@ -717,53 +738,6 @@ pub(crate) fn map(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(out)
-}
-
-/// Keep world-space starts and travel unchanged when the face sketch is mirrored.
-pub(super) fn mirror_object_extent(feature: &mut Value) {
-    if feature.get(OBJECT_FRAME).is_none() {
-        return;
-    }
-    let offset_frame = feature
-        .pointer("/_face_object_frame/offset")
-        .and_then(Value::as_bool)
-        == Some(true);
-    let terminal = feature
-        .pointer("/_face_object_frame/terminal")
-        .and_then(Value::as_bool)
-        == Some(true);
-    let frame_base = number(feature.pointer("/_face_object_frame/base")).unwrap_or(0.0);
-    if let Some(extent) = feature.get_mut("extent").and_then(Value::as_object_mut) {
-        if let Some(direction) = extent
-            .get("direction")
-            .and_then(Value::as_str)
-            .filter(|_| terminal)
-        {
-            let flipped = match direction {
-                "positive" => "negative",
-                "negative" => "positive",
-                _ => direction,
-            };
-            extent.insert("direction".to_owned(), json!(flipped));
-        }
-        if let Some(offset) = extent
-            .get("start_offset")
-            .and_then(Value::as_str)
-            .filter(|_| offset_frame)
-        {
-            // Only the plane's height changes sign; `base` runs along the profile normal.
-            let base = frame_base;
-            let flipped = offset
-                .strip_suffix(" mm")
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|_| base != 0.0)
-                .map_or_else(
-                    || super::revolve::negated(offset),
-                    |value| mm(2.0 * base - value),
-                );
-            extent.insert("start_offset".to_owned(), json!(flipped));
-        }
-    }
 }
 
 /// Only split cases the single-feature writer previously refused. Keep all existing
@@ -1520,6 +1494,31 @@ pub(super) fn look(color: &Value) -> Option<Value> {
     }))
 }
 
+/// Turns the travel of an extrude whose sketch the replay has mirrored but whose end is a
+/// fixed point or plane in the model.
+pub(super) fn turn_travel(feature: &mut Value) {
+    let Some(direction) = feature.pointer_mut("/extent/direction") else {
+        return;
+    };
+    match direction.as_str() {
+        Some("positive") => *direction = json!("negative"),
+        Some("negative") => *direction = json!("positive"),
+        _ => {}
+    }
+}
+
+/// Restates the start offset of every extrude of the sketch `sketch`, which the replay has
+/// mirrored (the two sides of a split extrude share one sketch).
+pub(super) fn restate_start(features: &mut [Value], sketch: u64, offset: f64) {
+    for extent in features
+        .iter_mut()
+        .filter(|feature| feature.get("sketch").and_then(Value::as_u64) == Some(sketch))
+        .filter_map(|feature| feature.get_mut("extent")?.as_object_mut())
+    {
+        extent.insert("start_offset".to_owned(), json!(mm(offset)));
+    }
+}
+
 /// A length as a SolidCraft expression.
 fn mm(length: f64) -> String {
     format!("{} mm", super::helpers::clean(length))
@@ -2172,27 +2171,14 @@ mod normal_object_offset_tests {
     }
 
     #[test]
-    fn object_offset_mirror_keeps_the_side_base() {
-        let mut feature = json!({"_face_object_frame":{"offset":true,"base":2.0,"terminal":false},
-            "extent":{"direction":"positive","start_offset":"5 mm"}});
-        mirror_object_extent(&mut feature);
-        assert_eq!(feature["extent"]["start_offset"], mm(-1.0));
-        assert_eq!(feature["extent"]["direction"], "positive");
-    }
-
-    #[test]
-    fn object_offset_mirror_preserves_world_frame() {
-        let mut feature = json!({"_face_object_frame":{"offset":true,"terminal":true},
-            "extent":{"direction":"positive","start_offset":"3 mm","to":[0.0,0.0,12.0]}});
-        mirror_object_extent(&mut feature);
+    fn object_offset_mirror_turns_only_the_travel() {
+        let mut feature = json!({"extent":{"direction":"positive","start_offset":"3 mm",
+            "to":[0.0,0.0,12.0]}});
+        turn_travel(&mut feature);
         assert_eq!(feature["extent"]["direction"], "negative");
+        assert_eq!(feature["extent"]["start_offset"], "3 mm");
         assert_eq!(feature["extent"]["to"], json!([0.0, 0.0, 12.0]));
-        let once = feature.clone();
-        mirror_object_extent(&mut feature);
+        turn_travel(&mut feature);
         assert_eq!(feature["extent"]["direction"], "positive");
-        assert_ne!(
-            feature["extent"]["start_offset"],
-            once["extent"]["start_offset"]
-        );
     }
 }

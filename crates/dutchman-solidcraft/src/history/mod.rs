@@ -3412,8 +3412,9 @@ pub(crate) fn prove_blends(
                     if let Some(feature) = history
                         .features
                         .get_mut(pending.feature.saturating_add(inserted))
+                        .filter(|_| pending.face.as_ref().is_some_and(|face| face.world_side))
                     {
-                        extrude::mirror_object_extent(feature);
+                        extrude::turn_travel(feature);
                     }
                     // A one-sided partial revolve was signed for the assumed side.
                     if let Some(fields) = history
@@ -3426,6 +3427,10 @@ pub(crate) fn prove_blends(
                             let flipped = revolve::negated(angle);
                             fields.insert("angle".to_owned(), json!(flipped));
                         }
+                    }
+                    let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
+                    if let (Some(start), Some(id)) = (start, id) {
+                        extrude::restate_start(&mut history.features, id, start);
                     }
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay
@@ -3502,7 +3507,6 @@ pub(crate) fn prove_blends(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
-            fields.remove(extrude::OBJECT_FRAME);
             fields.remove(extrude::OUTSIDE_RESULT);
         }
         let shape_result = history
