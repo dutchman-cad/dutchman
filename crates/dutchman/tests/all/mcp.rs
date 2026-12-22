@@ -928,6 +928,50 @@ fn version_and_help_print_and_exit_without_stdin() {
 }
 
 #[test]
+fn every_tool_and_parameter_has_a_sentence_description() {
+    let _integration_test = crate::parallel_test();
+    fn assert_sentence(value: &Value, path: &str) {
+        let description = value["description"].as_str().unwrap_or("");
+        assert!(
+            description.chars().next().is_some_and(char::is_uppercase)
+                && description.ends_with('.'),
+            "{path}: description must start with a capital and end with a period: {description:?}"
+        );
+    }
+
+    fn check_parameters(schema: &Value, path: &str) {
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, parameter) in properties {
+                let path = format!("{path}.{name}");
+                assert_sentence(parameter, &path);
+                check_parameters(parameter, &path);
+            }
+        }
+        if let Some(items) = schema.get("items") {
+            check_parameters(items, &format!("{path}[]"));
+        }
+        for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+            if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
+                for branch in branches {
+                    check_parameters(branch, path);
+                }
+            }
+        }
+    }
+
+    let mut client = Client::start();
+    let reply = client.request("tools/list", json!({}));
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_sentence(tool, name);
+        check_parameters(&tool["inputSchema"], name);
+    }
+    client.finish();
+}
+
+#[test]
 fn mcp_path_tools_refuse_escapes_and_keep_allowed_paths() {
     let _integration_test = crate::parallel_test();
     let dir = tempfile::tempdir().unwrap();
@@ -1122,6 +1166,50 @@ fn tools_list_matches_golden() {
         assert!(
             docs.contains(&format!("`{name}`")),
             "Document {name} in docs/mcp.md"
+        );
+    }
+}
+
+#[test]
+fn documented_tools_match_tools_list() {
+    let _integration_test = crate::parallel_test();
+    let mut client = Client::start();
+    let response = client.request("tools/list", json!({}));
+    client.finish();
+    let names: Vec<&str> = response["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let docs = include_str!("../../../../docs/mcp.md");
+    let table = docs
+        .split_once("| Tool | Arguments | Returns | Writes |\n")
+        .expect("docs/mcp.md must have a tools table")
+        .1
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let documented: Vec<&str> = table
+        .lines()
+        .skip(1) // Table separator.
+        .map(|row| {
+            row.strip_prefix("| `")
+                .and_then(|cell| cell.split_once("` |"))
+                .expect("each tools table row must start with a backtick-quoted name")
+                .0
+        })
+        .collect();
+    assert_eq!(
+        documented, names,
+        "docs/mcp.md must follow tools/list exactly"
+    );
+    for name in names {
+        let heading = format!("### `{name}`");
+        assert_eq!(
+            docs.lines().filter(|line| *line == heading).count(),
+            1,
+            "docs/mcp.md must have exactly one section headed {heading}"
         );
     }
 }

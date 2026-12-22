@@ -316,6 +316,8 @@ Batch `jobs` limits simultaneous files, while `threads` limits part workers per 
 The CLI equivalent is `--threads N` on `convert`, `convert-all`, and `watch`.
 `no_memory_check` does not remove the part-worker memory cap.
 
+Preset names are exact and case-sensitive: `fast`, `standard`, and `full`; do not
+add whitespace. See `docs/presets.md` for their retention settings.
 Use `preset: "standard"` by default. `fast` keeps geometry at the selected placements,
 without history, reference sketches, or joints; `full` keeps everything that maps and
 never drops history to fit memory. Standard drops history when its
@@ -391,9 +393,12 @@ workers, reduced for dense parts or a large retained preparation queue.
   user decide what to share; suggest a small design they made themselves for the purpose.
 - **Use absolute paths.** Paths are on the machine running the server; a relative one is read
   against the server's working directory.
-- **Don't overwrite without asking.** `convert` replaces an existing output file and
-  `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
-  (for example `converted/` next to the originals) unless the user said otherwise.
+- **Don't overwrite without asking.** `convert` and `convert_all` default to
+  `overwrite: false`. `convert` keeps an existing `output` file and chooses the next
+  free numbered name, such as `name (2).sc`; `convert_all` does the same for designs
+  in `out_dir`. Read the actual output path from the report. An unedited, recognized conversion
+  of the same input can be updated in place; use a fresh file or folder to keep it.
+  Set `overwrite: true` only after the user approves replacing existing designs.
   Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
@@ -577,8 +582,8 @@ A bend without its mapped attached plate remains blocked.
 - Folder outputs keep paths relative to each input folder, so `in/ProjectA/part.f3d`
   writes `out/ProjectA/part.sc`. Same-named files in other subfolders stay separate;
   linked design companions and desktop reports stay beside the design. Repeating a run
-  into an explicit output folder reuses the paths and replaces designs unless overwrite
-  is disabled. Identical companions are reused; edited companions cause a conflict and
+  into an explicit output folder updates recognized, unedited conversions in place;
+  other existing designs get a numbered output name unless `overwrite: true` is set. Identical companions are reused; edited companions cause a conflict and
   are kept. Single-file output paths are unchanged.
 - Many files or a folder: `convert_all` with `inputs` and `out_dir`. One failure does not stop
   the rest; the call is an error when any file failed, and each file has its own report in

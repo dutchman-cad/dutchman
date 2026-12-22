@@ -365,25 +365,25 @@ fn result(report: &Value) -> Value {
 /// The options every converting tool takes, as JSON Schema properties.
 fn option_properties() -> Map<String, Value> {
     let properties = json!({
-        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory."},
-        "diagnostics_default": {"type": "boolean", "default": false, "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics."},
-        "diagnostics": {"type": "string", "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents."},
-        "to": {"type": "string", "enum": ["solidcraft", "freecad"], "default": "solidcraft", "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro."},
-        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory."},
-        "history": {"type": "boolean", "default": true, "description": "Keep feature history when the preset allows it; false narrows the preset like import_only."},
-        "sketches": {"type": "boolean", "default": true, "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
-        "joints": {"type": "boolean", "default": true, "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
-        "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
-        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
-        "board_variant": {"type": "string", "description": "Named board variant"},
-        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string"},"role":{"type":"string"}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles"},
-        "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
-        "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
-        "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
-        "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
+        "threads": {"type": "integer", "minimum": 0, "default": 0, "description": "Default: 0. Maximum assembly part workers (0: automatic, at most two; 1: serial); capped by available CPU cores and memory."},
+        "diagnostics_default": {"type": "boolean", "default": false, "description": "Default: false. Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics."},
+        "diagnostics": {"type": "string", "description": "Absolute path to append an anonymous live diagnostic JSONL log (default: no explicit log path). Includes progress and resource samples even if a conversion never finishes; no names or file contents."},
+        "to": {"type": "string", "enum": ["solidcraft", "freecad"], "default": "solidcraft", "description": "Default: solidcraft. Output format: SolidCraft design or self-contained FreeCAD rebuild macro."},
+        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Default: standard. Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory."},
+        "history": {"type": "boolean", "default": true, "description": "Default: true. Keep feature history when the preset allows it; false narrows the preset like import_only."},
+        "sketches": {"type": "boolean", "default": true, "description": "Default: true. Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
+        "joints": {"type": "boolean", "default": true, "description": "Default: true. Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
+        "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Default: smart. Part positions: Smart, As last shown in the original program, or As first placed."},
+        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal", "description": "Default: conformal. Select a solder mask that follows copper (conformal), or a flat sheet."},
+        "board_variant": {"type": "string", "description": "Named board variant to convert (default: no variant selected)."},
+        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string","description":"Source layer name or purpose selector, such as purpose:CourtyardTop."},"role":{"type":"string","description":"Drawing role for the source layer, such as silkscreen-top."}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles, using the CLI layer mapping roles and precedence (default: automatic layer selection)."},
+        "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Default: file. Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
+        "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Default: outer. Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
+        "stored_placements": {"type": "boolean", "default": false, "description": "Default: false. Place parts where they were first placed, ignoring later moves."},
+        "no_memory_check": {"type": "boolean", "default": false, "description": "Default: false. Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
         "import_only": {
             "type": "boolean",
-            "description": "Leave feature history out; keep geometry and the preset's reference sketches.",
+            "description": "Leave feature history out (default: false); keep geometry and the preset's reference sketches.",
         },
         "verify": {
             "type": "boolean",
@@ -410,8 +410,8 @@ fn option_properties() -> Map<String, Value> {
             "minimum": 1,
             "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
         },
-        "stand_up": {"type": "boolean", "default": false, "description": "Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up."},
-        "no_stand_up": {"type": "boolean", "default": false, "description": "Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up."},
+        "stand_up": {"type": "boolean", "default": false, "description": "Default: false. Rotate the design +90 degrees about +X so +Y becomes +Z, whatever its source says. By default a design is stood up only when its source states it is Y-up. Cannot be combined with no_stand_up."},
+        "no_stand_up": {"type": "boolean", "default": false, "description": "Default: false. Keep the file's axes and never rotate (the CLI's --keep-axes). Cannot be combined with stand_up."},
         "project": project_property(),
         "search": search_property(),
     });
@@ -434,7 +434,7 @@ fn search_property() -> Value {
     json!({
         "type": "array",
         "items": {"type": "string"},
-        "description": "Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold.",
+        "description": "Absolute paths of more folders to search (default: none), with their subfolders, for part files the project folder does not hold.",
     })
 }
 
@@ -519,10 +519,10 @@ fn tools() -> Value {
     });
     let mut convert = option_properties();
     convert.insert("input".to_owned(), input.clone());
-    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional."}));
+    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Default: false. Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional."}));
     convert.insert(
         "output".to_owned(),
-        json!({"type": "string", "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path."}),
+        json!({"type": "string", "description": "Output path (default: none; required unless dry_run is true). Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path."}),
     );
     let mut all = option_properties();
     all.insert(
@@ -552,12 +552,12 @@ fn tools() -> Value {
     );
     all.insert(
         "journal".to_owned(),
-        json!({"type": "string", "description": "Absolute path of a file recording each file's result as it finishes. Files already recorded there, unchanged since, are not converted again, so a stopped run carries on."}),
+        json!({"type": "string", "description": "Default: no journal. Absolute path of a file recording each file's result as it finishes. Files already recorded there, unchanged since, are not converted again, so a stopped run carries on."}),
     );
-    all.insert("report_counts".into(), json!({"type":"boolean", "description":"Use counts and fixed categories only at report_anon. Review before sharing; no salt or key."}));
+    all.insert("report_counts".into(), json!({"type":"boolean", "description":"Default: false. Use counts and fixed categories only at report_anon. Review before sharing; no salt or key."}));
     all.insert(
         "report_anon".to_owned(),
-        json!({"type": "string", "description": "Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
+        json!({"type": "string", "description": "Default: no anonymous report. Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
     );
     all.insert(
         "report_salt".to_owned(),
@@ -565,16 +565,16 @@ fn tools() -> Value {
     );
     all.insert(
         "report_key".to_owned(),
-        json!({"type": "string", "description": "Absolute path to write the key from each anonymous id to its file's path to. Keep it private."}),
+        json!({"type": "string", "description": "Default: no key file. Absolute path to write the key from each anonymous id to its file's path to. Keep it private."}),
     );
     let diagnostic = json!({
-        "input": input, "out": {"type": "string", "description": "Local checkpoint folder; keep private."},
-        "step_path": {"type": "string", "description": "Matching STEP export; otherwise an adjacent same-name STEP is found."},
-        "part": {"type": "integer", "minimum": 1, "description": "Anonymous report target."},
-        "time_limit": {"type": ["number", "string"], "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed."},
-        "memory_mb": {"type": "integer", "minimum": 256, "description": "Converter memory budget in MiB."},
-        "jobs": {"type": "integer", "minimum": 1, "description": "Doctor only: maximum concurrent designs."},
-        "narrow": {"type": "boolean", "description": "Diagnose only: narrow a conversion failure."}
+        "input": input, "out": {"type": "string", "description": "Local checkpoint folder (default: none); keep private."},
+        "step_path": {"type": "string", "description": "Matching STEP export (default: automatic discovery); otherwise an adjacent same-name STEP is found."},
+        "part": {"type": "integer", "minimum": 1, "description": "Anonymous report target (default: all parts)."},
+        "time_limit": {"type": ["number", "string"], "description": "Positive seconds or a duration such as 30s, 1.5m, or 2h; units are case-insensitive and surrounding spaces are allowed (default: 300 seconds)."},
+        "memory_mb": {"type": "integer", "minimum": 256, "description": "Converter memory budget in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."},
+        "jobs": {"type": "integer", "minimum": 1, "description": "Doctor only: maximum concurrent designs (default: machine cores, at most 8, reduced to fit the memory budget)."},
+        "narrow": {"type": "boolean", "description": "Diagnose only: narrow a conversion failure (default: false)."}
     });
     let mut diagnose_properties = diagnostic.as_object().cloned().unwrap_or_default();
     diagnose_properties.remove("jobs");
@@ -585,7 +585,7 @@ fn tools() -> Value {
     compare_properties.remove("out");
     compare_properties.insert(
         "memory_limit_mb".into(),
-        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; choose one."}),
+        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; choose one (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."}),
     );
     let mut listed = json!([
         {
@@ -604,12 +604,12 @@ fn tools() -> Value {
             "name": "onshape_fetch", "title": "Fetch your Onshape document",
             "description": "Fetch your own Onshape document with local API keys or an OAuth bearer token into a private offline bundle. Uses Onshape's API and your call allowance. Never sends data to Dutchman. Returns dutchman.onshape-fetch/1.",
             "inputSchema": {"type": "object", "properties": {
-                "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
-                "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
-                "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
-                "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
+                "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path (default: <element ID>.onshape-bundle, prefixed with the host for Enterprise). An existing file is replaced only after a successful fetch."},
+                "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL (default: use the URL)."},
+                "bearer_token_file": {"type": "string", "description": "Private local token file path (default: environment token or configured API keys). Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
+                "assembly_step": {"type": "boolean", "default": false, "description": "Default: false. Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
                 "min_interval": {"type": "number", "minimum": 0, "maximum": 31536000, "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 31536000, default 0: no added wait). A 429 still waits for Retry-After."},
-            "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
+            "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Default: estimate first, with approval required above 50 calls. Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
@@ -658,18 +658,18 @@ fn tools() -> Value {
         },
         {
             "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles, and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
-            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "report_id": {"type": "string"}, "source_format": {"type": "string"}, "signature": {"type": "string"}}, "required": ["folder"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "Local report folder to prepare, preview, or submit."}, "report_id": {"type": "string", "description": "Default: saved report ID; required for a new report."}, "source_format": {"type": "string", "description": "Default: saved source format; required for a new report."}, "signature": {"type": "string", "description": "Default: saved signature; required for a new report."}}, "required": ["folder"], "additionalProperties": false}
         },
         {
             "name": "report_submit", "description": "Send the previewed report only after the user's explicit yes to this choice and public-test permission. Never infer consent. No automatic resend after failure.",
-            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "choice": {"enum": ["bundle", "summary"], "default": "bundle"}, "public_test": {"type": "boolean", "default": false}, "explicit_yes": {"type": "boolean"}}, "required": ["folder", "choice", "explicit_yes"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "Local report folder to prepare, preview, or submit."}, "choice": {"enum": ["bundle", "summary"], "default": "bundle", "description": "Report contents (default: bundle); explicit choice is required."}, "public_test": {"type": "boolean", "default": false, "description": "Allow public test use (default: false)."}, "explicit_yes": {"type": "boolean", "description": "Confirm explicit user consent to this exact preview and choice; a failure does not authorize a resend."}}, "required": ["folder", "choice", "explicit_yes"], "additionalProperties": false}
         },
         {
             "name": "repro", "title": "Make a minimum reproduction kit",
             "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary, and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
             "inputSchema": {"type": "object", "properties": {
                 "input": input, "out": {"type": "string", "description": "Absolute path of a fresh local output folder."},
-                "include_local_key": {"type": "boolean", "default": false, "description": "Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant."}
+                "include_local_key": {"type": "boolean", "default": false, "description": "Default: false. Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant."}
             }, "required": ["input", "out"], "additionalProperties": false}
         },
     ]);
@@ -1311,6 +1311,153 @@ mod tests {
     use super::*;
 
     #[test]
+    fn listed_optional_parameters_describe_defaults() {
+        let response = answer("tools/list", &json!({}), &AtomicBool::new(false)).unwrap();
+        for tool in response["tools"].as_array().unwrap() {
+            let schema = &tool["inputSchema"];
+            let required = schema["required"].as_array();
+            for (name, property) in schema["properties"].as_object().unwrap() {
+                if required.is_some_and(|names| names.contains(&json!(name))) {
+                    continue;
+                }
+                let description = property["description"].as_str().unwrap_or("");
+                assert!(
+                    description.to_ascii_lowercase().contains("default"),
+                    "{}.{} must describe its default",
+                    tool["name"],
+                    name
+                );
+                if let Some(default) = property.get("default") {
+                    let text = default
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| default.to_string());
+                    assert!(
+                        description.contains(&text),
+                        "{}.{}: {text}",
+                        tool["name"],
+                        name
+                    );
+                }
+            }
+            for (name, values) in [
+                ("to", vec!["solidcraft", "freecad"]),
+                ("preset", vec!["fast", "standard", "full"]),
+                ("part_positions", vec!["smart", "last-shown", "first-placed"]),
+                ("board_mask", vec!["conformal", "flat"]),
+                ("board_bodies", vec!["standard", "file", "none"]),
+                ("copper", vec!["outer", "all"]),
+                ("choice", vec!["bundle", "summary"]),
+            ] {
+                if let Some(property) = schema["properties"].get(name) {
+                    assert_eq!(
+                        property["enum"],
+                        json!(values),
+                        "{}.{}",
+                        tool["name"],
+                        name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overwrite_schema_default_matches_mcp_docs() {
+        let listed = tools();
+        let docs = include_str!("../../../docs/mcp.md");
+        let row = docs
+            .lines()
+            .find(|line| line.starts_with("| `overwrite` |"))
+            .unwrap();
+        for name in ["convert", "convert_all"] {
+            let tool = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            // Overwrite advertises its default in the schema description.
+            let description = tool["inputSchema"]["properties"]["overwrite"]["description"]
+                .as_str()
+                .unwrap();
+            let default = description
+                .split_once("(default ")
+                .unwrap()
+                .1
+                .split_once(')')
+                .unwrap()
+                .0;
+            assert_eq!(default, "false");
+            assert!(row.contains(&format!(
+                "(default {default} for both `convert` and `convert_all`)"
+            )));
+        }
+        assert!(row.contains("next free numbered name"));
+        assert!(row.contains("`name (2).sc`"));
+    }
+
+    #[test]
+    fn preset_names_match_cli_and_documented_settings() {
+        use crate::choices::{Choices, Preset};
+        use clap::{Parser, ValueEnum};
+
+        // Flatten the same options used by convert, convert-all, and watch.
+        #[derive(Parser)]
+        struct CliOptions {
+            #[command(flatten)]
+            options: ConvertOptions,
+        }
+
+        let docs = include_str!("../../../docs/presets.md");
+        let rows: Vec<_> = docs
+            .lines()
+            .filter(|line| {
+                line.starts_with("| `")
+                    && (line.ends_with("| true |") || line.ends_with("| false |"))
+            })
+            .collect();
+        assert_eq!(rows.len(), Preset::value_variants().len());
+        for preset in Preset::value_variants() {
+            let name = preset.to_possible_value().unwrap().get_name().to_owned();
+            assert_eq!(name, preset.name());
+            let choices = Choices::of(*preset);
+            let row = format!(
+                "| `{name}` | {} | {} | {} | {} |",
+                choices.history, choices.sketches, choices.joints, choices.history_within_budget
+            );
+            assert!(
+                rows.contains(&row.as_str()),
+                "missing documented settings: {row}"
+            );
+            let cli = CliOptions::try_parse_from(["dutchman", "--preset", &name]).unwrap();
+            let mcp = options(json!({"preset": name}).as_object().unwrap()).unwrap();
+            assert_eq!(cli.options.preset, *preset);
+            assert_eq!(mcp.preset, cli.options.preset);
+            for bad in [name.to_uppercase(), format!(" {name}"), format!("{name} ")] {
+                assert!(CliOptions::try_parse_from(["dutchman", "--preset", &bad]).is_err());
+                assert!(options(json!({"preset": bad}).as_object().unwrap()).is_err());
+            }
+        }
+        let cli = CliOptions::try_parse_from(["dutchman"]).unwrap();
+        assert_eq!(cli.options.preset, Preset::Standard);
+        assert_eq!(options(&Arguments::new()).unwrap().preset, Preset::Standard);
+        for bad in ["quick", "", "FAST", "Standard", " full "] {
+            let cli = CliOptions::try_parse_from(["dutchman", "--preset", bad])
+                .err()
+                .unwrap()
+                .to_string();
+            let mcp = options(json!({"preset": bad}).as_object().unwrap())
+                .err()
+                .unwrap();
+            for preset in Preset::value_variants() {
+                assert!(cli.contains(preset.name()), "{cli}");
+                assert!(mcp.contains(preset.name()), "{mcp}");
+            }
+        }
+    }
+
+    #[test]
     fn orientation_options_are_advertised_validated_and_forwarded() {
         let listed = tools();
         for name in ["convert", "convert_all"] {
@@ -1935,23 +2082,23 @@ fn diagnostic_tools() -> Vec<Value> {
         let mut properties = Map::new();
         for key in &required {
             properties.insert((*key).to_owned(), if matches!(*key, "part" | "feature") {
-                json!({"type": "integer", "minimum": if *key == "part" { 1 } else { 0 }})
+                json!({"type": "integer", "minimum": if *key == "part" { 1 } else { 0 }, "description": if *key == "part" { "Numbered part to try." } else { "History feature to stop at; zero tries stored shape only." }})
             } else { json!({"type": "string", "description": "Absolute local path; never returned to the assistant."}) });
         }
         if matches!(name, "convert_part" | "stop_at_feature") {
-            properties.insert("neighbors".into(), json!({"type": "boolean", "default": false}));
-            properties.insert("neighbours".into(), json!({"type": "boolean", "default": false, "description": "Accepted spelling of neighbors."}));
+            properties.insert("neighbors".into(), json!({"type": "boolean", "default": false, "description": "Include neighboring parts (default: false)."}));
+            properties.insert("neighbours".into(), json!({"type": "boolean", "default": false, "description": "Default: false. Accepted spelling of neighbors."}));
         }
         if !matches!(name, "make_report" | "verify_repro") {
-            properties.insert("time_limit".into(), json!({"type": ["string", "number"], "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed."}));
-            properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1}));
+            properties.insert("time_limit".into(), json!({"type": ["string", "number"], "description": "Time per trial: positive seconds or 30s, 1.5m, or 2h; case-insensitive units and surrounding spaces are allowed (default: 300 seconds)."}));
+            properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1, "description": "Memory budget per trial in MiB (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."}));
         }
         if matches!(name,"diagnose" | "diagnose_narrow") {
-            properties.insert("step_path".into(),json!({"type":"string","description":"Matching STEP export; otherwise a same-name adjacent export is found."}));
-            properties.insert("part".into(),json!({"type":"integer","minimum":1,"description":"Anonymous report target."}));
-            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
+            properties.insert("step_path".into(),json!({"type":"string","description":"Matching STEP export (default: automatic discovery); otherwise a same-name adjacent export is found."}));
+            properties.insert("part".into(),json!({"type":"integer","minimum":1,"description":"Anonymous report target (default: all parts)."}));
+            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one (default: four fifths of available memory, at least 1024 MiB, else 8192 MiB)."}));
         }
-        if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
+        if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false,"description":"Narrow a conversion failure (default: false)."})); }
         json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
     }).collect()
@@ -2095,6 +2242,7 @@ fn verify_repro(arguments: &Arguments) -> Result<Value, String> {
 #[cfg(test)]
 mod bundle_tools_tests {
     use super::*;
+
     #[test]
     fn bundle_tools_are_listed_and_errors_are_anonymous() {
         let tools = diagnostic_tools();
@@ -2113,6 +2261,7 @@ mod bundle_tools_tests {
 #[cfg(test)]
 mod board_mask_variant_tests {
     use super::*;
+
     #[test]
     fn worker_args_include_board_choices() {
         let opts = options(

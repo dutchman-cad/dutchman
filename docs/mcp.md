@@ -1,5 +1,9 @@
 # The MCP server
 
+`tools/list` describes the default for every optional input, including automatic
+selection and omitted outputs. Fixed string choices are listed in each parameter’s
+`enum`. These descriptions do not change conversion defaults.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -385,6 +389,10 @@ worker cap enabled.
 
 ## Choosing what to keep and estimating cost
 
+Preset names must match exactly, in lowercase, just as with CLI `--preset`.
+Unknown names are refused with a message listing `fast`, `standard`, and `full`.
+See [the preset settings table](presets.md) for what each sets.
+
 Both `convert` and `convert_all` accept `preset` (`fast`, `standard`, or `full`, default
 `standard`), `history`, `sketches`, `joints`, and `no_memory_check`. The three retention
 booleans default to true and only narrow the preset: true cannot enable history in
@@ -750,14 +758,30 @@ A through-all cut with no earlier named body is `blocked` before replay, with a 
 asking for its body-producing feature to resolve first. Source storage order does not
 change replay order: the neutral ordinal controls it.
 
+The table follows the order returned by `tools/list`.
+
 | Tool | Arguments | Returns | Writes |
 |---|---|---|---|
+| `read_report` | `input` | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
+| `doctor` | `input`, `out` | `dutchman.doctor/1` | checkpoints, converted designs, and a local key in `out` |
+| `compare_step` | `input`, and optionally `step_path`, `part`, and limits | `dutchman.compare-step/1` | nothing |
+| `onshape_fetch` | `document_url`, `out`, and fetch options | `dutchman.onshape-fetch/1` | a local snapshot |
+| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` | `dutchman.convert/1` | the `output` file and required linked-design companions |
 | `inspect` | `input`, `project`, `search` | `dutchman.inspect/1` | nothing |
 | `contents` | `input`, `project`, `search` | `dutchman.contents/1` | nothing |
-| `convert` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `dry_run`, `history`, `import_only`, `input`, `joints`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `no_memory_check`, `no_stand_up`, `output`, `overwrite`, `part_positions`, `preset`, `project`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `to`, `verify`, `verify_timeout` | `dutchman.convert/1` | the `output` file and required linked-design companions |
-| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
 | `formats` | none | `dutchman.formats/1` | nothing |
-| `read_report` | `input` | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
+| `convert_all` | `board_bodies`, `board_mask`, `board_variant`, `copper`, `diagnostics`, `diagnostics_default`, `history`, `import_only`, `inputs`, `jobs`, `joints`, `journal`, `layers`, `layers[].role`, `layers[].source`, `link_record`, `max_memory_mb`, `no_memory_check`, `no_stand_up`, `out_dir`, `overwrite`, `part_positions`, `preset`, `project`, `report_anon`, `report_counts`, `report_key`, `report_salt`, `search`, `sketches`, `solidcraft`, `solidcraft_version`, `stand_up`, `stored_placements`, `threads`, `timeout`, `to`, `verify`, `verify_timeout` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
+| `report_preview` | `folder`, and optionally `report_id`, `source_format`, `signature` | sizes, roles, and signature | local report preparation |
+| `report_submit` | `folder`, `choice`, `explicit_yes`, and optionally `public_test` | submission result | sends the chosen report |
+| `repro` | `input`, `out`, and optionally `include_local_key` | `dutchman.repro/1` | a local reproduction kit |
+| `extract_repro` | `input`, `out`, and optional limits | anonymous bundle summary | a local bundle |
+| `verify_repro` | `folder` | sizes, manifest, and reproduction status | local replay results |
+| `diagnose` | `input`, `out`, and optional diagnostic settings | anonymous report | local diagnostic results |
+| `diagnose_narrow` | `input`, `out`, and optional limits | signature, advice, and recipe | local checkpoints and trials |
+| `convert_part` | `input`, `part`, and optional limits or `neighbors` | anonymous trial result | temporary geometry, discarded |
+| `stop_at_feature` | `input`, `part`, `feature`, and optional limits or `neighbors` | anonymous trial result | temporary geometry, discarded |
+| `same_failure` | `input`, `out`, and optional limits | anonymous comparison result | local check results |
+| `make_report` | `input`, `out` | anonymous report result | a local ZIP containing geometry |
 
 The formats report includes each reader's status and cadmpeg's published headline
 `level` (`L0`–`L9`, or `null` when none is published). The level supplements the status.
@@ -765,7 +789,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | Argument | Type | Meaning |
 |---|---|---|
 | `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam`, or `.sldprt` or `.FCStd`, or an OpenSCAD `.scad` script. |
-| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is replaced, unless `overwrite` is false. |
+| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). By default, an existing file is kept and the design goes to the next free numbered name, such as `name (2).sc`; see `overwrite` below. |
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
 | `jobs` | integer, at least 1 | How many files to convert at once. Default: the machine's cores, at most 8. |
@@ -786,7 +810,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `verify_timeout` | integer, at least 1 | Seconds each SolidCraft check may run before the history is written unverified. Default 120. |
 | `stand_up` | boolean | Always rotate so +Y becomes SolidCraft's +Z axis (+90° about +X). By default a design is stood up only when its source states that it is Y-up. |
 | `no_stand_up` | boolean | Keep the file's axes and never rotate (the CLI's `--keep-axes`). |
-| `overwrite` | boolean | Replace an existing `.sc` file (default true). When false, an existing file is left alone and that file's conversion fails with "already exists". |
+| `overwrite` | boolean | Replace an existing design (default false for both `convert` and `convert_all`). By default, `convert` keeps an existing `output` file and chooses the next free numbered name, such as `name (2).sc`; `convert_all` does the same for designs in `out_dir`. The report gives the actual output path. An unedited, recognized conversion of the same input can be updated in place. Set `overwrite: true` to replace an existing design at the requested path. |
 | `project` | string | Absolute path of the project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an Inventor `.ipj`, else two folders up; for `convert_all`, each folder given. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `search` | array of strings | Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold. |
 
@@ -799,6 +823,86 @@ An unknown argument is refused (`unknown argument bogus`), as is a missing requi
 
 Paths are on the machine running the server. Give absolute ones: a relative path is read
 against the server's working directory, which the client chooses.
+
+### `read_report`
+
+Read a saved conversion report, including private local names and paths. See [Read an existing result](#read-an-existing-result).
+
+### `doctor`
+
+Check a local folder or ZIP and group anonymous findings by signature. See [Local folder and STEP checks](#local-folder-and-step-checks).
+
+### `compare_step`
+
+Compare converted geometry with a STEP reference. See [Local folder and STEP checks](#local-folder-and-step-checks).
+
+### `onshape_fetch`
+
+Fetch an Onshape snapshot using local credentials. See [Fetch an Onshape snapshot](#fetch-an-onshape-snapshot).
+
+### `convert`
+
+Convert one local CAD file to a design. See the shared arguments below and [Choosing what to keep](#choosing-what-to-keep-and-estimating-cost).
+
+### `inspect`
+
+Inspect a local file without writing a design. Check `conversion.possible` and `conversion.reason` before converting.
+
+### `contents`
+
+List bodies, feature verdicts, and parameters without writing anything. The reply contains private names and paths.
+
+### `formats`
+
+List recognized formats, reader status words, and what converts.
+
+### `convert_all`
+
+Convert local files, folders, or project ZIPs under one output folder. See the shared arguments below.
+
+### `report_preview`
+
+Prepare or preview a local report without sending it. The reply excludes bundle contents.
+
+### `report_submit`
+
+Send the previewed report only after explicit user consent to the choice and public-test permission. Never infer consent or automatically resend after failure.
+
+### `repro`
+
+Create a local minimum reproduction kit. See [Minimum reproduction kit](#repro-make-a-minimum-reproduction) for privacy and sharing rules.
+
+### `extract_repro`
+
+Cut, prove, and shrink a private bundle locally without narrowing. Nothing is sent.
+
+### `verify_repro`
+
+Replay a saved bundle locally and return its reproduction status. Nothing is sent.
+
+### `diagnose`
+
+Rank numbered parts under time and memory limits. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
+
+### `diagnose_narrow`
+
+Rank, isolate, and bisect with checkpoint resumption. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
+
+### `convert_part`
+
+Try one numbered part and discard output geometry. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
+
+### `stop_at_feature`
+
+Try history through a numbered feature; zero tries stored shape only. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
+
+### `same_failure`
+
+Check a small rebuild against the original signature in `out`. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
+
+### `make_report`
+
+Prepare the checked small file and anonymous facts in a local ZIP. Send nothing; ask the user to review it before sharing. See [Anonymous diagnostic tools](#anonymous-diagnostic-tools).
 
 ### Diagnostic logs during conversion
 
@@ -1757,6 +1861,10 @@ An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
 
+Every tool in `tools/list` includes a sentence description, as does each input
+parameter, including nested layer fields. These descriptions explain the existing
+options; accepted inputs, defaults, and conversion results are unchanged.
+
 A client can stop an in-progress `convert` call with a `notifications/cancelled`
 notification whose `params.requestId` matches the call's ID (including its string or
 number type). Dutchman stops the conversion worker and returns a tool error with
@@ -1777,3 +1885,6 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Optional input descriptions in `tools/list` state literal or automatic defaults.
+Fixed string choices are advertised as enums for clients.
