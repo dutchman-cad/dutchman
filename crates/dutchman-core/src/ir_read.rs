@@ -80,13 +80,21 @@ impl ReadView {
         Self { document }
     }
 
+    pub(crate) fn document(&self) -> &Value {
+        &self.document
+    }
+
+    pub(crate) fn into_document(self) -> Value {
+        self.document
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             // Scope readers use the typed model and design arenas only. Projecting
             // model history here serialized geometry and resolved every feature again.
             document: serde_json::json!({
                 "model": serde_json::to_value(&ir.model)?,
-                "design": serde_json::to_value(&ir.design)?,
+                "design": serde_json::to_value(crate::ir_retain::outline(&ir.design))?,
             }),
         })
     }

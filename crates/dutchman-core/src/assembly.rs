@@ -1028,7 +1028,7 @@ fn local_components_with_threads(
     positions: crate::PartPositions,
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
-    let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
+    let packed = crate::ir_wire::outline_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);

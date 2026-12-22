@@ -766,7 +766,7 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let wire = dutchman_core::ir_wire::to_value(&model.ir)
+    let wire = dutchman_core::ir_wire::outline(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
@@ -2121,7 +2121,7 @@ fn map_into(
         let _ = dutchman_core::design_history::project(&model.ir, report);
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::to_value(&model.ir)
+    let mut document = dutchman_core::ir_wire::outline(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;
     // The JSON history view projects with a temporary report. Keep source-option
     // diagnostics in the conversion report as well as the projected operands.

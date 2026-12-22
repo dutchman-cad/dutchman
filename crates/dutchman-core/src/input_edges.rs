@@ -295,9 +295,10 @@ pub fn resolved_blend_input(
     ir: &cadmpeg_ir::CadIr,
     feature: &str,
 ) -> Result<Option<Value>, String> {
-    let design = serde_json::to_value(&ir.design)
-        .map_err(|_| "its stored design could not be read".to_owned())?;
-    let resolved = design
+    let unreadable = |_| "its stored design could not be read".to_owned();
+    // The stored states are written out only for a pick that needs one.
+    let resolved = serde_json::to_value(crate::ir_retain::outline(&ir.design))
+        .map_err(unreadable)?
         .get("features")
         .and_then(Value::as_array)
         .into_iter()
@@ -318,6 +319,7 @@ pub fn resolved_blend_input(
     if !resolved {
         return Ok(None);
     }
+    let design = serde_json::to_value(&ir.design).map_err(unreadable)?;
     resolved_blend_state(ir, &design, feature).map(Some).ok_or_else(|| {
         "its native edge pick carries a resolved edge, but Dutchman could not bind it to a unique stored dependency edge; this selection is not supported yet".to_owned()
     })
@@ -389,7 +391,7 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     }
     let producer = producer?;
     // Dependencies and timeline order are independently retained in the projected rows.
-    let wire = crate::ir_wire::to_value(ir).ok()?;
+    let wire = crate::ir_wire::outline(ir).ok()?;
     let rows = wire.pointer("/model/features")?.as_array()?;
     let consumer = rows
         .iter()
