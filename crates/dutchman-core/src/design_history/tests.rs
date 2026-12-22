@@ -1185,6 +1185,69 @@ fn an_extrude_to_a_constructed_plane_ends_at_its_stored_position_with_a_note() {
     }
 }
 
+/// An end at a plane parallel to the sketch, at height `z`.
+fn to_plane(z: f64) -> Value {
+    json!({"kind":"to_plane","value":{"inputs":[],"after":[],"resolved_in":{},
+        "resolved":{"origin":xyz([1.0, 2.0, z]),"normal":xyz([0.0, 0.0, 1.0]),
+            "x_axis":xyz([1.0, 0.0, 0.0])}}})
+}
+
+#[test]
+fn stored_planes_on_one_side_of_the_sketch_become_a_slab_with_a_note() {
+    let length = |v: f64| json!({"termination":{"kind":"blind","length":v}});
+    for (start, end, extent, direction, begin) in [
+        // From 3 to 8 mm ahead: 5 mm of material.
+        (
+            to_plane(3.0),
+            to_plane(8.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 8 to 3 mm behind: 5 mm of material.
+        (
+            to_plane(-8.0),
+            to_plane(-3.0),
+            json!({"kind":"two_sided","first":length(8.0),"second":length(-3.0)}),
+            "reversed_profile_normal",
+            json!({"kind":"profile_plane"}),
+        ),
+        // From 3 mm ahead through the whole part.
+        (
+            to_plane(3.0),
+            json!({"kind":"through_all"}),
+            json!({"kind":"one_sided","side":{"termination":{"kind":"through_all"}}}),
+            "profile_normal",
+            json!({"kind":"offset_profile_plane","offset":3.0}),
+        ),
+    ] {
+        let mut ir = block(Some(json!({"kind":"between","start":start,"end":end})));
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+        let rows = rows(&ir);
+        let value = &operation(&rows[1])["value"];
+        assert_eq!(value["extent"], extent);
+        assert_eq!(value["direction"]["kind"], direction);
+        assert_eq!(value["start"], begin);
+        assert!(value.get("source_plane_limit").is_none());
+        let notes = codes(&report);
+        let notes = notes.iter().filter(|code| *code == CODE_PLANE_LIMIT_FIXED);
+        assert_eq!(notes.count(), 1);
+    }
+}
+
+#[test]
+fn a_symmetric_extrude_to_a_plane_becomes_a_fixed_length_with_a_note() {
+    let mut ir = block(Some(json!({"kind":"symmetric","limit":to_plane(-6.0)})));
+    let mut report = Report::default();
+    assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
+    assert_eq!(
+        operation(&rows(&ir)[1])["value"]["extent"],
+        json!({"kind":"symmetric","side":{"termination":{"kind":"blind","length":12.0}}})
+    );
+    assert!(codes(&report).contains(&CODE_PLANE_LIMIT_FIXED.to_owned()));
+}
+
 #[test]
 fn a_plane_with_construction_identifiers_stays_at_its_stored_position_with_a_note() {
     let integer = |id: i64| json!({"kind":"integer","value":{"kind":"literal","value":id}});

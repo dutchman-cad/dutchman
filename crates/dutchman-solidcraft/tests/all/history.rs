@@ -14630,6 +14630,34 @@ fn two_blind_sides(reversed: bool, first: f64, second: f64) -> Model {
 }
 
 #[test]
+fn a_two_sided_parameter_stays_on_the_side_it_sets() {
+    let _integration_test = crate::parallel_test();
+    // `d1` is the 10 mm first side. Against the normal that side is `distance2`.
+    for (reversed, distance, distance2) in [(false, "d1", "4 mm"), (true, "4 mm", "d1")] {
+        let mut wire = cube_wire_with_history(
+            10.0,
+            first_profile(),
+            Some(json!({"kind": "two_sided",
+                "first": {"termination": {"kind": "blind", "length": 10.0}},
+                "second": {"termination": {"kind": "blind", "length": 4.0}}})),
+        );
+        wire["model"]["parameters"][0]["properties"] = json!({"source_kind": "AlongDistance"});
+        if reversed {
+            wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
+                json!({"kind": "reversed_profile_normal"});
+        }
+        let (document, _) = convert(
+            &cube_model(&wire),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let extent = &document["features"][1]["extent"];
+        assert_eq!(extent["direction"], "positive", "{extent}");
+        assert_eq!(extent["distance"], distance, "{extent}");
+        assert_eq!(extent["distance2"], distance2, "{extent}");
+    }
+}
+
+#[test]
 fn a_negative_second_extent_spans_the_slab_between_both_ends() {
     let _integration_test = crate::parallel_test();
     // (reversed, first, second, expected z range)

@@ -1515,8 +1515,22 @@ impl Rows {
                 {
                     report.push(Severity::Info, &header.name, "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.");
                 }
+                // A plane made from other geometry has its own note already.
+                if definition.pointer("/value/source_plane_limit") == Some(&json!(true))
+                    && !operation
+                        .pointer("/value/span")
+                        .is_some_and(extent::fixes_a_constructed_plane)
+                {
+                    report.push_coded(
+                        Severity::Info,
+                        &header.name,
+                        CODE_PLANE_LIMIT_FIXED,
+                        "the plane it ends at keeps its stored position; the extrusion no longer follows the plane",
+                    );
+                }
                 if let Some(fields) = definition.get_mut("value").and_then(Value::as_object_mut) {
                     fields.remove("source_vertex_limit");
+                    fields.remove("source_plane_limit");
                 }
                 let unread_sheet_options = definition
                     .pointer("/value/unread_sheet_options")
