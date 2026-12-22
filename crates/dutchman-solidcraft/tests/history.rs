@@ -26354,7 +26354,7 @@ fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() 
     for (model, kept, source, stays, name) in [
         // The extrude ran to the wrong side of its sketch.
         (
-            cube_then_unread("native", "Blocker"),
+            cube_then_unread("native", "Sweep"),
             up,
             (-10.0, 0.0),
             false,
@@ -26363,7 +26363,7 @@ fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() 
         (hole.clone(), up, (-10.0, 0.0), false, "wrong side, hole"),
         // In place, with and without material the unread feature added on both sides.
         (
-            cube_then_unread("native", "Blocker"),
+            cube_then_unread("native", "Sweep"),
             up,
             up,
             true,
@@ -26371,14 +26371,14 @@ fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() 
         ),
         (hole, up, up, true, "in place, hole"),
         (
-            cube_then_unread("native", "Blocker"),
+            cube_then_unread("native", "Sweep"),
             up,
             (-5.0, 15.0),
             true,
             "extended",
         ),
         (
-            cube_then_unread("native", "Blocker"),
+            cube_then_unread("native", "Sweep"),
             up,
             (0.0, 4.0),
             true,
@@ -26387,7 +26387,7 @@ fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() 
         // Not detected: a body 2 mm off its place still overlaps the final shape, and an unread
         // feature could explain the difference.
         (
-            cube_then_unread("native", "Blocker"),
+            cube_then_unread("native", "Sweep"),
             (2.0, 12.0),
             up,
             true,
@@ -26400,6 +26400,14 @@ fn an_extrude_in_another_place_is_not_kept_before_a_feature_that_was_not_read() 
             (-10.0, 0.0),
             true,
             "moved",
+        ),
+        // Nor when the unread feature does not name what it did.
+        (
+            cube_then_unread("native", "feature"),
+            up,
+            (-10.0, 0.0),
+            true,
+            "unnamed",
         ),
     ] {
         let writer = SolidCraftWriter::new()

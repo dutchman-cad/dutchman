@@ -1440,7 +1440,7 @@ impl SolidCraftWriter {
 
     /// Why the replay of the retained `history` cannot be the state before the source features
     /// after it: its box or material falls short of the source's final shape, though none of
-    /// those features builds material. When one might, or was not read, only bodies that lie
+    /// those features builds material. When one might, only bodies that lie
     /// wholly apart from the final shape are refused. `None` also when it cannot be measured.
     fn prefix_conflict(
         &self,
