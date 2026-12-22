@@ -541,6 +541,14 @@ Appearance or attribute bindings for one placed instance or an evaluation state 
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
+A painted face also keeps its color when the source file gives it a new name, as long as it is
+on the same body, has the same boundary, and lies on the same surface.
+A color never moves to a face that already has its own. If more than one face could be the
+painted one, none of them gets the color, and the report has one line with the number of colors
+left out, such as “2 face colors are left out”. If no face fits, for example because the face was
+split or moved, the report names the color assignment that was left out. In both cases, color
+the face again in SolidCraft.
+
 We retain resolved body and face base colors, alpha opacity, and appearance names as
 copied look labels. We carry an opaque PBR response only when the decoded appearance
 states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and

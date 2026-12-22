@@ -2348,6 +2348,8 @@ edge), `dutchman/appearance.face-pick-missed` (face geometry has no resolved out
 `dutchman/appearance.other` (other mapping gaps). `dutchman/appearance.redundant-face`
 is reserved for face colors equal to their body color; these are retained and have no
 loss count. Kept assignments never produce dropped appearance losses.
+Colors of renamed faces that fit more than one face share one `dutchman/appearance.other`
+loss, whose message starts with their count and names no binding.
 
 These fixed categories reach both `dutchman.report-anon/1` loss counts and
 `dutchman.diagnostics/1` `end.losses`. Anonymous appearance entries omit `example` and

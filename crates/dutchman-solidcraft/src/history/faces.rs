@@ -7,6 +7,8 @@
 
 mod uv;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use dutchman_core::AppearanceLoss;
 use serde_json::{json, Value};
 
@@ -584,6 +586,138 @@ fn pbr(properties: Option<&Value>) -> Option<Value> {
     }))
 }
 
+/// More faces than this on one identical boundary cannot be told apart by their surfaces.
+const MAX_SAME_TRIM: usize = 8;
+
+/// What a renamed face keeps: its body, its surface kind, and the exact loops of its boundary.
+type TrimKey<'a> = (&'a str, &'a str, Vec<&'a str>);
+
+fn trim_key<'a>(ctx: &Context<'a>, face: &'a Value) -> Option<TrimKey<'a>> {
+    let shell = ctx.row("shells", face.get("shell")?.as_str()?)?;
+    let region = ctx.row("regions", shell.get("region")?.as_str()?)?;
+    let loops = face
+        .pointer("/loops/loops")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .filter(|loops| !loops.is_empty())?;
+    let kind = support(ctx, face)?.pointer("/value/kind")?.as_str()?;
+    Some((region.get("body")?.as_str()?, kind, loops))
+}
+
+/// The solved surface geometry under `face`.
+fn support<'a>(ctx: &Context<'a>, face: &Value) -> Option<&'a Value> {
+    ctx.row("surfaces", face.get("surface")?.as_str()?)?
+        .get("geometry")
+        .filter(|geometry| geometry.get("kind").and_then(Value::as_str) == Some("solved"))
+}
+
+/// Painted faces that the written bodies hold under another id.
+#[derive(Default)]
+struct Renamed<'a> {
+    /// The written face that takes each stored face's color, by stored id.
+    matched: BTreeMap<&'a str, &'a str>,
+    /// Stored faces whose color fits more than one face, or competes for one.
+    ambiguous: BTreeSet<&'a str>,
+}
+
+/// Finds the written face of each painted face whose id changed: the only one with the same
+/// [`TrimKey`] and, within tolerance, the same surface. Surface equality alone cannot
+/// distinguish adjacent painted patches. A written face with its own color is left alone.
+fn renamed_faces<'a>(ctx: &Context<'a>, bound: &BTreeMap<&'a str, Vec<&'a Value>>) -> Renamed<'a> {
+    let mut found = Renamed::default();
+    let mut written: BTreeMap<&str, &Value> = BTreeMap::new();
+    for (body, name) in &ctx.named_bodies {
+        let Some(body) = ctx.row("bodies", body) else {
+            continue;
+        };
+        for face in written_faces(ctx, body, name) {
+            if let Some(id) = face.get("id").and_then(Value::as_str) {
+                written.insert(id, face);
+            }
+        }
+    }
+    let lost: Vec<(&str, &Value)> = bound
+        .keys()
+        .filter(|id| !written.contains_key(*id))
+        .filter_map(|id| Some((*id, ctx.row("faces", id)?)))
+        .collect();
+    if lost.is_empty() {
+        return found;
+    }
+    let mut by_trim: BTreeMap<TrimKey, Vec<(&str, &Value)>> = BTreeMap::new();
+    for (id, face) in written {
+        if let Some(key) = trim_key(ctx, face) {
+            by_trim.entry(key).or_default().push((id, face));
+        }
+    }
+    let mut claims: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    // Worst case: one map lookup and MAX_SAME_TRIM surface comparisons per renamed painted face.
+    for (stored, face) in lost {
+        let Some(same_trim) = trim_key(ctx, face).and_then(|key| by_trim.get(&key)) else {
+            continue;
+        };
+        if same_trim.len() > MAX_SAME_TRIM {
+            found.ambiguous.insert(stored);
+            continue;
+        }
+        let mut fits = same_trim.iter().filter(|(_, current)| {
+            support(ctx, face)
+                .zip(support(ctx, current))
+                .is_some_and(|(a, b)| geometry_near(a, b))
+        });
+        let Some((current, row)) = fits.next() else {
+            continue;
+        };
+        if fits.next().is_some() {
+            found.ambiguous.insert(stored);
+        } else if !bound.contains_key(current)
+            && row.get("color").and_then(super::extrude::look).is_none()
+        {
+            claims.entry(*current).or_default().push(stored);
+        }
+    }
+    for (current, stored) in claims {
+        if let [only] = stored.as_slice() {
+            found.matched.insert(*only, current);
+        } else {
+            found.ambiguous.extend(stored);
+        }
+    }
+    found
+}
+
+fn geometry_near(a: &Value, b: &Value) -> bool {
+    geometry_near_bounded(a, b, 0)
+}
+
+fn geometry_near_bounded(a: &Value, b: &Value, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| geometry_near_bounded(a, b, depth + 1))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, a)| {
+                    b.get(key)
+                        .is_some_and(|b| geometry_near_bounded(a, b, depth + 1))
+                })
+        }
+        _ => a == b,
+    }
+}
+
 fn asset_look(appearance: &Value) -> Option<Value> {
     let mut look = super::extrude::look(appearance.get("base_color")?)?;
     let name = appearance
@@ -672,8 +806,6 @@ fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
 /// Body and face bindings override inline colors. Uniform, fully painted bodies need only
 /// one body look; mixed bodies retain point-selected face looks in definition coordinates.
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
-    use std::collections::{BTreeMap, BTreeSet};
-
     prove_unnamed_bodies_unwritable(ctx);
 
     let mut bound: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -696,6 +828,12 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
             .and_then(Value::as_str)
         {
             bound.entry(id).or_default().push(binding);
+        }
+    }
+    let renamed = renamed_faces(ctx, &bound);
+    for (stored, current) in &renamed.matched {
+        if let Some(bindings) = bound.get(stored).cloned() {
+            bound.insert(*current, bindings);
         }
     }
     let wire_edges: BTreeSet<&str> = ctx
@@ -736,12 +874,7 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
             body_looks.insert(name.clone(), look.clone());
             applied.insert(body_id.as_str());
         }
-        let faces = if let Some(region) = ctx.imported_regions.get(name) {
-            ctx.row("regions", region)
-                .map_or_else(Vec::new, |region| region_faces(ctx, region))
-        } else {
-            faces(ctx, body)
-        };
+        let faces = written_faces(ctx, body, name);
         let painted: Vec<_> = faces.iter().map(|face| resolve(face)).collect();
         named.extend(
             faces
@@ -791,6 +924,22 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
             }
         }
     }
+    for (stored, current) in renamed.matched {
+        named.insert(stored);
+        if applied.contains(current) {
+            applied.insert(stored);
+        }
+    }
+    if !renamed.ambiguous.is_empty() {
+        report.push_appearance(
+            AppearanceLoss::Other,
+            format!(
+                "{} face color(s) are left out: a face changed its name and more than one match was \
+                 possible. Add the color again in SolidCraft",
+                renamed.ambiguous.len()
+            ),
+        );
+    }
     for binding in ctx.arena("appearance_bindings") {
         if scoped_appearance_reason(binding).is_some() {
             continue;
@@ -798,6 +947,9 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
         let target = binding
             .pointer("/target/entity/value")
             .and_then(Value::as_str);
+        if target.is_some_and(|id| renamed.ambiguous.contains(id)) {
+            continue;
+        }
         if !target.is_some_and(|id| applied.contains(id)) {
             let kind = binding
                 .pointer("/target/entity/kind")
@@ -1179,6 +1331,16 @@ fn faces<'a>(ctx: &Context<'a>, body: &Value) -> Vec<&'a Value> {
         .collect()
 }
 
+/// The faces of the written body `name`: its own region's when it was imported by region.
+fn written_faces<'a>(ctx: &Context<'a>, body: &Value, name: &str) -> Vec<&'a Value> {
+    match ctx.imported_regions.get(name) {
+        Some(region) => ctx
+            .row("regions", region)
+            .map_or_else(Vec::new, |region| region_faces(ctx, region)),
+        None => faces(ctx, body),
+    }
+}
+
 /// The faces of one imported region, without fabricating a body membership list.
 fn region_faces<'a>(ctx: &Context<'a>, region: &Value) -> Vec<&'a Value> {
     region
@@ -1384,7 +1546,209 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
-    use std::collections::BTreeMap;
+
+    #[test]
+    fn appearance_properties_keep_complete_opaque_optical_surface() {
+        let appearance = json!({
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"opacity": 0.4, "metallic": 0.7,
+                           "roughness": 0.2, "dielectric_ior": 1.6}
+        });
+        let look = asset_look(&appearance).unwrap();
+        assert_eq!(look["opacity"], json!(1.0));
+        assert_eq!(
+            look["pbr"],
+            json!({"metallic": 0.7, "roughness": 0.2, "dielectric_ior": 1.6})
+        );
+        assert_eq!(dropped_fields(&appearance, &look), vec!["property opacity"]);
+    }
+
+    /// A body with a painted face `old` that its shell no longer lists, and the written faces
+    /// `new` (the same square boundary) and `plain` (another one), neither painted.
+    fn renamed_model() -> Value {
+        let square = |tag: &str, z: f64| {
+            let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+            let id = |kind: &str, k: usize| format!("{tag}-{kind}{k}");
+            let row = |f: &dyn Fn(usize) -> Value| (0..4).map(f).collect::<Vec<_>>();
+            (
+                row(&|k| {
+                    json!({"id": id("p", k),
+                    "position": {"x": corners[k][0], "y": corners[k][1], "z": z}})
+                }),
+                row(&|k| json!({"id": id("v", k), "point": id("p", k)})),
+                row(&|k| {
+                    json!({"id": id("e", k),
+                    "ends": {"start": id("v", k), "end": id("v", (k + 1) % 4)}})
+                }),
+                row(&|k| json!({"id": id("c", k), "edge": id("e", k), "sense": "forward"})),
+                json!({"id": format!("{tag}-loop"),
+                    "boundary": {"coedges": (0..4).map(|k| id("c", k)).collect::<Vec<_>>()}}),
+            )
+        };
+        let plane = |id: &str, z: f64| {
+            json!({"id": id, "geometry": {"kind": "solved", "value": {"kind": "plane",
+                "origin": {"x": 0.0, "y": 0.0, "z": z},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+        };
+        let face = |id: &str, shell: &str, surface: &str, lp: &str| {
+            json!({"id": id, "shell": shell, "surface": surface,
+                "loops": {"kind": "unspecified", "loops": [lp]}})
+        };
+        let (a, b) = (square("a", 0.0), square("b", 3.0));
+        let points = [a.0, b.0].concat();
+        let vertices = [a.1, b.1].concat();
+        let edges = [a.2, b.2].concat();
+        let coedges = [a.3, b.3].concat();
+        json!({
+            "bodies": [{"id": "body", "kind": "solid"}],
+            "regions": [{"id": "region", "body": "body", "shells": ["shell"]}],
+            "shells": [{"id": "shell", "region": "region"},
+                       {"id": "old-shell", "region": "region"}],
+            "surfaces": [plane("old-s", 0.0), plane("new-s", 1e-9), plane("plain-s", 3.0)],
+            "faces": [face("old", "old-shell", "old-s", "a-loop"),
+                      face("new", "shell", "new-s", "a-loop"),
+                      face("plain", "shell", "plain-s", "b-loop")],
+            "loops": [a.4, b.4],
+            "coedges": coedges,
+            "edges": edges,
+            "vertices": vertices,
+            "points": points,
+            "appearances": [
+                {"id": "red", "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}},
+                {"id": "blue", "base_color": {"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}}],
+            "appearance_bindings": [paint("old", "red")]
+        })
+    }
+
+    fn paint(face: &str, appearance: &str) -> Value {
+        json!({"id": format!("paint-{face}"), "appearance": appearance,
+            "target": {"entity": {"kind": "face", "value": face}}})
+    }
+
+    fn add(model: &mut Value, arena: &str, row: Value) {
+        model[arena].as_array_mut().unwrap().push(row);
+    }
+
+    /// The face looks written for `model`, and the loss messages.
+    fn face_looks(model: &Value) -> (Vec<Value>, Vec<String>) {
+        let mut ctx = Context::testing(model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let mut report = dutchman_core::Report::default();
+        let out = looks(&mut ctx, &mut report);
+        assert!(ctx.looks.is_empty(), "{:?}", ctx.looks);
+        let losses = report.losses().iter().map(|l| l.detail.clone()).collect();
+        (out, losses)
+    }
+
+    #[test]
+    fn a_renamed_face_keeps_its_color() {
+        let (out, losses) = face_looks(&renamed_model());
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["body"], "Block");
+        assert_eq!(out[0]["look"]["color"], json!([255, 0, 0]));
+        assert!(out[0]["point"][2].as_f64().unwrap().abs() < 1e-6);
+        assert!(losses.is_empty(), "{losses:?}");
+    }
+
+    #[test]
+    fn a_renamed_face_needs_the_same_body_boundary_and_surface() {
+        let mut other_loop = renamed_model();
+        other_loop["faces"][0]["loops"]["loops"] = json!(["other-loop"]);
+        let mut no_loops = renamed_model();
+        no_loops["faces"][0]["loops"]["loops"] = json!([]);
+        no_loops["faces"][1]["loops"]["loops"] = json!([]);
+        let mut moved = renamed_model();
+        moved["surfaces"][0]["geometry"]["value"]["origin"]["z"] = json!(0.01);
+        let mut other_kind = renamed_model();
+        other_kind["surfaces"][0]["geometry"]["value"]["kind"] = json!("cylinder");
+        let mut other_body = renamed_model();
+        add(
+            &mut other_body,
+            "regions",
+            json!({"id": "far", "body": "far-body"}),
+        );
+        other_body["shells"][1]["region"] = json!("far");
+        for model in [other_loop, no_loops, moved, other_kind, other_body] {
+            let (out, losses) = face_looks(&model);
+            assert!(out.is_empty(), "{out:?}");
+            assert_eq!(losses.len(), 1, "{losses:?}");
+            assert!(losses[0].starts_with("Appearance binding paint-old"));
+        }
+    }
+
+    #[test]
+    fn two_identical_faces_get_no_color_and_one_counted_loss() {
+        let mut model = renamed_model();
+        let mut twin = model["faces"][1].clone();
+        twin["id"] = json!("twin");
+        add(&mut model, "faces", twin);
+        let (out, losses) = face_looks(&model);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(
+            losses[0].starts_with("1 face color is left out"),
+            "{losses:?}"
+        );
+
+        let mut second = model["faces"][0].clone();
+        second["id"] = json!("old-2");
+        add(&mut model, "faces", second);
+        add(&mut model, "appearance_bindings", paint("old-2", "blue"));
+        let (out, losses) = face_looks(&model);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(
+            losses[0].starts_with("2 face colors are left out"),
+            "{losses:?}"
+        );
+
+        // Many faces on one boundary stop at the limit, with the same result.
+        for k in 0..MAX_SAME_TRIM {
+            let mut more = model["faces"][1].clone();
+            more["id"] = json!(format!("more-{k}"));
+            add(&mut model, "faces", more);
+        }
+        assert_eq!(face_looks(&model), (out, losses));
+    }
+
+    #[test]
+    fn two_renamed_faces_do_not_compete_for_one_face() {
+        let mut model = renamed_model();
+        let mut second = model["faces"][0].clone();
+        second["id"] = json!("old-2");
+        add(&mut model, "faces", second);
+        add(&mut model, "appearance_bindings", paint("old-2", "blue"));
+        let (out, losses) = face_looks(&model);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(
+            losses[0].starts_with("2 face colors are left out"),
+            "{losses:?}"
+        );
+    }
+
+    #[test]
+    fn a_face_that_kept_its_name_keeps_its_own_color() {
+        let mut alone = renamed_model();
+        alone["appearance_bindings"] = json!([paint("new", "blue")]);
+        let expected = face_looks(&alone);
+        assert_eq!(expected.0.len(), 1);
+        assert_eq!(expected.0[0]["look"]["color"], json!([0, 0, 255]));
+        assert!(expected.1.is_empty(), "{:?}", expected.1);
+
+        // A stale painted face on the same boundary changes neither a bound nor an own color.
+        let mut bound = alone.clone();
+        add(&mut bound, "appearance_bindings", paint("old", "red"));
+        let mut own = renamed_model();
+        own["faces"][1]["color"] = json!({"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0});
+        for model in [bound, own] {
+            let (out, losses) = face_looks(&model);
+            assert_eq!(out, expected.0);
+            assert_eq!(losses.len(), 1, "{losses:?}");
+            assert!(losses[0].starts_with("Appearance binding paint-old"));
+        }
+    }
 
     #[test]
     fn historical_curved_surface_requires_unique_members_and_carriers() {
