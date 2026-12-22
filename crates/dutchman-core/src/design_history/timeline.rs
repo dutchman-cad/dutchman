@@ -107,7 +107,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 // projection and the mapper validate the plane and its sketch consumers.
                 let plane_features = features
                     .iter()
-                    .map(|(id, row)| ((*id).to_owned(), (*row).clone()))
+                    .map(|(id, row)| ((*id).to_owned(), *row))
                     .collect();
                 let plane_binders: BTreeSet<&str> = features
                     .iter()

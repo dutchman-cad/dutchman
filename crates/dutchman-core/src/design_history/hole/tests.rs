@@ -604,10 +604,9 @@ fn unread_through_hole_targets_keep_resolved_parameter_bound_positions_for_repla
 
 #[test]
 fn unread_hole_body_target_requires_one_stored_input_body() {
-    let mut plan =
-        super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
-        .unwrap();
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::super::Plan::new(&design).unwrap();
     let target = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
     plan.input_topologies
         .push(json!({"input_of":"hole","bodies":["body"]}));
@@ -633,6 +632,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         None,
     );
     let design = serde_json::to_value(&ir.design).unwrap();
+    let other = feature(3, "Other body", extrude(1, Some(blind(8.0)), new_body()));
     let mut plan = super::Plan::new(&design).unwrap();
     assert!(plan.input_topologies.is_empty());
     let mut operation = hole(bore(4.0), |v| {
@@ -668,10 +668,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         .contains("unique earlier"));
     operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(1));
-    plan.features.insert(
-        feature_id(3),
-        feature(3, "Other body", extrude(1, Some(blind(8.0)), new_body())),
-    );
+    plan.features.insert(feature_id(3), &other);
     plan.positions.insert(feature_id(3), 0);
     plan.owners.insert(
         feature_id(3),

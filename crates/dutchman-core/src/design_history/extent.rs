@@ -721,7 +721,8 @@ mod face_operand_tests {
 
     #[test]
     fn current_faces_do_not_require_or_replace_input_topology() {
-        let plan = super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = super::super::Plan::new(&design).unwrap();
         let mut selection = json!({"at":{"kind":"current"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":"test:design:feature#1"},
             "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
