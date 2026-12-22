@@ -92,7 +92,9 @@ fn seeds(
                 ));
             }
             if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
-                let (value, dependencies) = generated_seeds(selection, feature, plan)?;
+                // A seed named twice would be copied twice, and nothing here proves the
+                // two copies are one, so a repeated seed stays refused.
+                let (value, dependencies) = generated_seeds(selection, feature, plan, false)?;
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
             }
             let bodies = super::body::selection(Some(selection))?;
@@ -130,14 +132,14 @@ fn seeds(
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
+/// `set_of_bodies` counts several picks of one body once, for a Boolean operand.
 pub(super) fn generated_seeds(
     selection: &Value,
     feature: &str,
     plan: &Plan,
+    set_of_bodies: bool,
 ) -> Result<(Value, Vec<String>), String> {
-    let _: cadmpeg_ir::design::selection::OrderedSelection =
-        serde_json::from_value(selection.clone())
-            .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
+    super::body::readable(selection, set_of_bodies)?;
     let producer = selection
         .pointer("/at/value/value/value")
         .and_then(Value::as_str)
@@ -175,6 +177,13 @@ pub(super) fn generated_seeds(
     let mut bodies = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
+        // The alias mark says this pick repeats another one, which only a set may drop.
+        let pick = if set_of_bodies {
+            super::body::without_alias(pick, picks)
+        } else {
+            std::borrow::Cow::Borrowed(pick)
+        };
+        let pick = pick.as_ref();
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
@@ -196,7 +205,10 @@ pub(super) fn generated_seeds(
             .as_str()
             .filter(|id| !id.is_empty() && kind(body) == Some("body"))
             .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
+        if !seen.insert(id.to_owned()) {
+            if set_of_bodies {
+                continue;
+            }
             return Err("its body selection repeats a body".into());
         }
         bodies.push(json!({"feature":producer,"local_id":id}));
@@ -1280,20 +1292,22 @@ mod generated_seed_tests {
             "kind":"generated","value":{"kind":"body","feature":"test:design:feature#maker","index":0}
         }});
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap().0,
+            generated_seeds(&selection, "pattern", &plan, false)
+                .unwrap()
+                .0,
             rows[0]["value"]
         );
         selection["picks"]["value"][0]["target"] =
             json!({"kind":"feature_result","value":"test:design:feature#maker"});
         plan.positions.insert("test:design:feature#maker".into(), 2);
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            generated_seeds(&selection, "pattern", &plan, false).unwrap_err(),
             "its seed test:design:feature#maker is not available before this feature"
         );
         plan.positions.insert("test:design:feature#maker".into(), 0);
         selection["picks"]["value"][0]["target"]["value"] = json!("test:design:feature#other");
         assert_eq!(
-            generated_seeds(&selection, "pattern", &plan).unwrap_err(),
+            generated_seeds(&selection, "pattern", &plan, false).unwrap_err(),
             "its generated body does not name its anchored producer"
         );
     }

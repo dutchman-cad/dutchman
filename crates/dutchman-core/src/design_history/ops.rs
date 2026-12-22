@@ -3249,6 +3249,17 @@ mod boolean_target_tests {
             .push(json!({"id":"input","input_of":"consumer",
             "bodies":["test:geometry:body#1"]}));
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        // Two picks of one input solid are one Boolean participant, in a cut and a join.
+        for op in ["cut", "join"] {
+            let mut repeated = output.clone();
+            repeated["boolean"]["op"]["kind"] = json!(op);
+            let mut pick = repeated["boolean"]["targets"]["picks"]["value"][0].clone();
+            pick["target"]["value"] = json!("test:design:feature#other");
+            if let Some(picks) = repeated["boolean"]["targets"]["picks"]["value"].as_array_mut() {
+                picks.push(pick);
+            }
+            assert_eq!(extrude_op(&repeated, "consumer", &plan).unwrap(), op);
+        }
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan)
