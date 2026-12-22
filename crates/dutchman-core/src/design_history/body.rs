@@ -856,9 +856,15 @@ fn named_with_resolved_native(
         };
         let pick = pick.as_ref();
         let target = pick.get("target").ok_or("its body target is missing")?;
-        // The source's own name for a pick and the geometry it witnesses sit beside the target.
-        // They are provenance: the resolved identity alone binds the body.
-        let known: &[&str] = &["target", "resolved", "native", "witness"];
+        // The source's own name for a pick sits beside it on a body pick. It is provenance: the
+        // resolved identity alone binds the pick. Cached geometry is allowed on native face picks
+        // only, whose caller proves the face is in the input state and compares the two: nothing
+        // here compares a body with its witness.
+        let known: &[&str] = match (allow_native && kind(target) == Some("native"), expected) {
+            (true, "face") => &["target", "resolved", "native", "witness"],
+            (true, _) | (false, "body") => &["target", "resolved", "native"],
+            (false, _) => &["target", "resolved"],
+        };
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
