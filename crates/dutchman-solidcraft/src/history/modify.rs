@@ -62,7 +62,11 @@ fn bodies(
             .named_bodies
             .iter()
             .find(|(known, _)| known == id)
-            .ok_or("it selects a body that an earlier feature has not named")?;
+            .ok_or(if ctx.removed_bodies.contains(id) {
+                "it selects a body that an earlier step removed"
+            } else {
+                "it selects a body that an earlier feature has not named"
+            })?;
         if ctx.body_name_shared(id, name) {
             return Err("its body name is not unique".to_owned());
         }
@@ -217,6 +221,15 @@ fn input_state_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Exact live identities need no inferred correspondence between stored slots.
+    if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
+        let direct = json!({"kind":"bodies","value":selected});
+        if !selected.is_empty() && selected.iter().all(|body| held_bodies.contains(body)) {
+            if let Ok(named) = bodies(source, &direct, ctx) {
+                return Ok(named);
+            }
+        }
+    }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .ok_or_else(|| UNSUPPORTED.to_owned());
@@ -346,7 +359,12 @@ pub(super) fn remove(
         ctx,
     )?;
     let out = feature(source, ctx, "remove", json!({"bodies": bodies}));
-    ctx.named_bodies.retain(|(_, name)| !bodies.contains(name));
+    let (gone, live): (Vec<_>, Vec<_>) = std::mem::take(&mut ctx.named_bodies)
+        .into_iter()
+        .partition(|(_, name)| bodies.contains(name));
+    ctx.named_bodies = live;
+    ctx.removed_bodies
+        .extend(gone.into_iter().map(|(id, _)| id));
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)

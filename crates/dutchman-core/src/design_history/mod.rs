@@ -358,11 +358,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .get(id)
                 .and_then(|f| f.pointer("/definition/operation/kind"))
                 .and_then(Value::as_str)
-                .is_some_and(|kind| matches!(kind, "pattern" | "transform_bodies"))
+                .is_some_and(|kind| matches!(kind, "pattern"))
             {
                 outputs_index.input_bodies(id)
             } else {
-                let topology = outputs_index.input_topology(id)?;
+                let topology = outputs_index.input_topology(id).or_else(|| {
+                    plan.features
+                        .get(id)
+                        .and_then(|f| f.pointer("/definition/operation/kind"))
+                        .and_then(Value::as_str)
+                        .filter(|kind| matches!(*kind, "transform_bodies" | "delete_bodies"))
+                        .and_then(|_| outputs_index.input_bodies(id))
+                })?;
                 if let Some(operation) = plan
                     .features
                     .get(id)
@@ -839,6 +846,7 @@ impl Plan {
                             | "split"
                             | "pattern"
                             | "transform_bodies"
+                            | "delete_bodies"
                     )
                 )
             })
