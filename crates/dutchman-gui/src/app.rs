@@ -4902,6 +4902,9 @@ impl App {
                 dutchman::OutputFormat::Solidworks => {
                     crate::i18n::current_text(crate::i18n::Text::SolidWorksMacroNotSupportedYet)
                 }
+                dutchman::OutputFormat::Camtools => {
+                    crate::i18n::current_text(crate::i18n::Text::CamCraftToolsOutput)
+                }
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
@@ -4918,6 +4921,11 @@ impl App {
                     &mut self.options.to,
                     dutchman::OutputFormat::Fcstd,
                     crate::i18n::current_text(crate::i18n::Text::FreeCADDocumentExperimental),
+                );
+                ui.selectable_value(
+                    &mut self.options.to,
+                    dutchman::OutputFormat::Camtools,
+                    crate::i18n::current_text(crate::i18n::Text::CamCraftToolsOutput),
                 );
             })
             .response

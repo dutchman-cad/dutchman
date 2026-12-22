@@ -1312,7 +1312,7 @@ fn generated_names_state_sizes_without_float_noise() {
         let mut t = tool("flat end mill", "x", geo(&[("DC", dc), ("LCF", 10.0)]));
         t["unit"] = json!(unit);
         t.as_object_mut().unwrap().remove("description");
-        map::map_tool(&t, 0).name
+        map::map_tool(&t, 0, "library entry").name
     };
     assert_eq!(
         name("inches", 0.062_499_999_999_999_99),

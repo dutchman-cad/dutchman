@@ -21,8 +21,13 @@ pub(crate) fn record(ir: &CadIr, report: &mut Report) {
     if setups == 0 && operations == 0 && tools == 0 {
         return;
     }
-    report.push_coded(Severity::Dropped, "CAM", "f3d/cam-not-converted",
-        format!("CAM setups, toolpaths, and the design's tool library were not converted. Setups: {setups}; operations: {operations}; tools: {tools}."));
+    let mut detail = format!("CAM setups, toolpaths, and the design's tool library were not converted. Setups: {setups}; operations: {operations}; tools: {tools}.");
+    if tools > 0 {
+        detail.push_str(
+            " To write the tools to a CamCraft library, run: dutchman design.f3d -o tools.camtools",
+        );
+    }
+    report.push_coded(Severity::Dropped, "CAM", "f3d/cam-not-converted", detail);
 }
 
 #[cfg(test)]
@@ -56,7 +61,11 @@ mod tests {
                 "cam_operations" => "Setups: 0; operations: 1; tools: 0.",
                 _ => "Setups: 0; operations: 0; tools: 1.",
             };
-            assert!(report.losses()[0].detail.ends_with(expected));
+            assert!(report.losses()[0].detail.contains(expected));
+            assert_eq!(
+                report.losses()[0].detail.ends_with("-o tools.camtools"),
+                arena == "cam_tools"
+            );
             assert_eq!(
                 report.losses()[0].code.as_deref(),
                 Some("f3d/cam-not-converted")

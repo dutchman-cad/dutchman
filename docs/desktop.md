@@ -14,6 +14,9 @@ card is **Show in folder**. The report panel asks about missing tools or wrong s
 same library exported the other way (`.tools` for a `.json`, `.json` for a `.tools`). The
 Designs list shows each entry's name, with the full path in its tooltip. On macOS, **Show in folder** selects the file in Finder with `open -R`, without asking Finder for Automation access.
 
+To write the CAM tools inside a Fusion design, choose **CamCraft tools (Fusion designs)** as the
+output format. See [Tools in a design](camcraft-tools.md#tools-in-a-design).
+
 ## Ask your AI about this file
 
 Each completed conversion saves its full `dutchman.convert/1` JSON report beside the

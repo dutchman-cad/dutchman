@@ -930,6 +930,7 @@
   "ui.audit_54": "FreeCAD document (experimental)",
   "ui.audit_55": "DXF (convert command only)",
   "ui.audit_56": "SolidWorks macro (not supported yet)",
+  "ui.output_camtools": "CamCraft tools (Fusion designs)",
   "ui.audit_57": "Existing files",
   "ui.audit_58": "Replace existing files",
   "ui.audit_59": "You choose per file before it starts",

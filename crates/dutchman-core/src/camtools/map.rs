@@ -576,7 +576,8 @@ fn meaningful(v: &Value) -> bool {
 }
 
 /// Maps one Fusion tool.
-pub(super) fn map_tool(tool: &Value, index: usize) -> Mapped {
+/// `entry` is what a tool without a description is called, before its number.
+pub(super) fn map_tool(tool: &Value, index: usize, entry: &str) -> Mapped {
     let type_word = tool
         .get("type")
         .and_then(Value::as_str)
@@ -605,7 +606,7 @@ pub(super) fn map_tool(tool: &Value, index: usize) -> Mapped {
         "millimeters" | "millimetres" | "mm" => 1.0,
         "inches" | "inch" | "in" => 25.4,
         other => {
-            out.name = fallback_name(tool, &type_word, index);
+            out.name = fallback_name(tool, &type_word, index, entry);
             out.result = Err(format!(
                 "its unit \"{other}\" is neither millimeters nor inches"
             ));
@@ -620,7 +621,7 @@ pub(super) fn map_tool(tool: &Value, index: usize) -> Mapped {
     let description = src.text("description");
     out.name = description
         .clone()
-        .unwrap_or_else(|| fallback_name(tool, &type_word, index));
+        .unwrap_or_else(|| fallback_name(tool, &type_word, index, entry));
     src.mark("type".into());
     src.mark("unit".into());
     let kind = match plan(&type_word) {
@@ -650,7 +651,7 @@ pub(super) fn map_tool(tool: &Value, index: usize) -> Mapped {
     out
 }
 
-fn fallback_name(tool: &Value, type_word: &str, index: usize) -> String {
+fn fallback_name(tool: &Value, type_word: &str, index: usize, entry: &str) -> String {
     let unit = match tool
         .get("unit")
         .and_then(Value::as_str)
@@ -672,7 +673,7 @@ fn fallback_name(tool: &Value, type_word: &str, index: usize) -> String {
     } else {
         type_word
     };
-    format!("{base}{dia} (library entry {})", index.saturating_add(1))
+    format!("{base}{dia} ({entry} {})", index.saturating_add(1))
 }
 
 /// The unit a tool states its sizes in, for naming it.

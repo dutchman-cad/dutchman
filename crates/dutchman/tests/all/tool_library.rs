@@ -324,3 +324,99 @@ fn a_library_of_only_holders_says_so() {
         "this library holds only holders (3), no tools to convert"
     );
 }
+
+/// The generated unit cube with one CAM document added.
+fn cube_with_cam(file: &Path, xml: &str) {
+    let bytes =
+        include_bytes!("../../../dutchman-core/tests/fixtures/generated_unit_cube.f3d").to_vec();
+    let mut archive = zip::ZipWriter::new_append(std::io::Cursor::new(bytes)).unwrap();
+    archive
+        .start_file(
+            "Toolpath/Iron.Document/theIronDoc.irondoc",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+    archive.write_all(xml.as_bytes()).unwrap();
+    std::fs::write(file, archive.finish().unwrap().into_inner()).unwrap();
+}
+
+const CAM: &str = r#"<document><model><tool id="t1" type="flat end mill" unit="millimeters"><nc number="7"/><body diameter="8" number-of-flutes="4" flute-length="18" body-length="32"/></tool><tool id="t2" type="reamer" unit="millimeters"><body diameter="5" flute-length="20"/></tool></model></document>"#;
+
+#[test]
+fn a_designs_cam_tools_convert_to_camtools() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("part.f3d");
+    cube_with_cam(&input, CAM);
+    for (args, name) in [
+        (vec!["-o", "named.camtools"], "named.camtools"),
+        (vec!["--to", "camtools"], "part.camtools"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+        command
+            .current_dir(dir.path())
+            .args(["convert", "part.f3d", "--json"])
+            .args(&args);
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            report["tools"],
+            json!({"read": 2, "written": 1, "not_written": 1})
+        );
+        assert_eq!(report["output"]["format"], "camcraft-tools");
+        assert!(report.get("link_record").is_none());
+        let written = camtools(&dir.path().join(name));
+        assert_eq!(written["tools"][0]["definition"]["diameter"], 8.0);
+    }
+}
+
+#[test]
+fn convert_all_writes_a_designs_tools_when_asked() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir(&inputs).unwrap();
+    cube_with_cam(&inputs.join("part.f3d"), CAM);
+    let out_dir = dir.path().join("out");
+    let out = dutchman(&[
+        "convert-all",
+        path(&inputs),
+        "--out-dir",
+        path(&out_dir),
+        "--to",
+        "camtools",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out_dir.join("part.camtools").is_file());
+}
+
+#[test]
+fn a_design_without_cam_data_and_another_format_say_why_nothing_was_written() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let cube = dir.path().join("cube.f3d");
+    std::fs::write(
+        &cube,
+        include_bytes!("../../../dutchman-core/tests/fixtures/generated_unit_cube.f3d"),
+    )
+    .unwrap();
+    let step = dir.path().join("cube.step");
+    std::fs::write(&step, "ISO-10303-21;").unwrap();
+    let out_file = dir.path().join("out.camtools");
+    for (input, why) in [(&cube, "no CAM data"), (&step, "only Fusion designs")] {
+        let out = dutchman(&["convert", path(input), "-o", path(&out_file)]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+        assert!(!out_file.exists());
+    }
+}

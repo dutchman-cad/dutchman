@@ -1195,7 +1195,8 @@ specified to taper like the outer wire, remain unsupported.
 When decoded Fusion CADIR contains CAM setups, operations, or tools, conversion reports
 `f3d/cam-not-converted`: CAM setups, toolpaths, and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
-record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+record counts, not proof of complete toolpath decoding. No new JSON fields are added. To write
+the design's tools to CamCraft, see [Tools in a design](camcraft-tools.md#tools-in-a-design).
 
 Revolve axes use the decoded CADIR construction's model-space `axis.origin` and
 `axis.direction`. The selected reference may be a sketch line, construction axis,

@@ -198,6 +198,10 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             let _ = planned.set_extension(job.output.extension().unwrap_or_default());
         }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
+        if options.to == crate::OutputFormat::Camtools {
+            // A STEP export beside a design holds no tools.
+            job.fallback = None;
+        }
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
         }

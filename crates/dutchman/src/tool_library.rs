@@ -1,5 +1,6 @@
-//! Fusion tool libraries (`.tools`, `.json`) converted to CamCraft's `.camtools`, as a
-//! `dutchman.convert/1` report. The reading and mapping live in `dutchman_core::camtools`.
+//! Fusion tool libraries (`.tools`, `.json`), and the CAM tools in Fusion designs (`.f3d`,
+//! `.f3z`), converted to CamCraft's `.camtools`, as a `dutchman.convert/1` report. The reading
+//! and mapping live in `dutchman_core::camtools`.
 
 use std::path::Path;
 
@@ -63,14 +64,22 @@ pub fn status_text(ext: &str) -> String {
     format!("{PROGRAM} tool library (.{ext}): {WORDS}")
 }
 
-/// Whether `report` is about a tool library.
+/// Whether `report` is about tools: of a tool library, or of the CAM tools in a design.
 pub fn is_report(report: &Value) -> bool {
+    is_library_report(report) || report.pointer("/tools/read").is_some()
+}
+
+/// Whether the input of `report` is itself a tool library.
+pub fn is_library_report(report: &Value) -> bool {
     report.pointer("/input/format").and_then(Value::as_str) == Some("fusion_tool_library")
 }
 
 /// The title of the third card for the library of `report`: the same library exported the other
-/// way, `.tools` for a `.json` and `.json` for a `.tools`.
+/// way, `.tools` for a `.json` and `.json` for a `.tools`; for a design's tools, its library.
 pub fn other_export_title(report: &Value) -> String {
+    if !is_library_report(report) {
+        return "Please add the tool library as .tools".to_owned();
+    }
     let ext = report
         .pointer("/input/extension")
         .and_then(Value::as_str)
@@ -101,6 +110,20 @@ pub fn outcome(report: &Value) -> String {
 /// What Dutchman does with a tool library, in the words the reports use.
 pub const WORDS: &str = "converts the tool library to CamCraft's .camtools";
 
+/// What Dutchman does with a design asked for as `.camtools`.
+pub const DESIGN_WORDS: &str = "writes the design's CAM tools to CamCraft's .camtools";
+
+/// Whether this conversion is one to `.camtools`: asked for with `--to camtools`, or by the
+/// output's name.
+pub fn asks_for_camtools(output: &Path, to: crate::OutputFormat) -> bool {
+    to == crate::OutputFormat::Camtools || has_camtools_name(output)
+}
+
+fn has_camtools_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(camtools::EXTENSION))
+}
+
 /// The `input` object of a report about a tool library.
 pub fn input(path: &Path) -> Value {
     json!({
@@ -122,6 +145,44 @@ pub fn convert(input_path: &Path, output: &Path, replace: bool) -> Value {
         Ok(converted) => converted,
         Err(message) => return crate::json::failure(crate::json::CONVERT, input, &message),
     };
+    let nothing = no_tools_message(&converted);
+    finish(input, converted, nothing, output, replace)
+}
+
+/// Writes the CAM tools of the Fusion design `input` to a `.camtools` at `output` and returns
+/// the report, as [`convert`] does for a library.
+pub fn convert_design(input_path: &Path, output: &Path, replace: bool) -> Value {
+    let input = crate::json::input(input_path);
+    let fail = |message: &str| crate::json::failure(crate::json::CONVERT, input.clone(), message);
+    if !matches!(
+        dutchman_core::Format::from_path(input_path),
+        Some(dutchman_core::Format::FusionArchive | dutchman_core::Format::FusionMultiDocument)
+    ) {
+        return fail("only Fusion designs (.f3d, .f3z) and Fusion tool libraries (.tools, .json) convert to .camtools");
+    }
+    if !has_camtools_name(output) {
+        return fail(
+            "a tool library is written to a file ending in .camtools; choose such an output name",
+        );
+    }
+    match camtools::convert_design_path(input_path) {
+        Ok(design) => {
+            let nothing = design.nothing.unwrap_or_default();
+            finish(input, design.converted, nothing, output, replace)
+        }
+        Err(message) => fail(&message),
+    }
+}
+
+/// The report of `converted`, its `.camtools` written to `output`; `nothing` says why there is
+/// none when no tool could be written.
+fn finish(
+    input: Value,
+    converted: camtools::Converted,
+    nothing: String,
+    output: &Path,
+    replace: bool,
+) -> Value {
     let mut report = crate::json::success(crate::json::CONVERT, input, &converted.report);
     let skipped = converted.tools_read.saturating_sub(converted.tools_written);
     report.insert(
@@ -133,7 +194,7 @@ pub fn convert(input_path: &Path, output: &Path, replace: bool) -> Value {
         report.insert(
             "error".to_owned(),
             json!({
-                "message": no_tools_message(&converted),
+                "message": nothing,
                 "stage": dutchman_core::Stage::Map.id(),
                 "upstream": Value::Null,
             }),

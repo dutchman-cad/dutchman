@@ -1168,6 +1168,7 @@ texts! {
     FreeCADDocumentExperimental => "ui.audit_54",
     DXFConvertCommandOnly => "ui.audit_55",
     SolidWorksMacroNotSupportedYet => "ui.audit_56",
+    CamCraftToolsOutput => "ui.output_camtools",
     ExistingFiles => "ui.audit_57",
     ReplaceExistingFiles => "ui.audit_58",
     YouChoosePerFileBeforeItStarts => "ui.audit_59",

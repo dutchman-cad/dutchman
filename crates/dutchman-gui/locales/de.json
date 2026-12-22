@@ -3551,6 +3551,10 @@
     "source": "SolidWorks macro (not supported yet)",
     "text": "SolidWorks-Makro (noch nicht unterstützt)"
   },
+  "ui.output_camtools": {
+    "source": "CamCraft tools (Fusion designs)",
+    "text": "CamCraft-Werkzeuge (Fusion-Konstruktionen)"
+  },
   "ui.audit_57": {
     "source": "Existing files",
     "text": "Vorhandene Dateien"

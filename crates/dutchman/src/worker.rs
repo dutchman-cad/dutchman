@@ -403,6 +403,8 @@ impl ConvertOptions {
                     "fcstd"
                 } else if self.to == crate::OutputFormat::Solidworks {
                     "solidworks"
+                } else if self.to == crate::OutputFormat::Camtools {
+                    "camtools"
                 } else {
                     "freecad"
                 }

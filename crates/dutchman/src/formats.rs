@@ -82,7 +82,7 @@ pub fn text() -> String {
         ));
     }
     out.push_str("\nFreeCAD TechDraw → SolidCraft drawing (inside the converted .sc: sheets and views) and → DXF (--to dxf): page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped\n");
-    out.push_str("\nFusion tool libraries (.tools, .json) convert to CamCraft's .camtools: tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report\n");
+    out.push_str("\nFusion tool libraries (.tools, .json) convert to CamCraft's .camtools: tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report; the CAM tools in a Fusion design convert with -o tools.camtools\n");
     out.push_str("\nWritten as a SolidCraft design (.sc), or, experimental, as a FreeCAD rebuild macro (.FCMacro, --to freecad)\n");
     out
 }
@@ -134,7 +134,7 @@ pub fn markdown() -> String {
         ));
     }
     out.push_str("\nFreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.\n");
-    out.push_str("\nFusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.\n");
+    out.push_str("\nFusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. The CAM tools in a Fusion design convert the same way (`dutchman design.f3d -o tools.camtools`). See docs/camcraft-tools.md.\n");
     out.push_str("\nOutput is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).\n");
     out
 }

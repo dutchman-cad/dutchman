@@ -1493,7 +1493,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     println!("{status}");
                 }
             }
-            if options.part.is_none() {
+            if options.part.is_none()
+                && !dutchman::tool_library::asks_for_camtools(&output, options.to)
+            {
                 memory_cli(&input, &options, json, quiet);
             }
             convert(
@@ -1547,6 +1549,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 println!("{}", preview.description);
             }
             for job in preview.jobs {
+                if options.to == dutchman::OutputFormat::Camtools {
+                    break;
+                }
                 memory_cli(&job.input, &options, json, quiet);
             }
             let anon = match anon_request(

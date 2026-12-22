@@ -2858,7 +2858,16 @@ check failures still refuse the design.
 When decoded Fusion CADIR contains CAM setups, operations, or tools, conversion reports
 `f3d/cam-not-converted`: CAM setups, toolpaths, and the design's tool library were not
 converted. The loss detail includes decoded record counts for each kind; these are
-record counts, not proof of complete toolpath decoding. No new JSON fields are added.
+record counts, not proof of complete toolpath decoding. No new JSON fields are added. When
+the count of tools is not zero, the detail names the command that writes them
+(`dutchman design.f3d -o tools.camtools`).
+
+A design converted to `.camtools` has the Fusion design as its `input`, an `output.format` of
+`camcraft-tools`, and the `tools: {read, written, not_written}` object of a tool library
+conversion. `read` counts tools after identical copies are merged. A run that wrote nothing has
+`ok` false and `error.message` saying whether the design has no CAM data, no readable tool, or no
+tool CamCraft can hold. It may also carry the reader's `f3d/cam.document-unreadable`,
+`f3d/cam.tool-unreadable`, and `f3d/cam.parameter-unit-unread` losses.
 
 Independent source sketch features retained outside a part’s body timeline contribute to assembly history counts. Their output links identify the emitted sketch features; suppressed or unwritten sketches do not gain mapped counts.
 
@@ -3208,6 +3217,11 @@ A loss may have a null code when only a human-readable explanation is available.
 
 | Code | Meaning |
 | --- | --- |
+| `camtools/design.cutting-data-from-operations` | Spindle speed and feed of some design tools come from the operations that use them. |
+| `camtools/design.duplicate-tools` | The design stores a tool more than once with the same data; it is written once. |
+| `camtools/design.not-read` | Some design tools are named from type and size; a description, material, or holder shape may not have been readable. |
+| `camtools/design.too-many-tools` | The design holds more tools than are read from one design. |
+| `camtools/design.unit-assumed` | A design tool, or a value of an inch tool, states no unit and is read as millimeters. |
 | `camtools/tool.approximated` | A tool uses an approximate CamCraft representation; the message lists the differences. |
 | `camtools/tool.field-not-carried` | Source tool fields have no CamCraft equivalent and are omitted. |
 | `camtools/tool.holders-not-converted` | Standalone holder entries are not converted into tools. |

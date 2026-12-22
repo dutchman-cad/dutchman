@@ -150,6 +150,7 @@ CAD extension selects conversion.
 | `--search DIR` | Another folder to search for part files the project folder does not hold, such as a shared library. May be given more than once. |
 | `-o PATH`, `--force` | Write to `PATH`; `--force` is the same as `--replace` (see [Output files](#output-files)). |
 | `--to freecad`, `--to fcstd`, `--to dxf` | Write a FreeCAD macro or document, or TechDraw pages as DXF (see [FreeCAD](freecad.md)). |
+| `--to camtools` | Write the CAM tools of Fusion designs as a CamCraft tool library (see [Tools in a design](camcraft-tools.md#tools-in-a-design)). |
 | `--threads N` | Bound the assembly part workers; `1` is serial (see [Assembly workers](#assembly-workers)). |
 | `--diagnostics`, `--diagnostics-default` | Write an anonymous diagnostic log while converting (see [Diagnostic logs](troubleshooting.md#diagnostic-logs-for-unfinished-runs)). |
 | `--json` | One final JSON report on stdout, with progress JSON lines on stderr. |

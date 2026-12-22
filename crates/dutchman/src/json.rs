@@ -91,9 +91,17 @@ pub fn input(path: &Path) -> Value {
 /// A conversion's input capability, before its result.
 pub fn status_line(report: &Value) -> Option<String> {
     let input = report.get("input")?;
-    if crate::tool_library::is_report(report) {
+    if crate::tool_library::is_library_report(report) {
         return Some(crate::tool_library::status_text(
             input.get("extension")?.as_str()?,
+        ));
+    }
+    if crate::tool_library::is_report(report) {
+        return Some(format!(
+            "{} .{}: {}",
+            input.get("program")?.as_str()?,
+            input.get("extension")?.as_str()?,
+            crate::tool_library::DESIGN_WORDS
         ));
     }
     Some(format!(

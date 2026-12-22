@@ -70,6 +70,8 @@ pub enum OutputFormat {
     Fcstd,
     /// FreeCAD TechDraw pages as ASCII DXF (convert command).
     Dxf,
+    /// The CAM tools of Fusion designs as a CamCraft tool library (`.camtools`).
+    Camtools,
     /// A SolidWorks rebuild macro (`.swb`). Not supported yet.
     #[value(hide = true)]
     Solidworks,
@@ -82,6 +84,7 @@ impl OutputFormat {
             Self::Freecad => "FCMacro",
             Self::Fcstd => "FCStd",
             Self::Dxf => "dxf",
+            Self::Camtools => dutchman_core::camtools::EXTENSION,
             Self::Solidworks => "swb",
         }
     }
@@ -100,6 +103,8 @@ pub enum OutputWriter {
     SolidCraft(SolidCraftWriter),
     FreeCad(dutchman_freecad::run::FreeCadRunner),
     Dxf,
+    /// A `.camtools`: written from the design's CAM data (see [`tool_library`]), not from a model.
+    Camtools,
     SolidWorks(dutchman_solidworks::SolidWorksWriter),
 }
 
@@ -112,7 +117,7 @@ impl Writer for OutputWriter {
             Self::Configured { writer, .. } => writer.companion_files(encoded),
             Self::SolidCraft(writer) => writer.companion_files(encoded),
             Self::FreeCad(writer) => writer.companion_files(encoded),
-            Self::Dxf => Ok(Vec::new()),
+            Self::Dxf | Self::Camtools => Ok(Vec::new()),
             Self::SolidWorks(writer) => writer.companion_files(encoded),
         }
     }
@@ -123,6 +128,7 @@ impl Writer for OutputWriter {
             Self::SolidCraft(writer) => writer.extension(),
             Self::FreeCad(writer) => writer.extension(),
             Self::Dxf => "dxf",
+            Self::Camtools => dutchman_core::camtools::EXTENSION,
             Self::SolidWorks(writer) => writer.extension(),
         }
     }
@@ -132,7 +138,7 @@ impl Writer for OutputWriter {
             Self::Configured { writer, .. } => writer.accepts_extension(extension),
             Self::SolidCraft(writer) => writer.accepts_extension(extension),
             Self::FreeCad(writer) => writer.accepts_extension(extension),
-            Self::Dxf => extension.eq_ignore_ascii_case(self.extension()),
+            Self::Dxf | Self::Camtools => extension.eq_ignore_ascii_case(self.extension()),
             Self::SolidWorks(writer) => writer.accepts_extension(extension),
         }
     }
@@ -169,6 +175,7 @@ impl Writer for OutputWriter {
                 writer.write_with_progress(model, out, report, progress)
             }
             Self::Dxf => Err(Error::Encode("DXF page output uses dutchman convert --to dxf; convert-all and the single-file Writer are not supported yet".into())),
+            Self::Camtools => Err(Error::Encode("a .camtools file is written from a Fusion design or tool library with dutchman convert".into())),
             Self::SolidWorks(writer) => {
                 if !crate::features::solidworks_macro() {
                     return Err(Error::Encode("SolidWorks macro output is not supported yet; convert to SolidCraft or FreeCAD instead".into()));
@@ -496,6 +503,7 @@ impl ConvertOptions {
     fn output_writer(&self) -> OutputWriter {
         match self.to {
             OutputFormat::Dxf => OutputWriter::Dxf,
+            OutputFormat::Camtools => OutputWriter::Camtools,
             OutputFormat::Solidworks => {
                 OutputWriter::SolidWorks(dutchman_solidworks::SolidWorksWriter::new())
             }
@@ -922,6 +930,16 @@ pub(crate) fn convert_options_with_observer(
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
+    }
+    if tool_library::asks_for_camtools(output, options.to) {
+        if options.part.is_some() {
+            return json::failure(
+                json::CONVERT,
+                json::input(input),
+                "--part does not apply to a .camtools: a design's tools are written together",
+            );
+        }
+        return tool_library::convert_design(input, output, replace);
     }
     // Every drawing file gets a report, even when nothing in it can be read yet.
     if dutchman_core::Format::from_path(input).is_some_and(dutchman_core::Format::is_drawing) {

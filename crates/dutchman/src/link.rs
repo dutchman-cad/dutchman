@@ -110,6 +110,9 @@ pub(crate) fn write_for_report(
     if options.no_link_record
         || report.get("ok").and_then(Value::as_bool) != Some(true)
         || !output.is_file()
+        // A design's tool library is not a design that can be kept up to date.
+        || (crate::tool_library::is_report(report)
+            && !crate::tool_library::is_library_report(report))
     {
         return;
     }
@@ -230,6 +233,7 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
             OutputFormat::Freecad => "freecad",
             OutputFormat::Fcstd => "fcstd",
             OutputFormat::Dxf => "dxf",
+            OutputFormat::Camtools => "camtools",
             OutputFormat::Solidworks => "solidworks",
         },
         "preset": options.preset.name(),

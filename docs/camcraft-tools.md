@@ -1,8 +1,9 @@
-# Fusion tool libraries to CamCraft
+# Fusion tools to CamCraft
 
 ```sh
 dutchman library.tools                 # writes library.camtools beside it
 dutchman convert library.json -o tools.camtools
+dutchman design.f3d -o tools.camtools   # the CAM tools inside a design
 ```
 
 Dutchman converts a Fusion tool library into [CamCraft](https://github.com/NeoTech/Camcraft)'s
@@ -21,10 +22,10 @@ that are tool libraries) with its other inputs, writing `<name>.camtools` at the
   are read. Any other `.json` is not touched. A `.json` library converts exactly like a `.tools` one:
   `dutchman library.json`, `dutchman convert library.json -o tools.camtools`, and in `convert-all`.
   A `.tools` archive with several JSON files is read as one library, in file-name order.
-- **Output:** `.camtools`, CamCraft's `camcraft-tools` file, lengths in millimeters. The tool library
-  inside a CAM design (`.f3d`/`.f3z`) is decoded into CADIR when supported, but is not
-  exported to CamCraft yet. Design conversion reports `f3d/cam-not-converted` when
-  decoded CAM records are present, with setup, operation, and tool record counts.
+- **Output:** `.camtools`, CamCraft's `camcraft-tools` file, lengths in millimeters. An ordinary
+  design conversion leaves CAM data out and reports `f3d/cam-not-converted` when there is any,
+  with setup, operation, and tool record counts; see [Tools in a design](#tools-in-a-design) to
+  write the tools.
 - **Report:** the usual `dutchman.convert/1` report. Every tool CamCraft cannot hold and every field it
   has no place for is a named loss; the rest of the library is still converted. `--json` adds
   `tools: {read, written, not_written}`.
@@ -32,6 +33,49 @@ that are tool libraries) with its other inputs, writing `<name>.camtools` at the
 CamCraft refuses a whole library for one tool it dislikes (a name twice, a tool that breaks its
 geometry rules). Dutchman therefore checks each tool against CamCraft's rules and lists a tool that
 would be refused, instead of writing a file CamCraft will not open.
+
+## Tools in a design
+
+A Fusion design (`.f3d`, `.f3z`) that has Manufacture data holds its tools. Ask for a `.camtools`
+and they are written through the same [mapping](#mapping) as a library's:
+
+```sh
+dutchman design.f3d -o tools.camtools
+dutchman design.f3d --to camtools              # writes design.camtools beside it
+dutchman convert-all folder --to camtools      # one .camtools per design and library
+```
+
+In the desktop app, choose **CamCraft tools (Fusion designs)** as the output format. An ordinary
+conversion to `.sc` is unchanged.
+
+The design is read by cadmpeg, which gives each tool as named values; Dutchman restates them as
+library fields. What that means:
+
+- A tool stored more than once with the same data is written once.
+- A tool with no cutting data of its own takes spindle speed and feed from the machining
+  operations that use it. The first operation gives the values written.
+- A size stated as a named value is in millimeters; a `body` attribute is in the tool's unit.
+  Where the design states no unit, millimeters are assumed and the report says so.
+- A description, tool material, or holder shape the design keeps outside its named values is not
+  readable yet. Such a tool is named from its type and size, such as
+  `flat end mill 6 mm (design tool 1)`, and written without a holder. Export the tool library
+  from Fusion (`.tools`) when you need those.
+- A tool's `motion` attributes are not mapped yet; they are listed as not carried.
+- Form mills need a drawn profile, which is not readable from a design, so they are listed as not
+  written.
+
+This has been tested on synthetic designs built to cadmpeg's description of the Manufacture
+documents, not yet on a design saved by Fusion. Check sizes and speeds in CamCraft before
+cutting.
+
+Nothing is written, and the command fails with the reason, when:
+
+- the design has no CAM data;
+- it has CAM data but no tool in it can be read;
+- it has tools, but CamCraft can hold none of them (each is listed with its reason).
+
+A file that is neither a Fusion design nor a Fusion tool library cannot be written as
+`.camtools`. `--part` does not apply.
 
 ## What the report says
 
@@ -120,7 +164,7 @@ JSON schema. The checked-in evidence is the synthetic Fusion export recorded in
 `crates/dutchman-core/tests/fixtures/README.md` and the CamCraft revision cited above.
 A versioned Fusion schema reference is still needed before claiming coverage of
 all Fusion exports; unfamiliar types and meaningful fields must remain visible in
-the report. This work does not establish support for tools inside CAM designs.
+the report. It is evidence for library exports only, not for the values a design stores.
 
 `fusion_tool_mapping_contract.json` is a hand-authored synthetic regression library,
 not an Autodesk sample or an export used to infer new schema fields. It pairs a

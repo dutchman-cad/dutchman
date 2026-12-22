@@ -1,4 +1,6 @@
-//! Fusion tool libraries to CamCraft's `.camtools`.
+//! Fusion tool libraries, and the tools in a Fusion design's CAM data, to CamCraft's
+//! `.camtools`. A design's tools are restated as library entries (see the `design` module), so
+//! both go through the one mapping below.
 //!
 //! Reads a Fusion tool library (`.tools`, a zip of JSON, or a `.json` export) and writes
 //! CamCraft's tool library file, with a [`Report`] naming every tool and field CamCraft has no
@@ -92,6 +94,7 @@
 //! Not reported, because they carry no tool data: `guid`, `reference_guid`, `expressions`,
 //! `version`, `GRADE`, and the `name` and `description` labels of a preset.
 
+mod design;
 mod map;
 mod read;
 
@@ -99,6 +102,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+pub use design::{convert_design_path, Design};
 pub use read::{is_library, Contents};
 
 use crate::report::{Report, Severity};
@@ -135,12 +139,17 @@ pub fn convert_path(path: &Path) -> Result<Converted, String> {
 
 /// Converts the tools of a library already read.
 pub fn convert(contents: &Contents) -> Converted {
+    convert_entries(contents, "library entry")
+}
+
+/// [`convert`], calling a tool that needs a made-up name `entry` number N.
+fn convert_entries(contents: &Contents, entry: &str) -> Converted {
     let mut report = Report::default();
     let mut tools: Vec<Value> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut version = 1;
     for (index, (_, raw)) in contents.tools.iter().enumerate() {
-        let mapped = map::map_tool(raw, index);
+        let mapped = map::map_tool(raw, index, entry);
         let subject = format!("tool \"{}\"", mapped.name);
         let code = |suffix: &str| format!("camtools/tool.{suffix}");
         match &mapped.result {
