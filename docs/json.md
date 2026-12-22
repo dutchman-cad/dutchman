@@ -3037,10 +3037,10 @@ schemas are unchanged.
 When a through-all hole's target is unread but one rebuilt entry face contains
 all resolved positions with the required drilling direction, an `info` loss entry
 says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
-A proven point-side helper accepts either parallel plane orientation while
-preserving the source's signed drilling direction, including outward placements
-that remove nothing. The replayed result still requires verification. No match
-or several matches remain feature refusals.
+A single hole written to point out of the material (SolidCraft 0.54 or newer)
+accepts a face that faces along the stated direction and keeps that direction.
+It is compared with the source result only when it is the last feature that
+changes a body. No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
 

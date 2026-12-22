@@ -162,9 +162,10 @@ impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         // An unstated hole entry has no source edge list. Its rebuilt boundary
         // may still contain arcs or complete circular rims that must be measured.
-        self.face.as_ref().is_some_and(|face| {
-            face.inferred_target && !face.inferred_body && face.inferred_point_side
-        }) || self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
+        self.face
+            .as_ref()
+            .is_some_and(|face| face.inferred_target && !face.inferred_body)
+            || self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
             || self
                 .carriers

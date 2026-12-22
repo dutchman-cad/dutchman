@@ -3463,7 +3463,7 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         input_faces: Vec::new(),
         inferred_target: true,
         inferred_body: false,
-        inferred_point_side: true,
+        inferred_point_side: false,
     };
     Ok(EntryFace {
         point: proof.origin,
@@ -3520,9 +3520,9 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                         continue;
                     }
                     let boundary = inferred_boundary(face, edges)?;
-                    // A proven point-side placement can also represent an outward
-                    // hole that removes nothing. Match either parallel orientation
-                    // without turning that signed source placement into an inward cut.
+                    // A hole written with `flip` leaves the material and removes
+                    // nothing, so its entry face faces along its direction. The
+                    // frame follows the face; the stated direction is kept.
                     let mut frame = proof.clone();
                     frame.x = unit(sub(frame.x, scale(normal, dot(frame.x, normal))))
                         .ok_or("its inferred hole entry has no planar frame")?;
@@ -3693,7 +3693,10 @@ mod inferred_hole_tests {
         };
         assert_eq!(infer_hole_target(&p, &r).unwrap(), "round");
         r.faces[0][0].normal = Some([0.0, 0.0, -1.0]);
-        assert_eq!(infer_hole_target(&p, &r).unwrap(), "round");
+        let mut flipped = p.clone();
+        flipped.inferred_point_side = true;
+        assert_eq!(infer_hole_target(&flipped, &r).unwrap(), "round");
+        r.faces[0][0].normal = Some([0.0, 0.0, 1.0]);
         r.bodies[0].1[0].circle = None;
         assert!(infer_hole_target(&p, &r)
             .unwrap_err()
@@ -3802,12 +3805,17 @@ mod inferred_hole_tests {
             .contains("no rebuilt face"));
         let mut reversed_plane_axis = replay();
         reversed_plane_axis.faces[0][0].normal = Some([0.0, 0.0, -1.0]);
-        let target = infer_hole_target(&p, &reversed_plane_axis).unwrap();
+        assert!(infer_hole_target(&p, &reversed_plane_axis)
+            .unwrap_err()
+            .contains("no rebuilt face"));
+        let mut flipped = p.clone();
+        flipped.inferred_point_side = true;
+        let target = infer_hole_target(&flipped, &reversed_plane_axis).unwrap();
         assert_eq!(target, "block");
         // Opposite surface orientations cannot disambiguate coincident entries.
         reversed_plane_axis.bodies.push(r.bodies[0].clone());
         reversed_plane_axis.faces.push(r.faces[0].clone());
-        assert!(infer_hole_target(&p, &reversed_plane_axis)
+        assert!(infer_hole_target(&flipped, &reversed_plane_axis)
             .unwrap_err()
             .contains("several rebuilt faces"));
     }

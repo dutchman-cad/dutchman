@@ -35,10 +35,15 @@ pub(crate) fn map(
             .and_then(Value::as_array)
             .ok_or("its unstated target needs resolved placed hole positions")?;
         let mut pending = super::face_profile::inferred_hole_target(placements)?;
+        // A hole written with `flip` keeps a side that leaves the material, so
+        // its entry face may face along the stated direction.
+        inferred_point_side = placements.len() == 1
+            && points
+                .as_ref()
+                .and_then(|points| points.get("flip"))
+                .and_then(Value::as_bool)
+                == Some(true);
         if let Some(proof) = &mut pending.face {
-            inferred_point_side = placements.len() == 1
-                && points.is_some()
-                && definition.get("profile").is_none_or(Value::is_null);
             proof.inferred_point_side = inferred_point_side;
         }
         ctx.blends.push(pending);
@@ -677,17 +682,6 @@ fn placement(
     ctx: &mut Context,
 ) -> Result<(V3, V3, Option<Value>), String> {
     if let Some(placements) = definition.get("placements").and_then(Value::as_array) {
-        // The legacy single-position form mirrors outward drilling axes. Use
-        // the point-side representation for an inferred entry, just as for
-        // a source location sketch, while retaining the stated signed axis.
-        if placements.len() == 1
-            && definition.get("profile").is_none_or(Value::is_null)
-            && definition.get("infer_target_face").and_then(Value::as_bool) == Some(true)
-            && crate::VersionGate::SpatialHoleLocations.supported(ctx.target_version)
-            && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version)
-        {
-            return spatial_placements(feature, definition, ctx, placements);
-        }
         let [placement] = placements.as_slice() else {
             if definition.get("profile").is_none_or(Value::is_null) {
                 return spatial_placements(feature, definition, ctx, placements);
@@ -727,8 +721,15 @@ fn placement(
                 // Datum starts are new work, so they take the window's side-control gate.
                 let datum_start =
                     definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum");
-                if (datum_start
-                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version))
+                // An inferred entry has only its direction to say which side it is on,
+                // so it takes the side control as soon as the target has it.
+                let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
+                    == Some(true)
+                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
+                if inferred
+                    || (datum_start
+                        && crate::VersionGate::DirectedThroughHoleSide
+                            .supported(ctx.target_version))
                     || (definition.pointer("/extent/kind").and_then(Value::as_str)
                         == Some("through_all")
                         && crate::VersionGate::DirectedThroughHoleSide
@@ -825,11 +826,6 @@ fn spatial_placements(
     }
     let mut entries = Vec::new();
     let mut single = definition.clone();
-    // Validate individual directed placements without recursively synthesizing
-    // the inferred-entry location sketch.
-    if let Some(fields) = single.as_object_mut() {
-        fields.remove("infer_target_face");
-    }
     for item in placements {
         if item.get("kind").and_then(Value::as_str) != Some("directed") {
             return Err("multiple spatial hole placements are not mapped yet".to_owned());
@@ -870,29 +866,10 @@ fn spatial_placements(
             "geometry": {"kind": "point", "position": {"u": u, "v": v}}}),
         );
     }
-    let inferred_single = placements.len() == 1
-        && definition.get("infer_target_face").and_then(Value::as_bool) == Some(true);
-    let flip = if inferred_single {
-        let Some(toward) = material_side_at(feature, origin, normal, ctx) else {
-            // Preserve the original signed-entry path when the cap is not proven.
-            return placement(feature, &single, ctx);
-        };
-        dot(direction, toward) < -1e-9
-    } else {
-        false
-    };
-    if flip && !crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version) {
-        return Err("outward spatial hole placements need SolidCraft 0.54 or newer".into());
-    }
     let id = ctx.id();
     let (sketch, mapped) = synthesized(id, "Hole locations", (origin, x, y), &entities)?;
     let ids: Vec<_> = mapped.points.iter().skip(1).map(|(id, _)| id).collect();
-    let mut points = json!({"sketch": id, "ids": ids});
-    if flip {
-        if let Some(fields) = points.as_object_mut() {
-            fields.insert("flip".to_owned(), json!(true));
-        }
-    }
+    let points = json!({"sketch": id, "ids": ids});
     ctx.extra.push(sketch);
     Ok((origin, direction, Some(points)))
 }
@@ -1058,10 +1035,6 @@ fn sketch_locations(
 /// `None` when that is not proven: another or unmapped feature, a sketch inside the body, or
 /// a body this proof does not cover.
 fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> {
-    material_side_at(feature, sketch.origin, sketch.normal, ctx)
-}
-
-fn material_side_at(feature: &Value, origin: V3, normal: V3, ctx: &Context) -> Option<V3> {
     const NEAR: f64 = 1e-7;
     let ordinal = feature.get("ordinal").and_then(Value::as_u64)?;
     let mut earlier = ctx.arena("features").iter().filter(|row| {
@@ -1086,7 +1059,7 @@ fn material_side_at(feature: &Value, origin: V3, normal: V3, ctx: &Context) -> O
     if op.get("op").and_then(Value::as_str) != Some("new_body") {
         return None;
     }
-    let along = normal;
+    let along = sketch.normal;
     let (low, high) = match super::operation_kind(body)? {
         "block" => {
             let (corner, extent) = super::primitive::box_bounds(op).ok()?;
@@ -1134,7 +1107,7 @@ fn material_side_at(feature: &Value, origin: V3, normal: V3, ctx: &Context) -> O
         }
         _ => return None,
     };
-    let at = dot(origin, along);
+    let at = dot(sketch.origin, along);
     if at >= high - NEAR {
         Some(along.map(|c| -c))
     } else if at <= low + NEAR {
@@ -2175,59 +2148,53 @@ mod tests {
         .unwrap()
     }
 
-    /// A blind extrusion with three datum planes and one closed circular profile.
-    /// Its top cap is the hole's plane; source curves accompany the mapped profile.
-    fn mapped_on_extruded_base(definition: &Value) -> Value {
-        let model = json!({"features": [
-            {"id":"plane-x","ordinal":0,"definition":{"kind":"operation","value":{"kind":"datum_plane","value":{}}}},
-            {"id":"plane-y","ordinal":1,"definition":{"kind":"operation","value":{"kind":"datum_plane","value":{}}}},
-            {"id":"plane-z","ordinal":2,"definition":{"kind":"operation","value":{"kind":"datum_plane","value":{}}}},
-            {"id": "box", "ordinal": 3, "definition": {"kind": "operation", "value": {
-                "kind": "extrude", "value": {"op": "new_body", "profile":{"kind":"sketch","value":"base"},
-                    "start":{"kind":"profile_plane"}, "direction":{"kind":"profile_normal"},
-                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}}}}}},
-            {"id": "other", "ordinal": 4, "definition": {"kind": "operation", "value": {
-                "kind": "sketch", "value": {}}}},
-        ],
-        "sketches":[{"id":"base","profiles":[[{"entity":"circle","reversed":false}]]}],
-        "sketch_entities":[{"id":"circle","sketch":"base","construction":false,
-            "geometry":{"kind":"circle","center":{"u":3.0,"v":4.0},"radius":10.0},"endpoint_refs":[]}]
-        });
-        let mut ctx = Context::testing(&model);
-        // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
-        ctx.target_version = "0.60.0".parse().unwrap();
-        ctx.feature_names
-            .insert("box".to_owned(), "Box1".to_owned());
-        ctx.sketches.insert("s".to_owned(), sketch());
-        let mut base = sketch();
-        base.origin = [0.0, 0.0, 0.0];
-        base.feature = 1;
-        ctx.sketches.insert("base".to_owned(), base);
-        map(
-            &json!({"name": "Hole", "ordinal": 5}),
-            definition,
-            &mut ctx,
-            &mut Report::default(),
-        )
-        .unwrap()
-    }
-
     #[test]
     fn inferred_single_placed_holes_keep_the_stated_side_without_a_source_sketch() {
-        for (z, flip) in [(1.0, true), (-1.0, false)] {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
             let definition = hole(json!({"profile":null,"infer_target_face":true,
                 "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
                     "direction":{"x":0.0,"y":0.0,"z":z}}]}));
-            let out = mapped_on_extruded_base(&definition);
+            let out = mapped_on_box(&definition);
             assert_eq!(out["direction"], json!([0.0, 0.0, z]));
-            assert_eq!(out[ENTRY_RESULT], true);
-            assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 1);
+            // Only the outward hole needs the helper sketch and the result check.
+            assert_eq!(out.get(ENTRY_RESULT).is_some(), outward);
+            assert_eq!(out.get("points").is_some(), outward);
+            if outward {
+                assert_eq!(out["points"]["flip"], true);
+                assert_eq!(out["points"]["ids"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn an_outward_inferred_hole_takes_the_side_control_from_0_54() {
+        for (version, outward) in [("0.53.0", false), ("0.54.0", true), ("0.60.0", true)] {
+            let model = json!({"features": [
+                {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                    "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                        "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                      [0.0, 0.0, 1.0, 0.0]]}}}},
+            ]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = version.parse().unwrap();
+            ctx.feature_names
+                .insert("box".to_owned(), "Box1".to_owned());
+            let definition = hole(json!({"profile":null,"infer_target_face":true,
+                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
+                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}));
+            let out = map(
+                &json!({"name":"Hole","ordinal":1}),
+                &definition,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(out.get("points").is_some(), outward, "{version}");
+            assert_eq!(ctx.extra.len(), usize::from(outward), "{version}");
             assert_eq!(
-                out["points"]
-                    .get("flip")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                flip
+                ctx.blends[0].face.as_ref().unwrap().inferred_point_side,
+                outward,
+                "{version}"
             );
         }
     }
@@ -2251,31 +2218,9 @@ mod tests {
     }
 
     #[test]
-    fn inferred_single_entries_keep_the_legacy_path_without_a_proven_point_side() {
-        for version in ["0.53.0", "0.58.0"] {
-            let model = json!({});
-            let mut ctx = Context::testing(&model);
-            ctx.target_version = version.parse().unwrap();
-            let definition = hole(json!({"profile":null,"infer_target_face":true,
-                "placements":[{"kind":"directed","position":{"x":3.0,"y":4.0,"z":10.0},
-                    "direction":{"x":0.0,"y":0.0,"z":1.0}}]}));
-            let out = map(
-                &json!({"name":"Hole"}),
-                &definition,
-                &mut ctx,
-                &mut Report::default(),
-            )
-            .unwrap();
-            assert!(out.get("points").is_none());
-            assert!(ctx.extra.is_empty());
-            assert!(!ctx.blends[0].face.as_ref().unwrap().inferred_point_side);
-        }
-    }
-
-    #[test]
     fn a_hole_pointing_out_of_the_part_flips_to_the_open_side() {
         let outward = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": 1.0}}));
-        let out = mapped_on_extruded_base(&outward);
+        let out = mapped_on_box(&outward);
         assert_eq!(out["direction"], json!([0.0, 0.0, 1.0]));
         assert_eq!(
             out["points"],
@@ -2326,7 +2271,7 @@ mod tests {
         };
         let both = hole(json!({"profile_filter": "all",
             "placements": [at(3.0, 4.0), at(-1.0, 0.0)]}));
-        let out = mapped_on_extruded_base(&both);
+        let out = mapped_on_box(&both);
         assert_eq!(
             out["points"],
             json!({"sketch": 7, "ids": ["p1", "p2"], "flip": true})
@@ -2336,7 +2281,7 @@ mod tests {
     #[test]
     fn a_hole_pointing_into_the_part_is_unchanged() {
         let inward = hole(json!({}));
-        let out = mapped_on_extruded_base(&inward);
+        let out = mapped_on_box(&inward);
         assert_eq!(out["direction"], json!([0.0, 0.0, -1.0]));
         assert_eq!(out["points"], json!({"sketch": 7, "ids": ["p1"]}));
     }
