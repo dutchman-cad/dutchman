@@ -130,6 +130,9 @@ pub(crate) struct History {
     /// profile. Which of them it takes isn't stated, so each is kept only when SolidCraft's
     /// check confirms the replay ([`History::first_unconfirmed`]).
     pub(crate) unconfirmed: BTreeSet<u64>,
+    /// Why a feature of `unconfirmed` is there, when it took the only body of its part because
+    /// the source doesn't settle which body it changes.
+    pub(crate) only_bodies: BTreeMap<u64, &'static str>,
     /// What Dutchman inferred for each feature by measuring every candidate ([`infer`]).
     /// A final shape that differs from the source suspects these features as it suspects
     /// unconfirmed profiles, so the timeline keeps no more than it would without them.
@@ -516,6 +519,24 @@ fn whole_of_several(feature: &Value, ctx: &Context) -> bool {
             .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
 }
 
+/// Why a feature that took the only body of its part can't stay unless the finished shape
+/// confirms it.
+fn only_body(feature: &Value) -> Option<&'static str> {
+    match feature
+        .pointer("/source_properties/only_body")
+        .and_then(Value::as_str)?
+    {
+        "target" => Some(
+            "its target body can't be identified, and the finished shape doesn't confirm that \
+             it is the only body there is at this point",
+        ),
+        _ => Some(
+            "it doesn't state which body it joins, and the finished shape doesn't confirm that \
+             it starts a new one",
+        ),
+    }
+}
+
 /// The bodies the source stores in the state right after `feature`: the centers of their
 /// boxes, from `id:x,y,z;id:x,y,z` in its `body_centers`, each exact when its id is in
 /// `body_centers_exact`. `None` when it has none, which is unknown, when an entry can't be
@@ -702,7 +723,9 @@ impl History {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
-            let why = if self.unconfirmed.contains(&id) {
+            let why = if let Some(why) = self.only_bodies.get(&id) {
+                format!("feature \"{name}\": {why}")
+            } else if self.unconfirmed.contains(&id) {
                 format!(
                     "feature \"{name}\": its profile is the whole of a sketch with several \
                      profiles, and SolidCraft's check could not confirm which it takes"
@@ -2718,6 +2741,10 @@ fn map_into(
                 }
                 if !imported_body && whole_of_several(feature, &ctx) {
                     history.unconfirmed.insert(id);
+                }
+                if let Some(why) = only_body(feature) {
+                    history.unconfirmed.insert(id);
+                    history.only_bodies.insert(id, why);
                 }
             }
         }

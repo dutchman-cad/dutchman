@@ -3273,3 +3273,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+`losses[]` holds an `Info` note with code `design-history/target-body-inferred` when a step's target
+body can't be identified or isn't stated, and Dutchman tried the only body there is. `subject` is the
+step's name. The step's own status says whether the finished shape confirmed it.
