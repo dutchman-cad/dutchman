@@ -819,6 +819,7 @@ mod history_tests {
             looks: Default::default(),
             face_looks: Vec::new(),
             sheet_rules: Vec::new(),
+            frozen_notes: Default::default(),
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,

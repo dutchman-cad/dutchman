@@ -11346,6 +11346,179 @@ fn a_fusion_curve_made_from_model_geometry_is_written_and_reported() {
         .starts_with("1 3D sketch curve made from model geometry")));
 }
 
+/// A solved ellipse in the plane Y = 0, as the Fusion reader states one.
+fn solved_ellipse() -> Value {
+    json!({"kind":"free","value":{"kind":"bounded","value":{"carrier":{"kind":"ellipse",
+        "center":xyz([0.0, 0.0, 0.0]),"axis":xyz([0.0, 1.0, 0.0]),
+        "major_direction":xyz([1.0, 0.0, 0.0]),"major_radius":8.0,"minor_radius":5.0}}}})
+}
+
+#[test]
+fn a_fusion_ellipse_in_a_3d_sketch_is_left_out_alone() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    // A curve the sweep's path does not use costs that curve only.
+    let spare = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let entities = wire["design"]["spatial_sketch_entities"]
+            .as_array_mut()
+            .unwrap();
+        let mut ellipse = entities[0].clone();
+        ellipse["id"] = json!(spatial_id(9));
+        ellipse["definition"] = solved_ellipse();
+        entities.push(ellipse);
+    });
+    // One the path does use stops the sweep and keeps the rest of the sketch.
+    let used = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        wire["design"]["spatial_sketch_entities"][0]["definition"] = solved_ellipse();
+    });
+    for (model, sweeps, wires) in [(spare, true, 3), (used, false, 2)] {
+        let (document, report) = convert(&model, &writer);
+        let features = document["features"].as_array().unwrap();
+        assert_eq!(features.iter().any(|f| f["type"] == "sweep"), sweeps);
+        let sketch = features
+            .iter()
+            .find(|f| f["name"] == "Rail sketch")
+            .unwrap();
+        assert_eq!(sketch["sketch"]["wires"].as_array().unwrap().len(), wires);
+        assert!(report.losses().iter().any(|loss| loss.detail
+            == "1 curve left out: ellipses and elliptical arcs in a 3D sketch are not supported \
+                yet"));
+        assert_eq!(
+            report.losses().iter().any(|loss| loss
+                .detail
+                .contains("uses a curve the 3D sketch does not carry")),
+            !sweeps
+        );
+    }
+}
+
+#[test]
+fn a_3d_sketch_left_out_by_choice_says_nothing_about_its_curves_staying() {
+    let _integration_test = crate::parallel_test();
+    // The first curve comes from model geometry; the ellipse stops the only sweep that uses
+    // the sketch.
+    let model = with_design(&spatial_sweep_history(|_, _| {}), |wire| {
+        let entities = &mut wire["design"]["spatial_sketch_entities"];
+        let solved = entities[0]["definition"]["value"].clone();
+        entities[0]["definition"] = json!({"kind":"defined","value":{"solved":solved,"form":{
+            "kind":"derived","value":{"mode":{"kind":"project"},
+                "source":{"at":{"kind":"input"},"picks":{"kind":"unread"}}}}}});
+        entities[1]["definition"] = solved_ellipse();
+    });
+    for keep in [true, false] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .sketches(keep)
+                .target_version(Some("0.44.0".parse().unwrap())),
+        );
+        let features = document["features"].as_array().unwrap();
+        assert_eq!(features.iter().any(|f| f["name"] == "Rail sketch"), keep);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("made from model geometry kept where")),
+            keep
+        );
+    }
+}
+
+/// A committed Fusion design converted without SolidCraft: its 3D sketch `name`, if it was
+/// written, and the report.
+fn fusion_3d_sketch(file: &str, name: &str, keep: bool) -> (Option<Value>, Report) {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures")
+        .join(file);
+    let mut report = Report::default();
+    let model =
+        dutchman_core::read(dutchman_core::Format::FusionArchive, &input, &mut report).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .sketches(keep)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert_reporting(&model, &writer, report);
+    let sketch = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == name && feature["sketch"]["view"]["three_d"] == true)
+        .cloned();
+    (sketch, report)
+}
+
+/// The wires of a 3D sketch that are curves, not points.
+fn curve_wires(sketch: &Value) -> Vec<&Value> {
+    sketch["sketch"]["wires"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|wire| wire["fit"].as_array().unwrap().len() > 1)
+        .collect()
+}
+
+fn says(report: &Report, text: &str) -> bool {
+    report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains(text))
+}
+
+#[test]
+fn a_fusion_3d_sketch_with_a_fixed_line_keeps_its_lines() {
+    let _integration_test = crate::parallel_test();
+    let (sketch, report) = fusion_3d_sketch("fusion_sketch_3d_fixed.f3d", "Sketch2", true);
+    let sketch = sketch.unwrap();
+    let fits: Vec<&Value> = curve_wires(&sketch)
+        .iter()
+        .map(|wire| &wire["fit"])
+        .collect();
+    assert_eq!(fits.len(), 2, "{fits:?}");
+    for (fit, ends) in fits.iter().zip([
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [[0.0, 0.0, 30.0], [20.0, 0.0, 30.0]],
+    ]) {
+        for (point, end) in ends.iter().enumerate() {
+            for (axis, value) in end.iter().enumerate() {
+                assert!((fit[point][axis].as_f64().unwrap() - value).abs() < 1e-9);
+            }
+        }
+    }
+    // Both lines were drawn, not made from model geometry, and none is left out.
+    assert!(!says(&report, "made from model geometry"), "{report:?}");
+    assert!(!says(&report, "curve left out"), "{report:?}");
+    assert!(!says(&report, "curves left out"), "{report:?}");
+}
+
+#[test]
+fn a_fusion_3d_sketch_projected_onto_a_cylinder_keeps_its_arcs() {
+    let _integration_test = crate::parallel_test();
+    let file = "fusion_sketch_on_cylinder.f3d";
+    let (sketch, report) = fusion_3d_sketch(file, "Sketch3", true);
+    let sketch = sketch.unwrap();
+    let arcs = curve_wires(&sketch);
+    assert_eq!(arcs.len(), 2, "{arcs:?}");
+    for wire in arcs {
+        // On the wall of the 20 mm radius cylinder, at half its height.
+        for point in wire["pts"].as_array().unwrap() {
+            let at = |axis: usize| point[axis].as_f64().unwrap();
+            assert!((at(0).hypot(at(1)) - 20.0).abs() < 1e-6, "{point}");
+            assert!((at(2) - 15.0).abs() < 1e-6, "{point}");
+        }
+    }
+    assert!(says(
+        &report,
+        "made from model geometry kept where the source last solved"
+    ));
+    // A sketch left out by choice says nothing about where its curves stayed.
+    let (sketch, report) = fusion_3d_sketch(file, "Sketch3", false);
+    assert!(sketch.is_none());
+    assert!(!says(&report, "made from model geometry"), "{report:?}");
+}
+
 #[test]
 fn a_base_feature_proven_to_hold_no_bodies_builds_nothing() {
     let _integration_test = crate::parallel_test();

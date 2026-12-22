@@ -102,6 +102,9 @@ pub(crate) struct History {
     pub(crate) face_looks: Vec<Value>,
     /// The sheet rules its sheet-metal features use, as SolidCraft stores them.
     pub(crate) sheet_rules: Vec<Value>,
+    /// What was reported about the curves of a 3D sketch that no longer follow the model, by
+    /// the sketch's feature id, so it can be taken back if the sketch is not written.
+    pub(crate) frozen_notes: BTreeMap<u64, (String, String)>,
     /// The id the next feature after the history takes.
     pub(crate) next_id: u64,
     /// New pattern instance sets must fall back if an attempted replay cannot finish.
@@ -1303,6 +1306,8 @@ pub(crate) struct Context<'a> {
     coordinates: BTreeMap<String, Vec<[Option<chain::Coordinate>; 2]>>,
     /// Mapped 3D sketches by CADIR spatial sketch id.
     spatial: BTreeMap<String, spatial::Mapped>,
+    /// See [`History::frozen_notes`].
+    frozen_notes: BTreeMap<u64, (String, String)>,
     /// SolidCraft looks of the bodies the history makes, by body name.
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
@@ -1413,6 +1418,7 @@ impl<'a> Context<'a> {
             sketches: BTreeMap::new(),
             coordinates: BTreeMap::new(),
             spatial: BTreeMap::new(),
+            frozen_notes: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
@@ -1731,6 +1737,17 @@ pub(crate) struct Mapping {
     /// Mapped, resolved sketches retained even when the history cannot replay.
     pub(crate) references: History,
     keep_sketches: bool,
+    /// Notes about 3D sketches that are then not written, still to be taken out of a report.
+    withdrawn: Vec<(String, String)>,
+}
+
+impl Mapping {
+    /// Takes out of `report` what was said about sketches that are not written after all.
+    pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
+        for (subject, detail) in self.withdrawn.drain(..) {
+            report.withdraw(&subject, &detail);
+        }
+    }
 }
 
 /// An empty mapped sketch is a retained placeholder, not evidence of source geometry.
@@ -1944,8 +1961,10 @@ fn map_checked_until(
         features: features_out,
         references,
         keep_sketches,
+        withdrawn: Vec::new(),
     };
     discard_reference_sketches(&mut mapping);
+    mapping.withdraw_notes(report);
     mapping
 }
 
@@ -2003,6 +2022,9 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
             && id.is_none_or(|id| !needed.contains(&id))
         {
             removed.push(index);
+            mapping
+                .withdrawn
+                .extend(id.and_then(|id| history.frozen_notes.remove(&id)));
             if let Some(outcome) = id
                 .and_then(|id| history.sources.get(&id))
                 .and_then(|&row| mapping.features.get_mut(row))
@@ -2953,6 +2975,7 @@ fn map_into(
         .collect();
     history.blends = std::mem::take(&mut ctx.blends);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
+    history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
 }
 

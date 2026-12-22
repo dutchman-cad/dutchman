@@ -42,6 +42,8 @@ fn fixtures_use_only_input_and_build_facts() {
         "fusion_split_extended_short.f3d",
         "fusion_split_extended_two_posts.f3d",
         "fusion_split_face_plane.f3d",
+        "fusion_sketch_3d_fixed.f3d",
+        "fusion_sketch_on_cylinder.f3d",
         "generated_unit_cube.f3d",
         "local_cubes.sldasm",
         "nested_cubes.sldasm",

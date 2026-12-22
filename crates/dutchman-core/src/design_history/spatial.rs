@@ -49,6 +49,15 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .iter()
         .map(|e| entity_row(e, id, &ids, unused(e), fusion))
         .collect::<Result<Vec<_>, _>>()?;
+    // A curve the sketch leaves out is not carried as construction either.
+    let left_out: BTreeSet<&str> = rows
+        .iter()
+        .filter(|row| {
+            let geometry = row.get("geometry").and_then(kind);
+            fusion && matches!(geometry, Some("native" | "not_carried"))
+        })
+        .filter_map(|row| text(row, "id"))
+        .collect();
     let constraints = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
         .map(|r| {
@@ -60,7 +69,7 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
+    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).filter(|id| !left_out.contains(id)).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
     let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
     if entities
         .iter()
@@ -148,7 +157,7 @@ fn entity_row(
         .ok_or("a spatial entity has no definition")?;
     let mut row = json!({"id":id,"sketch":sketch,"construction":construction});
     let geometry = match kind(definition) {
-        Some("free") => curve(payload(definition))?,
+        Some("free") => curve_row(payload(definition), fusion)?,
         Some("defined") => {
             let body = payload(definition);
             let form = body
@@ -192,7 +201,7 @@ fn entity_row(
             if let (true, Some(fields)) = (fusion, row.as_object_mut()) {
                 fields.insert("frozen".into(), json!(true));
             }
-            curve(solved)?
+            curve_row(solved, fusion)?
         }
         _ => {
             return Err(
@@ -382,6 +391,23 @@ fn scalar(body: &Value, field: &str) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .ok_or_else(|| format!("a spatial curve's {field} is missing"))
+}
+
+/// The geometry row of one solved curve. A curve that cannot be written does not take
+/// a Fusion sketch with it: its row says why, and the writer leaves out that one curve.
+fn curve_row(solved: &Value, fusion: bool) -> Result<Value, String> {
+    match curve(solved) {
+        Err(why) if fusion => {
+            let carrier = payload(solved).get("carrier").and_then(kind);
+            let why = if carrier == Some("ellipse") {
+                "ellipses and elliptical arcs in a 3D sketch are not supported yet".into()
+            } else {
+                why
+            };
+            Ok(json!({"kind":"not_carried","why":why}))
+        }
+        row => row,
+    }
 }
 
 fn curve(curve: &Value) -> Result<Value, String> {
