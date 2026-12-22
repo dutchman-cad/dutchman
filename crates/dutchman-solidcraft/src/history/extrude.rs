@@ -1582,6 +1582,28 @@ fn mm(length: f64) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn displaced_start_checkpoint_samples_require_one_complete_result() {
+        let feature = json!({"id":"test:extrude", "ordinal":1});
+        let point = json!({"x":0.0,"y":0.0,"z":7.0});
+        let result = json!({"output_of":"test:extrude", "edge_geometry":[{
+            "start":point,"interior":point,"end":point
+        }]});
+        let model = json!({"feature_result_topologies":[result]});
+        assert_eq!(
+            start_result_samples(&feature, &Context::testing(&model)).unwrap(),
+            vec![point.clone(), point.clone(), point]
+        );
+        for results in [
+            json!([]),
+            json!([result, result]),
+            json!([{"output_of":"test:extrude","edge_geometry":[{"start":{}}]}]),
+        ] {
+            let model = json!({"feature_result_topologies":results});
+            assert!(start_result_samples(&feature, &Context::testing(&model)).is_err());
+        }
+    }
+
     fn extent(extent: Option<&Value>, forward: bool) -> Result<Map<String, Value>, String> {
         super::extent(
             &Value::Null,

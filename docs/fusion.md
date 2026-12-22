@@ -1310,3 +1310,8 @@ use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried.
+
+Displaced extrusion starts can use sampled edges from the stored state immediately after
+the extrusion, including a checkpoint separated from it by sketches or datums. A state
+after another body-changing feature cannot prove the extrusion result; missing or stale
+checkpoints keep the original geometry with a named reason.

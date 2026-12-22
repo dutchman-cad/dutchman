@@ -442,15 +442,44 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     let mut out = Rows::default();
-    plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        // An explicit tool result names this feature's result independently of the
-        // model checkpoint, which may contain unrelated or later sampled bodies.
-        let mut bodies = outputs_index.identity_results(id);
-        if bodies.is_empty() { bodies = outputs_index.made_by(id).into_iter().map(|body| body.id).collect(); }
-        if bodies.is_empty() { return None; }
-        Some(json!({"id":format!("design-result:{id}"),"output_of":id,
-            "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
-    }).collect();
+    plan.result_topologies = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| {
+            // Keep tool identities independent of the sampled model checkpoint.
+            let mut bodies = outputs_index.identity_results(id);
+            if bodies.is_empty() {
+                bodies = outputs_index
+                    .made_by(id)
+                    .into_iter()
+                    .map(|body| body.id)
+                    .collect();
+            }
+            if let Some(mut topology) = plan
+                .features
+                .get(id)
+                .filter(|feature| {
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("extrude")
+                })
+                .and_then(|_| outputs_index.result_topology(id))
+            {
+                topology.as_object_mut()?.insert(
+                    "members".into(),
+                    json!(bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()),
+                );
+                return Some(topology);
+            }
+            if bodies.is_empty() {
+                return None;
+            }
+            Some(json!({"id":format!("design-result:{id}"),"output_of":id,
+                "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
+        })
+        .collect();
     let mut design = design.clone();
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.

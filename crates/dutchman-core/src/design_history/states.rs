@@ -785,6 +785,82 @@ impl<'a> StateIndex<'a> {
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
+    /// Sample the model immediately after a feature, without crossing a body change.
+    pub(super) fn result_topology(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let exact = |position: &Position| -> Option<Option<&Evaluation>> {
+            let (kind, id) = position_key(position);
+            let candidates: Vec<_> = self
+                .evaluations
+                .states
+                .get(&(place.scope.definition.as_str(), kind, id))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|evaluation| evaluation.configuration == place.scope.active_configuration)
+                .collect();
+            match candidates.as_slice() {
+                [] => Some(None),
+                [evaluation] => Some(Some(*evaluation)),
+                _ => None,
+            }
+        };
+        let evaluation = match exact(&place.after)? {
+            Some(evaluation) => evaluation,
+            None => {
+                let mut later: Vec<_> = self
+                    .outputs
+                    .places
+                    .values()
+                    .filter(|later| {
+                        later.scope.definition == place.scope.definition
+                            && later.input_after.as_ref().map(FeatureId::as_str) == Some(feature)
+                    })
+                    .collect();
+                later.sort_by_key(|later| self.outputs.positions.get(&later.before));
+                let mut found = None;
+                for place in later {
+                    if let Some(evaluation) = exact(&place.before)? {
+                        found = Some(evaluation);
+                        break;
+                    }
+                }
+                found?
+            }
+        };
+        if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return None;
+        }
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.is_empty()
+            || records.bodies.len() > SAMPLED_EDGES
+            || records.faces.len() > SAMPLED_EDGES
+            || state.name_count > SAMPLED_EDGES
+        {
+            return None;
+        }
+        let rank = self.outputs.positions.get(&place.after)?;
+        if records.bodies.iter().any(|body| {
+            self.outputs
+                .new_body_births
+                .get(body.id.as_str())
+                .is_some_and(|(scope, birth)| {
+                    scope == place.scope.definition.as_str() && birth > rank
+                })
+        }) {
+            return None;
+        }
+        let mut topology = state
+            .sampled_input
+            .get_or_init(|| sample_input(&state))
+            .clone()?;
+        let fields = topology.as_object_mut()?;
+        fields.insert("id".into(), json!(format!("design-result:{feature}")));
+        fields.insert("output_of".into(), json!(feature));
+        Some(topology)
+    }
+
     /// A pinned selection names an exact position, never a nearest-state fallback.
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
         let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;

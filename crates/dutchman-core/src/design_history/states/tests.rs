@@ -962,3 +962,45 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
+
+#[test]
+fn displaced_start_checkpoint_crosses_only_bodyless_steps() {
+    let base = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Section", json!({"kind":"sketch","value":sketch_id(2)})),
+            feature(3, "Cut", extrude(2, Some(blind(2.0)), cut())),
+            feature(4, "Later", extrude(2, Some(blind(1.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let records = serde_json::to_value(&base.geometry).unwrap();
+    for (position, status, expected) in [
+        (1, "current", true),
+        (2, "current", true),
+        (3, "current", false),
+        (1, "stale", false),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&base).unwrap();
+        let mut evaluation = state(1, position, &records);
+        evaluation["status"] = json!(status);
+        wire["design"]["evaluations"] = json!([evaluation]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let topology = super::StateIndex::new(&ir).result_topology(&feature_id(1));
+        assert_eq!(topology.is_some(), expected, "{position} {status}");
+        if let Some(topology) = topology {
+            assert_eq!(topology["output_of"], feature_id(1));
+            assert!(!topology["edge_geometry"].as_array().unwrap().is_empty());
+        }
+    }
+    assert!(super::StateIndex::new(&base)
+        .result_topology(&feature_id(1))
+        .is_none());
+    let mut wire = crate::ir_wire::to_value(&base).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &records), state(2, 1, &records)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    assert!(super::StateIndex::new(&ir)
+        .result_topology(&feature_id(1))
+        .is_none());
+}
