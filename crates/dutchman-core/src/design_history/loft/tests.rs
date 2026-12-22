@@ -206,3 +206,76 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         "this document has no input topology"
     );
 }
+
+#[test]
+fn native_sketch_sections_use_the_shared_region_proof_before_faces() {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    let (sketch, entities) = square_sketch(1, 1);
+    let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+            {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+        "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+            {"id":feature_id(2),"definition":{"operation":{"kind":"loft","value":{}}}}],
+        "sketches":[sketch],"sketch_entities":entities});
+    let selection = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch_id(1)}}},
+        "native":{"codec":"test","value":{"kind":"integer","value":7}}}]}});
+    let run = |design: &Value, selection: &Value| {
+        let plan = Plan::new(design).unwrap();
+        let projected = Sketches::new(design);
+        let profile = |s: &Value| {
+            let held = json!({"at":s.get("at"),"picks":s.get("picks")});
+            let normalized =
+                super::super::ops::native_sketch_profile(&held, &feature_id(2), &plan, &projected)?
+                    .unwrap();
+            Ok(projected.selected(&normalized, &sketch_id(1)))
+        };
+        let selections = Selections {
+            input_after: None,
+            profile: &profile,
+            faces: &|_| {
+                Ok(json!({"kind":"historical_faces","value":{"faces":[{
+                "surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":0.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0}}}]}}))
+            },
+            projected: &projected,
+            sketches: &BTreeMap::new(),
+            entities: &BTreeMap::new(),
+            positions: &BTreeMap::new(),
+            consumer: 1,
+        };
+        selections.selection(selection, false)
+    };
+    assert_eq!(run(&design, &selection).unwrap()["kind"], "sketch_regions");
+    let mut with_face = selection.clone();
+    with_face["picks"]["value"][0]["resolved"] = json!([{"kind":"face"}]);
+    assert_eq!(
+        run(&design, &with_face).unwrap()["kind"],
+        "historical_faces"
+    );
+    let complete = design.clone();
+    design["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"text"}}});
+    assert!(run(&design, &selection).unwrap_err().contains("text"));
+    design = complete.clone();
+    design["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"line"}}});
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("unread curves"));
+    design = complete;
+    design["sketch_entities"].as_array_mut().unwrap().pop();
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("open curves"));
+    let circle = |id: &str, u: f64, radius: f64| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,
+        "definition":{"kind":"free","value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":radius}}}})
+    };
+    design["sketch_entities"] = json!([circle("a", 0.0, 2.0), circle("b", 8.0, 2.0)]);
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("multiple possible regions"));
+    design["sketch_entities"] = json!([circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]);
+    assert!(run(&design, &selection).unwrap_err().contains("holes"));
+}

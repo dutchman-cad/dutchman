@@ -33263,3 +33263,50 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn native_sketch_loft_sections_match_stated_regions_and_verify() {
+    let _integration_test = crate::parallel_test();
+    let explicit = loft_history(10.0, |_| {});
+    let mut native = loft_history(10.0, |_| {});
+    let mut design = serde_json::to_value(&native.ir.design).unwrap();
+    for feature in design["features"].as_array_mut().unwrap() {
+        if feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            != Some("loft")
+        {
+            continue;
+        }
+        for section in feature["definition"]["operation"]["value"]["sections"]
+            .as_array_mut()
+            .unwrap()
+        {
+            let sketch = section["form"]["picks"]["value"][0]["target"]["value"]["sketch"].clone();
+            assert!(sketch.is_string(), "{section}");
+            section["form"]["picks"]["value"] = json!([{
+                "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch}}},
+                "native":{"codec":"test","value":{"kind":"integer","value":7}}}]);
+        }
+    }
+    native.ir.design = serde_json::from_value(design).unwrap();
+    let (expected, _) = convert(
+        &explicit,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let (actual, report) = convert(
+        &native,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(actual, expected, "{report:?}");
+    let Some(cli) = solidcraft() else { return };
+    let (_, report) = convert(
+        &native,
+        &replaying(&cli).verification(Verification::With(cli.clone())),
+    );
+    assert_eq!(
+        report.outcome().unwrap().check,
+        Check::Verified,
+        "{report:?}"
+    );
+}
