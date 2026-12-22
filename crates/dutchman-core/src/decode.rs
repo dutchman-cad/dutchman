@@ -693,7 +693,7 @@ fn has_parameter_content(
     ir: &cadmpeg_ir::CadIr,
     losses: &[cadmpeg_ir::report::loss::LossNote],
 ) -> bool {
-    !losses.iter().any(|loss| may_hide_a_shape(loss))
+    !losses.iter().any(may_hide_a_shape)
         && ir.geometry.bodies.is_empty()
         && ir.design.features.is_empty()
         && ir.design.sketches.is_empty()

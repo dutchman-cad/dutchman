@@ -33763,6 +33763,7 @@ fn solidcraft_joins_an_open_profile_whose_ends_lie_on_the_edge_of_the_body() {
 }
 
 /// Answers the whole replay with another volume, and no replay of a shorter history.
+#[derive(Debug)]
 struct UnansweredPrefix;
 
 impl dutchman_solidcraft::SolidCraftEvaluator for UnansweredPrefix {
