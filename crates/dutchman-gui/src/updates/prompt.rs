@@ -125,7 +125,10 @@ impl Prompt {
             .show(ctx, |ui| {
                 ui.set_width(520.0_f32.min(ctx.content_rect().width() - 48.0).max(200.0));
                 ui.horizontal(|ui| {
-                    ui.heading(i18n::text(locale, Text::UpdatesTitle));
+                    crate::ui_key::tag(
+                        ui.heading(i18n::text(locale, Text::UpdatesTitle)),
+                        "updates.title",
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (rect, response) = ui.allocate_exact_size(
                             egui::Vec2::splat(ui.spacing().icon_width),
@@ -205,11 +208,17 @@ impl Prompt {
                             note_label(ui, id, locale, indent);
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
-                                ui.label(i18n::format(
-                                    locale,
-                                    Text::UpdatesPromptVersions,
-                                    &[("installed", &offer.installed), ("version", &offer.version)],
-                                ));
+                                crate::ui_key::tag(
+                                    ui.label(i18n::format(
+                                        locale,
+                                        Text::UpdatesPromptVersions,
+                                        &[
+                                            ("installed", &offer.installed),
+                                            ("version", &offer.version),
+                                        ],
+                                    )),
+                                    "updates.prompt_versions",
+                                );
                             });
                         },
                         |ui| summary_label(ui, &summary, notes),
@@ -218,25 +227,43 @@ impl Prompt {
                     ui.separator();
                 }
                 if self.selected.contains("app") {
-                    ui.label(i18n::text(locale, Text::UpdatesRestart));
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::UpdatesRestart)),
+                        "updates.restart",
+                    );
                 }
                 if self.offers.contains_key("solidcraft") {
-                    ui.label(i18n::text(locale, Text::UpdatesSolidCraftHint));
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::UpdatesSolidCraftHint)),
+                        "updates.solidcrafthint",
+                    );
                 }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             !self.selected.is_empty(),
                             egui::Button::new(i18n::text(locale, Text::UpdatesUpdate)),
-                        )
-                        .clicked()
+                        ),
+                        "updates.update",
+                    )
+                    .clicked()
                     {
                         decision = Some(Decision::Update);
                     }
-                    if ui.button(i18n::text(locale, Text::UpdatesRemind)).clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::UpdatesRemind)),
+                        "updates.remind",
+                    )
+                    .clicked()
+                    {
                         decision = Some(Decision::Remind);
                     }
-                    if ui.button(i18n::text(locale, Text::UpdatesSkip)).clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::UpdatesSkip)),
+                        "updates.skip",
+                    )
+                    .clicked()
+                    {
                         decision = Some(Decision::Skip);
                     }
                 });

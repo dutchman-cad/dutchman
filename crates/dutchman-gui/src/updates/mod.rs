@@ -18,11 +18,11 @@ pub mod sources {
 #[cfg(test)]
 mod tests;
 
-use crate::i18n::{self, Locale, Text};
+use crate::i18n::{self, Text};
 
 /// One of the update check's own messages, in the app's language, with `values` filled in.
 /// The text is made where the message starts: the check runs away from the window, and its
 /// reasons are kept in the update cache between starts.
 pub(crate) fn say(text: Text, values: &[(&str, &str)]) -> String {
-    i18n::format(Locale::default(), text, values)
+    i18n::format(i18n::current_locale(), text, values)
 }

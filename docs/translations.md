@@ -153,3 +153,18 @@ the English labels. Hosts that supply no locale keep the English manifest text.
 Product names, file names, and option values stay unchanged. These fields contain no
 formatted decimal numbers. Tests check both catalogs recursively for matching keys,
 nonempty text, and unchanged choice values. The plugin has no screenshot test.
+
+Report measurements follow the UI language selected by `DUTCHMAN_LANGUAGE`:
+German diagnosis text reports and desktop comparisons use comma decimals. Source
+and conversion dates in the desktop dialog use day.month.year and 24-hour time
+in German. English formatting and JSON numbers and timestamps stay unchanged.
+
+Rust catalog tests also parse GUI source to check that every English key is used by
+runtime code, including dynamically selected `Text` values and macro arguments.
+
+Project counts and estimate explanations use the selected desktop language.
+
+Settings updates and Privacy follow the selected app language. Desktop screenshot
+helpers locate controls by stable keys, preserving their labels and help. English
+screenshot paths stay unchanged; isolated German runs write under `de/`. Combo
+controls and their choices have separate keys, and screenshot waits use app state.

@@ -248,11 +248,16 @@ impl Page {
         let locale = self.locale;
         let t = |text| i18n::text(locale, text);
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading(t(Text::DoctorTitle));
-            ui.label(t(Text::DoctorIntro));
-            ui.label(t(Text::DoctorPrivacy));
+            crate::ui_key::tag(ui.heading(t(Text::DoctorTitle)), "doctor.title");
+            crate::ui_key::tag(ui.label(t(Text::DoctorIntro)), "doctor.intro");
+            crate::ui_key::tag(ui.label(t(Text::DoctorPrivacy)), "doctor.privacy");
             ui.add_enabled_ui(!self.running, |ui| {
-                if ui.button(t(Text::DoctorChooseFolder)).clicked() {
+                if crate::ui_key::tag(
+                    ui.button(t(Text::DoctorChooseFolder)),
+                    "doctor.choose_folder",
+                )
+                .clicked()
+                {
                     self.pick(false, ctx);
                 }
                 if let Some(input) = &self.input {
@@ -262,9 +267,12 @@ impl Page {
                     ui.label(plan);
                 }
                 ui.horizontal(|ui| {
-                    ui.label(t(Text::DoctorConcurrentDesigns));
+                    crate::ui_key::tag(
+                        ui.label(t(Text::DoctorConcurrentDesigns)),
+                        "doctor.concurrent_designs",
+                    );
                     ui.add(egui::DragValue::new(&mut self.jobs).range(1..=64));
-                    ui.label(t(Text::DoctorTotalMemory));
+                    crate::ui_key::tag(ui.label(t(Text::DoctorTotalMemory)), "doctor.total_memory");
                     ui.add(egui::DragValue::new(&mut self.memory_mb).range(256..=1_048_576));
                 });
                 let file = self
@@ -272,31 +280,44 @@ impl Page {
                     .as_ref()
                     .is_some_and(|p| p.is_file() && dutchman::batch::extension_of(p) != "zip");
                 if file {
-                    if ui.button(t(Text::DoctorAddMatchingStep)).clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::DoctorAddMatchingStep)),
+                        "doctor.add_matching_step",
+                    )
+                    .clicked()
+                    {
                         self.pick(true, ctx);
                     }
                     if let Some(step) = &self.step {
-                        ui.label(i18n::format(
-                            locale,
-                            Text::DoctorMatchingStepPath,
-                            &[("path", &step.display().to_string())],
-                        ));
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::DoctorMatchingStepPath,
+                                &[("path", &step.display().to_string())],
+                            )),
+                            "doctor.matching_step_path",
+                        );
                     }
                     ui.horizontal(|ui| {
-                        ui.label(t(Text::DoctorPartToCheck));
+                        crate::ui_key::tag(
+                            ui.label(t(Text::DoctorPartToCheck)),
+                            "doctor.part_to_check",
+                        );
                         ui.add(egui::DragValue::new(&mut self.target).range(1..=100_000));
                     });
                 }
-                if ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         self.input.is_some(),
                         egui::Button::new(t(Text::DoctorStart)),
-                    )
-                    .clicked()
+                    ),
+                    "doctor.start",
+                )
+                .clicked()
                 {
                     self.start(ctx);
                 }
-                if ui.button(t(Text::DoctorBack)).clicked() {
+                if crate::ui_key::tag(ui.button(t(Text::DoctorBack)), "doctor.back").clicked() {
                     close = true;
                 }
             });
@@ -351,22 +372,28 @@ impl Page {
                             } else {
                                 Text::DoctorStatusConverted
                             };
-                            ui.label(i18n::format(
-                                locale,
-                                Text::DoctorFileStatus,
-                                &[("number", &number.to_string()), ("status", t(status))],
-                            ));
-                            if counts.is_some() {
+                            crate::ui_key::tag(
                                 ui.label(i18n::format(
                                     locale,
-                                    Text::DoctorPlacements,
-                                    &[
-                                        ("placed", &n("placed").to_string()),
-                                        ("placements", &n("placements").to_string()),
-                                        ("placed_empty", &n("placed_empty").to_string()),
-                                        ("left_out", &n("left_out").to_string()),
-                                    ],
-                                ));
+                                    Text::DoctorFileStatus,
+                                    &[("number", &number.to_string()), ("status", t(status))],
+                                )),
+                                "doctor.file_status",
+                            );
+                            if counts.is_some() {
+                                crate::ui_key::tag(
+                                    ui.label(i18n::format(
+                                        locale,
+                                        Text::DoctorPlacements,
+                                        &[
+                                            ("placed", &n("placed").to_string()),
+                                            ("placements", &n("placements").to_string()),
+                                            ("placed_empty", &n("placed_empty").to_string()),
+                                            ("left_out", &n("left_out").to_string()),
+                                        ],
+                                    )),
+                                    "doctor.placements",
+                                );
                             }
                         }
                     }
@@ -407,11 +434,14 @@ impl Page {
                         } else {
                             &codes
                         };
-                        ui.label(i18n::format(
-                            locale,
-                            Text::DoctorOccurrences,
-                            &[("count", &count.to_string()), ("codes", codes)],
-                        ));
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::DoctorOccurrences,
+                                &[("count", &count.to_string()), ("codes", codes)],
+                            )),
+                            "doctor.occurrences",
+                        );
                     }
                     ui.collapsing(t(Text::DoctorReportDetails), |ui| {
                         ui.monospace(serde_json::to_string_pretty(anonymous).unwrap_or_default());
@@ -440,9 +470,15 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
     };
     ui.separator();
     ui.label(title);
-    ui.label(i18n::text(locale, Text::DoctorAdvisory));
+    crate::ui_key::tag(
+        ui.label(i18n::text(locale, Text::DoctorAdvisory)),
+        "doctor.advisory",
+    );
     if comparison.get("status").and_then(Value::as_str) != Some("measured") {
-        ui.label(i18n::text(locale, Text::DoctorMeasurementsUnavailable));
+        crate::ui_key::tag(
+            ui.label(i18n::text(locale, Text::DoctorMeasurementsUnavailable)),
+            "doctor.measurements_unavailable",
+        );
     }
     for row in comparison
         .get("parts")
@@ -462,11 +498,14 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
         } else {
             Text::DoctorWithinThresholds
         };
-        ui.label(i18n::format(
-            locale,
-            Text::DoctorBodyStatus,
-            &[("body", &body), ("status", i18n::text(locale, status))],
-        ));
+        crate::ui_key::tag(
+            ui.label(i18n::format(
+                locale,
+                Text::DoctorBodyStatus,
+                &[("body", &body), ("status", i18n::text(locale, status))],
+            )),
+            "doctor.body_status",
+        );
         let volume = row
             .pointer("/differences/volume_relative")
             .and_then(Value::as_f64);
@@ -474,14 +513,14 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
             .pointer("/differences/placement_mm")
             .and_then(Value::as_f64);
         if let (Some(volume), Some(placement)) = (volume, placement) {
-            ui.label(i18n::format(
+            crate::ui_key::tag(ui.label(i18n::format(
                 locale,
                 Text::DoctorDifferences,
                 &[
-                    ("volume", &format!("{:.2}", volume * 100.0)),
-                    ("placement", &format!("{placement:.3}")),
+                    ("volume", &i18n::decimal(locale, volume * 100.0, 2..=2)),
+                    ("placement", &i18n::decimal(locale, placement, 3..=3)),
                 ],
-            ));
+            )), "doctor.differences");
         }
     }
 }
@@ -532,6 +571,35 @@ fn send_previews(folder: &std::path::Path, label: &str, locale: Locale, sender: 
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+    #[test]
+    fn report_comparisons_follow_the_ui_language() {
+        for (locale, expected) in [
+            (
+                Locale::En,
+                "Volume difference 1.25%; position difference 0.040 mm",
+            ),
+            (
+                Locale::De,
+                "Volumenabweichung 1,25%; Positionsabweichung 0,040 mm",
+            ),
+        ] {
+            let report = serde_json::json!({"status": "measured", "parts": [{
+                "body": 1, "looks_wrong": true,
+                "differences": {"volume_relative": 0.0125, "placement_mm": 0.04}
+            }]});
+            let mut harness = egui_kittest::Harness::new_state(
+                |ctx, report: &mut Value| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        comparison_ui(ui, locale, "Synthetic comparison", Some(report));
+                    });
+                },
+                report,
+            );
+            harness.run_steps(2);
+            harness.get_by_label(expected);
+        }
+    }
+
     #[test]
     fn page_exposes_local_controls_without_starting_work() {
         let mut harness = egui_kittest::Harness::new_state(

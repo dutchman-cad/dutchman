@@ -398,10 +398,13 @@ impl Panel {
         // The document link comes first: both routes use it.
         if !self.connected && dutchman::onshape::DocumentUrl::parse(self.link.trim(), None).is_ok()
         {
-            ui.label(crate::i18n::text(
-                self.locale,
-                crate::i18n::Text::OnshapeLinkKeys,
-            ));
+            crate::ui_key::tag(
+                ui.label(crate::i18n::text(
+                    self.locale,
+                    crate::i18n::Text::OnshapeLinkKeys,
+                )),
+                "onshape.link_keys",
+            );
         }
         let focus = std::mem::take(&mut self.focus_link);
         let field = if keyed {
@@ -425,30 +428,39 @@ impl Panel {
         };
         // The route that needs no key comes first, and Enter in the link field takes it.
         ui.separator();
-        ui.label(
-            RichText::new(crate::i18n::text(
-                locale,
-                crate::i18n::Text::OnshapeNoKeyHeading,
-            ))
-            .strong(),
+        crate::ui_key::tag(
+            ui.label(
+                RichText::new(crate::i18n::text(
+                    locale,
+                    crate::i18n::Text::OnshapeNoKeyHeading,
+                ))
+                .strong(),
+            ),
+            "onshape.no_key_heading",
         );
-        ui.label(crate::i18n::text(
-            locale,
-            crate::i18n::Text::OnshapeNoKeyWhy,
-        ));
+        crate::ui_key::tag(
+            ui.label(crate::i18n::text(
+                locale,
+                crate::i18n::Text::OnshapeNoKeyWhy,
+            )),
+            "onshape.no_key_why",
+        );
         let ready = can_open && !self.lifeboat.active() && lifeboat::source(&self.link).is_ok();
         let enter = ready && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let p = theme::palette(ui);
-        let primary = ui.add_enabled(
-            ready,
-            egui::Button::new(
-                RichText::new(crate::i18n::text(
-                    locale,
-                    crate::i18n::Text::OnshapeNoKeyButton,
-                ))
-                .color(p.on_spectre),
-            )
-            .fill(p.spectre),
+        let primary = crate::ui_key::tag(
+            ui.add_enabled(
+                ready,
+                egui::Button::new(
+                    RichText::new(crate::i18n::text(
+                        locale,
+                        crate::i18n::Text::OnshapeNoKeyButton,
+                    ))
+                    .color(p.on_spectre),
+                )
+                .fill(p.spectre),
+            ),
+            "onshape.no_key_button",
         );
         if primary.clicked() || enter {
             // Like an API fetch: save into the output folder when there is one, else ask
@@ -468,36 +480,49 @@ impl Panel {
         self.lifeboat.ui(ui);
         // The route with the user's own keys.
         ui.separator();
-        ui.label(
-            RichText::new(crate::i18n::text(
-                locale,
-                crate::i18n::Text::OnshapeApiHeading,
-            ))
-            .strong(),
+        crate::ui_key::tag(
+            ui.label(
+                RichText::new(crate::i18n::text(
+                    locale,
+                    crate::i18n::Text::OnshapeApiHeading,
+                ))
+                .strong(),
+            ),
+            "onshape.api_heading",
         );
         if self.bearer {
-            ui.label(i18n::text(locale, Text::OnshapeBearerInUse));
+            crate::ui_key::tag(
+                ui.label(i18n::text(locale, Text::OnshapeBearerInUse)),
+                "onshape.bearer_in_use",
+            );
         }
         if self.connected && !self.bearer {
             ui.horizontal_wrapped(|ui| {
-                ui.label(self.user.as_ref().map_or_else(
-                    || i18n::text(locale, Text::OnshapeConnected).to_owned(),
-                    |name| i18n::format(locale, Text::OnshapeConnectedAs, &[("name", name)]),
-                ));
+                crate::ui_key::tag(
+                    ui.label(self.user.as_ref().map_or_else(
+                        || i18n::text(locale, Text::OnshapeConnected).to_owned(),
+                        |name| i18n::format(locale, Text::OnshapeConnectedAs, &[("name", name)]),
+                    )),
+                    "onshape.connected",
+                );
                 ui.label("·");
-                if ui
-                    .link(i18n::text(locale, Text::OnshapeChangeKeys))
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.link(i18n::text(locale, Text::OnshapeChangeKeys)),
+                    "onshape.change_keys",
+                )
+                .clicked()
                 {
                     self.changing_keys = true;
                 }
                 ui.label("·");
-                if ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         !self.busy,
                         egui::Button::new(i18n::text(locale, Text::OnshapeDisconnect)),
-                    )
-                    .clicked()
+                    ),
+                    "onshape.disconnect",
+                )
+                .clicked()
                 {
                     let store = self.store.clone();
                     self.spawn(ctx, move |sender| {
@@ -512,10 +537,16 @@ impl Panel {
         }
         if keyed {
             if !self.bearer {
-                ui.label(i18n::text(locale, Text::OnshapeKeysHost));
+                crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::OnshapeKeysHost)),
+                    "onshape.keys_host",
+                );
                 ui.add_enabled(false, egui::TextEdit::singleline(&mut self.keys_host));
             }
-            ui.label(i18n::text(locale, Text::OnshapeMinInterval));
+            crate::ui_key::tag(
+                ui.label(i18n::text(locale, Text::OnshapeMinInterval)),
+                "onshape.min_interval",
+            );
             ui.add(
                 egui::DragValue::new(&mut self.min_interval)
                     .range(0.0..=600.0)
@@ -524,12 +555,14 @@ impl Panel {
                     .custom_parser(move |text| i18n::parse_decimal(locale, text)),
             );
         }
-        if ui
-            .add_enabled(
+        if crate::ui_key::tag(
+            ui.add_enabled(
                 !self.busy,
                 egui::Button::new(i18n::text(locale, Text::OnshapeBearerFile)),
-            )
-            .clicked()
+            ),
+            "onshape.bearer_file",
+        )
+        .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title(i18n::text(locale, Text::OnshapeBearerFileTitle))
@@ -540,12 +573,14 @@ impl Panel {
             }
         }
         if self.bearer_token_file.is_some()
-            && ui
-                .add_enabled(
+            && crate::ui_key::tag(
+                ui.add_enabled(
                     !self.busy,
                     egui::Link::new(i18n::text(locale, Text::OnshapeClearBearerFile)),
-                )
-                .clicked()
+                ),
+                "onshape.clear_bearer_file",
+            )
+            .clicked()
         {
             self.bearer_token_file = None;
             self.refresh_auth(ctx);
@@ -562,10 +597,19 @@ impl Panel {
     fn keys_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let locale = self.locale;
         ui.horizontal_wrapped(|ui| {
-            ui.label(i18n::text(locale, Text::OnshapeKeysWhere));
-            ui.hyperlink_to(i18n::text(locale, Text::OnshapeKeysPage), KEYS_URL);
+            crate::ui_key::tag(
+                ui.label(i18n::text(locale, Text::OnshapeKeysWhere)),
+                "onshape.keys_where",
+            );
+            crate::ui_key::tag(
+                ui.hyperlink_to(i18n::text(locale, Text::OnshapeKeysPage), KEYS_URL),
+                "onshape.keys_page",
+            );
         });
-        ui.label(i18n::text(locale, Text::OnshapeCompany));
+        crate::ui_key::tag(
+            ui.label(i18n::text(locale, Text::OnshapeCompany)),
+            "onshape.company",
+        );
         ui.add(egui::TextEdit::singleline(&mut self.company).hint_text("<company>.onshape.com"));
         if let Err(error) = self.company_host() {
             ui.label(error.message);
@@ -573,7 +617,10 @@ impl Panel {
         egui::Grid::new("onshape_keys")
             .num_columns(2)
             .show(ui, |ui| {
-                let access = ui.label(i18n::text(locale, Text::OnshapeAccessKey));
+                let access = crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::OnshapeAccessKey)),
+                    "onshape.access_key",
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.access)
                         .password(true)
@@ -581,7 +628,10 @@ impl Panel {
                 )
                 .labelled_by(access.id);
                 ui.end_row();
-                let secret = ui.label(i18n::text(locale, Text::OnshapeSecretKey));
+                let secret = crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::OnshapeSecretKey)),
+                    "onshape.secret_key",
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.secret)
                         .password(true)
@@ -596,21 +646,25 @@ impl Panel {
             && !self.access.trim().is_empty()
             && !self.secret.trim().is_empty();
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
+            if crate::ui_key::tag(
+                ui.add_enabled(
                     ready,
                     egui::Button::new(i18n::text(locale, Text::OnshapeTestConnection)),
-                )
-                .clicked()
+                ),
+                "onshape.test_connection",
+            )
+            .clicked()
             {
                 self.test_or_save(ctx, false);
             }
-            if ui
-                .add_enabled(
+            if crate::ui_key::tag(
+                ui.add_enabled(
                     ready,
                     egui::Button::new(i18n::text(locale, Text::OnshapeSave)),
-                )
-                .clicked()
+                ),
+                "onshape.save",
+            )
+            .clicked()
             {
                 self.test_or_save(ctx, true);
             }
@@ -715,18 +769,24 @@ fn link_open_ui(
     if let Some(error) = &mismatch {
         ui.label(&error.message);
     }
-    ui.checkbox(
-        assembly_step,
-        crate::i18n::text(locale, crate::i18n::Text::OnshapeAssemblyStep),
+    crate::ui_key::tag(
+        ui.checkbox(
+            assembly_step,
+            crate::i18n::text(locale, crate::i18n::Text::OnshapeAssemblyStep),
+        ),
+        "onshape.assembly_step",
     )
     .on_hover_text(crate::i18n::text(
         locale,
         crate::i18n::Text::OnshapeAssemblyStepHelp,
     ));
     let enabled = enabled && mismatch.is_none();
-    ui.add_enabled(
-        enabled && looks_like_link(link),
-        egui::Button::new(i18n::text(locale, Text::OnshapeOpenLink)),
+    crate::ui_key::tag(
+        ui.add_enabled(
+            enabled && looks_like_link(link),
+            egui::Button::new(i18n::text(locale, Text::OnshapeOpenLink)),
+        ),
+        "onshape.open_link",
     )
     .clicked()
 }

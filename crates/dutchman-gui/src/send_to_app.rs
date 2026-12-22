@@ -95,7 +95,9 @@ impl Evidence {
 
 impl Design {
     pub fn open(path: PathBuf) -> Self {
-        Self::open_with_time_formatter(path, local_time)
+        Self::open_with_time_formatter(path, |value| {
+            local_time(value, crate::i18n::current_locale())
+        })
     }
     /// Inject date formatting for deterministic UI tests.
     pub fn open_with_time_formatter(
@@ -210,7 +212,12 @@ impl Design {
                             .unwrap_or_default()
                             .to_string_lossy(),
                     );
-                    if ui.link(t(Text::SendToAppShowSource)).clicked() {
+                    if crate::ui_key::tag(
+                        ui.link(t(Text::SendToAppShowSource)),
+                        "send_to_app.show_source",
+                    )
+                    .clicked()
+                    {
                         if let Err(message) = crate::platform::reveal(&entry.source) {
                             self.message = Message::Plain(message);
                         }
@@ -219,8 +226,8 @@ impl Design {
                 ui.add_space(12.0);
                 let current = self.message == Message::UpToDate;
                 let onshape = entry.status == dutchman::sync::ScanStatus::Onshape;
-                if ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         self.update.is_none() && !current,
                         egui::Button::new(
                             egui::RichText::new(t(if onshape {
@@ -234,8 +241,10 @@ impl Design {
                         )
                         .fill(p.spectre)
                         .min_size(egui::vec2(160.0, 32.0)),
-                    )
-                    .clicked()
+                    ),
+                    "sync_window.fetch_again",
+                )
+                .clicked()
                 {
                     if onshape {
                         action = Some(Action::FetchAgain);
@@ -273,15 +282,22 @@ impl Design {
                         });
                     }
                 }
-                if ui.button(t(Text::SendToAppConvertAgain)).clicked() {
+                if crate::ui_key::tag(
+                    ui.button(t(Text::SendToAppConvertAgain)),
+                    "send_to_app.convert_again",
+                )
+                .clicked()
+                {
                     action = Some(Action::Options);
                 }
             }
-            if ui.button(t(Text::SendToAppReport)).clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::SendToAppReport)), "send_to_app.report")
+                .clicked()
+            {
                 action = Some(Action::Report);
             }
             ui.separator();
-            if ui.button(t(Text::SendToAppClose)).clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::SendToAppClose)), "diagnose.close").clicked() {
                 action = Some(Action::Close);
             }
         });
@@ -374,13 +390,25 @@ fn evidence_of(
 }
 
 // Use the operating system's timezone database (including historical daylight saving).
-fn local_time(value: &str) -> Option<String> {
+fn local_time(value: &str, locale: Locale) -> Option<String> {
+    #[cfg(not(target_os = "windows"))]
+    let date_format = match locale {
+        Locale::En => "+%b %-d %H:%M",
+        Locale::De => "+%d.%m.%Y %H:%M",
+    };
     const LOCAL_TIME: &str = "show a time in local time";
     #[cfg(target_os = "windows")]
     let output = {
         // Values come from a sidecar: pass as an environment value, never as script code.
         let mut command = dutchman_core::background_command("powershell.exe");
-        command.env("DUTCHMAN_DATE", value).args(["-NoProfile", "-Command", "$v=$env:DUTCHMAN_DATE; if ($v.StartsWith('@')) { $d=[DateTimeOffset]::FromUnixTimeSeconds([long]$v.Substring(1)) } else { $d=[DateTimeOffset]::Parse($v) }; $d.LocalDateTime.ToString('MMM d HH:mm', [Globalization.CultureInfo]::InvariantCulture)"]);
+        command.env(
+            "DUTCHMAN_DATE_FORMAT",
+            match locale {
+                Locale::En => "MMM d HH:mm",
+                Locale::De => "dd.MM.yyyy HH:mm",
+            },
+        );
+        command.env("DUTCHMAN_DATE", value).args(["-NoProfile", "-Command", "$v=$env:DUTCHMAN_DATE; if ($v.StartsWith('@')) { $d=[DateTimeOffset]::FromUnixTimeSeconds([long]$v.Substring(1)) } else { $d=[DateTimeOffset]::Parse($v) }; $d.LocalDateTime.ToString($env:DUTCHMAN_DATE_FORMAT, [Globalization.CultureInfo]::InvariantCulture)"]);
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     #[cfg(target_os = "macos")]
@@ -397,7 +425,10 @@ fn local_time(value: &str) -> Option<String> {
                 &value.replace('Z', "+0000"),
             ]);
         }
-        command.arg("+%b %e %H:%M");
+        command.arg(match locale {
+            Locale::En => "+%b %e %H:%M",
+            Locale::De => date_format,
+        });
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -405,7 +436,7 @@ fn local_time(value: &str) -> Option<String> {
         let mut command = dutchman_core::background_command("date");
         command
             .env("LC_ALL", "C")
-            .args(["-d", value, "+%b %-d %H:%M"]);
+            .args(["-d", value, date_format]);
         dutchman_core::activity::output(&mut command, LOCAL_TIME).ok()?
     };
     if !output.status.success() {
@@ -574,6 +605,26 @@ mod tests {
         (Text::SendToAppReport, "Report a problem"),
         (Text::SendToAppClose, "Close"),
     ];
+
+    #[test]
+    fn evidence_dates_follow_the_ui_language() {
+        // Both formats use the same system timezone; compare their components rather
+        // than assuming the machine's timezone.
+        let value = "2026-12-15T12:34:00Z";
+        let en = local_time(value, Locale::En).unwrap();
+        let de = local_time(value, Locale::De).unwrap();
+        let english: Vec<_> = en.split_whitespace().collect();
+        let german: Vec<_> = de.split_whitespace().collect();
+        assert_eq!(english.len(), 3);
+        assert_eq!(german.len(), 2);
+        assert_eq!(english[0], "Dec");
+        assert_eq!(english[2], german[1]);
+        let date: Vec<_> = german[0].split('.').collect();
+        assert_eq!(date.len(), 3);
+        assert_eq!(date[1], "12");
+        assert_eq!(date[2], "2026");
+        assert_eq!(english[1].parse::<u32>(), date[0].parse::<u32>());
+    }
 
     #[test]
     fn the_dialog_reads_as_before_in_a_language_with_every_string_pending() {

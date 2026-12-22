@@ -711,22 +711,6 @@
     "source": "Custom (based on {preset})",
     "text": "Angepasst (auf Basis von {preset})"
   },
-  "batch.consent": {
-    "source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
-    "text": "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
-  },
-  "batch.confirm": {
-    "source": "Send",
-    "text": "Senden"
-  },
-  "batch.cancel": {
-    "source": "Cancel",
-    "text": "Abbrechen"
-  },
-  "batch.ready": {
-    "source": "Sent privately to the cloud inbox",
-    "text": "Privat an den Cloud-Posteingang gesendet"
-  },
   "batch.perfect": {
     "source": "Converted perfectly: {count}",
     "text": "Perfekt konvertiert: {count}"
@@ -946,22 +930,6 @@
   "batch.problems_action": {
     "source": "Send them so Dutchman can fix them",
     "text": "Senden Sie die Dateien, damit Dutchman sie beheben kann"
-  },
-  "batch.review_title": {
-    "source": "Review private batch upload",
-    "text": "Privaten Stapel-Upload prüfen"
-  },
-  "batch.attached_source": {
-    "source": "File: {size} (limit {limit})",
-    "text": "Datei: {size} (Limit {limit})"
-  },
-  "batch.summary": {
-    "source": "Summary to send",
-    "text": "Zusammenfassung zum Senden"
-  },
-  "batch.unsent": {
-    "source": "Ready; nothing sent yet",
-    "text": "Bereit; noch nichts gesendet"
   },
   "batch.perfect_action_one": {
     "source": "Open it in SolidCraft",
@@ -1666,26 +1634,6 @@
   "module_update.modules_folder": {
     "source": "Version {version} (your modules folder)",
     "text": "Version {version} (dein Modulordner)"
-  },
-  "module_update.check": {
-    "source": "Check for update",
-    "text": "Nach Update suchen"
-  },
-  "module_update.up_to_date": {
-    "source": "Electronics module is up to date.",
-    "text": "Elektronikmodul ist aktuell."
-  },
-  "module_update.available": {
-    "source": "Version {version} is available.",
-    "text": "Version {version} verfügbar."
-  },
-  "module_update.install": {
-    "source": "Update electronics module",
-    "text": "Elektronikmodul aktualisieren"
-  },
-  "module_update.updated": {
-    "source": "Updated to {version}.",
-    "text": "Auf {version} aktualisiert."
   },
   "module_update.failed": {
     "source": "The module update failed.",
@@ -3047,22 +2995,6 @@
     "source": "Finish the Fusion export, then try updating again.",
     "text": "Fusion-Export abschließen und Update erneut versuchen."
   },
-  "updates.choosemodule": {
-    "source": "Choose a module update and try again.",
-    "text": "Modulupdate wählen und erneut versuchen."
-  },
-  "updates.moduledownload": {
-    "source": "The module download is unavailable. Try again.",
-    "text": "Modul-Download nicht verfügbar. Erneut versuchen."
-  },
-  "updates.moduleplatform": {
-    "source": "Module updates are not supported yet on this platform.",
-    "text": "Modulupdates werden auf dieser Plattform noch nicht unterstützt."
-  },
-  "updates.modulefolder": {
-    "source": "Your modules folder could not be found.",
-    "text": "Dein Modulordner wurde nicht gefunden."
-  },
   "updates.installing": {
     "source": "Updating {name}…",
     "text": "{name} wird aktualisiert…"
@@ -4222,5 +4154,65 @@
   "addins.script": {
     "source": "The add-in's installer stopped: {detail}",
     "text": "Das Installationsprogramm des Add-ins wurde beendet: {detail}"
+  },
+  "estimate.hover": {
+    "source": "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.",
+    "text": "Der Speicherbedarf ist die höchste Schätzung pro Datei; die Gesamtzeit ist die Summe der Schätzungen pro Datei. Dateien ohne Schätzung sind ausgeschlossen."
+  },
+  "project.assembly": {
+    "source": "{count} assembly",
+    "text": "{count} Baugruppe"
+  },
+  "project.assemblies": {
+    "source": "{count} assemblies",
+    "text": "{count} Baugruppen"
+  },
+  "project.part": {
+    "source": "{count} part",
+    "text": "{count} Einzelteil"
+  },
+  "project.parts": {
+    "source": "{count} parts",
+    "text": "{count} Einzelteile"
+  },
+  "project.step": {
+    "source": "{count} STEP file",
+    "text": "{count} STEP-Datei"
+  },
+  "project.steps": {
+    "source": "{count} STEP files",
+    "text": "{count} STEP-Dateien"
+  },
+  "project.library": {
+    "source": "{count} tool library",
+    "text": "{count} Werkzeugbibliothek"
+  },
+  "project.libraries": {
+    "source": "{count} tool libraries",
+    "text": "{count} Werkzeugbibliotheken"
+  },
+  "project.drawing": {
+    "source": "{count} drawing",
+    "text": "{count} Zeichnung"
+  },
+  "project.drawings": {
+    "source": "{count} drawings",
+    "text": "{count} Zeichnungen"
+  },
+  "project.with_parts": {
+    "source": "; converting assemblies with their parts",
+    "text": "; Baugruppen werden mit ihren Einzelteilen konvertiert"
+  },
+  "project.fallbacks": {
+    "source": "; {count} same-name STEP exports kept as fallbacks",
+    "text": "; {count} gleichnamige STEP-Exporte als Ersatz beibehalten"
+  },
+  "settings.update_available": {
+    "source": "Settings, update available",
+    "text": "Einstellungen, Aktualisierung verfügbar"
+  },
+  "updates.source_build_reason": {
+    "source": "source build",
+    "text": "aus dem Quellcode erstellt"
   }
 }

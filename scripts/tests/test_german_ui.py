@@ -32,6 +32,15 @@ class GermanUiTests(unittest.TestCase):
             {'English', 'Title', 'Enabled', 'Found {} files'},
         )
 
+    def test_control_keys_do_not_hide_uncataloged_widget_text(self):
+        source = '''ui.menu_button(current_text(Text::Menu), |ui| {
+            crate::ui_key::tag(ui.label("Untranslated"), "ui.control_1");
+        });'''
+        self.assertEqual(
+            {value for _, value in audit.literals(source).values()},
+            {'Untranslated'},
+        )
+
     def test_raw_literals_and_code_after_test_items_are_checked(self):
         source = '\n'.join([
             '#[cfg(test)] mod tests { fn sample() { ui.label("Test"); } }',

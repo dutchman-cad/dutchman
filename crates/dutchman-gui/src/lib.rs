@@ -249,3 +249,5 @@ pub mod gui_entry;
 
 /// Program entry point.
 pub mod sync_entry;
+
+mod ui_key;

@@ -196,7 +196,10 @@ impl Window {
                 egui::include_image!("../../assets/dutchman-mark.svg")
             };
             ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
-            ui.label(egui::RichText::new(t(Text::SyncWindowTitle)).text_style(theme::title()));
+            crate::ui_key::tag(
+                ui.label(egui::RichText::new(t(Text::SyncWindowTitle)).text_style(theme::title())),
+                "sync_tray.tooltip",
+            );
             ui.weak(dutchman::BUILD_VERSION);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let p = theme::palette(ui);
@@ -243,31 +246,43 @@ impl Window {
                     );
                     ui.horizontal(|ui| {
                         let mut auto = folder.auto_update;
-                        if ui
-                            .checkbox(&mut auto, t(Text::SyncWindowAutoUpdate))
-                            .changed()
+                        if crate::ui_key::tag(
+                            ui.checkbox(&mut auto, t(Text::SyncWindowAutoUpdate)),
+                            "sync_window.auto_update",
+                        )
+                        .changed()
                         {
                             edits.push((folder.output.clone(), Some(auto), None));
                         }
-                        if ui
-                            .button(t(if folder.enabled {
+                        if crate::ui_key::tag(
+                            ui.button(t(if folder.enabled {
                                 Text::SyncWindowPause
                             } else {
                                 Text::SyncWindowResume
-                            }))
-                            .clicked()
+                            })),
+                            "sync_tray.pause",
+                        )
+                        .clicked()
                         {
                             edits.push((folder.output.clone(), None, Some(!folder.enabled)));
                         }
                         let when = relative(locale, folder.last_checked.as_deref());
-                        ui.label(i18n::format(
-                            locale,
-                            Text::SyncWindowLastChecked,
-                            &[("when", &when)],
-                        ));
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::SyncWindowLastChecked,
+                                &[("when", &when)],
+                            )),
+                            "sync_window.last_checked",
+                        );
                     });
                     let mut requests = Vec::new();
-                    if ui.button(t(Text::SyncWindowUpdateAll)).clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::SyncWindowUpdateAll)),
+                        "sync_window.update_all",
+                    )
+                    .clicked()
+                    {
                         requests.extend(
                             folder
                                 .designs
@@ -330,7 +345,11 @@ impl Window {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if design.status == "onshape"
-                                            && ui.button(t(Text::SyncWindowFetchAgain)).clicked()
+                                            && crate::ui_key::tag(
+                                                ui.button(t(Text::SyncWindowFetchAgain)),
+                                                "sync_window.fetch_again",
+                                            )
+                                            .clicked()
                                         {
                                             let launched = std::env::current_exe()
                                                 .map_err(|e| e.to_string())
@@ -364,12 +383,20 @@ impl Window {
                                             }
                                         }
                                         if design.status == "changed"
-                                            && ui.button(t(Text::SyncWindowUpdate)).clicked()
+                                            && crate::ui_key::tag(
+                                                ui.button(t(Text::SyncWindowUpdate)),
+                                                "sync_window.update",
+                                            )
+                                            .clicked()
                                         {
                                             requests.push(design.design.clone());
                                         }
                                         if design.status == "failed"
-                                            && ui.button(t(Text::SyncWindowWhy)).clicked()
+                                            && crate::ui_key::tag(
+                                                ui.button(t(Text::SyncWindowWhy)),
+                                                "sync_window.why",
+                                            )
+                                            .clicked()
                                         {
                                             if let Err(why) = crate::platform::open(
                                                 design.report.as_deref().unwrap_or(&folder.output),
@@ -428,9 +455,11 @@ impl Window {
                 [width, theme::control_height(ui)],
                 egui::TextEdit::singleline(&mut *value),
             );
-            if ui
-                .button(i18n::text(locale, Text::SyncWindowChoose))
-                .clicked()
+            if crate::ui_key::tag(
+                ui.button(i18n::text(locale, Text::SyncWindowChoose)),
+                "board_models.choose_short",
+            )
+            .clicked()
             {
                 let mut dialog = rfd::FileDialog::new().set_title(dialog_title);
                 if Path::new(value.as_str()).is_dir() {
@@ -459,13 +488,21 @@ impl eframe::App for Window {
                 }
                 return;
             }
-            if !self.state.folders.is_empty() && ui.button(t(Text::SyncWindowBack)).clicked() {
+            if !self.state.folders.is_empty()
+                && crate::ui_key::tag(ui.button(t(Text::SyncWindowBack)), "sync_window.back")
+                    .clicked()
+            {
                 self.adding = false;
             }
             ui.add_space(theme::SPACE_2);
-            ui.label(egui::RichText::new(t(Text::SyncWindowHeading)).text_style(theme::title()));
+            crate::ui_key::tag(
+                ui.label(
+                    egui::RichText::new(t(Text::SyncWindowHeading)).text_style(theme::title()),
+                ),
+                "sync_window.heading",
+            );
             ui.add_space(theme::SPACE_2);
-            ui.label(t(Text::SyncWindowExplain));
+            crate::ui_key::tag(ui.label(t(Text::SyncWindowExplain)), "sync_window.explain");
             ui.add_space(theme::SPACE_4);
             Self::folder_row(
                 ui,
@@ -488,9 +525,12 @@ impl eframe::App for Window {
                 ui.add_space(theme::SPACE_2);
             }
             ui.horizontal(|ui| {
-                let start_button = ui.add(
-                    egui::Button::new(t(Text::SyncWindowStart))
-                        .fill(ui.visuals().selection.bg_fill),
+                let start_button = crate::ui_key::tag(
+                    ui.add(
+                        egui::Button::new(t(Text::SyncWindowStart))
+                            .fill(ui.visuals().selection.bg_fill),
+                    ),
+                    "replace_window.start",
                 );
                 if start_button.clicked() {
                     match check(locale, &self.source, &self.output).and_then(|(source, output)| {
@@ -510,9 +550,11 @@ impl eframe::App for Window {
             });
             ui.add_space(theme::SPACE_4);
             let mut login_on = self.state.start_at_login;
-            if ui
-                .checkbox(&mut login_on, t(Text::SyncWindowStartAtLogin))
-                .changed()
+            if crate::ui_key::tag(
+                ui.checkbox(&mut login_on, t(Text::SyncWindowStartAtLogin)),
+                "sync_window.start_at_login",
+            )
+            .changed()
             {
                 match login::set(login_on) {
                     Ok(()) => {
@@ -534,8 +576,11 @@ impl eframe::App for Window {
             }
             if !self.state.folders.is_empty() {
                 ui.add_space(theme::SPACE_4);
-                ui.label(
-                    egui::RichText::new(t(Text::SyncWindowFolders)).text_style(theme::label()),
+                crate::ui_key::tag(
+                    ui.label(
+                        egui::RichText::new(t(Text::SyncWindowFolders)).text_style(theme::label()),
+                    ),
+                    "sync_window.folders",
                 );
                 let mut changed = None;
                 for (index, folder) in self.state.folders.iter().enumerate() {

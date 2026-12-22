@@ -55,7 +55,12 @@ impl Panel {
             .clone()
             .unwrap_or_else(|| tr(Text::FusionWindowListFailed).to_owned());
         ui.label(RichText::new(why).color(p.danger));
-        if ui.button(tr(Text::FusionWindowTryAgain)).clicked() {
+        if crate::ui_key::tag(
+            ui.button(tr(Text::FusionWindowTryAgain)),
+            "fusion_window.try_again",
+        )
+        .clicked()
+        {
             self.list_designs();
         }
     }
@@ -72,7 +77,10 @@ impl Panel {
             ui.label(text);
         });
         if self.show_waiting_hint() {
-            ui.label(tr(Text::FusionWindowWaitingHint));
+            crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowWaitingHint)),
+                "fusion_window.waiting_hint",
+            );
         }
         if self.running.is_some() {
             self.stop_buttons(ui);
@@ -84,14 +92,24 @@ impl Panel {
         let stopping = self.running.as_ref().is_some_and(|r| r.stopping);
         ui.horizontal(|ui| {
             if stopping {
-                ui.label(tr(Text::FusionWindowStopping));
-            } else if ui.button(tr(Text::FusionWindowStop)).clicked() {
+                crate::ui_key::tag(
+                    ui.label(tr(Text::FusionWindowStopping)),
+                    "fusion_window.stopping",
+                );
+            } else if crate::ui_key::tag(
+                ui.button(tr(Text::FusionWindowStop)),
+                "onshape_lifeboat.stop",
+            )
+            .clicked()
+            {
                 self.stop();
             }
-            if ui
-                .button(tr(Text::FusionWindowStopWaiting))
-                .on_hover_text(tr(Text::FusionWindowStopWaitingHelp))
-                .clicked()
+            if crate::ui_key::tag(
+                ui.button(tr(Text::FusionWindowStopWaiting)),
+                "fusion_window.stop_waiting",
+            )
+            .on_hover_text(tr(Text::FusionWindowStopWaitingHelp))
+            .clicked()
             {
                 self.stop_waiting();
             }
@@ -104,14 +122,26 @@ impl Panel {
         };
         let total = inventory.count();
         if total == 0 {
-            ui.label(tr(Text::FusionWindowNoDesigns));
+            crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowNoDesigns)),
+                "fusion_window.no_designs",
+            );
         } else {
-            ui.label(tr(Text::FusionWindowChoose));
-            let search = ui.label(tr(Text::FusionWindowSearch));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text(tr(Text::FusionWindowSearchHint))
-                    .desired_width(f32::INFINITY),
+            crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowChoose)),
+                "fusion_window.choose",
+            );
+            let search = crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowSearch)),
+                "fusion_window.search",
+            );
+            crate::ui_key::tag(
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text(tr(Text::FusionWindowSearchHint))
+                        .desired_width(f32::INFINITY),
+                ),
+                "fusion_window.search_hint",
             )
             .labelled_by(search.id);
             if self.shown_query.as_deref() != Some(self.query.as_str()) {
@@ -120,10 +150,20 @@ impl Panel {
             }
             let shown = self.shown.len();
             ui.horizontal_wrapped(|ui| {
-                if ui.button(tr(Text::FusionWindowSelectAllShown)).clicked() {
+                if crate::ui_key::tag(
+                    ui.button(tr(Text::FusionWindowSelectAllShown)),
+                    "fusion_window.select_all_shown",
+                )
+                .clicked()
+                {
                     self.picked.extend(self.shown.iter().cloned());
                 }
-                if ui.button(tr(Text::FusionWindowClear)).clicked() {
+                if crate::ui_key::tag(
+                    ui.button(tr(Text::FusionWindowClear)),
+                    "fusion_window.clear",
+                )
+                .clicked()
+                {
                     self.picked.clear();
                 }
                 ui.label(shown_text(Locale::default(), shown, total));
@@ -150,7 +190,10 @@ impl Panel {
         }
         if inventory.stopped {
             let p = theme::palette(ui);
-            ui.label(RichText::new(tr(Text::FusionWindowListStopped)).color(p.lantern_text));
+            crate::ui_key::tag(
+                ui.label(RichText::new(tr(Text::FusionWindowListStopped)).color(p.lantern_text)),
+                "fusion_window.list_stopped",
+            );
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -162,7 +205,12 @@ impl Panel {
             {
                 self.export_picked();
             }
-            if ui.button(tr(Text::FusionWindowListAgain)).clicked() {
+            if crate::ui_key::tag(
+                ui.button(tr(Text::FusionWindowListAgain)),
+                "fusion_window.list_again",
+            )
+            .clicked()
+            {
                 self.list_designs();
             }
         });
@@ -204,7 +252,10 @@ impl Panel {
             _ => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(tr(Text::FusionWindowWaiting));
+                    crate::ui_key::tag(
+                        ui.label(tr(Text::FusionWindowWaiting)),
+                        "fusion_window.waiting",
+                    );
                 });
                 if let Some(status) = status.filter(|s| !s.message.is_empty()) {
                     ui.label(status.message);
@@ -212,10 +263,16 @@ impl Panel {
             }
         }
         if self.show_waiting_hint() {
-            ui.label(tr(Text::FusionWindowWaitingHint));
+            crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowWaitingHint)),
+                "fusion_window.waiting_hint",
+            );
         }
         if stopping {
-            ui.label(tr(Text::FusionWindowStoppingAfter));
+            crate::ui_key::tag(
+                ui.label(tr(Text::FusionWindowStoppingAfter)),
+                "fusion_window.stopping_after",
+            );
         }
         self.stop_buttons(ui);
     }
@@ -234,11 +291,27 @@ impl Panel {
                     RichText::new(some_failed_text(Locale::default(), status.failed, kept))
                         .color(p.lantern_text),
                 );
-                ui.label(tr(Text::FusionWindowTryFailedAgain));
+                crate::ui_key::tag(
+                    ui.label(tr(Text::FusionWindowTryFailedAgain)),
+                    "fusion_window.try_failed_again",
+                );
                 ui.horizontal_wrapped(|ui| {
-                    again = ui.button(tr(Text::FusionWindowTryAgain)).clicked();
-                    convert = kept > 0 && ui.button(tr(Text::FusionWindowConvert)).clicked();
-                    choose = ui.button(tr(Text::FusionWindowChooseOther)).clicked();
+                    again = crate::ui_key::tag(
+                        ui.button(tr(Text::FusionWindowTryAgain)),
+                        "fusion_window.try_again",
+                    )
+                    .clicked();
+                    convert = kept > 0
+                        && crate::ui_key::tag(
+                            ui.button(tr(Text::FusionWindowConvert)),
+                            "fusion_window.convert",
+                        )
+                        .clicked();
+                    choose = crate::ui_key::tag(
+                        ui.button(tr(Text::FusionWindowChooseOther)),
+                        "fusion_window.choose_other",
+                    )
+                    .clicked();
                 });
             }
             state => {
@@ -257,22 +330,43 @@ impl Panel {
                 ui.horizontal_wrapped(|ui| {
                     match next {
                         Next::TryAgain => {
-                            again = ui.button(tr(Text::FusionWindowTryAgain)).clicked()
+                            again = crate::ui_key::tag(
+                                ui.button(tr(Text::FusionWindowTryAgain)),
+                                "fusion_window.try_again",
+                            )
+                            .clicked()
                         }
                         _ if state == "canceled" => {
-                            again = ui.button(tr(Text::FusionWindowContinue)).clicked();
+                            again = crate::ui_key::tag(
+                                ui.button(tr(Text::FusionWindowContinue)),
+                                "fusion_window.continue",
+                            )
+                            .clicked();
                         }
                         _ => {}
                     }
                     if next == Next::ChooseAgain
-                        && ui.button(tr(Text::FusionWindowListAgain)).clicked()
+                        && crate::ui_key::tag(
+                            ui.button(tr(Text::FusionWindowListAgain)),
+                            "fusion_window.list_again",
+                        )
+                        .clicked()
                     {
                         self.back_to_picking();
                         self.list_designs();
                     }
-                    convert = kept > 0 && ui.button(tr(Text::FusionWindowConvert)).clicked();
+                    convert = kept > 0
+                        && crate::ui_key::tag(
+                            ui.button(tr(Text::FusionWindowConvert)),
+                            "fusion_window.convert",
+                        )
+                        .clicked();
                     if state != "failed" || next != Next::ChooseAgain {
-                        choose = ui.button(tr(Text::FusionWindowChooseOther)).clicked();
+                        choose = crate::ui_key::tag(
+                            ui.button(tr(Text::FusionWindowChooseOther)),
+                            "fusion_window.choose_other",
+                        )
+                        .clicked();
                     }
                 });
             }
