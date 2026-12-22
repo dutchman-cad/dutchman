@@ -417,6 +417,12 @@ input body, when body names do not match the targets, or when the region is too 
 for a measured input body. A region that is too small is rebuilt from the measured
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
+Outside cuts can retain selected whole regions, including their holes, while
+leaving other sketch loops unused. The
+cut selects the enclosing frame with the selected outer loops as holes, plus
+each selected region's hole interior, using `whole_boundaries`. Point selections
+need exactly one region per point with separated, resolved loops; ambiguous,
+touching, or crossed boundaries aren't supported yet.
 
 When model checks fail after the existing retries, we convert the remaining bodies
 only when each error is attributed to a body and the retained model passes the
