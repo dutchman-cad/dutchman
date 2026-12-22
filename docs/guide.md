@@ -2176,3 +2176,8 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+A selected history boundary may contain several separate outlines, each with its own holes.
+When exact curve tests prove their nesting, features that accept several regions use them
+together. Islands inside holes become separate regions. Touching, crossing, and unproved
+boundaries still stop with a reason; features that accept one region still refuse several.
