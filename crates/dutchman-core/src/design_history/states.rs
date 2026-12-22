@@ -316,7 +316,6 @@ impl<'a> Evaluations<'a> {
                         .or_default()
                         .push(evaluation);
                 }
-                _ => {}
             }
         }
         index
