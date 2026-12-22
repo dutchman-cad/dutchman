@@ -7,7 +7,7 @@ use dutchman_solidcraft::saved::{evaluated_rows, Finished, SavedParameter};
 use dutchman_solidcraft::MappedHistory;
 use serde_json::{json, Value};
 
-use crate::{bodies, generate, loops, primitives, revolve, run, FreeCadWriter, SHOW};
+use crate::{bodies, generate, holes, loops, primitives, revolve, run, FreeCadWriter, SHOW};
 
 const RUN: &str = "run the macro in FreeCAD; original STEP is retained for comparison and recovery";
 const RUN_ALONE: &str =
@@ -177,6 +177,9 @@ fn prepared(
     let mut last = names.keys().copied().max().unwrap_or(0);
     let mut sketches: HashMap<u64, Value> = HashMap::new();
     let mut ready = Vec::new();
+    // What a hole placed by position is placed by.
+    let mut solids = Vec::new();
+    let mut cut = false;
     for row in evaluated_rows(rows, parameters)? {
         let name = row
             .get("name")
@@ -184,22 +187,53 @@ fn prepared(
             .unwrap_or("feature")
             .to_owned();
         let named = |why: String| format!("feature {name:?}: {why}");
-        let steps = match kind_of(&row) {
-            kind @ ("box" | "cylinder") => {
-                only(&row, used(kind).unwrap_or_default(), NEUTRAL).map_err(named)?;
-                last = last
-                    .checked_add(1)
-                    .ok_or_else(|| named("the design has no id left".to_owned()))?;
-                let mut label = format!("{name} sketch");
-                while !taken.insert(label.clone()) {
-                    label.push('_');
-                }
-                Vec::from(primitives::split(&row, last, &label).map_err(named)?)
+        let kind = kind_of(&row).to_owned();
+        let takes = matches!(
+            row.get("operation").and_then(Value::as_str),
+            Some("cut" | "intersect")
+        );
+        let placed = kind == "hole" && row.get("points").is_none();
+        // Each new step, and whether it still has to be adapted.
+        let steps = if matches!(kind.as_str(), "box" | "cylinder") || placed {
+            let keys = if placed {
+                PLACED_HOLE
+            } else {
+                used(&kind).unwrap_or_default()
+            };
+            only(&row, keys, NEUTRAL).map_err(named)?;
+            last = last
+                .checked_add(1)
+                .ok_or_else(|| named("the design has no id left".to_owned()))?;
+            let mut label = format!("{name} sketch");
+            while !taken.insert(label.clone()) {
+                label.push('_');
             }
-            _ => vec![row],
+            if placed {
+                if let Some(hole) = row.get("hole") {
+                    only(hole, &HOLE_FORM, &[]).map_err(named)?;
+                }
+                let before = holes::Before {
+                    solids: &solids,
+                    cut,
+                    bounds,
+                };
+                let [sketch, hole] = holes::split(&row, last, &label, &before).map_err(named)?;
+                vec![(sketch, true), (hole, false)]
+            } else {
+                let [sketch, extrude] = primitives::split(&row, last, &label).map_err(named)?;
+                if !takes {
+                    solids.push(row);
+                }
+                vec![(sketch, true), (extrude, true)]
+            }
+        } else {
+            vec![(row, true)]
         };
-        for mut row in steps {
-            adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
+        cut |= takes;
+        for (mut row, adapted) in steps {
+            if adapted {
+                adapt(&mut row, &names, &sketches, bounds).map_err(named)?;
+            }
             if kind_of(&row) == "sketch" {
                 if let Some(id) = row.get("id").and_then(Value::as_u64) {
                     sketches.insert(id, row.clone());
@@ -210,6 +244,34 @@ fn prepared(
     }
     Ok(ready)
 }
+
+/// The settings of a hole placed by position that the sketch point it becomes stands for, or
+/// that only record how it was sized.
+const PLACED_HOLE: &[&str] = &[
+    "position",
+    "at",
+    "from_position",
+    "position_in_component",
+    "diameter",
+    "depth",
+    "direction",
+    "hole",
+    "operation",
+    "clearance",
+];
+
+/// What the form of a placed hole may say, counterbores and countersinks included, so that they
+/// are refused by their own names.
+const HOLE_FORM: [&str; 8] = [
+    "type",
+    "tip_angle",
+    "cb_diameter",
+    "cb_depth",
+    "cs_diameter",
+    "cs_angle",
+    "bridge",
+    "head_clearance",
+];
 
 fn kind_of(row: &Value) -> &str {
     row.get("type").and_then(Value::as_str).unwrap_or("unknown")
@@ -368,9 +430,6 @@ fn adapt(
         }
         "sweep" => profiles(row, sketches)?,
         "hole" => {
-            if row.get("points").is_none() {
-                return Err("holes placed without a sketch point are not supported yet".to_owned());
-            }
             if let Some(hole) = row.get("hole") {
                 only(hole, &["type", "tip_angle"], &[])?;
             }
@@ -972,5 +1031,84 @@ mod tests {
         assert!(prepared(&[row("cut")], &[], None).is_ok());
         let why = prepared(&[row("join")], &[], None).unwrap_err();
         assert!(why.contains("through_all_to_corner"), "{why}");
+    }
+
+    /// A box from z = 0 to 10, then a 6 mm hole placed by position.
+    fn bored(hole: &Value) -> Vec<Value> {
+        let mut row = json!({"id": 2, "name": "Bore", "type": "hole", "diameter": "6",
+            "direction": [0, 0, -1], "position": [9, 6, 10], "face_names": ["F1:+z"],
+            "hole": {"type": "simple"}});
+        for (key, value) in hole.as_object().unwrap() {
+            row[key.as_str()] = value.clone();
+        }
+        vec![
+            json!({"id": 1, "name": "Block", "type": "box", "corner": [-20, -15, 0],
+                "length": "40", "width": "30", "height": "10", "operation": "new_body"}),
+            row,
+        ]
+    }
+
+    fn start_of(rows: &[Value]) -> Result<Value, String> {
+        let rows = prepared(rows, &[], BOX)?;
+        let sketch = rows.iter().rev().nth(1).unwrap();
+        Ok(sketch["plane"]["plane"]["origin"].clone())
+    }
+
+    #[test]
+    fn a_placed_hole_becomes_a_sketch_point_and_a_hole_with_its_name() {
+        let rows = prepared(&bored(&json!({"depth": "4"})), &[], BOX).unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2]["name"], "Bore sketch");
+        assert_eq!(rows[3]["name"], "Bore");
+        assert_eq!(rows[3]["id"], 2);
+        assert_eq!(rows[3]["points"]["sketch"], rows[2]["id"]);
+        assert_eq!(rows[3]["depth"], "4 mm");
+        assert!(rows[3].get("position").is_none());
+    }
+
+    #[test]
+    fn a_placed_hole_starts_where_solidcraft_starts_it() {
+        let start = |hole: Value| start_of(&bored(&hole)).unwrap();
+        let top = json!([9.0, 6.0, 10.0]);
+        assert_eq!(start(json!({"depth": "4"})), top);
+        // A picked face has moved since the hole was saved, and the hole goes with it.
+        assert_eq!(start(json!({"depth": "4", "position": [9, 6, 7]})), top);
+        // A free start in the air moves to the first face.
+        let air = json!({"depth": "4", "position": [9, 6, 25], "face_names": []});
+        assert_eq!(start(air), top);
+        // Taken from the position, it stays in the air.
+        let kept = json!({"depth": "20", "position": [9, 6, 25], "face_names": [],
+            "from_position": true});
+        assert_eq!(start(kept), json!([9.0, 6.0, 25.0]));
+        let under = json!({"depth": "4", "position": [9, 6, 0], "direction": [0, 0, 1],
+            "face_names": ["F1:-z"]});
+        assert_eq!(start(under), json!([9.0, 6.0, 0.0]));
+    }
+
+    #[test]
+    fn a_placed_hole_that_cannot_be_shown_on_a_face_is_refused() {
+        let why = |hole: Value| start_of(&bored(&hole)).unwrap_err();
+        for hole in [
+            // Inside the part, beside the face, and on a face the rows do not know.
+            json!({"depth": "4", "position": [9, 6, 5], "face_names": []}),
+            json!({"depth": "4", "position": [50, 6, 10]}),
+            json!({"depth": "4", "face_names": ["F9:+z"]}),
+        ] {
+            assert!(why(hole).contains("not shown to be on a face"));
+        }
+        assert!(
+            why(json!({"hole": {"type": "counterbore", "cb_diameter": "9",
+            "cb_depth": "3"}}))
+            .contains("counterbore holes")
+        );
+        assert!(why(json!({"to": [0, 0, 0]})).contains("its to setting"));
+        // After a cut the face may be gone.
+        let mut rows = bored(&json!({"depth": "4"}));
+        rows.insert(
+            1,
+            json!({"id": 3, "name": "Slot", "type": "box", "corner": [0, 0, 5],
+                "length": "30", "width": "20", "height": "5", "operation": "cut"}),
+        );
+        assert!(start_of(&rows).is_err());
     }
 }
