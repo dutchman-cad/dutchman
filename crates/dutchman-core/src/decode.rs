@@ -767,7 +767,11 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            fallback.ir.design = model.ir.design;
+            // An assembly's model only holds its placed Part Studios, each with its own
+            // history: the whole bundle's design would name bodies the holder doesn't have.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.design;
+            }
             return Ok(fallback);
         }
         Err(error) => match refusal {
