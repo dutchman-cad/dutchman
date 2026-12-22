@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
+mod mates;
+
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
 /// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,
@@ -54,6 +56,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
         let mut out = Vec::new();
+        let mut mates = mates::Mates::default();
         for timeline in order.rows {
             if timeline.positions.iter().any(|position| {
                 !matches!(
@@ -70,6 +73,11 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 }
                 let before = out.len();
                 let feature = features.get(id.as_str()).copied();
+                // What a mate leaves free depends on the other mates of its parts.
+                if let Some(mate) = feature.filter(|row| export && mates::is_mate(&id, row)) {
+                    mates.push(mate, &occurrences, &mut out);
+                    continue;
+                }
                 let read = feature
                     .ok_or_else(|| "a joint feature is absent".to_owned())
                     .and_then(|feature| {
@@ -91,6 +99,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 }
             }
         }
+        mates.finish(&occurrences, &mut out);
         if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
             if states.len() > MAX_ROWS {
                 return Err("too many occurrence states".to_owned());
