@@ -5,10 +5,11 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
-use dutchman_core::{Error, Report, Severity};
+use dutchman_core::{Error, Report, Severity, Writer};
 use dutchman_freecad::FreeCadWriter;
 use dutchman_fusion::FusionWriter;
 use dutchman_solidcraft::saved::{self, Finished};
+use dutchman_solidworks::SolidWorksWriter;
 use serde_json::Value;
 
 use crate::{json, ConvertOptions, OutputFormat};
@@ -47,7 +48,9 @@ fn refusal(options: &ConvertOptions) -> Option<&'static str> {
             return Some("converting a SolidCraft design to DXF is not supported yet")
         }
         OutputFormat::Solidworks => {
-            return Some("converting a SolidCraft design to SolidWorks is not supported yet")
+            if !crate::features::solidworks_macro() {
+                return Some("converting a SolidCraft design to SolidWorks is not supported yet");
+            }
         }
     }
     if options.verify {
@@ -112,7 +115,7 @@ fn written(
         .and_then(|file| file.take(MAX_INPUT + 1).read_to_end(&mut bytes))
         .map_err(io(input))?;
     let design = saved::read(&bytes)?;
-    let (mapping, parameters) = design
+    let (mut mapping, parameters) = design
         .history()
         .ok_or_else(|| Error::Decode("this design has no features to convert".to_owned()))?;
 
@@ -132,7 +135,23 @@ fn written(
         }
     };
     let mut script = Vec::new();
-    if options.to == OutputFormat::Fusion {
+    let mut companions = Vec::new();
+    if options.to == OutputFormat::Solidworks {
+        if options.import_only {
+            report.mark_history_not_asked();
+            mapping.features = Err("geometry only was requested".to_owned());
+        }
+        let writer = SolidWorksWriter::new();
+        writer.write_history(
+            &design.name,
+            &mapping,
+            &parameters,
+            finished.as_ref(),
+            &mut script,
+            &mut report,
+        )?;
+        companions = writer.companion_files(&script)?;
+    } else if options.to == OutputFormat::Fusion {
         FusionWriter::new()
             .import_only(options.import_only)
             .write_history(
@@ -155,6 +174,7 @@ fn written(
                 &mut report,
             )?;
     }
+    dutchman_core::write_companions(output, companions)?;
     dutchman_core::safe_output::set_retire(crate::retire_to_trash);
     let path =
         dutchman_core::safe_output::write_new(output, &script, replace).map_err(io(output))?;
@@ -174,7 +194,7 @@ mod tests {
     use dutchman_core::PartSearch;
 
     use super::*;
-    use crate::features::{with_fusion_script, with_sc_input};
+    use crate::features::{with_fusion_script, with_sc_input, with_solidworks_macro};
 
     fn options(to: OutputFormat) -> ConvertOptions {
         ConvertOptions {
@@ -242,5 +262,17 @@ mod tests {
             assert_eq!(report["output"]["format"], dutchman_fusion::FORMAT);
         });
         assert!(std::fs::read_to_string(&script).unwrap().contains("Ball"));
+
+        let macro_file = dir.path().join("block.swb");
+        let to_solidworks = || run(&input, &macro_file, OutputFormat::Solidworks);
+        with_sc_input(true, || {
+            assert_eq!(with_solidworks_macro(false, to_solidworks)["ok"], false);
+            assert!(!macro_file.exists());
+            let report = with_solidworks_macro(true, to_solidworks);
+            assert_eq!(report["output"]["format"], dutchman_solidworks::FORMAT);
+        });
+        assert!(std::fs::read_to_string(&macro_file)
+            .unwrap()
+            .contains("Ball"));
     }
 }

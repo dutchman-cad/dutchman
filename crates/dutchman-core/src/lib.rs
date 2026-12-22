@@ -1053,6 +1053,13 @@ fn convert_impl(
     let output_name = output.file_name().map(|name| name.to_string_lossy());
     let _writing = progress.map(|p| p.step(StepKind::Writing, output_name.as_deref(), None, None));
     let companions = writer.companion_files(&bytes)?;
+    write_companions(output, companions)?;
+    write_output(output, &bytes, replace)?;
+    Ok(report)
+}
+
+/// Writes the files an output needs beside it, never over a file with other content.
+pub fn write_companions(output: &Path, companions: Vec<(String, Vec<u8>)>) -> Result<(), Error> {
     let parent = output.parent().unwrap_or(Path::new("."));
     let mut pending = Vec::new();
     let mut names = std::collections::BTreeSet::new();
@@ -1097,8 +1104,7 @@ fn convert_impl(
     for (path, data) in pending {
         companion::write(&path, &data)?;
     }
-    write_output(output, &bytes, replace)?;
-    Ok(report)
+    Ok(())
 }
 
 fn companion_conflict(path: &Path) -> Error {
