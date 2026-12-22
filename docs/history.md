@@ -971,3 +971,13 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles, growth taper, and flat spirals remain unsupported. Flat start and end
+options must be off and their angles zero. A join with unread input targets can
+make a new body only with an explicitly empty input body state and no earlier
+possible body-producing step in its scope. Earlier unread steps or imported
+bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
