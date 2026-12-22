@@ -29,21 +29,26 @@ pub(super) fn project(
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-    let state = states.next().ok_or_else(|| match family {
+    let state = states.next();
+    let missing_state = || match family {
         "draft" => "a draft requires faces from its own input topology".to_owned(),
         "shell" => "shell requires faces from its own input topology".to_owned(),
         _ => "its dress-up input state is missing".to_owned(),
-    })?;
+    };
     if states.next().is_some() {
         return Err("its historical input topology is ambiguous".into());
     }
     let select = |selection: Option<&Value>| {
-        selection_ids(
-            selection.ok_or("its input faces are not given")?,
-            "face",
-            state,
-            feature,
-        )
+        let selection = selection.ok_or("its input faces are not given")?;
+        let Some(state) = state else {
+            if family == "offset" {
+                return Ok(json!({"kind":"unresolved","value":{
+                    "operand":"faces", "reason":missing_state(), "source":selection
+                }}));
+            }
+            return Err(missing_state());
+        };
+        selection_ids(selection, "face", state, feature)
     };
     let row = match family {
         "shell" => {
@@ -100,7 +105,7 @@ pub(super) fn project(
             if let Some(bodies) = op.get("bodies") {
                 row.as_object_mut().ok_or("its shell is malformed")?.insert(
                     "bodies".into(),
-                    selection_ids(bodies, "body", state, feature)?,
+                    selection_ids(bodies, "body", state.ok_or_else(missing_state)?, feature)?,
                 );
             }
             row
@@ -173,6 +178,7 @@ pub(super) fn project(
                 );
             };
             let geometry = state
+                .ok_or_else(missing_state)?
                 .get("face_geometry")
                 .and_then(Value::as_array)
                 .ok_or("its neutral face's side is not stated by its input topology")?;
@@ -304,6 +310,23 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, topology, Some(target_kind), true)
+        {
+            for identity in &resolved {
+                let id = payload(identity)
+                    .as_str()
+                    .ok_or("its dress-up target has no id")?;
+                if !seen.insert(id.to_owned()) {
+                    return Err(
+                        "its dress-up picks are not unique members of its input topology".into(),
+                    );
+                }
+                ids.push(id.to_owned());
+            }
+            continue;
+        }
+
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
         let identity = if let Some(resolved) = pick.get("resolved") {
@@ -326,11 +349,11 @@ fn selection_ids(
             .ok_or("its dress-up target has no id")?;
         if kind(identity) != Some(target_kind)
             || !members.iter().any(|member| member.as_str() == Some(id))
-            || !seen.insert(id)
+            || !seen.insert(id.to_owned())
         {
             return Err("its dress-up picks are not unique members of its input topology".into());
         }
-        ids.push(id);
+        ids.push(id.to_owned());
     }
     if target_kind == "body" {
         Ok(json!({"kind":"bodies","value":ids}))

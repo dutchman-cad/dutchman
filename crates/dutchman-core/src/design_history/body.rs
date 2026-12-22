@@ -49,7 +49,11 @@ pub(super) fn project(
                     // body proof. It must not be guessed from the final geometry.
                     json!({"kind":"native"})
                 } else {
-                    let bodies = selection(row.get("targets"))?;
+                    let bodies = row
+                        .get("targets")
+                        .ok_or_else(|| "its split targets are not given".to_owned())
+                        .and_then(|targets| input_bodies(targets, feature, plan))
+                        .or_else(|_| selection(row.get("targets")))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
                         state.get("input_of").and_then(Value::as_str) == Some(feature)
                             && bodies.iter().all(|id| {
@@ -181,7 +185,7 @@ pub(super) fn project(
                 ],
                 &[],
             )?;
-            let bodies = moved_bodies(value.get("bodies"))?;
+            let bodies = moved_bodies(value.get("bodies"), feature, plan)?;
             let mode = value
                 .get("mode")
                 .ok_or("its move or copy mode is not resolved")?;
@@ -275,7 +279,7 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+            json!({"kind":"delete_face","value":{"faces":super::unresolved_topology(historical(value.get("faces"), feature, plan), value.get("faces"), "faces")?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -309,7 +313,7 @@ pub(super) fn historical(
     let faces = named_with_resolved_native(
         selection,
         "face",
-        false,
+        true,
         super::json::state_input_after(state),
     )?;
     let held = state
@@ -326,7 +330,7 @@ pub(super) fn historical(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
     )
 }
-fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
+fn moved_bodies(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || value.get("native").is_some()
@@ -340,13 +344,19 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
         .ok_or("its moved bodies are not given")?;
     let mut bodies = Vec::new();
     for pick in picks {
-        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+        super::ops::refuse_stated(
+            pick,
+            &[
+                "target", "resolved", "native", "witness", "context", "domain",
+            ],
+            &[],
+        )?;
+        if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            && pick.get("resolved").is_none()
+        {
             return Err("a native body reference is not supported yet".into());
         }
-        if pick.get("context").is_some()
-            || pick.get("domain").is_some()
-            || pick.get("native").is_some()
-        {
+        if pick.get("context").is_some() || pick.get("domain").is_some() {
             return Err("moved body instances are not supported yet".into());
         }
         let resolved = pick
@@ -365,6 +375,38 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
                     .to_owned(),
             );
         }
+    }
+    // Existing generated references are proved against earlier named bodies by
+    // the writer. Newly admitted native picks need their own stored input state.
+    let native = picks.iter().any(|pick| {
+        pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+            || pick.get("native").is_some_and(|value| !value.is_null())
+    });
+    if !native {
+        return Ok(bodies);
+    }
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(feature));
+    let state = states
+        .next()
+        .ok_or("its moved bodies have no resolved input state")?;
+    if states.next().is_some() {
+        return Err("its moved body input state is ambiguous".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input bodies are missing")?;
+    if !bodies.iter().all(|id| {
+        held.iter()
+            .filter(|member| member.as_str() == Some(id))
+            .count()
+            == 1
+    }) {
+        return Err("its moved bodies are not members of its own input state".into());
     }
     Ok(bodies)
 }
@@ -559,41 +601,41 @@ fn named_with_resolved_native(
         let target = pick.get("target").ok_or("its body target is missing")?;
         // A native target's source name sits beside it. It is provenance: the resolved
         // identity alone binds the body.
-        let known: &[&str] = if allow_native && kind(target) == Some("native") {
-            &["target", "resolved", "native"]
-        } else {
-            &["target", "resolved"]
-        };
+        let known: &[&str] =
+            if allow_native && (kind(target) == Some("native") || pick.get("resolved").is_some()) {
+                &["target", "resolved", "native", "witness"]
+            } else {
+                &["target", "resolved"]
+            };
         super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
                 "a native {expected} reference is not supported yet"
             ));
         }
-        let id = if let Some(resolved) = pick.get("resolved") {
-            let [resolved] = resolved
+        let identities: Vec<&Value> = if let Some(resolved) = pick.get("resolved") {
+            resolved
                 .as_array()
-                .map(Vec::as_slice)
+                .filter(|rows| !rows.is_empty() && rows.len() <= 256)
                 .ok_or("its selection identities are malformed")?
-            else {
-                return Err("its selection must resolve to one identity per pick".into());
-            };
-            if kind(resolved) != Some(expected) {
+                .iter()
+                .collect()
+        } else {
+            vec![target]
+        };
+        for identity in identities {
+            if kind(identity) != Some(expected) {
                 return Err("its selection resolves to another topology kind".into());
             }
-            payload(resolved).as_str()
-        } else {
-            if target.as_object().is_none_or(|v| v.len() != 2) || kind(target) != Some(expected) {
-                return Err("its selection does not name bodies".into());
+            let id = payload(identity)
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("its body identity is missing")?;
+            if !seen.insert(id) {
+                return Err("its body selection repeats a body".into());
             }
-            payload(target).as_str()
+            out.push(id.to_owned());
         }
-        .filter(|id| !id.is_empty())
-        .ok_or("its body identity is missing")?;
-        if !seen.insert(id) {
-            return Err("its body selection repeats a body".into());
-        }
-        out.push(id.to_owned());
     }
     Ok(out)
 }

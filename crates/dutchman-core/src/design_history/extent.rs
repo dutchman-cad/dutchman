@@ -230,7 +230,11 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return input_faces(value, feature, &plan.input_topologies);
+        return super::unresolved_topology(
+            input_faces(value, feature, &plan.input_topologies),
+            Some(value),
+            "extent faces",
+        );
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -319,6 +323,21 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
         .ok_or("its input faces are missing")?;
     let mut ids = Vec::new();
     for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, state, Some("face"), true)
+        {
+            for identity in &resolved {
+                let id = payload(identity)
+                    .as_str()
+                    .ok_or("its extent face identity is missing")?;
+                if ids.iter().any(|held| held == id) {
+                    return Err("its extent repeats a face identity".into());
+                }
+                ids.push(id.to_owned());
+            }
+            continue;
+        }
+
         super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         let target = pick.get("target").ok_or("its extent pick has no target")?;
         if kind(target) != Some("native") && !super::body::topology_target(target, "face") {
@@ -364,10 +383,10 @@ pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Res
             }
             id
         };
-        if ids.contains(&id) {
+        if ids.iter().any(|held| held == id) {
             return Err("its extent repeats a face identity".into());
         }
-        ids.push(id);
+        ids.push(id.to_owned());
     }
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
@@ -856,9 +875,9 @@ mod face_operand_tests {
             .unwrap()
             .push(pick);
         selection["at"] = json!({"kind":"input"});
-        assert!(faces(Some(&selection), "consumer", &plan)
-            .unwrap_err()
-            .contains("input topology"));
+        let unresolved = faces(Some(&selection), "consumer", &plan).unwrap();
+        assert_eq!(unresolved["kind"], "unresolved");
+        assert_eq!(unresolved["value"]["source"], selection);
         selection["at"] = json!({"kind":"current"});
         selection["picks"]["value"][0]["context"] = json!({"unsupported":true});
         assert!(faces(Some(&selection), "consumer", &plan).is_err());

@@ -335,3 +335,9 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+Feature-scoped Inventor sketch-generated edge names retain the released blend
+mapping for extrusion and base-flange edges. The generating sketch entity and
+edge role must resolve, and exactly one edge must pass the existing proof on the
+replayed input body. Opaque names, unsupported roles, and qualified picks remain
+unsupported; geometry verification still applies.

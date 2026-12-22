@@ -43,6 +43,7 @@ pub mod hidden;
 mod hole;
 mod json;
 mod loft;
+mod native_picks;
 mod ops;
 mod parameters;
 mod pattern;
@@ -1853,4 +1854,27 @@ fn input_references(value: &Value, id: &str) -> bool {
 pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
     states::blend_input(ir, feature)
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
+}
+
+/// Preserve a typed operation when only its stored input topology is absent.
+/// The source selection is provenance, never a substitute topology identity.
+fn unresolved_topology(
+    result: Result<serde_json::Value, String>,
+    source: Option<&serde_json::Value>,
+    operand: &str,
+) -> Result<serde_json::Value, String> {
+    match result {
+        Err(reason)
+            if matches!(
+                reason.as_str(),
+                "its input topology is missing"
+                    | "its resolved historical input topology is missing"
+            ) =>
+        {
+            Ok(serde_json::json!({"kind":"unresolved", "value":{
+                "operand":operand, "reason":reason, "source":source
+            }}))
+        }
+        other => other,
+    }
 }

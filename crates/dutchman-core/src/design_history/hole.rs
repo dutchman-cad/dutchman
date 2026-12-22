@@ -403,6 +403,10 @@ fn resolved_faces(selection: &Value) -> Option<Vec<String>> {
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut faces = Vec::new();
     for pick in picks {
+        if pick.get("resolution").is_some_and(|v| !v.is_null()) {
+            return None;
+        }
+
         let [face] = pick.get("resolved")?.as_array()?.as_slice() else {
             return None;
         };
