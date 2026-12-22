@@ -185,7 +185,8 @@ pub(super) fn resolve_members(
             fields.remove("witness");
         }
         let target = resolve(&single, state, expected)?;
-        if targets.contains(&target) {
+        // A list states each member by identity; the pick's one name cannot replace one.
+        if target != *row || targets.contains(&target) {
             return None;
         }
         targets.push(target);
@@ -422,7 +423,13 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
             _ => None,
         };
     }
-    matches.retain(|target| expected.is_none_or(|expected| kind(target) == Some(expected)));
+    // A stale identity may be replaced only by a member of the kind it states.
+    let stated = pick.pointer("/resolved/0/kind").and_then(Value::as_str);
+    matches.retain(|target| {
+        expected
+            .or(stated)
+            .is_none_or(|expected| kind(target) == Some(expected))
+    });
     match matches.as_slice() {
         [target] => Some(target.clone()),
         _ => None,
@@ -673,6 +680,28 @@ mod list_tests {
             state[arena] = json!(["a"]);
             assert!(resolve_members(&pick, &state, Some(topology), true).is_none());
         }
+    }
+
+    #[test]
+    fn a_native_name_cannot_replace_a_list_member_the_state_lacks() {
+        let name = json!({"codec":"synthetic","value":{"kind":"integers","value":[7]}});
+        let pick = json!({"target":{"kind":"native","value":{}},"native":name,"resolved":[
+            {"kind":"edge","value":"a"},{"kind":"edge","value":"b"}]});
+        let state = json!({"input_of":"f","edges":["a","c"],"entity_names":[
+            {"entity":{"kind":"edge","value":"c"},"native":name}]});
+        assert!(resolve_members(&pick, &state, Some("edge"), true).is_none());
+    }
+
+    #[test]
+    fn a_stale_identity_is_not_replaced_by_another_kind() {
+        let surface = json!({"kind":"plane"});
+        let mut pick = json!({"target":{"kind":"native","value":{}},
+            "resolved":[{"kind":"vertex","value":"v"}],"witness":{"surface":surface}});
+        let state = json!({"input_of":"f","faces":["a"],
+            "face_geometry":[{"face":"a","surface":surface}]});
+        assert!(resolve(&pick, &state, None).is_none());
+        pick["resolved"][0]["kind"] = json!("face");
+        assert!(resolve(&pick, &state, None).is_some());
     }
 
     #[test]

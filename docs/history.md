@@ -33,8 +33,8 @@ history, with no flattened-history warning.
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
     body mirrors also accept proven input body picks and a whole coincident face pick whose
-    stored input surface is planar and agrees with any point and direction witness; the
-    source stitch tolerance is reported as dropped;
+    stored input surface is planar and agrees with each surface, point, direction, and end
+    point its witness states; the source stitch tolerance is reported as dropped;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
   - delete face, for faces cadmpeg resolves in the feature's own input topology: planar faces and
     cylindrical faces, each written as a point inside the face, with the heal setting kept. A

@@ -4958,6 +4958,17 @@ fn kind(feature: &Value) -> String {
     operation_kind(feature).unwrap_or("unknown").to_owned()
 }
 
+/// The refusal of a selection the writer cannot read: the reason the projection stored with
+/// an unresolved one, else the form it is in.
+pub(crate) fn selection_refusal(noun: &str, selection: &Value) -> String {
+    let kind = selection.get("kind").and_then(Value::as_str);
+    selection
+        .pointer("/value/reason")
+        .and_then(Value::as_str)
+        .filter(|_| kind == Some("unresolved"))
+        .map_or_else(|| unsupported_selection(noun, kind), str::to_owned)
+}
+
 /// The message for an input selection of a form that is not mapped, naming that form:
 /// `noun` is `face`, `edge` or `body`, `kind` the CADIR selection kind that was found.
 pub(crate) fn unsupported_selection(noun: &str, kind: Option<&str>) -> String {
@@ -5276,6 +5287,18 @@ mod tests {
             mapped += a.0.features.len();
         }
         assert!(mapped > 0, "no fixture sketch mapped");
+    }
+
+    #[test]
+    fn a_stored_reason_reaches_the_face_refusals() {
+        let model = json!({});
+        let definition = json!({"faces":{"kind":"unresolved","value":{
+            "reason":"its input topology is missing"}}});
+        let mut ctx = Context::testing(&model);
+        assert_eq!(
+            delete_face::map(&json!({}), &definition, &mut ctx).unwrap_err(),
+            "its input topology is missing"
+        );
     }
 
     #[test]

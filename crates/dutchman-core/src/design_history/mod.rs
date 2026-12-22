@@ -1080,11 +1080,7 @@ impl Plan {
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
-            if kind(operation) == Some("pattern")
-                && operation
-                    .pointer("/value/layout/value/stitch_tolerance")
-                    .is_some_and(|v| !v.is_null())
-            {
+            if states_stitch_tolerance(operation) {
                 report.push(Severity::Degraded, &header.name,
                     "The mirror stitch tolerance was dropped; SolidCraft uses its own stitching tolerance.");
             }
@@ -1811,6 +1807,23 @@ fn input_references(value: &Value, id: &str) -> bool {
 pub fn resolve_blend_input(ir: &cadmpeg_ir::CadIr, feature: &str) -> Result<Value, String> {
     states::blend_input(ir, feature)
         .ok_or_else(|| "the blend input evaluation is not available yet".to_owned())
+}
+
+/// Whether a pattern's mirror, or a mirror stage of its composite, states a stitch tolerance.
+fn states_stitch_tolerance(operation: &serde_json::Value) -> bool {
+    let stated = |layout: &serde_json::Value| {
+        layout
+            .pointer("/value/stitch_tolerance")
+            .is_some_and(|v| !v.is_null())
+    };
+    kind(operation) == Some("pattern")
+        && operation.pointer("/value/layout").is_some_and(|layout| {
+            stated(layout)
+                || layout
+                    .get("value")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|stages| stages.iter().any(stated))
+        })
 }
 
 /// Preserve a typed operation when only its stored input topology is absent.

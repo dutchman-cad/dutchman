@@ -969,11 +969,7 @@ fn group(
             let selection = json!({"kind": "historical", "value": {"edges": state.get("edges")}});
             stored_inputs(feature, &selection, &state, ctx)?
         }
-        Some("unresolved") => {
-            return Err(selection.pointer("/value/reason").and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| super::unsupported_selection("edge", Some("unresolved"))))
-        }
+        Some("unresolved") => return Err(super::selection_refusal("edge", selection)),
         found @ Some("native") => {
             return Err(super::unsupported_selection("edge", found))
         }

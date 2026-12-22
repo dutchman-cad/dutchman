@@ -342,9 +342,32 @@ fn a_move_projects_a_native_resolved_body_only_from_its_own_input() {
         mapped["value"]["bodies"]["value"]["bodies"],
         json!(["test:model:body#1"])
     );
+    let mut alias = operation.clone();
+    alias["value"]["bodies"]["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+    let (mapped, _) =
+        super::super::ops::project(&alias, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(mapped["kind"], "move_body");
     plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
     assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
     plan.input_topologies[0]["bodies"] = json!(["test:model:body#1"]);
     plan.input_topologies[0]["input_of"] = json!("other");
     assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
+}
+
+#[test]
+fn a_face_two_bodies_claim_names_neither() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":"f"}]}]}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"mirror","bodies":["a","b"],
+        "faces":["f"],"face_owners":[{"face":"f","body":"a"}]})];
+    assert_eq!(
+        input_bodies(&selection, "mirror", &plan).unwrap(),
+        vec!["a".to_owned()]
+    );
+    plan.input_topologies[0]["face_owners"] =
+        json!([{"face":"f","body":"a"},{"face":"f","body":"b"}]);
+    assert!(input_bodies(&selection, "mirror", &plan).is_err());
 }

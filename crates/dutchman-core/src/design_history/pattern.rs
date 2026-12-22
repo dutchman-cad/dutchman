@@ -937,12 +937,66 @@ fn picked_plane(plane: &Value, feature: &str, plan: &Plan) -> Result<Value, Stri
     let fields = surface.get("value").unwrap_or(surface);
     let result = json!({"origin":fields.get("origin"),"normal":fields.get("normal")});
     if let Some(witness) = pick.get("witness").filter(|w| !w.is_null()) {
-        let stated = json!({"surface":{"kind":"plane","origin":witness.get("point"),"normal":witness.get("direction")}});
-        if super::native_picks::face_agrees(&stated, surface) != Some(true) {
-            return Err("its mirror plane witness disagrees with the stored plane".into());
-        }
+        check_plane_witness(witness, surface)?;
     }
     Ok(result)
+}
+
+/// Compare every part of a face witness that a plane can confirm or deny.
+fn check_plane_witness(witness: &Value, surface: &Value) -> Result<(), String> {
+    const DISAGREES: &str = "its mirror plane witness disagrees with the stored plane";
+    let (origin, normal) = super::native_picks::plane(surface)
+        .ok_or("its mirror plane face geometry is incomplete")?;
+    let part = |key: &str| witness.get(key).filter(|v| !v.is_null());
+    let on_plane = |point: &Value| {
+        vector(point).is_some_and(|point| {
+            let offset: f64 = point
+                .iter()
+                .zip(origin)
+                .zip(normal)
+                .map(|((p, o), n)| (p - o) * n)
+                .sum();
+            offset.abs() <= 1e-7
+        })
+    };
+    let mut compared = false;
+    if let Some(stated) = part("surface") {
+        if super::native_picks::face_agrees(&json!({"surface":stated}), surface) != Some(true) {
+            return Err(DISAGREES.into());
+        }
+        compared = true;
+    }
+    if let Some(point) = part("point") {
+        if !on_plane(point) {
+            return Err(DISAGREES.into());
+        }
+        compared = true;
+    }
+    if let Some(direction) = part("direction") {
+        let parallel = vector(direction).is_some_and(|d| {
+            let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let along: f64 = d.iter().zip(normal).map(|(d, n)| d * n).sum();
+            length > 1e-9 && (along / length).abs() >= 1.0 - 1e-9
+        });
+        if !parallel {
+            return Err(DISAGREES.into());
+        }
+        compared = true;
+    }
+    if let Some(ends) = part("endpoints") {
+        if !ends
+            .as_array()
+            .is_some_and(|ends| ends.iter().all(on_plane))
+        {
+            return Err(DISAGREES.into());
+        }
+        compared = true;
+    }
+    let unchecked = ["frame", "body"].iter().any(|key| part(key).is_some());
+    if !compared && unchecked {
+        return Err("its mirror plane witness cannot be checked against the stored plane".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1583,6 +1637,37 @@ mod picked_mirror_tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn each_stated_part_of_a_plane_witness_is_compared() {
+        let (plan, plane, _) = fixture();
+        let at = |x, z| json!({"x":x,"y":0.0,"z":z});
+        let project = |witness: Value| {
+            let mut changed = plane.clone();
+            changed["inputs"][0]["reference"]["value"]["picks"]["value"][0]["witness"] = witness;
+            picked_plane(&changed, "mirror", &plan)
+        };
+        let surface = |z| json!({"kind":"plane","origin":at(2.0, z),"normal":at(0.0, 1.0)});
+        for agreeing in [
+            json!({"curves":[]}),
+            json!({"surface":surface(0.0),"curves":[]}),
+            json!({"point":at(5.0, 0.0),"curves":[]}),
+            json!({"endpoints":[at(0.0, 0.0), at(4.0, 0.0)],"curves":[]}),
+        ] {
+            assert!(project(agreeing.clone()).is_ok(), "{agreeing}");
+        }
+        for disagreeing in [
+            json!({"surface":surface(3.0),"curves":[]}),
+            json!({"endpoints":[at(0.0, 0.0), at(0.0, 4.0)],"curves":[]}),
+        ] {
+            assert!(project(disagreeing)
+                .unwrap_err()
+                .contains("witness disagrees"));
+        }
+        assert!(project(json!({"frame":{},"curves":[]}))
+            .unwrap_err()
+            .contains("cannot be checked"));
     }
 
     #[test]

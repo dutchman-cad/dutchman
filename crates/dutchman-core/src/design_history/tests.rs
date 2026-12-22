@@ -4196,3 +4196,18 @@ fn a_body_mirror_named_by_input_picks_projects_from_the_stored_input_state() {
     assert_eq!(row["kind"], "native", "{row}");
     assert!(!dropped);
 }
+
+#[test]
+fn a_composite_mirror_stage_states_its_stitch_tolerance() {
+    let mirror =
+        |tolerance: Value| json!({"kind":"mirror","value":{"stitch_tolerance": tolerance}});
+    let pattern = |layout: Value| json!({"kind":"pattern","value":{"layout": layout}});
+    let stated = mirror(lit(json!(0.01)));
+    assert!(super::states_stitch_tolerance(&pattern(stated.clone())));
+    assert!(super::states_stitch_tolerance(&pattern(
+        json!({"kind":"composite","value":[{"kind":"linear","value":{}}, stated]})
+    )));
+    assert!(!super::states_stitch_tolerance(&pattern(
+        json!({"kind":"composite","value":[mirror(Value::Null)]})
+    )));
+}

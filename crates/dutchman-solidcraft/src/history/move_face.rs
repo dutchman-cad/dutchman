@@ -59,9 +59,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             selection.get("value").unwrap_or(&Value::Null),
             ctx,
         )?,
-        found @ Some("native" | "unresolved") => {
-            return Err(super::unsupported_selection("face", found))
-        }
+        Some("native" | "unresolved") => return Err(super::selection_refusal("face", selection)),
         Some("historical_partial") => {
             return Err("some of its faces are not resolved in its input topology".to_owned())
         }

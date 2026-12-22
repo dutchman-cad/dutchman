@@ -1737,6 +1737,9 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
         .flatten()
 }
 
+const OTHER_EVALUATION: &str =
+    "one of its edge picks resolved in another evaluation than its input state, which is not supported yet";
+
 /// The picks a blend selection states, in source order. A rule's cached result is used when
 /// it is stated. Without one, only seeds of an explicit rule with propagation off are the
 /// edges themselves; a rule whose result the source does not state is refused by name. A pick
@@ -1773,7 +1776,7 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
                 if pick.pointer("/resolution/reason").and_then(Value::as_str)
                     == Some("different_evaluation")
                 {
-                    return Err("its resolved historical input topology is missing".to_owned());
+                    return Err(OTHER_EVALUATION.to_owned());
                 }
                 if pick.pointer("/resolution/reason").and_then(Value::as_str)
                     == Some("conflicting_identities")
@@ -1877,7 +1880,18 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = blend_picks(selection)?;
+    let picks = blend_picks(selection).map_err(|reason| {
+        // Without a stored input state, that absence is what the pick ran into.
+        if reason == OTHER_EVALUATION
+            && !topologies
+                .iter()
+                .any(|state| text(state, "input_of") == Some(feature))
+        {
+            "its resolved historical input topology is missing".to_owned()
+        } else {
+            reason
+        }
+    })?;
     if selection.pointer("/at/kind").and_then(Value::as_str) == Some("input") {
         if let Some(edges) = super::native_picks::generated_edges(&picks) {
             return Ok(json!({"kind":"generated","value":{"edges":edges}}));
@@ -2386,6 +2400,21 @@ mod blend_tests {
             blend_edges(&selection, "blend", &[state]).unwrap()["value"]["edges"],
             json!(["a", "b"])
         );
+    }
+
+    #[test]
+    fn a_pick_from_another_evaluation_names_a_missing_state_only_when_it_is_missing() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "resolution":{"kind":"unresolved","reason":"different_evaluation"}}]}});
+        assert_eq!(
+            blend_edges(&selection, "blend", &[]).unwrap_err(),
+            "its resolved historical input topology is missing"
+        );
+        let state = json!({"id":"input","input_of":"blend","edges":["a"]});
+        assert!(blend_edges(&selection, "blend", &[state])
+            .unwrap_err()
+            .contains("another evaluation"));
     }
 
     #[test]
