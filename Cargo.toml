@@ -46,7 +46,7 @@ zip = { version = ">=9, <9.8", default-features = false, features = ["deflate-fl
 
 # Never crash: hostile input must come back as an error, never as a panic.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "allow"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

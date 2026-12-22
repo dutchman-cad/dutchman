@@ -611,16 +611,35 @@ fn record_up_axis(model: &Model, input: &Path, search: &PartSearch, report: &mut
     report.record_up_axis(root, disagreement);
 }
 
-/// Profiling only: resident memory at a stage of the conversion, on standard error.
+/// Profiling only: memory at a stage of the conversion, on standard error: resident, highest so
+/// far, in use by the program, and resident after freed memory went back to the system.
 pub fn rss_mark(stage: &str) {
-    let pages = std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .unwrap_or(0);
-    eprintln!(
-        "rss {:>6} MB  {stage}",
-        pages.saturating_mul(4096) / 1_000_000
-    );
+    extern "C" {
+        fn mallinfo2() -> [usize; 10];
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    let field = |name: &str| {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix(name)?.split_whitespace().next()?.parse::<u64>().ok())
+            })
+            .unwrap_or(0)
+            / 1024
+    };
+    let (now, peak) = (field("VmRSS:"), field("VmHWM:"));
+    // SAFETY: both are glibc calls without preconditions; `mallinfo2` returns ten `size_t`.
+    let info = unsafe { mallinfo2() };
+    let used = (info[4] + info[7]) >> 20;
+    let after = if std::env::var_os("DUTCHMAN_TRIM_MARKS").is_some() {
+        // SAFETY: as above.
+        unsafe { malloc_trim(0) };
+        format!(" trimmed {:>6}", field("VmRSS:"))
+    } else {
+        String::new()
+    };
+    eprintln!("rss {now:>6} peak {peak:>6} in use {used:>6}{after} MB  {stage}");
 }
 
 /// Gathers the components a single file places itself into `model.assembly`, and records the

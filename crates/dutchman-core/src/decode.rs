@@ -931,6 +931,7 @@ fn decode_native(
         policy,
         strictness: cadmpeg_ir::report::strictness::Strictness::default(),
     };
+    crate::rss_mark("before reading");
     // An Alibre assembly names its component files; the codec opens them through the companion
     // source, which the plain `decode` call does not have.
     let companions =
@@ -993,6 +994,7 @@ fn decode_native(
         }
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
+    crate::rss_mark("read by cadmpeg");
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
@@ -1117,6 +1119,7 @@ fn decode_native(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    crate::rss_mark("checked");
     drop_removed_bodies(&mut ir, report);
     let configuration_geometry = if format == Format::SolidWorksPart {
         retain_configuration_geometry(&ir)
@@ -1126,6 +1129,7 @@ fn decode_native(
     report_left_out_configurations(&ir, report);
     // The history the mappers read comes from the design layer; say what it holds.
     crate::design_history::project(&ir, report);
+    crate::rss_mark("history read once");
 
     let source_step = (format == Format::Step)
         .then(|| String::from_utf8(bytes.to_vec()).ok())

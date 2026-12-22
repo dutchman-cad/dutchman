@@ -30,13 +30,17 @@ pub fn outline(ir: &CadIr) -> Result<Value, serde_json::Error> {
     head.design = crate::ir_retain::outline(&ir.design);
     let mut document = serde_json::to_value(&head)?;
     drop(head);
+    crate::rss_mark("outline: design as JSON");
     if let Some(fields) = document.as_object_mut() {
         fields.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
         fields.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
         fields.insert("process".to_owned(), serde_json::to_value(&ir.process)?);
         fields.insert("native".to_owned(), serde_json::to_value(&ir.native)?);
     }
-    with_history(ir, document)
+    crate::rss_mark("outline: all as JSON");
+    let document = with_history(ir, document)?;
+    crate::rss_mark("outline: with history rows");
+    Ok(document)
 }
 
 fn with_history(ir: &CadIr, mut document: Value) -> Result<Value, serde_json::Error> {
