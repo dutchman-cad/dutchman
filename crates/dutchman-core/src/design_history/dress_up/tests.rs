@@ -169,3 +169,27 @@ fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
     assert_eq!(row["value"]["thickness"], 2.0);
     assert!(row["value"].get("outward").is_none());
 }
+
+#[test]
+fn only_solidworks_carries_an_unstated_shell_direction() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut op = operands("shell");
+    op["thickness"]["value"]["side"] = json!({"kind":"native","value":"unresolved"});
+    let mut input = state();
+    input["input_of"] = json!("sldprt:design:feature#shell");
+    let (row, _) = project(
+        "shell",
+        &op,
+        "sldprt:design:feature#shell",
+        &[input],
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(row["value"]["direction_unstated"], true);
+    assert!(row["value"]["outward"].is_null());
+    assert_eq!(
+        project("shell", &op, "f", &[state()], &binder).unwrap_err(),
+        "its shell direction is not resolved"
+    );
+}
