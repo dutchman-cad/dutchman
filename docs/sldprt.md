@@ -147,6 +147,22 @@ SolidWorks set:
 | Sheet metal | Sheet-Metal, Corner Relief, and Hem arrive untyped: "native is not mapped yet". | [#873](https://github.com/dutchman-cad/dutchman/issues/873) |
 | Other untyped features (for example `EquationDrivenCurve`) | "native is not mapped yet". | cadmpeg |
 
+Design-layer `block_instance` sketch entities also expand into editable points, lines,
+circles, arcs, conics and NURBS curves when the block definition, rotation, uniform
+scale and insertion point are resolved. Nested uniform placements expand recursively
+(up to 32 levels and 100,000 entities per sketch). Existing placed member IDs and
+solved curves are retained without duplicating them. Construction flags and internal
+geometric relations are retained with separate identities for each placement.
+SolidCraft stores expanded entities rather than a reusable block; the feature's
+source properties and conversion report carry an expansion note.
+
+This projection currently retains dimensions only at unit scale. Axis constraints
+require an axis-preserving placement (horizontal/vertical line constraints also
+support quarter turns). Other constraint placements retain the final geometry with
+a named reason rather than dropping the constraint. Missing rotation, scale or
+insertion data is not assumed to be an identity placement. Non-uniform placement
+cannot currently be stated by the design-layer block instance schema.
+
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
 seed list is empty; the message explicitly says that cadmpeg supplied no seed features or

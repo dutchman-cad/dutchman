@@ -3256,3 +3256,10 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Resolved design sketch blocks expanded into ordinary editable entities report the
+informational loss code `history/sketch-block-expanded`. Their projected sketch
+feature's existing `source_properties` map includes `block_expansion_note`, stating
+that the target stores expanded geometry without a reusable block definition.
+Unresolved placement or unsupported internal constraint placement retains the named
+sketch refusal.
