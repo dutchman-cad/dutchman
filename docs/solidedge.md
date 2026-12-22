@@ -127,3 +127,12 @@ same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
+
+Unread join, cut, intersect and hole targets can use the only body proven by the
+shared timeline. This proof is program-neutral. Active fillets, chamfers, holes,
+and patterns or mirrors of joins and cuts preserve it. Suppressed steps have no
+effect; unknown operations or unknown suppression end the proof. A new-body boss
+(including merge-result-off) adds a body, making later unread targets ambiguous.
+Saved body counts veto a contradictory complete timeline; final geometry never
+establishes an earlier input count. Inferred targets receive the Info code
+`design-history/target-body-inferred`. Replay verification still applies.

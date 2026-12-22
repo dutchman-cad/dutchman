@@ -1042,7 +1042,8 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
         .iter()
         .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
     let Some(state) = states.next() else {
-        return Ok(false);
+        super::ops::refuse_body_count_contradiction(plan)?;
+        return super::ops::single_body_proof(feature, plan);
     };
     if states.next().is_some() {
         return Err(
@@ -1160,4 +1161,27 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
         return Err("its target is not the unique earlier extrusion body".into());
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod timeline_target_tests {
+    use super::*;
+
+    #[test]
+    fn unread_hole_targets_need_exactly_one_timeline_body() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.positions.insert("seed".into(), 0);
+        plan.positions.insert("hole".into(), 1);
+        let seed = json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{},"output":{"boolean":{"kind":"new_body"}}}}}});
+        plan.features.insert("seed".into(), seed.clone());
+        let targets = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        assert!(unread_target_body(Some(&targets), "hole", &plan).unwrap());
+        plan.final_body_count = Some(2);
+        assert!(unread_target_body(Some(&targets), "hole", &plan).is_err());
+        plan.final_body_count = None;
+        plan.positions.insert("other".into(), 0);
+        plan.features.insert("other".into(), seed);
+        assert!(!unread_target_body(Some(&targets), "hole", &plan).unwrap());
+    }
 }
