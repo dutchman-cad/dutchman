@@ -214,7 +214,7 @@ pub(super) fn contour_flange(
     let sketch_id = value
         .get("sketch")
         .and_then(Value::as_str)
-        .ok_or("its profile sketch is malformed")?;
+        .ok_or("reading this profile sketch reference is not supported yet")?;
     let entities = value
         .get("entities")
         .and_then(Value::as_array)

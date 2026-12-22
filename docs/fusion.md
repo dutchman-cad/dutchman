@@ -1292,3 +1292,10 @@ yet independently verified for every sketch.
 Infinite reference lines and retained construction curves remain available as dimension
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
+
+Native profile picks can use explicit sketch regions or boundary curves in an earlier sketch.
+Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
+can also use a complete convex line boundary or disjoint circles: without a point there must
+be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
+original geometry. Witnessed explicit resolutions still require a supported proof.
