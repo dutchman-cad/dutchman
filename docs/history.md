@@ -1003,3 +1003,12 @@ states the selected face. Multiple possible regions,
 open or unread curves, text, and regions with holes remain unsupported for these picks;
 the refusal explains the missing proof. Loft holes and Boolean targets keep their existing
 restrictions.
+Inventor attached-plate and attached-bend native options are accepted only when
+they exactly repeat their typed operands. Attachment-edge comparisons include
+selection order, native provenance, and witnesses. The attachment label must
+match the single native attachment label; paired-plate, relief dimensions, and
+transition radius must match their corresponding typed fields. Missing typed
+counterparts and differing options stop history with the option's name. This
+check does not establish edge identity or bend equivalence: all existing input
+edge, construction, target-version, replay, and geometry checks still apply.
+Native `inventor:SheetMetalCorner` operations remain unsupported.
