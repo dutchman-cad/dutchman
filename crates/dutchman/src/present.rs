@@ -1872,7 +1872,19 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
         } else {
             "parts have 3D models"
         };
-        format!("{total} {}: {}.", tr(subject), groups.join(", "))
+        // The punctuation is a template too: not every language writes it as English does.
+        let list = groups
+            .into_iter()
+            .reduce(|all, next| {
+                tr("{all}, {next}")
+                    .replace("{all}", &all)
+                    .replace("{next}", &next)
+            })
+            .unwrap_or_default();
+        tr("{count} {subject}: {list}.")
+            .replace("{count}", &total.to_string())
+            .replace("{subject}", &tr(subject))
+            .replace("{list}", &list)
     } else {
         String::new()
     };
@@ -1909,13 +1921,15 @@ pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Opt
                 .iter()
                 .filter(|row| row.get("fallback").and_then(Value::as_str) == fallback);
             for row in matching.clone().take(5) {
-                text.push_str(&format!(
-                    "\n    {} ({}): {} {}",
-                    row.get("designator").and_then(Value::as_str).unwrap_or(""),
-                    row.get("footprint").and_then(Value::as_str).unwrap_or(""),
-                    tr(detail),
-                    row.get("link").and_then(Value::as_str).unwrap_or("")
-                ));
+                let field = |key| row.get(key).and_then(Value::as_str).unwrap_or("");
+                text.push_str("\n    ");
+                text.push_str(
+                    &tr("{part} ({footprint}): {detail} {link}")
+                        .replace("{detail}", &tr(detail))
+                        .replace("{part}", field("designator"))
+                        .replace("{footprint}", field("footprint"))
+                        .replace("{link}", field("link")),
+                );
             }
             let remaining = matching.count().saturating_sub(5);
             if remaining > 0 {

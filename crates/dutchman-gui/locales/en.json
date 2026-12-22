@@ -1209,5 +1209,8 @@
   "check.kept_blend": "the unproven feature was left out of the editable history while the imported geometry is kept",
   "check.kept_geometry": "the converted geometry is kept unchecked",
   "check.kept_macro": "the macro is kept unverified",
-  "check.no_output": "conversion stopped, and no output document was written"
+  "check.no_output": "conversion stopped, and no output document was written",
+  "board_models.summary": "{count} {subject}: {list}.",
+  "board_models.list": "{all}, {next}",
+  "board_models.part_line": "{part} ({footprint}): {detail} {link}"
 }

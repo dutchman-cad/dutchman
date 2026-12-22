@@ -4842,5 +4842,17 @@
   "check.no_output": {
     "source": "conversion stopped, and no output document was written",
     "text": "la conversión se detuvo y no se escribió ningún documento"
+  },
+  "board_models.summary": {
+    "source": "{count} {subject}: {list}.",
+    "text": "{count} {subject}: {list}."
+  },
+  "board_models.list": {
+    "source": "{all}, {next}",
+    "text": "{all}, {next}"
+  },
+  "board_models.part_line": {
+    "source": "{part} ({footprint}): {detail} {link}",
+    "text": "{part} ({footprint}): {detail} {link}"
   }
 }

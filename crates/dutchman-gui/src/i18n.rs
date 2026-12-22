@@ -1433,6 +1433,9 @@ texts! {
     CheckKeptGeometry => "check.kept_geometry",
     CheckKeptMacro => "check.kept_macro",
     CheckNoOutput => "check.no_output",
+    BoardCardSummary => "board_models.summary" [count, subject, list],
+    BoardCardList => "board_models.list" [all, next],
+    BoardCardPartLine => "board_models.part_line" [part, footprint, detail, link],
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -2380,6 +2383,9 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::ResultConvertedIntro,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
+        Text::BoardCardSummary,
+        Text::BoardCardList,
+        Text::BoardCardPartLine,
         Text::BoardFromFile,
         Text::BoardCircuitBoards,
         Text::BoardChooseShort,
