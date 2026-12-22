@@ -34253,3 +34253,67 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+#[test]
+fn a_design_hole_without_a_direction_drills_into_the_material() {
+    let _integration_test = crate::parallel_test();
+    let lit = |value: f64| json!({"kind": "literal", "value": value});
+    let point = |x: f64, y: f64| {
+        json!({"inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"x": x, "y": y, "z": 10.0}})
+    };
+    // Without and with the axis a file can state.
+    for axis in [None, Some(1.0)] {
+        let mut native = json!({});
+        if let Some(z) = axis {
+            native["f3d:hole_axis"] =
+                json!({"kind": "vector", "value": {"x": 0.0, "y": 0.0, "z": z}});
+        }
+        let hole = json!({"kind": "hole", "value": {
+            "positions": {"kind": "placed", "value": [point(5.0, 5.0)]},
+            "start": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "face", "value": "synthetic:cube:face#top"},
+                "resolved": [{"kind": "face", "value": "synthetic:cube:face#top"}]}]}},
+            "shape": {"kind": "bore", "diameter": lit(4.0)},
+            "extent": {"kind": "through_all"},
+            "series": [], "native_options": native, "source_settings": {}}});
+        let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+        let mut model = design_cube(
+            vec![
+                design_feature(
+                    1,
+                    "Block",
+                    design_extrude(1, span, json!({"kind": "new_body"})),
+                ),
+                design_feature(2, "Hole", hole),
+            ],
+            &[(1, 1)],
+            None,
+        );
+        let records = serde_json::to_value(&model.ir.geometry).unwrap();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "se:design:evaluation#1",
+            "scope": wire["design"]["scopes"][0]["definition"], "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": "se:design:feature#1"}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                "removed": [], "names": [], "owners": {}, "members": {},
+                "instance_bodies": [], "poses": []}}
+        }]);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        let hole = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "hole")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(hole["direction"], json!([0.0, 0.0, -1.0]), "{report:?}");
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}

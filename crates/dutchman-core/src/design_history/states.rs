@@ -1364,8 +1364,20 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    // Solid bodies whose surfaces are stated where the model has them.
+    let solids: Vec<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+        .filter(|body| {
+            body.transform
+                .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
+        })
+        .map(|body| body.id.as_str())
+        .collect();
     Some(json!({
         "bodies": bodies.keys().collect::<Vec<_>>(),
+        "solid_bodies": solids,
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],

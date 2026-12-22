@@ -783,3 +783,124 @@ fn a_hole_in_a_body_named_by_its_feature_maps_like_the_resolved_body() {
         "{by_feature}"
     );
 }
+
+/// The start faces of a hole, each with the surface normal and sense its input state holds.
+type StartFace = ([f64; 3], bool);
+
+/// The row or refusal of a placed hole that states no direction, starting on `faces` of a
+/// stored input state, or of no state when `stored` is false.
+fn unaimed(
+    faces: &[StartFace],
+    stored: bool,
+    change: impl FnOnce(&mut Value, &mut Value),
+) -> Result<Value, String> {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = super::super::Plan::new(&design).unwrap();
+    let ids: Vec<String> = (0..faces.len())
+        .map(|n| format!("test:model:face#{n}"))
+        .collect();
+    let mut state = json!({"id": "input", "input_of": "hole", "faces": ids,
+        "solid_bodies": ["body"],
+        "face_owners": ids.iter().map(|id| json!({"face": id, "body": "body"})).collect::<Vec<_>>(),
+        "face_geometry": ids.iter().zip(faces).map(|(id, (normal, reversed))| json!({
+            "face": id, "reversed": reversed,
+            "surface": {"kind": "plane", "normal": xyz(*normal)}})).collect::<Vec<_>>()});
+    let picks: Vec<Value> = ids
+        .iter()
+        .map(
+            |id| json!({"target": {"kind": "native"}, "resolved": [{"kind": "face", "value": id}]}),
+        )
+        .collect();
+    let mut operation = hole(bore(4.0), |v| {
+        v.as_object_mut().unwrap().remove("direction");
+        v["positions"] = json!({"kind": "placed", "value": [
+            {"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz([5.0, 5.0, 10.0])}]});
+        v["start"] = json!({"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": picks}});
+    });
+    change(&mut operation["value"], &mut state);
+    if stored {
+        plan.input_topologies = vec![state];
+    }
+    super::project(
+        &operation["value"],
+        "hole",
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .map(|(row, _)| row["value"]["placements"][0].clone())
+}
+
+fn directed(direction: [f64; 3]) -> Value {
+    json!({"kind": "directed", "position": xyz([5.0, 5.0, 10.0]), "direction": xyz(direction)})
+}
+
+const UP: [f64; 3] = [0.0, 0.0, 1.0];
+const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+
+#[test]
+fn an_unstated_direction_runs_into_the_planar_start_face() {
+    let row = |faces: &[StartFace]| unaimed(faces, true, |_, _| {}).unwrap();
+    assert_eq!(row(&[(UP, false)]), directed(DOWN));
+    assert_eq!(row(&[([1.0, 0.0, 0.0], false)]), directed([-1.0, 0.0, 0.0]));
+    // A reversed face looks against its surface normal.
+    assert_eq!(row(&[(DOWN, true)]), directed(DOWN));
+    assert_eq!(row(&[(UP, false), (DOWN, true)]), directed(DOWN));
+}
+
+#[test]
+fn a_start_face_that_does_not_give_one_side_is_refused() {
+    let why = |faces: &[StartFace], stored, change: fn(&mut Value, &mut Value)| {
+        let why = unaimed(faces, stored, change).unwrap_err();
+        assert!(
+            why.starts_with("its drilling direction is not stated"),
+            "{why}"
+        );
+        why
+    };
+    let top = [(UP, false)];
+    let differ = why(&[(UP, false), (UP, true)], true, |_, _| {});
+    assert!(differ.contains("different ways"), "{differ}");
+    let unstored = why(&top, false, |_, _| {});
+    assert!(unstored.contains("input"), "{unstored}");
+    let curved = why(&top, true, |_, state| {
+        state["face_geometry"][0]["surface"]["kind"] = json!("cylinder");
+    });
+    assert!(curved.contains("curved"), "{curved}");
+    let sheet = why(&top, true, |_, state| state["solid_bodies"] = json!([]));
+    assert!(sheet.contains("solid body"), "{sheet}");
+    let senseless = why(&top, true, |_, state| {
+        state["face_geometry"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("reversed");
+    });
+    assert!(senseless.contains("outward side"), "{senseless}");
+    let startless = why(&top, true, |hole, _| {
+        hole.as_object_mut().unwrap().remove("start");
+    });
+    assert_eq!(startless, "its drilling direction is not stated");
+}
+
+#[test]
+fn a_stated_axis_or_direction_comes_before_the_start_face_normal() {
+    let axis = unaimed(&[(UP, false)], true, |hole, _| {
+        hole["native_options"]["f3d:hole_axis"] =
+            json!({"kind": "vector", "value": xyz([0.0, 0.0, 2.0])});
+    })
+    .unwrap();
+    assert_eq!(
+        axis,
+        json!({"kind": "axis", "origin": xyz([5.0, 5.0, 10.0]), "axis": xyz(UP)})
+    );
+    let stated = unaimed(&[(UP, false)], true, |hole, _| {
+        hole["direction"] = drilling_down()
+    });
+    assert_eq!(stated.unwrap(), directed(DOWN));
+    let against = unaimed(&[(DOWN, false)], true, |hole, _| {
+        hole["direction"] = drilling_down();
+    });
+    assert_eq!(against.unwrap(), directed(DOWN));
+}
