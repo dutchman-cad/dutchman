@@ -337,7 +337,7 @@ impl FileView {
         };
         let input = path("/input/path").unwrap_or_default();
         let progress = if report.get("ok").and_then(Value::as_bool) == Some(true)
-            || (json::incomplete_message(report).is_some() && report.get("error").is_none())
+            || json::written_incomplete(report)
         {
             Progress::Converted
         } else {

@@ -1025,6 +1025,12 @@ pub fn incomplete_message(report: &Value) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// Whether a design was written without some of its parts or geometry: `ok` is false, so
+/// the command exits with code 3, but the conversion did not fail and there is no `error`.
+pub(crate) fn written_incomplete(report: &Value) -> bool {
+    report.get("error").is_none() && incomplete_message(report).is_some()
+}
+
 /// Names the parts an assembly was written without, when nothing else makes it incomplete: a
 /// part file that was not supplied. The exit code stays 0, so the text has to say it.
 pub fn missing_parts_message(report: &Value) -> Option<String> {

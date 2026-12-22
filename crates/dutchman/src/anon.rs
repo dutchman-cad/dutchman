@@ -392,7 +392,8 @@ struct File<'a> {
     id: String,
     format: String,
     report: &'a Value,
-    ok: bool,
+    /// A design was written, whole or incomplete.
+    converted: bool,
     elapsed_ms: Option<u64>,
 }
 
@@ -406,7 +407,8 @@ impl<'a> File<'a> {
         File {
             id,
             format,
-            ok: report.get("ok") == Some(&json!(true)),
+            converted: report.get("ok") == Some(&json!(true))
+                || crate::json::written_incomplete(report),
             elapsed_ms: report.get("elapsed_ms").and_then(Value::as_u64),
             report,
         }
@@ -428,7 +430,7 @@ impl<'a> File<'a> {
     /// `geometry_only`.
     fn outcome(&self) -> &'static str {
         match (
-            self.ok,
+            self.converted,
             self.field("/mode"),
             self.field("/verification/status"),
         ) {
@@ -439,14 +441,14 @@ impl<'a> File<'a> {
         }
     }
 
-    /// Whether an assembly converted with placements left out or placed empty.
+    /// Whether a design was written with parts or geometry of the source missing.
     fn incomplete(&self) -> bool {
-        self.ok && crate::present::incomplete(self.report)
+        self.converted && crate::present::incomplete(self.report)
     }
 
     /// Whether it converted but lost something that matters (a Degraded or Dropped loss).
     fn degraded(&self) -> bool {
-        self.ok
+        self.converted
             && self
                 .losses()
                 .any(|loss| loss.get("level").and_then(Value::as_str) != Some("Info"))
@@ -473,7 +475,7 @@ fn tally<'a, 'b: 'a>(files: impl Iterator<Item = &'a File<'b>>, batch: &Value) -
         for key in ["files", file.outcome()] {
             *counts.entry(key).or_insert(0) += 1;
         }
-        if file.ok {
+        if file.converted {
             *counts.entry("converted").or_insert(0) += 1;
         }
         if file.degraded() {
@@ -503,7 +505,7 @@ fn stages(files: &[File]) -> Value {
         let mut losses = 0;
         let mut touched = 0;
         for file in files {
-            let fails = !file.ok && file.field("/error/stage") == Some(id);
+            let fails = !file.converted && file.field("/error/stage") == Some(id);
             let lost = file
                 .losses()
                 .filter(|loss| loss.get("stage").and_then(Value::as_str) == Some(id))
@@ -578,7 +580,7 @@ fn ranked(causes: BTreeMap<String, Cause>) -> Value {
 /// Every distinct failure, by its message with numbers set aside.
 fn errors(files: &[File], scrub: &Scrubber) -> Value {
     let mut causes: BTreeMap<String, Cause> = BTreeMap::new();
-    for file in files.iter().filter(|f| !f.ok) {
+    for file in files.iter().filter(|f| !f.converted) {
         let message = scrub.text(file.field("/error/message").unwrap_or("failed"));
         let stage = file.field("/error/stage").unwrap_or("input");
         let upstream = file.report.pointer("/error/upstream").cloned();
@@ -734,7 +736,7 @@ fn variant_text(variant: &str) -> String {
 /// Why histories were written unchecked, or not written, by status and reason.
 fn verification(files: &[File], scrub: &Scrubber) -> Value {
     let mut causes: BTreeMap<String, Cause> = BTreeMap::new();
-    for file in files.iter().filter(|f| f.ok) {
+    for file in files.iter().filter(|f| f.converted) {
         let status = file.field("/verification/status").unwrap_or("none");
         if matches!(status, "verified" | "none") {
             continue;
@@ -1479,6 +1481,91 @@ mod tests {
         all_text(&anon, &mut text);
         assert!(!text.contains("Customer"), "{text}");
         assert!(!text.contains("Feature 7"), "{text}");
+    }
+
+    /// The anonymous report of one synthetic convert report, finished as a run finishes it.
+    fn report_of_one(mut result: Value) -> Value {
+        crate::json::ensure_reason(&mut result);
+        let (anon, _) = report(
+            &json!({"results": [result]}),
+            &[PathBuf::from("/work/frame.f3d")],
+            Path::new("/work/out"),
+            &Salt::random().unwrap(),
+            &Run::default(),
+        );
+        anon
+    }
+
+    #[test]
+    fn a_written_but_incomplete_design_is_converted_and_incomplete_with_no_error() {
+        let loss = json!({"level": "Dropped", "stage": "project", "code": null,
+                          "subject": "parts", "message": "2 parts were not placed"});
+        let unplaced = json!({"ok": false, "mode": "import",
+            "input": {"path": "/work/frame.f3d", "format": "fusion_archive"},
+            "completeness": {"placed": 3, "placed_empty": 0, "placements": 5,
+                             "unplaced": {"Gusset": 2}, "left_out": []},
+            "verification": {"status": "partial", "reason": "2 parts couldn't be placed"},
+            "losses": [loss.clone()]});
+        let missing_geometry = json!({"ok": false, "mode": "history",
+            "input": {"path": "/work/frame.f3d", "format": "fusion_archive"},
+            "missing_geometry": {"message": "1 of 6 faces is missing from \"Gusset\"", "parts": []},
+            "verification": {"status": "partial",
+                             "reason": "1 of 6 faces is missing from \"Gusset\""},
+            "losses": [loss]});
+        for (result, outcome) in [
+            (unplaced, "geometry_only"),
+            (missing_geometry, "history_unverified"),
+        ] {
+            let anon = report_of_one(result);
+            let totals = &anon["totals"];
+            assert_eq!(totals["files"], 1, "{anon}");
+            assert_eq!(totals["converted"], 1, "{anon}");
+            assert_eq!(totals["incomplete"], 1, "{anon}");
+            assert_eq!(totals["degraded"], 1, "{anon}");
+            assert_eq!(totals["failed"], 0, "{anon}");
+            assert_eq!(totals[outcome], 1, "{anon}");
+            assert_eq!(anon["errors"], json!([]));
+            assert_eq!(anon["losses"][0]["level"], "Dropped");
+            assert_eq!(anon["stages"]["project"]["losses"], 1);
+            assert_eq!(anon["stages"]["input"]["failed"], 0);
+            assert_eq!(anon["verification"][0]["status"], "partial");
+            let mut text = String::new();
+            all_text(&anon, &mut text);
+            assert!(!text.contains("Gusset"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_failed_file_is_failed_and_not_incomplete() {
+        // An error makes it a failure, even when parts were also left without a place.
+        let anon = report_of_one(json!({"ok": false,
+            "input": {"path": "/work/frame.f3d", "format": "fusion_archive"},
+            "completeness": {"placed": 0, "placements": 2, "unplaced": {"Gusset": 2}},
+            "error": {"stage": "write", "message": "the output could not be written"}}));
+        let totals = &anon["totals"];
+        assert_eq!(totals["converted"], 0, "{anon}");
+        assert_eq!(totals["incomplete"], 0, "{anon}");
+        assert_eq!(totals["failed"], 1, "{anon}");
+        assert_eq!(anon["errors"][0]["stage"], "write");
+        assert_eq!(
+            anon["errors"][0]["message"],
+            "the output could not be written"
+        );
+        assert_eq!(anon["stages"]["write"]["failed"], 1);
+    }
+
+    #[test]
+    fn a_fully_converted_file_is_neither_failed_nor_incomplete() {
+        let anon = report_of_one(json!({"ok": true, "mode": "history",
+            "input": {"path": "/work/frame.f3d", "format": "fusion_archive"},
+            "verification": {"status": "verified", "reason": null},
+            "losses": []}));
+        let totals = &anon["totals"];
+        assert_eq!(totals["converted"], 1, "{anon}");
+        assert_eq!(totals["history_verified"], 1, "{anon}");
+        assert_eq!(totals["incomplete"], 0, "{anon}");
+        assert_eq!(totals["failed"], 0, "{anon}");
+        assert_eq!(anon["errors"], json!([]));
     }
 
     #[test]

@@ -1190,7 +1190,7 @@ components are unsigned 64-bit integers.
 |---|---|
 | `schema` | The single fixed word `dutchman.report-counts/1`. |
 | `converter_version` | Three built-in numeric release components: major, minor, patch. No environment or source text. |
-| `files` | Aggregate rows with `source_format`, `source_version_band`, `document`, `verification`, `timing`, `converted` (boolean), and `count`. Identical rows are combined; there is no per-file identifier. |
+| `files` | Aggregate rows with `source_format`, `source_version_band`, `document`, `verification`, `timing`, `converted` (boolean: a design was written, whole or incomplete), and `count`. Identical rows are combined; there is no per-file identifier. |
 | `features_by_kind` | Total recorded timeline features by fixed kind. Sum of each kind's outcome counts. Empty when the converter records no feature outcomes, including geometry-only conversion. |
 | `features` | Aggregate rows with fixed `kind`, `outcome`, `reason`, and integer `count`. No feature names, ordinals, variants, selections, or output IDs. |
 
@@ -1347,7 +1347,8 @@ Unavailable checks never strengthen the existing overall verification status.
 
 Results with unplaced parts or missing geometry count under `failed`, with `ok: false`, even when their
 output was written. Their individual reports retain the partial verification and
-completeness counts.
+completeness counts. The [anonymous report](report-anon.md#fields) instead counts them as
+converted and incomplete.
 
 `dutchman convert-all --json --out-dir DIR <files and folders>…` converts every file named, and
 every file Dutchman knows in the folders named (with their subfolders; symbolic links are not

@@ -74,7 +74,8 @@ pub fn fill(report: &Value, anonymous: &Value) -> Issue {
     .filter_map(|(key, label)| field(key).map(|value| format!("{label}: {value}")))
     .collect();
     let anonymous_report = serde_json::to_string_pretty(anonymous).unwrap_or_default();
-    let converted = report.get("ok").and_then(Value::as_bool) == Some(true);
+    let converted = report.get("ok").and_then(Value::as_bool) == Some(true)
+        || crate::json::written_incomplete(report);
     let title = if converted {
         format!("[file] {format} converted incorrectly")
     } else {
@@ -246,6 +247,28 @@ mod tests {
             assert!(!text.contains("Secret"), "{text}");
             assert!(!text.contains("someone"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_written_but_incomplete_design_is_not_filed_as_failed() {
+        let report = json!({
+            "schema": "dutchman.convert/1",
+            "ok": false,
+            "input": {"path": "/home/someone/frame.f3d", "format": "fusion_archive",
+                      "format_name": "Fusion archive (.f3d)"},
+            "completeness": {"placed": 3, "placements": 5, "unplaced": {"Gusset": 2}},
+        });
+        let issue = issue(
+            &report,
+            Path::new("/home/someone/out"),
+            &anon::Run::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            query(&issue.url, "title").unwrap(),
+            "[file] Fusion archive (.f3d) converted incorrectly"
+        );
+        assert_eq!(query(&issue.url, "stage").unwrap_or_default(), "");
     }
 
     #[test]

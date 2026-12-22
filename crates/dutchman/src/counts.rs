@@ -382,7 +382,8 @@ pub fn report(input: &Value) -> Report {
                 document,
                 Verification::read(field(file, "/verification/status")),
                 timing,
-                file.get("ok").and_then(Value::as_bool) == Some(true),
+                file.get("ok").and_then(Value::as_bool) == Some(true)
+                    || crate::json::written_incomplete(file),
             ),
         );
         if let Some(rows) = file.pointer("/history/features").and_then(Value::as_array) {
@@ -519,6 +520,19 @@ mod tests {
             };
             assert_eq!(serde_json::to_value(band).unwrap(), json!(word));
         }
+    }
+
+    #[test]
+    fn a_written_but_incomplete_design_counts_as_converted() {
+        let converted = |input: Value| {
+            serde_json::to_value(report(&input)).unwrap()["files"][0]["converted"].clone()
+        };
+        let mut incomplete = json!({"ok": false,
+            "completeness": {"placed": 3, "placements": 5, "unplaced": {"Gusset": 2}},
+            "verification": {"status": "partial"}});
+        assert_eq!(converted(incomplete.clone()), true);
+        incomplete["error"] = json!({"stage": "write", "message": "not written"});
+        assert_eq!(converted(incomplete), false);
     }
 
     #[test]
