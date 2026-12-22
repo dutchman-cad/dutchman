@@ -1104,6 +1104,14 @@ fn side(
                         };
                         return Err(why);
                     };
+                    if let Some(point) =
+                        super::face_profile::axial_cylinder_end(feature, value, ctx, travel)
+                            .inspect_err(|_| {
+                                ctx.curved_end = true;
+                            })?
+                    {
+                        return Ok(Side::ToPlane(point));
+                    }
                     super::face_profile::cylinder_end(feature, value, ctx, travel).inspect_err(
                         |_| {
                             ctx.curved_end = true;
