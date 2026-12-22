@@ -1208,7 +1208,8 @@ impl SolidCraftWriter {
                         });
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
-                    // where nothing after the prefix builds material.
+                    // where nothing after the prefix builds material. Where something may, it
+                    // can still show that the prefix is in another place.
                     let conflict = if differs.is_none() {
                         let budget = self.timeout;
                         self.prefix_conflict(model, history, step, &counted, budget)
@@ -1490,7 +1491,8 @@ impl SolidCraftWriter {
 
     /// Why the replay of the retained `history` cannot be the state before the source features
     /// after it: its box or material falls short of the source's final shape, though none of
-    /// those features builds material. `None` when they might, or when it cannot be measured.
+    /// those features builds material. When one might, only bodies that lie
+    /// wholly apart from the final shape are refused. `None` also when it cannot be measured.
     fn prefix_conflict(
         &self,
         model: &Model,
@@ -1499,7 +1501,10 @@ impl SolidCraftWriter {
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
     ) -> Option<String> {
-        let removes = history.unreachable_prefix()?;
+        let removes = history.unreachable_prefix();
+        if removes.is_none() && !history.refutable_prefix() {
+            return None;
+        }
         if budget.is_zero() || self.memory_refusal().is_some() {
             return None;
         }
@@ -1511,7 +1516,10 @@ impl SolidCraftWriter {
             .ok()?;
         let source = verify::extents(cli, budget, "original", &source)?;
         let prefix = verify::extents(cli, budget, "prefix", &prefix)?;
-        verify::prefix_misses_source(&prefix, &source, removes)
+        match removes {
+            Some(removes) => verify::prefix_misses_source(&prefix, &source, removes),
+            None => verify::prefix_apart_from_source(&prefix, &source),
+        }
     }
 
     /// A final-body difference does not identify the operation that introduced it.
