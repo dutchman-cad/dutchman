@@ -424,6 +424,8 @@ pub(super) enum Loops {
     Holed { outer: Value, holes: Vec<Value> },
     /// Loops side by side, each the outline of its own region.
     Several(Vec<Value>),
+    /// Several material regions, each with its direct holes.
+    Regions(Vec<(Value, Vec<Value>)>),
 }
 
 /// The curves a boundary of whole carriers names. `None` when it names another curve family,
@@ -516,6 +518,17 @@ pub(super) fn whole_loops(
             outer: without_intervals(outer),
             holes: holes.into_iter().map(without_intervals).collect(),
         },
+        Loops::Regions(regions) => Loops::Regions(
+            regions
+                .into_iter()
+                .map(|(outer, holes)| {
+                    (
+                        without_intervals(outer),
+                        holes.into_iter().map(without_intervals).collect(),
+                    )
+                })
+                .collect(),
+        ),
         Loops::Several(rings) => Loops::Several(rings.into_iter().map(without_intervals).collect()),
     })
 }

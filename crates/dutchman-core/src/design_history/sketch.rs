@@ -691,6 +691,12 @@ impl Sketches<'_> {
         Ok(match outer {
             Loops::One(ring) => vec![with(ring, stated)],
             Loops::Holed { outer, holes } => vec![with(outer, holes)],
+            Loops::Regions(regions) if several => {
+                regions.into_iter().map(|(outer, holes)| with(outer, holes)).collect()
+            }
+            Loops::Regions(_) => {
+                return Err("its boundary has several outlines with holes, but this feature takes one region; this is not supported yet".into());
+            }
             Loops::Several(rings) if several => {
                 rings.into_iter().map(|ring| with(ring, vec![])).collect()
             }
@@ -883,6 +889,13 @@ impl Sketches<'_> {
                     Ok(Loops::One(_)) => vec![(filtered, false)],
                     Ok(Loops::Holed { outer, holes }) => std::iter::once((outer, false))
                         .chain(holes.into_iter().map(|hole| (hole, true)))
+                        .collect(),
+                    Ok(Loops::Regions(regions)) => regions
+                        .into_iter()
+                        .flat_map(|(outer, holes)| {
+                            std::iter::once((outer, false))
+                                .chain(holes.into_iter().map(|hole| (hole, true)))
+                        })
                         .collect(),
                     Ok(Loops::Several(rings)) => {
                         rings.into_iter().map(|ring| (ring, false)).collect()
@@ -1971,6 +1984,31 @@ mod separate_loop_tests {
             .as_str()
             .unwrap()
             .contains("2 separate closed loops side by side, but this feature takes one region"));
+    }
+
+    #[test]
+    fn separate_loops_regions_with_holes_reach_one_selection() {
+        for both in [false, true] {
+            let mut entities = vec![round("a", 0., 4.), round("ah", 0., 1.), round("b", 12., 4.)];
+            let mut ids = vec!["a", "ah", "b"];
+            if both {
+                entities.push(round("bh", 12., 1.));
+                ids.push("bh");
+            }
+            let (design, selection) = design(entities, json!({"outer":edges(&ids),"holes":[]}));
+            let sketches = Sketches::new(&design);
+            let selected = sketches.selected_regions(&selection, "s", true);
+            let regions = selected["value"]["regions"].as_array().unwrap();
+            assert_eq!(regions.len(), 2, "{selected}");
+            assert!(regions.iter().all(|region| region["kind"] != "unresolved"));
+            assert_eq!(regions[0]["holes"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                regions[1]["holes"].as_array().unwrap().len(),
+                usize::from(both)
+            );
+            let one = sketches.selected(&selection, "s");
+            assert_eq!(one["value"]["regions"][0]["kind"], "unresolved");
+        }
     }
 
     #[test]
