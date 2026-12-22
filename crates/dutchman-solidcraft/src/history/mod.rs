@@ -4912,6 +4912,55 @@ fn map_feature(
     }
 }
 
+/// How a step that no part lists is reported when it changes no shape: the status and reason
+/// it has inside a part. `None` when it could have changed a shape, or its projection failed.
+pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)> {
+    if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
+        return Some((FeatureStatus::LeftOut, "suppressed in the source"));
+    }
+    if unchanged_geometry(feature) {
+        return Some((FeatureStatus::LeftOut, "changes no geometry in the source"));
+    }
+    let definition = operation(feature);
+    let nothing = match operation_kind(feature) {
+        Some(
+            "datum_principal_plane"
+            | "datum_plane"
+            | "datum_offset_plane"
+            | "datum_point"
+            | "datum_axis"
+            | "datum_frame"
+            | "datum_coordinate_system"
+            | "tree_node"
+            | "reference_image"
+            | "sketch_block_definition",
+        ) => true,
+        Some("sheet_metal_corner") => {
+            definition.get("effect").and_then(Value::as_str) == Some("unchanged")
+        }
+        Some("base_feature") => base::holds_none(definition),
+        Some("native") => {
+            definition
+                .get("projection_reason")
+                .is_none_or(Value::is_null)
+                && matches!(
+                    definition.get("kind").and_then(Value::as_str),
+                    Some(
+                        "Canvas"
+                            | "FlatPattern"
+                            | "FlatPatternDefinition"
+                            | "sldprt:Weld Folder"
+                            | "sldprt:Weld Sub Folder"
+                            | "sldprt:Detail Folder"
+                    )
+                )
+        }
+        _ => false,
+    };
+    (nothing || is_assembly_feature(feature))
+        .then_some((FeatureStatus::NotNeeded, "changes no shape"))
+}
+
 /// Assembly timeline rows build no part geometry; occurrences and joints carry them. A
 /// component transfer copies an occurrence or moves it to another owner: the occurrence
 /// tree places the result, whether or not cadmpeg resolves which occurrence it was.
