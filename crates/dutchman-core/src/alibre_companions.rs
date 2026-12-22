@@ -112,7 +112,14 @@ impl Companions for Beside {
     fn open(&self, anchor: Option<&str>, path: &str, max_bytes: u64) -> Result<Companion, String> {
         let resolved = self.resolve(anchor, path)?;
         let shown = resolved.display();
-        let file = File::open(&resolved).map_err(|error| format!("{shown}: {error}"))?;
+        let file = File::open(&resolved).map_err(|error| {
+            // Each system words a missing file differently.
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("{shown}: no such file")
+            } else {
+                format!("{shown}: {error}")
+            }
+        })?;
         if !file
             .metadata()
             .map_err(|error| format!("{shown}: {error}"))?
