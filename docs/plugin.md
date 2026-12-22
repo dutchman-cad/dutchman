@@ -173,7 +173,7 @@ The entry sets `"file_first": true`: SolidCraft picks the file before it shows t
 File > Open and drag-and-drop, which already have a path, go straight to the form. The up axis lists its options as `oneOf` entries of `const` and
 `title`, so the host's dropdown shows the titles and sends the value. The schemas use the
 #2829 command contract field shapes and reject unknown fields.
-Defaults retain the CLI's history and visibility behavior; the automatic up axis keeps the file's axes unless the source states Y-up, which the plugin's host-read files do not yet. Include
+Defaults retain the CLI's history and visibility behavior; the automatic up axis keeps the file's axes unless the source states Y-up, as Fusion designs and SolidWorks files do. Include
 hidden bodies bypasses Dutchman's source visibility filter, which can expose intermediate
 FreeCAD shapes and consumed Fusion bodies. Stand up adds a +90° X rotation (+Y to +Z)
 to a wrapper occurrence only after mapping and checks, preserving editable local features.

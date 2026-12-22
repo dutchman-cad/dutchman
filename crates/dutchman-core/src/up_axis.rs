@@ -1,9 +1,9 @@
 //! Which way is up in a source design, where that was learned, and what a conversion did
 //! about it.
 //!
-//! A source states its up axis through some origin: today the Fusion exporter's export
-//! manifest or the SolidWorks format convention; later, possibly, the design file itself. [`SourceUpAxis::Unknown`] never stands
-//! for a guess: the format fallback is reported separately from a file statement.
+//! A source states its up axis through some origin: the design file itself (Fusion), the Fusion
+//! exporter's export manifest, or the SolidWorks format convention. [`SourceUpAxis::Unknown`]
+//! never stands for a guess: the format fallback is reported separately from a file statement.
 
 use serde_json::{json, Value};
 
@@ -96,11 +96,28 @@ impl UpAxisFinding {
     }
 }
 
-/// The up axis the decoded design states itself, when cadmpeg's CADIR carries one. The pinned
-/// cadmpeg has no such field yet: when it does, this is the one place that reads it (return
-/// `Some(UpAxisFinding::stated(axis, UpAxisOrigin::File))`).
-pub(crate) fn from_file(_model: &crate::Model) -> Option<UpAxisFinding> {
-    None
+/// The up axis the decoded design states itself, as cadmpeg's CADIR carries it. `None` when
+/// the file states none. This is the one place that reads it.
+pub(crate) fn from_file(model: &crate::Model) -> Option<UpAxisFinding> {
+    let axis = match model.ir.up_axis? {
+        cadmpeg_ir::up_axis::UpAxis::Y => SourceUpAxis::Y,
+        cadmpeg_ir::up_axis::UpAxis::Z => SourceUpAxis::Z,
+    };
+    Some(UpAxisFinding::stated(axis, UpAxisOrigin::File))
+}
+
+/// Records the up axis of a design read without its export folder: the file's own statement,
+/// or its format's convention. Formats that state no up axis record nothing.
+pub(crate) fn record(format: crate::Format, model: &crate::Model, report: &mut crate::Report) {
+    if matches!(
+        format,
+        crate::Format::FusionArchive
+            | crate::Format::FusionMultiDocument
+            | crate::Format::SolidWorksPart
+            | crate::Format::SolidWorksAssembly
+    ) {
+        report.record_up_axis(for_format(format, from_file(model)), None);
+    }
 }
 
 /// Prefer a recorded axis to the SolidWorks coordinate convention.
@@ -252,6 +269,70 @@ mod tests {
             assert!(!Orientation::Auto.stands_up(&found));
             assert!(Orientation::StandUp.stands_up(&found));
         }
+    }
+
+    fn cube() -> crate::Model {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/generated_unit_cube.f3d");
+        crate::read(
+            crate::Format::FusionArchive,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_design_that_states_its_axis_needs_no_manifest() {
+        use crate::Format;
+        let mut model = cube();
+        for (stated, axis, stands_up) in [
+            (cadmpeg_ir::up_axis::UpAxis::Y, SourceUpAxis::Y, true),
+            (cadmpeg_ir::up_axis::UpAxis::Z, SourceUpAxis::Z, false),
+        ] {
+            model.ir.up_axis = Some(stated);
+            for format in [Format::FusionArchive, Format::FusionMultiDocument] {
+                let mut report = crate::Report::default();
+                record(format, &model, &mut report);
+                let found = &report.up_axis().unwrap().found;
+                assert_eq!(found, &UpAxisFinding::stated(axis, UpAxisOrigin::File));
+                assert_eq!(Orientation::Auto.stands_up(found), stands_up);
+                assert!(!Orientation::KeepAxes.stands_up(found));
+            }
+        }
+        assert_eq!(
+            Orientation::Auto.sentence(&UpAxisFinding::stated(SourceUpAxis::Y, UpAxisOrigin::File)),
+            "Stood up: the file says this design is Y-up"
+        );
+    }
+
+    #[test]
+    fn a_design_that_states_no_axis_keeps_its_axes() {
+        let mut model = cube();
+        model.ir.up_axis = None;
+        assert_eq!(from_file(&model), None);
+        let mut report = crate::Report::default();
+        record(crate::Format::FusionArchive, &model, &mut report);
+        let up = report.up_axis().unwrap();
+        assert_eq!(up.found.axis, SourceUpAxis::Unknown);
+        assert!(!Orientation::Auto.stands_up(&up.found));
+        assert!(!up.worth_stating());
+        let mut report = crate::Report::default();
+        record(crate::Format::InventorPart, &model, &mut report);
+        assert!(report.up_axis().is_none());
+    }
+
+    #[test]
+    fn the_file_is_asked_before_the_export_manifest() {
+        let mut model = cube();
+        let manifest = UpAxisFinding::stated(SourceUpAxis::Z, UpAxisOrigin::ExportManifest);
+        model.ir.up_axis = None;
+        assert_eq!(resolve(from_file(&model), manifest.clone()), manifest);
+        model.ir.up_axis = Some(cadmpeg_ir::up_axis::UpAxis::Y);
+        assert_eq!(
+            resolve(from_file(&model), manifest),
+            UpAxisFinding::stated(SourceUpAxis::Y, UpAxisOrigin::File)
+        );
     }
 
     #[test]

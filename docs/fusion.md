@@ -726,9 +726,10 @@ Fusion 360 models in a right-handed coordinate system that defaults to Y-up in o
 
 By default (automatic), Dutchman stands a design up when its source states that it is Y-up,
 and keeps the source coordinates when it is Z-up or when nothing states the up axis. It never
-guesses. The Fusion exporter writes each design's `up_axis` (`"y"` or `"z"`, or `null` with
-an `up_axis_error`) in the export folder's `manifest.json`; an export without the field, or a
-design outside an export folder, has an unknown up axis. Standing up rotates the model +90°
+guesses. A Fusion design stores its up axis in its document settings, and Dutchman reads it
+there. When the file's settings can't be read, the `up_axis` (`"y"` or `"z"`, or `null` with
+an `up_axis_error`) that the Fusion exporter writes in the export folder's `manifest.json`
+counts instead; with neither, the up axis is unknown. Standing up rotates the model +90°
 about +X (mapping source +Y to SolidCraft +Z and +Z to -Y), for imported geometry, assemblies
 and rebuilt history.
 

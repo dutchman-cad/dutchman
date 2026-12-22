@@ -1118,7 +1118,7 @@ fn hidden_repeated_bodies(
             name: "placed_cubes.sldasm".into(),
             size: main.len() as u64,
         },
-        r#"{"editable_history":false}"#,
+        r#"{"editable_history":false,"up_axis":"as_is"}"#,
     )?
     .map_err(|e| format!("{e:?}"))?;
     let evaluator = CliEvaluator::new(dutchman_solidcraft::find_cli(&Verification::Auto)?);

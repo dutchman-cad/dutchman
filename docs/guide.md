@@ -1555,7 +1555,7 @@ For SolidWorks versus STEP placement comparisons, see
 [Compare placement with STEP](sldprt.md#compare-placement-with-step).
 
 A design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) by default when
-its source states that it is Y-up, as a Fusion export's manifest does; Z-up designs and
+its source states that it is Y-up, as a Fusion design's settings do; Z-up designs and
 designs of unknown up axis keep their axes, except SolidWorks parts and assemblies,
 which use the Y-up format convention. Use `--stand-up` with `convert` or
 `convert-all` to always rotate; `--keep-axes` (or `--no-stand-up`) never rotates. For MCP `convert` and
