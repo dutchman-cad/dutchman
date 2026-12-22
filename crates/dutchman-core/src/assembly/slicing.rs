@@ -144,6 +144,9 @@ pub(super) struct Index<'a> {
     pub nests: BTreeMap<String, Vec<String>>,
     /// The records of the stored history states, read when the first slice with a history asks.
     states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
+    /// The components whose history could not be sliced out and which came across as geometry
+    /// alone, each with why. Slicing runs on several threads, so the list is shared.
+    pub refused: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl<'a> Index<'a> {
@@ -179,6 +182,7 @@ impl<'a> Index<'a> {
             bindings,
             nests: BTreeMap::new(),
             states: std::sync::OnceLock::new(),
+            refused: std::sync::Mutex::new(Vec::new()),
         }
     }
 
