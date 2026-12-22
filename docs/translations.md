@@ -231,21 +231,28 @@ with the English it was made from. All five are drafts, German included: none of
 sentences has been reviewed by a native speaker. (The short plain sentences that lead many
 notes are older, and are in the app's own catalogs.)
 
-A sentence is translated only when a whole template matches it, so a new or reworded one
-shows in English. Only the notes people meet most have entries; reasons without one stay in
+A sentence is translated only when a whole template matches it and every value in it is of
+the expected kind, so a new one, a reworded one, or a doubtful match shows in English. Only the notes people meet most have entries; reasons without one stay in
 English inside a translated sentence.
 
 Each entry of `en.json` names the source file that writes its sentence, as `file` in this
 repository or `cadmpeg` in the pinned cadmpeg. Where the code builds the sentence from
 pieces, `anchor` is the string in that file. `python3 scripts/check-note-text.py` fails when
-the file no longer has it. If you reword a note, update the entry's `text` (and `anchor`); you
-do not need to translate it, and the check lists the translations left to do. An entry may
-have a `code`, which limits it to notes with that loss code, and `"clause": true` marks one
-part of a sentence joined with "; ".
+the file no longer has it, or when `text` no longer agrees with it. If you reword a note,
+update both the entry's `text` and its `anchor`; you do not need to translate it, and the
+check lists the translations left to do. Entries for cadmpeg's notes can be checked only where
+Cargo has fetched the pinned cadmpeg: the check says when it has not, and CI requires it in
+the job that runs Clippy. An entry may have a `code`, which limits it to notes with that loss
+code, `"clause": true` marks one part of a sentence joined with "; ", and `"nested": true` a
+fragment that is only translated inside another entry.
 
-In these templates, `{count}`, `{missing}`, `{total}`, `{rebuilt}`, `{placed}`, and `{empty}`
-stand only for numbers, `{kind}` and `{version}` for one word, and `{reason}`, `{why}`,
-`{names}`, and `{components}` are translated in turn.
+A placeholder's name says what it may stand for, and a value of another kind keeps the whole
+sentence in English. `{count}`, `{missing}`, `{total}`, `{rebuilt}`, `{placed}`, and `{empty}`
+are numbers; `{part}` is one part's name in quotes, and `{name}` a name the template quotes;
+`{kind}` is one feature kind; `{kinds}` counted joint kinds; `{path}` a folder; `{names}` a
+list; `{components}` the start of an assembly line. `{reason}`, `{why}`, `{names}`, and
+`{components}` are translated in turn. A new placeholder name needs a rule in `fits` in
+`note_text.rs`.
 
 A translation must keep the exact meaning of "kept", "left out", "flattened", "not
 verified", and "differs". The terms used:
