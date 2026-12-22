@@ -33135,3 +33135,70 @@ fn a_history_cut_on_request_is_not_checked_against_the_finished_shape() {
     );
     assert_eq!(pad, feature_reason(&whole, "Pad"));
 }
+
+#[test]
+fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
+    let _integration_test = crate::parallel_test();
+    for outline in ["rectangle", "circle", "divided"] {
+        let mut model = design_block(design_span(
+            json!({"kind":"at_origin"}),
+            design_amount(10.0),
+        ));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        if outline == "circle" {
+            entities.truncate(1);
+            entities[0]["definition"] = json!({"kind":"free","value":{"kind":"circle",
+                "value":{"center":{"u":5.0,"v":5.0},"radius":3.0}}});
+        } else if outline == "divided" {
+            for (i, start, end) in [(0, [0., 0.], [10., 10.]), (1, [10., 0.], [0., 10.])] {
+                let mut diagonal = entities[0].clone();
+                diagonal["id"] = json!(format!("se:design:sketch-entity#diagonal{i}"));
+                diagonal["construction"] = json!(false);
+                diagonal["definition"]["value"]["value"] = json!({
+                    "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}});
+                entities.push(diagonal);
+            }
+        }
+        let mut axis = entities[0].clone();
+        axis["id"] = json!("se:design:sketch-entity#axis");
+        axis["construction"] = json!(true);
+        axis["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        entities.push(axis);
+        for (i, role) in ["start", "end"].into_iter().enumerate() {
+            entities.push(json!({"id":format!("se:design:sketch-entity#helper{i}"),
+                "sketch":"se:design:sketch#1","definition":{"kind":"defined","value":{
+                    "form":{"kind":"native","value":"creo:point"}}},
+                "roles":[{"of":"se:design:sketch-entity#axis","role":{"kind":role}}],
+                "native_options":{},"source_settings":{}}));
+        }
+        let mut unsolved = wire.clone();
+        unsolved["design"]["sketch_entities"][0]["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":"creo:line"}}});
+        let mut missing = model.clone();
+        missing.ir = dutchman_core::ir_wire::from_value(unsolved).unwrap();
+        let (document, _) = projected(missing);
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["type"] == "extrude"));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = projected(model);
+        assert_eq!(
+            types(&document)[..2],
+            [("sketch".to_owned(), false), ("extrude".to_owned(), false)],
+            "{outline}: {}",
+            history_line(&report)
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{outline}: {}",
+            history_line(&report)
+        );
+        if outline == "divided" {
+            assert_eq!(document["features"][1]["profiles"]["type"], "all");
+        }
+    }
+}
