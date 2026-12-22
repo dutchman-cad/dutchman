@@ -2013,8 +2013,9 @@ pub(crate) fn rebuild_outside(
             .map_err(|_| refused.to_owned())
     };
     let frame = (read("origin")?, read("x")?, read("y")?);
-    let entities = serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
-        .map_err(|_| refused.to_owned())?;
+    let entities: Vec<Value> =
+        serde_json::from_value(bounds.get("entities").cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())?;
     let margin = bounds
         .get("margin")
         .and_then(Value::as_f64)
@@ -2024,6 +2025,16 @@ pub(crate) fn rebuild_outside(
         return Err(refused.to_owned());
     }
     let mut points = Vec::new();
+    if bounds.get("open_side").is_some() {
+        let (origin, x, y) = frame;
+        for [u, v] in super::open_region::spline_poles(&entities) {
+            let mut point = origin;
+            for ((value, x), y) in point.iter_mut().zip(x).zip(y) {
+                *value += u * x + v * y;
+            }
+            points.push(point);
+        }
+    }
     for body in bodies {
         let center = body.center.ok_or(refused)?;
         let lengths = body.lengths.ok_or(refused)?;
@@ -2151,6 +2162,49 @@ mod measured_outside_tests {
 #[cfg(test)]
 mod open_cut_tests {
     use super::*;
+
+    #[test]
+    fn a_spline_cut_rebuilds_after_body_growth() {
+        let entities = vec![
+            json!({"id":"first","geometry":{"kind":"line","start":{"u":-3.0,"v":0.0},"end":{"u":-1.0,"v":0.0}}}),
+            json!({"id":"second","geometry":{"kind":"nurbs","curve":{"degree":3,"periodic":false,
+                "knots":[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],"poles":{"kind":"polynomial","points":[
+                {"u":-1.0,"v":0.0},{"u":0.0,"v":0.0},{"u":1.0,"v":1.0},{"u":1.0,"v":2.0}]}}}}),
+        ];
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        for side in ["left", "right"] {
+            let region = enclosed_sketch_side(
+                1,
+                frame,
+                entities.clone(),
+                vec![[-4.0; 3], [4.0; 3]],
+                0.01,
+                None,
+                Some(&json!(side)),
+            )
+            .unwrap();
+            let outline = region["sketch"].clone();
+            let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:region[OUTSIDE_BOUNDS]});
+            let mut history = super::super::History {
+                features: vec![region, cut],
+                ..Default::default()
+            };
+            let body = crate::verify::Placed {
+                center: Some([0.0; 3]),
+                lengths: Some([40.0; 3]),
+                size: None,
+                volume: None,
+                faces: None,
+            };
+            rebuild_outside(&mut history, 1, &[body]).unwrap();
+            assert_ne!(history.features[0]["sketch"], outline);
+            assert_eq!(history.features[1][OUTSIDE_BOUNDS]["open_side"], side);
+            assert_eq!(
+                history.features[1][OUTSIDE_BOUNDS]["entities"],
+                json!(entities)
+            );
+        }
+    }
 
     #[test]
     fn crossing_complement_uses_a_hole_selection() {

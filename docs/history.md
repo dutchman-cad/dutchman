@@ -978,8 +978,13 @@ format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and eve
 writer gate. No command we write changed.
 
 Planar solid cuts with a stated left or right open profile material side use tangent
-extensions and helper boundary lines to close one chain of lines and arcs, or the
-overlap of two noncrossing chains. Extension and boundary lines are helper lines.
+extensions and helper boundary lines to close one chain of lines, arcs, and splines, or
+the overlap of two noncrossing chains. The stated side belongs to the first listed curve
+of a chain, and the curves may be stored in any direction and order. Two parallel lines
+keep the strip between them with either side. A spline must be clamped and nonperiodic
+with equal weights, and its control points must prove that it stays clear of itself, of
+every other curve, and of the helper rectangle; an unproven spline is refused. Extension
+and boundary lines are helper lines, and the source curves are written unchanged.
 The helper region is rebuilt when the input body grows, with the same containment
 check as an outside cut. Ambiguous chains retain the original geometry with a reason;
 open profile joins and new bodies still need the body surface as a boundary.
