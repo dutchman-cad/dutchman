@@ -748,3 +748,9 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+Imported-base face-extrude checkpoint tests construct a generic cube and timeline in
+`crates/dutchman-solidcraft/tests/all/history.rs`, with a later extrude and an optional
+design evaluation after the earlier face extrude. Recorded evaluator responses are
+synthetic. Core after-state tests build empty topology records in code; no native
+files or private design data are used.

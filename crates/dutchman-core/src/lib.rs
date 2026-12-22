@@ -11,6 +11,8 @@ extern crate self as dutchman_core;
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
 pub mod activity;
+mod after_state;
+pub use after_state::state_after;
 mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.

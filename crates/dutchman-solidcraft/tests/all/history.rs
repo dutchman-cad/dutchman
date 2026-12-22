@@ -33263,3 +33263,154 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+/// Synthetic measurements isolate admission from the installed geometry kernel.
+#[derive(Debug)]
+struct AfterFaceEvaluator {
+    different: bool,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for AfterFaceEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        RecordedEvaluator {
+            different_history: self.different,
+            ..Default::default()
+        }
+        .evaluate(design, timeout, label)
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        commands
+            .iter()
+            .map(|command| match command["command"].as_str() {
+                Some("document.inspect") => {
+                    let body = |name| {
+                        json!({"name": name, "volume_mm3": 1000.0,
+                    "area_mm2": 600.0, "faces": 6,
+                    "bbox": {"min": [0,0,0], "max": [10,10,10]}})
+                    };
+                    Ok(json!({"bodies": if label == "extent source bodies" {
+                    vec![body("Replay"), body("Source")]
+                } else { vec![body("Replay")] }, "timeline": []}))
+                }
+                Some("timeline.suppress") => Ok(json!({"suppressed": false})),
+                Some("inspect.compare") => Ok(json!({
+                    "a": {"faces": 6},
+                    "b": {"faces": 6, "bbox": {"min": [0,0,0], "max": [10,10,10]}},
+                    "deviation": {"max_mm": 0.0}
+                })),
+                other => Err(format!("Unexpected synthetic command: {other:?}")),
+            })
+            .collect()
+    }
+}
+
+fn earlier_imported_face_extrude(stored: bool) -> Model {
+    let mut model = face_extrude(false, |_| {});
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    wire["model"]["features"][1]["definition"] = json!({"kind": "operation", "value": {
+        "kind": "base_feature", "value": {"bodies": {"kind": "resolved", "value": {
+            "bodies": [body], "native": "synthetic:base#1"
+        }}}
+    }});
+    let nests = based_cube_changed_later_fixture(true).1;
+    wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+    wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+    // A later body-building operation makes the face extrude's final geometry unusable
+    // as evidence for this earlier point in the timeline.
+    let mut later = wire["model"]["features"][2].clone();
+    later["id"] = json!("synthetic:face:feature#later");
+    later["ordinal"] = json!(3);
+    later["name"] = json!("Later extrude");
+    later["dependencies"] = json!(["f3d:model:feature#3"]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(later);
+    model.ir = common::legacy::from_value(wire).unwrap();
+    if stored {
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let delta = cadmpeg_ir::design::evaluation::StateDelta {
+            records: model.ir.geometry.clone(),
+            ..Default::default()
+        };
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        wire["design"]["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "synthetic:face:evaluation#after",
+                "scope": scope,
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": "f3d:model:feature#3"}}},
+                "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}
+            }));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    }
+    model
+}
+
+fn check_earlier_face_result(stored: bool, different: bool, reason: Option<&str>) {
+    let (_, report) = convert(
+        &earlier_imported_face_extrude(stored),
+        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(AfterFaceEvaluator { different })),
+    );
+    let feature = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Face extrude"))
+        .unwrap();
+    if let Some(reason) = reason {
+        assert_eq!(
+            feature.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{report:?}"
+        );
+        assert!(
+            feature.reason.as_deref().unwrap().contains(reason),
+            "{report:?}"
+        );
+    } else {
+        assert_eq!(
+            feature.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn an_earlier_base_face_extrude_accepts_its_matching_stored_result() {
+    let _integration_test = crate::parallel_test();
+    check_earlier_face_result(true, false, None);
+}
+
+#[test]
+fn an_earlier_base_face_extrude_names_its_stored_result_difference() {
+    let _integration_test = crate::parallel_test();
+    check_earlier_face_result(true, true, Some("volume"));
+}
+
+#[test]
+fn an_earlier_base_face_extrude_requires_a_stored_result() {
+    let _integration_test = crate::parallel_test();
+    check_earlier_face_result(
+        false,
+        false,
+        Some("the source states no result after this feature"),
+    );
+}
