@@ -33,7 +33,7 @@ impl Host {
         } else {
             5.0
         };
-        let mut body = json!({"volume_mm3":1000.0,"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
+        let mut body = json!({"volume_mm3":1000.0,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
         if id == 3 && matches!(self.fault, Fault::MissingBox) {
             body.as_object_mut().unwrap().remove("bbox");
         }
@@ -630,6 +630,8 @@ fn stated_fixture() -> (Model, String, history::History) {
                     }),
                     faces: None,
                     volume: Some((1000.0, 0.0)),
+                    centroid: Some(([5.0; 3], 0.0)),
+                    pieces: 1,
                     as_it_ends: false,
                 }],
                 counted: true,
@@ -676,7 +678,6 @@ fn a_replay_is_compared_with_the_states_the_source_stores() {
         let (same, calls) = walk(&model, &history, &step, batch, Fault::None);
         assert_eq!(same.stop, None);
         assert_eq!(confirmed(&same), [0, 1, 2]);
-        assert!(same.confirms(&history));
         // One launch for all the steps where the host can roll its timeline.
         assert_eq!(calls, if batch { (0, 1) } else { (3, 0) });
 
@@ -684,7 +685,6 @@ fn a_replay_is_compared_with_the_states_the_source_stores() {
         // Single launches stop at the last step that agrees before the one that differs.
         assert_eq!(confirmed(&moved), if batch { vec![0, 1] } else { vec![1] });
         assert_eq!(calls, if batch { (0, 1) } else { (2, 0) });
-        assert!(!moved.confirms(&history));
         let (source, reason) = moved.stop.unwrap();
         assert_eq!(source, 2);
         assert!(

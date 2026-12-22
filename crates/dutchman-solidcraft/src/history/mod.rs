@@ -705,10 +705,18 @@ impl History {
     }
 
     /// The source row of the first kept feature whose selection needs confirmation,
-    /// and why it cannot stay unconfirmed.
-    pub(crate) fn first_unconfirmed(&self) -> Option<(usize, String)> {
+    /// and why it cannot stay unconfirmed. The bodies after the rows in `confirmed` were
+    /// themselves found to match the source's.
+    pub(crate) fn first_unconfirmed(&self, confirmed: &BTreeSet<usize>) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
+            if self
+                .sources
+                .get(&id)
+                .is_some_and(|row| confirmed.contains(row))
+            {
+                return None;
+            }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             let why = if self.unconfirmed.contains(&id) {
                 format!(
@@ -6536,9 +6544,9 @@ mod tests {
             sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
             ..History::default()
         };
-        assert_eq!(history.first_unconfirmed(), None);
+        assert_eq!(history.first_unconfirmed(&BTreeSet::new()), None);
         history.unconfirmed.insert(3);
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(
             why.starts_with("feature \"Extrude 4\": its profile is the whole of a sketch"),
@@ -6546,14 +6554,14 @@ mod tests {
         );
         history.unconfirmed.clear();
         history.measured.insert(3, "profile region");
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 2);
         assert!(
             why.contains("its profile region was inferred by measurement"),
             "{why}"
         );
         history.measured.insert(2, "starting face");
-        let (source, why) = history.first_unconfirmed().unwrap();
+        let (source, why) = history.first_unconfirmed(&BTreeSet::new()).unwrap();
         assert_eq!(source, 1);
         assert!(
             why.contains("its starting face was inferred by measurement"),

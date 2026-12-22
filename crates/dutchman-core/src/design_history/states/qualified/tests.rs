@@ -1,5 +1,6 @@
 //! The loss texts are the ones cadmpeg 0.7.11 writes, with made-up ids. A new pin whose texts
-//! differ makes the states unusable, and these tests don't notice that.
+//! differ makes the states unusable: `the_losses_of_real_designs_are_understood` in
+//! `measures/tests.rs` notices that.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -57,7 +58,7 @@ fn inferred_and_held_states_name_their_features() {
         ),
     ] {
         let found = of(code, &text).unwrap();
-        assert_eq!(found.inferred, set(&[one.as_str()]), "{text}");
+        assert!(found.inferred.iter().map(|(id, _)| id).eq([&one]), "{text}");
         assert!(found.bodies.is_empty() && !found.too_few);
     }
 }
@@ -311,7 +312,7 @@ fn a_loss_about_another_design_is_left_to_that_design() {
     // Its own scope is recognized behind any prefix.
     let own = format!("xref Synthetic: {}", text(SCOPE));
     let found = read(&[(code, &own)], false).of(SCOPE, |_| true).unwrap();
-    assert_eq!(found.inferred, set(&[feature_id(1).as_str()]));
+    assert!(found.inferred.iter().map(|(id, _)| id).eq([&feature_id(1)]));
     // A loss that can only be about this design, and names no scope it has.
     let lost = format!("xref Synthetic: {}", text("other:definition#1"));
     assert_eq!(read(&[(code, &lost)], false).of(SCOPE, |_| true), None);

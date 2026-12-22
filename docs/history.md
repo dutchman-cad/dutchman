@@ -156,8 +156,13 @@ over sampled points. More replayed bodies than the source lists is not a differe
 | Measure | Allowed difference |
 |---|---|
 | Both corners of each body's box | 0.5 mm, or 1% of the replayed box diagonal if larger. A source box known only between two bounds allows anything between them. |
-| Face count, with adjacent pieces of one surface counted once | None. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
-| Volume, after a fillet or chamfer or an unproven profile | 1e-4 of the volume, or the replayed area times SolidCraft's mesh chord if larger. The error stated for the source's volume is added. |
+| Volume of each solid | 1e-4 of the volume, or the replayed area times SolidCraft's mesh chord if larger. The error stated for the source's volume is added. |
+| Center of mass of each solid | 0.01 mm, or 2e-4 of the replayed box diagonal if larger, plus what the allowed difference in volume can shift it. The error stated for the source's center is added. |
+| Face count, with adjacent pieces of one surface counted once | A different count alone is no difference, because two kernels can cut one shape into faces in their own ways. The step then isn't confirmed. Not compared when either body has a face that isn't a plane, cylinder, cone, or sphere. |
+
+A step is confirmed when every stored body has a replayed one that agrees in its box, volume and
+center of mass, and in its face count where both are known. A stored body of several separate
+pieces can't show a difference: STEP brings each piece in as a body of its own.
 
 Not every step can be compared. A state is unknown, neither a match nor a difference, where the
 file stores none, where cadmpeg reports that it inferred the state, or where a body can't be
@@ -174,6 +179,7 @@ components later in the timeline doesn't matter. A body that may have been moved
 component later is compared only when one of the component's own features built it.
 
 A step that differs stops the history after the last step that was compared and didn't conflict.
+When only the whole replay differs, the history stops after the last confirmed step.
 A later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
 Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
 a difference there counts only if the next step compared differs too. A stored volume whose own

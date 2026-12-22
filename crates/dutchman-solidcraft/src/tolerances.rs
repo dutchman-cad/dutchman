@@ -122,8 +122,9 @@ pub fn report() -> Value {
             "sampled_box_diagonal_relative": STORED_SAMPLED.1,
             "step_box": "both corners of each body's box, by the exact box numbers",
             "step_volume_relative": VOLUME_RELATIVE,
-            "step_volume": "after a fillet, a chamfer, or an unproven profile; the measuring mesh's allowance applies where it is larger, and the error stated for the stored volume is added",
-            "step_face_count": "must match, counting adjacent pieces of one surface once; not compared for a body with a face that is not a plane, cylinder, cone, or sphere",
+            "step_volume": "the measuring mesh's allowance applies where it is larger, and the error stated for the stored volume is added",
+            "step_centroid": "the position numbers of `replay`, plus what the allowed difference in volume can shift the center of mass and the error stated for the stored one",
+            "step_face_count": "counting adjacent pieces of one surface once; another count alone is no difference but leaves the step unconfirmed; not compared for a body with a face that is not a plane, cylinder, cone, or sphere",
         },
         "import": {"no_volume_mm3": NO_VOLUME_MM3},
         "edge_proof": {

@@ -1281,6 +1281,8 @@ impl SolidCraftWriter {
                         &reason,
                     );
                     history::shorten(mapping, source, reason);
+                } else if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
+                    // The steps up to there were each compared with the source's own state.
                 } else {
                     // Localize a complete replay mismatch before removing any history.
                     // Removing the first body here loses the checkpoints that can prove
@@ -1317,7 +1319,7 @@ impl SolidCraftWriter {
                         Self::stop_geometry_difference(mapping, why);
                     }
                 }
-            } else if !identified && !unconfirmed_stop(mapping) {
+            } else if !identified && !unconfirmed_stop(mapping, &Default::default()) {
                 if let Ok(history) = &mut mapping.result {
                     history.stop = Some(why);
                 }
@@ -1391,9 +1393,7 @@ impl SolidCraftWriter {
                     let differs = verify::bodies_differ(stored, bodies.as_deref());
                     // A whole-sketch profile of several stays only when the source's bodies
                     // at this point are known and the replay holds them.
-                    let confirmed = differs.is_none()
-                        && (stored.is_some() && bodies.is_some()
-                            || walked.as_ref().is_some_and(|walk| walk.confirms(history)));
+                    let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
                     // The centers the source stores cannot tell a region chosen without proof
                     // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
@@ -1409,7 +1409,10 @@ impl SolidCraftWriter {
                             "no replayable prefix remains: {why}"
                         )));
                     }
-                    if !confirmed && unconfirmed_stop(mapping) {
+                    // A Fusion design states the bodies step by step, so each step stands on
+                    // its own: a later one that agrees says nothing about a region before it.
+                    let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
+                    if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
                         continue;
                     }
                     let Ok(history) = &mapping.result else { break };
@@ -1453,24 +1456,17 @@ impl SolidCraftWriter {
                             continue;
                         }
                     }
-                    if let Some(why) = differs {
+                    if let Some(why) = differs.or(conflict) {
                         report.push_coded(
                             Severity::Degraded,
                             model.name.as_str(),
                             "history/body-mismatch",
                             &why,
                         );
-                        Self::stop_geometry_difference(mapping, format!("replay differs ({why})"));
-                        continue;
-                    }
-                    if let Some(why) = conflict {
-                        report.push_coded(
-                            Severity::Degraded,
-                            model.name.as_str(),
-                            "history/body-mismatch",
-                            &why,
-                        );
-                        Self::stop_geometry_difference(mapping, format!("replay differs ({why})"));
+                        let why = format!("replay differs ({why})");
+                        if !Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
+                            Self::stop_geometry_difference(mapping, why);
+                        }
                         continue;
                     }
                     let rest = mapping
@@ -1869,6 +1865,36 @@ impl SolidCraftWriter {
         let source = verify::extents(cli, budget, "original", &source)?;
         let prefix = verify::extents(cli, budget, "prefix", &prefix)?;
         verify::prefix_misses_source(&prefix, &source, removes)
+    }
+
+    /// Stops a history whose whole replay differs after the last of its steps that `walk` found
+    /// to match the source's stored bodies. False when it confirmed none, or the last step.
+    fn stop_after_confirmed(
+        mapping: &mut history::Mapping,
+        walk: Option<&StateWalk>,
+        why: &str,
+    ) -> bool {
+        let (Some(walk), Ok(history)) = (walk, &mapping.result) else {
+            return false;
+        };
+        let steps = history::stored_states::steps(history);
+        let Some(last) = steps
+            .iter()
+            .rposition(|(_, row)| walk.confirmed.contains(row))
+        else {
+            return false;
+        };
+        let (Some((confirmed, _)), Some((_, row))) =
+            (steps.get(last), steps.get(last.saturating_add(1)))
+        else {
+            return false;
+        };
+        let reason = format!(
+            "{why}; {} is the last step that matches the bodies the source stores",
+            step_name(history, *confirmed)
+        );
+        history::shorten(mapping, *row, reason);
+        true
     }
 
     /// A final-body difference does not identify the operation that introduced it.
@@ -2324,15 +2350,6 @@ struct StateWalk {
     confirmed: std::collections::BTreeSet<usize>,
 }
 
-impl StateWalk {
-    /// Whether the last step of `history` is one of the confirmed ones.
-    fn confirms(&self, history: &history::History) -> bool {
-        history::stored_states::steps(history)
-            .last()
-            .is_some_and(|(_, row)| self.confirmed.contains(row))
-    }
-}
-
 /// What a feature's result proves when only the design's own states record it. `agrees` compares
 /// it with the state the design stores there, if it stores one. An outside cut has another
 /// proof, `contained`, which needs no state: it decides wherever no state agrees, because a state
@@ -2369,12 +2386,17 @@ const CHECKPOINT_UNVERIFIED: &str = "source checkpoint could not be verified aft
 
 /// Cuts the history before its first selection needing complete replay confirmation.
 /// False when it has none.
-fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
+///
+/// `confirmed`: see [`history::History::first_unconfirmed`].
+fn unconfirmed_stop(
+    mapping: &mut history::Mapping,
+    confirmed: &std::collections::BTreeSet<usize>,
+) -> bool {
     let Some((source, why)) = mapping
         .result
         .as_ref()
         .ok()
-        .and_then(history::History::first_unconfirmed)
+        .and_then(|history| history.first_unconfirmed(confirmed))
     else {
         return false;
     };

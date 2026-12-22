@@ -784,3 +784,70 @@ fn adjacent_faces_of_one_surface_count_once() {
     unread.surfaces.retain(|surface| surface.id != shared);
     assert!(super::face_counts(&unread).is_empty());
 }
+
+/// Fails when a new pin words a loss about the states in a way that isn't understood here, or has
+/// a new code for one: the states would then quietly stop being used.
+#[test]
+fn the_losses_of_real_designs_are_understood() {
+    let mut codes = std::collections::BTreeSet::new();
+    for name in ["extrude_two_sided_signs.f3d", "joint_revolute_limits.f3d"] {
+        let (part, report) = fixture(name);
+        let states = DesignStates::new(&part, report.losses(), true);
+        let unreadable = states.qualifiers.unreadable();
+        assert!(unreadable.is_empty(), "{name}: {unreadable:?}");
+        codes.extend(
+            report
+                .losses()
+                .iter()
+                .filter_map(|loss| loss.code.clone())
+                .filter(|code| code.starts_with("f3d/history.state")),
+        );
+    }
+    // Without a loss of the kind the test would say nothing.
+    assert!(!codes.is_empty());
+}
+
+#[test]
+fn the_states_of_a_real_design_hold_what_its_author_describes() {
+    // Four squares, each extruded to two sides as a new body, then three more extrudes.
+    let (part, report) = fixture("extrude_two_sided_signs.f3d");
+    let states = DesignStates::new(&part, report.losses(), true);
+    let steps: Vec<StoredStep> = part
+        .ir
+        .design
+        .features
+        .iter()
+        .filter(|feature| {
+            matches!(
+                feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
+            )
+        })
+        .filter_map(|feature| states.after(&part, feature.id.as_str()))
+        .collect();
+    let mut spans: Vec<Vec<[f64; 2]>> = steps
+        .iter()
+        .map(|step| {
+            let mut spans: Vec<[f64; 2]> = step
+                .bodies
+                .iter()
+                .filter_map(|body| {
+                    let (low, high) = body.bounds?.outer;
+                    Some([low[2].round(), high[2].round()])
+                })
+                .collect();
+            spans.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            spans
+        })
+        .collect();
+    spans.sort_by_key(Vec::len);
+    let four = [[-20.0, -5.0], [-20.0, 5.0], [-5.0, 20.0], [5.0, 20.0]];
+    assert!(
+        spans.iter().any(|spans| *spans == four),
+        "{spans:?} {:?}",
+        report.losses()
+    );
+    for body in steps.iter().flat_map(|step| &step.bodies) {
+        assert!(body.volume.is_some() && body.centroid.is_some() && body.pieces == 1);
+    }
+}

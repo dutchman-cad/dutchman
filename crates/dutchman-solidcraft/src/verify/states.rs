@@ -18,6 +18,7 @@ pub(crate) struct Replayed {
     pub(crate) faces: Option<u64>,
     pub(crate) volume: f64,
     pub(crate) area: Option<f64>,
+    pub(crate) centroid: Option<[f64; 3]>,
 }
 
 /// What comparing a step with the source's own state says.
@@ -29,7 +30,8 @@ pub(crate) enum Agreement {
     /// say that they are the same.
     Compatible,
     /// Every stored body has a replayed body of its own in the same place. `shape`: each of them
-    /// agrees in its face count or its volume as well.
+    /// agrees in its volume and center of mass as well, and in its face count where both are
+    /// known. A box alone says nothing about a pocket's depth or place.
     Matches { shape: bool },
     /// What tells the two apart.
     Differs(String),
@@ -164,6 +166,7 @@ pub(super) fn read(eval: &Eval) -> Option<Vec<Replayed>> {
                 faces: body.faces.filter(|_| !own_way),
                 volume: body.volume,
                 area: body.area,
+                centroid: super::evidence::vector(row.get("center_of_mass")),
             })
         })
         .collect()
@@ -251,21 +254,8 @@ fn conflict(want: &MeasuredBody, got: &Replayed) -> Option<Conflict> {
             format!("a retained body's box is {miss:.1} mm off the source's at the same point");
         return conflict(why);
     }
-    if let (Some((joined, stored)), Some(faces)) = (want.faces, got.faces) {
-        if !(joined..=stored).contains(&faces) {
-            let why = format!(
-                "a retained body's face count is {faces}, the source's {joined} at the same point"
-            );
-            return conflict(why);
-        }
-    }
     if let Some((volume, error)) = want.volume {
-        // SolidCraft's mesh misses at most its area times a chord; the stored volume states
-        // its own error.
-        let chord = (MESH_CHORD * diagonal(got.bounds)).max(MESH_CHORD_FLOOR);
-        let mesh = got.area.map_or(0.0, |area| area.abs() * chord);
-        let allowed =
-            (VOLUME_TOLERANCE * volume.abs().max(got.volume.abs())).max(mesh) + error.max(0.0);
+        let allowed = volume_allowance(volume, got) + error.max(0.0);
         if !within((volume - got.volume).abs(), allowed) {
             let why = format!(
                 "a retained body's volume is {:.6} mm³, the source's {volume:.6} mm³ at the same \
@@ -274,8 +264,53 @@ fn conflict(want: &MeasuredBody, got: &Replayed) -> Option<Conflict> {
             );
             return conflict(why);
         }
+        if let (Some((at, error)), Some(to)) = (want.centroid, got.centroid) {
+            let off = super::center_distance(&at, &to);
+            if !within(off, centroid_allowance(volume, got) + error.max(0.0)) {
+                let why = format!(
+                    "a retained body's center of mass is {off:.2} mm off the source's at the \
+                     same point"
+                );
+                return conflict(why);
+            }
+        }
     }
     None
+}
+
+/// How far two volumes of one shape may differ. SolidCraft's mesh misses at most its area times
+/// a chord.
+fn volume_allowance(volume: f64, got: &Replayed) -> f64 {
+    let chord = (MESH_CHORD * diagonal(got.bounds)).max(MESH_CHORD_FLOOR);
+    let mesh = got.area.map_or(0.0, |area| area.abs() * chord);
+    (VOLUME_TOLERANCE * volume.abs().max(got.volume.abs())).max(mesh)
+}
+
+/// How far two centers of mass of one shape may be apart: the allowance for a position, and
+/// what the volume two measures of one shape may differ by can shift the center, at most
+/// across the whole body.
+fn centroid_allowance(volume: f64, got: &Replayed) -> f64 {
+    let size = diagonal(got.bounds);
+    let share = volume_allowance(volume, got) / volume.abs().max(f64::MIN_POSITIVE);
+    position_allowance(size) + share * size
+}
+
+/// How far a point of one shape may be off, as the check of a whole replay allows.
+fn position_allowance(size: f64) -> f64 {
+    (crate::tolerances::POSITION_DIAGONAL_RELATIVE * size).max(crate::tolerances::POSITION_MIN_MM)
+}
+
+/// Whether the two agree in every measure of their shape, all of them known closely enough.
+fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
+    let faces = match (want.faces, got.faces) {
+        (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
+        _ => true,
+    };
+    // A stored center that is known only loosely can refute, not confirm.
+    let center = want
+        .centroid
+        .is_some_and(|(_, error)| within(error, position_allowance(diagonal(got.bounds))));
+    faces && want.volume.is_some_and(exact_volume) && center && got.centroid.is_some()
 }
 
 fn diagonal((low, high): Corners) -> f64 {
@@ -288,8 +323,19 @@ fn diagonal((low, high): Corners) -> f64 {
 
 /// Compares the bodies the source stores after a step with the replay's there. The source's
 /// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
-/// the number of stored bodies is no evidence.
+/// the number of stored bodies is no evidence. A stored body of several pieces can be several
+/// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
+/// with one.
 pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
+    match compare_whole(stored, replayed) {
+        Agreement::Differs(_) if stored.bodies.iter().any(|body| body.pieces > 1) => {
+            Agreement::Unknown
+        }
+        agreement => agreement,
+    }
+}
+
+fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     let bodies = &stored.bodies;
     if bodies.is_empty() || bodies.len().max(replayed.len()) > MAX_BODIES {
         return Agreement::Unknown;
@@ -343,9 +389,7 @@ pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
         .iter()
         .zip(replayed)
         .filter_map(|(index, got)| Some((bodies.get((*index)?)?, got)))
-        .all(|(want, got)| {
-            want.volume.is_some_and(exact_volume) || want.faces.is_some() && got.faces.is_some()
-        });
+        .all(|(want, got)| same_shape(want, got));
     Agreement::Matches { shape }
 }
 
@@ -391,7 +435,9 @@ mod tests {
                     inner: Some(bounds),
                 }),
                 faces: Some((6, 6)),
-                volume: None,
+                volume: Some((1000.0, 0.001)),
+                centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
+                pieces: 1,
                 as_it_ends: false,
             },
             Replayed {
@@ -399,6 +445,7 @@ mod tests {
                 faces: Some(6),
                 volume: 1000.0,
                 area: Some(600.0),
+                centroid: Some([x + 5.0, 5.0, 5.0]),
             },
         )
     }
@@ -455,6 +502,8 @@ mod tests {
             bounds: None,
             faces: None,
             volume: None,
+            centroid: None,
+            pieces: 1,
             as_it_ends: false,
         };
         let (_, far) = cube_at(50.0);
@@ -491,17 +540,74 @@ mod tests {
     }
 
     #[test]
-    fn faces_are_compared_only_when_both_sides_count_them_alike() {
+    fn a_face_count_can_withhold_a_match_but_not_refute() {
+        // Two kernels can cut one shape into faces in their own ways, so with the box, the volume
+        // and the center of mass alike a count proves no difference.
         let (mut want, mut got) = cube_at(0.0);
         got.faces = Some(9);
-        let differs = why(against(std::slice::from_ref(&want), &[got]));
-        assert!(differs.contains("face count is 9, the source's 6"));
+        assert_eq!(against(std::slice::from_ref(&want), &[got]), PLACE);
         // Nine stored faces, two of them pieces of one surface, count as eight or nine.
         want.faces = Some((8, 9));
         assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
-        // A free-form face leaves the count unknown: only the box was compared.
+        // A free-form face leaves the count unknown.
         got.faces = None;
+        assert_eq!(against(&[want], &[got]), SHAPE);
+    }
+
+    #[test]
+    fn a_pocket_of_the_wrong_depth_or_in_the_wrong_place_differs() {
+        // A 4 x 4 mm pocket in the cube, 6 mm deep in the source: box and face count say nothing
+        // about its depth or its place.
+        let pocket = |x: f64, depth: f64| {
+            let gone = 16.0 * depth;
+            let volume = 1000.0 - gone;
+            let center = |whole: f64, at: f64| (1000.0 * whole - gone * at) / volume;
+            (
+                volume,
+                [center(5.0, x), 5.0, center(5.0, 10.0 - depth / 2.0)],
+            )
+        };
+        let (mut want, mut got) = cube_at(0.0);
+        want.faces = Some((11, 11));
+        got.faces = Some(11);
+        let (volume, center) = pocket(5.0, 6.0);
+        want.volume = Some((volume, 0.001));
+        want.centroid = Some((center, 1e-6));
+        let mut with = |x: f64, depth: f64| {
+            let (volume, center) = pocket(x, depth);
+            got.volume = volume;
+            got.centroid = Some(center);
+            against(std::slice::from_ref(&want), &[got])
+        };
+        assert_eq!(with(5.0, 6.0), SHAPE);
+        assert!(why(with(5.0, 3.0)).contains("volume is 952.000000 mm³"));
+        assert!(why(with(3.0, 6.0)).contains("center of mass is 0.21 mm off"));
+        // Without a center of mass on both sides the place of the pocket stays unproven.
+        got.volume = volume;
+        got.centroid = None;
         assert_eq!(against(&[want], &[got]), PLACE);
+    }
+
+    #[test]
+    fn a_stored_body_of_several_pieces_is_never_a_certain_difference() {
+        let (mut want, left) = cube_at(0.0);
+        let (_, right) = cube_at(50.0);
+        let both = ([0.0; 3], [60.0, 10.0, 10.0]);
+        want.bounds = Some(StoredBox {
+            outer: both,
+            inner: Some(both),
+        });
+        want.volume = Some((2000.0, 0.001));
+        want.centroid = Some(([30.0, 5.0, 5.0], 1e-6));
+        want.pieces = 2;
+        // STEP brings the two pieces in as bodies of their own.
+        assert_eq!(against(&[want.clone()], &[left, right]), Agreement::Unknown);
+        let mut one = left;
+        one.bounds = both;
+        one.volume = 2000.0;
+        one.faces = Some(6);
+        one.centroid = Some([30.0, 5.0, 5.0]);
+        assert_eq!(against(&[want], &[one]), SHAPE);
     }
 
     #[test]
@@ -537,10 +643,11 @@ mod tests {
         // Two bodies share a box. The first stored one fits both replayed bodies, the second
         // only one: pairing in order would leave it none.
         let (mut any, first) = cube_at(0.0);
-        any.faces = None;
+        any.volume = None;
+        any.centroid = None;
         let (six, _) = cube_at(0.0);
         let mut second = first;
-        second.faces = Some(9);
+        second.volume = 900.0;
         assert_eq!(against(&[any, six.clone()], &[first, second]), PLACE);
         why(against(&[six.clone(), six], &[first, second]));
     }

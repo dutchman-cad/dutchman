@@ -74,6 +74,10 @@ pub struct MeasuredBody {
     pub faces: Option<(u64, u64)>,
     /// The volume of a solid and the error stated for it, in cubic millimeters.
     pub volume: Option<(f64, f64)>,
+    /// The center of mass of a solid and the error stated for it, in millimeters.
+    pub centroid: Option<([f64; 3], f64)>,
+    /// The number of separate pieces the body has.
+    pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
     pub as_it_ends: bool,
 }
@@ -486,9 +490,15 @@ impl Timeline {
     /// Takes from `step`, the state after `feature`, what isn't evidence. False when nothing in
     /// it is.
     fn settle(&self, ir: &CadIr, feature: &str, step: &mut Step, assumed: &Assumed) -> bool {
-        if assumed.inferred.contains(feature) || self.late.contains(feature) {
+        if self.late.contains(feature) {
             return false;
         }
+        // cadmpeg inferred which state of a history stands after the feature.
+        let inferred: Vec<&AssumedAt> = assumed
+            .inferred
+            .iter()
+            .filter(|(at, _)| at == feature)
+            .collect();
         // Before such a feature, a state holds bodies of its history that may not exist yet.
         let unborn: Vec<&AssumedAt> = assumed
             .unborn
@@ -515,6 +525,7 @@ impl Timeline {
         step.counted = !assumed.too_few
             && assumed.bodies.is_empty()
             && !after_gap
+            && inferred.is_empty()
             && unborn.is_empty()
             && short.is_empty()
             && after_short.is_empty();
@@ -525,11 +536,15 @@ impl Timeline {
             held.born = self.born.get(id).cloned().flatten();
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
-                && !unborn.iter().chain(&short).any(|at| self.concerns(at, id))
+                && !inferred
+                    .iter()
+                    .chain(&unborn)
+                    .chain(&short)
+                    .any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
                 && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
-        !step.bodies.is_empty() || unborn.is_empty() && short.is_empty()
+        !step.bodies.is_empty() || inferred.is_empty() && unborn.is_empty() && short.is_empty()
     }
 
     /// Whether a loss about one history may be about `body`: it is of that history, or one of
@@ -922,6 +937,11 @@ fn state_document(ir: &CadIr, records: Topology) -> CadIr {
 fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
     let faces = face_counts(&records);
     let whole = fully_stated(&records);
+    let mut pieces: BTreeMap<String, usize> = BTreeMap::new();
+    for region in &records.regions {
+        let count = pieces.entry(region.body.as_str().to_owned()).or_default();
+        *count = count.saturating_add(1);
+    }
     let document = state_document(ir, records);
     let mut found = passed(&document).unwrap_or_default();
     document
@@ -931,20 +951,28 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
         .map(|body| {
             let id = body.id.as_str();
             let known = body.kind != BodyKind::General && whole.contains(id);
-            let (bounds, volume) = found.remove(id).filter(|_| known).unwrap_or((None, None));
+            let row = found.remove(id).filter(|_| known).unwrap_or_default();
+            let solid = body.kind == BodyKind::Solid;
             MeasuredBody {
                 id: id.to_owned(),
-                bounds,
+                bounds: row.bounds,
                 faces: faces.get(id).copied().filter(|_| known),
-                volume: volume.filter(|_| body.kind == BodyKind::Solid),
+                volume: row.volume.filter(|_| solid),
+                centroid: row.centroid.filter(|_| solid),
+                pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
         })
         .collect()
 }
 
-/// A body's box, and its volume with the error stated for it.
-type Row = (Option<StoredBox>, Option<(f64, f64)>);
+/// A body's box, and its volume and center of mass with the errors stated for them.
+#[derive(Default)]
+struct Row {
+    bounds: Option<StoredBox>,
+    volume: Option<(f64, f64)>,
+    centroid: Option<([f64; 3], f64)>,
+}
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
     let arena = DecodeArena::new();
@@ -977,7 +1005,27 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                             volume.numeric_error().get() + volume.model_uncertainty().get(),
                         )
                     });
-                (row.body().clone(), (stored_box(row.bbox()), volume))
+                let centroid = row
+                    .centroid()
+                    .as_ref()
+                    .and_then(Quantity::measured)
+                    .filter(|at| at.reading() != Some(Reading::Declared))
+                    .map(|at| {
+                        let point = at.value().value.get();
+                        (
+                            [point.x, point.y, point.z],
+                            at.numeric_error().get() + at.model_uncertainty().get(),
+                        )
+                    });
+                let bounds = stored_box(row.bbox());
+                (
+                    row.body().clone(),
+                    Row {
+                        bounds,
+                        volume,
+                        centroid,
+                    },
+                )
             })
             .collect(),
     )

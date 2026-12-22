@@ -204,8 +204,8 @@ fn stream_history(text: &str, until: &str) -> Option<String> {
 /// What is assumed about the states of one scope.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Assumed {
-    /// The features whose own state is inferred.
-    pub inferred: BTreeSet<String>,
+    /// The features after which the state of a history is inferred.
+    pub inferred: BTreeSet<At>,
     /// Some features that may change bodies have no state.
     pub missing: bool,
     /// The features before which a history holds a body that no step accounts for.
@@ -367,7 +367,11 @@ impl Assumed {
             return false;
         }
         match names {
-            Names::Inferred => self.inferred.extend(owned(ids)),
+            Names::Inferred => {
+                let history = stream_history(text, " after state");
+                let at = owned(ids).into_iter().map(|id| (id, history.clone()));
+                self.inferred.extend(at);
+            }
             Names::Missing => self.missing = true,
             Names::Unborn => {
                 let history = stream_history(text, " holds a body");

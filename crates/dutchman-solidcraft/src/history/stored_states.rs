@@ -53,7 +53,7 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         .collect();
     let steps = steps(history);
     let mut found = BTreeMap::new();
-    for (id, row) in &steps {
+    for (_, row) in &steps {
         let Some(outcome) = features.get(*row) else {
             continue;
         };
@@ -65,17 +65,6 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         };
         step.bodies
             .retain(|body| body.as_it_ends || !finished.contains(&body.id));
-        // A fillet or chamfer barely moves the box, and its free-form faces can't be counted, so
-        // only the volume shows material a blend wrongly took away. An unproven profile needs a
-        // measure of its shape too.
-        let volumes = matches!(outcome.kind.as_str(), "fillet" | "chamfer")
-            || history.unconfirmed.contains(id)
-            || history.measured.contains_key(id);
-        if !volumes {
-            for body in &mut step.bodies {
-                body.volume = None;
-            }
-        }
         found.insert(*row, step);
     }
     history.stored_states = found;
@@ -83,7 +72,7 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
 /// source's list is complete, the state can't lack anything unsaid, and every body has an exact
-/// box and a volume or a face count: a box alone can't tell one profile region from another.
+/// box and volume: a box alone can't tell one profile region from another.
 pub(crate) fn exact(step: &StoredStep) -> Option<Vec<StoredBody>> {
     if !step.counted || step.may_be_short || step.bodies.is_empty() {
         return None;
@@ -93,18 +82,13 @@ pub(crate) fn exact(step: &StoredStep) -> Option<Vec<StoredBody>> {
 
 fn exact_body(body: &MeasuredBody) -> Option<StoredBody> {
     let ([x, y, z], [to_x, to_y, to_z]) = states::exact_box(body.bounds.as_ref()?)?;
-    let volume = body
-        .volume
-        .filter(|volume| states::exact_volume(*volume))
-        .map(|(volume, _)| volume);
-    if volume.is_none() && body.faces.is_none() {
-        return None;
-    }
+    // Equal boxes and face counts can hold pockets of different depths.
+    let (volume, _) = body.volume.filter(|volume| states::exact_volume(*volume))?;
     Some(StoredBody {
         lengths: Some([to_x - x, to_y - y, to_z - z]),
         center: [(x + to_x) * 0.5, (y + to_y) * 0.5, (z + to_z) * 0.5],
         exact: true,
-        volume,
+        volume: Some(volume),
         // As stored: a source that splits a surface refuses the inference, which is the safe way
         // to be wrong before the feature is written.
         faces: body.faces.map(|(_, stored)| stored),
@@ -293,9 +277,10 @@ mod tests {
         // No state is stored after the last step: the final check compares it.
         assert_eq!(steps.keys().copied().collect::<Vec<_>>(), [0, 1]);
         let volume = |row: usize| steps[&row].bodies[0].volume.map(|(volume, _)| volume);
-        // Volumes are compared only where a blend could take material away unseen.
-        assert_eq!(volume(0), None);
-        assert!((volume(1).unwrap() - 1000.0).abs() < 1e-6);
+        // A box can't show a pocket of the wrong depth, so every step has its volume.
+        for row in [0, 1] {
+            assert!((volume(row).unwrap() - 1000.0).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -333,6 +318,8 @@ mod tests {
             }),
             faces: Some((6, 7)),
             volume: Some((1000.0, 1e-3)),
+            centroid: Some(([5.0; 3], 1e-6)),
+            pieces: 1,
             as_it_ends: false,
         };
         let step = StoredStep {
@@ -347,8 +334,6 @@ mod tests {
 
         let mut loose = step.clone();
         loose.bodies[0].volume = Some((1000.0, 5.0));
-        assert_eq!(exact(&loose).unwrap()[0].volume, None);
-        loose.bodies[0].faces = None;
         assert_eq!(exact(&loose), None);
         let mut open = step.clone();
         open.counted = false;
