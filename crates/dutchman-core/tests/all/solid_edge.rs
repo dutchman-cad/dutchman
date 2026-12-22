@@ -501,7 +501,8 @@ fn a_document_without_a_body_is_refused_with_what_to_do_next() {
     let err = read_bytes(Format::SolidEdgePart, &path, &bytes, &mut Report::default())
         .unwrap_err()
         .to_string();
-    assert!(err.contains("feature history"), "{err}");
+    assert!(err.contains("no solid body or features"), "{err}");
+    assert!(err.contains("STEP"), "{err}");
 }
 
 #[test]
