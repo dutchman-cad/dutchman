@@ -46,6 +46,7 @@ mod locate;
 mod memory;
 pub mod module;
 mod names;
+mod note_text;
 #[cfg(feature = "onshape")]
 mod onshape;
 pub mod openscad;
@@ -69,6 +70,7 @@ pub mod time;
 mod up_axis;
 mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
+pub use note_text::{note_message, note_subject, NoteLanguage};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
     classify as classify_refusal, clean as clean_refusal, Refusal,

@@ -1,0 +1,458 @@
+{
+  "up_axis.unrecognized": {
+    "source": "AssetSettings stores the direction pair front {front}, up {up}; neither is a Y-up or Z-up document form, so the document states no up axis",
+    "text": "AssetSettings 存储的方向对为：前 {front}，上 {up}；两者都不是 Y 轴向上或 Z 轴向上的文档形式，因此文档未指明向上轴"
+  },
+  "up_axis.unrecognized_copies_differ": {
+    "source": "AssetSettings stores the direction pair front {front}, up {up}, and its two copies differ; neither is a Y-up or Z-up document form, so the document states no up axis",
+    "text": "AssetSettings 存储的方向对为：前 {front}，上 {up}，且它的两份副本不一致；两者都不是 Y 轴向上或 Z 轴向上的文档形式，因此文档未指明向上轴"
+  },
+  "appearance.base_color_one": {
+    "source": "1 appearance asset was reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
+    "text": "1 个外观资源已简化为 STYLED_ITEM 基本颜色；不支持的架构、纹理和着色器属性未写入 STEP"
+  },
+  "appearance.base_color_many": {
+    "source": "{count} appearance assets were reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
+    "text": "{count} 个外观资源已简化为 STYLED_ITEM 基本颜色；不支持的架构、纹理和着色器属性未写入 STEP"
+  },
+  "carrier.not_written_one": {
+    "source": "1 geometry carrier was not written: {names}",
+    "text": "1 个几何载体未写出：{names}"
+  },
+  "carrier.not_written_many": {
+    "source": "{count} geometry carriers were not written: {names}",
+    "text": "{count} 个几何载体未写出：{names}"
+  },
+  "carrier.construction_one": {
+    "source": "1 construction-only geometry carrier was not written; the written geometry does not depend on them: {names}",
+    "text": "1 个仅用于构造的几何载体未写出；写出的几何不依赖它：{names}"
+  },
+  "carrier.construction_many": {
+    "source": "{count} construction-only geometry carriers were not written; the written geometry does not depend on them: {names}",
+    "text": "{count} 个仅用于构造的几何载体未写出；写出的几何不依赖它们：{names}"
+  },
+  "topology.solid_as_surface": {
+    "source": "region {region} was written as a surface model because its solid shells are incomplete or open",
+    "text": "区域 {region} 写成了曲面模型，因为其实体壳体不完整或未封闭"
+  },
+  "topology.face_omitted": {
+    "source": "shell {shell} omitted face {face} because the face has no writable topology",
+    "text": "壳体 {shell} 略去了面 {face}，因为该面没有可写出的拓扑"
+  },
+  "history.flattened": {
+    "source": "flattened: {reason}",
+    "text": "历史已扁平化：{reason}"
+  },
+  "history.not_written": {
+    "source": "not written: {reason}",
+    "text": "未写出：{reason}"
+  },
+  "history.replay_differs": {
+    "source": "replay differs ({reason})",
+    "text": "重建结果不一致（{reason}）"
+  },
+  "history.no_step_identified": {
+    "source": "{reason}; difference in the whole history; no step identified",
+    "text": "{reason}；差异存在于整个历史中；未定位到具体步骤"
+  },
+  "history.feature_reason": {
+    "source": "feature \"{name}\": {reason}",
+    "text": "特征“{name}”：{reason}"
+  },
+  "reason.profile_unconfirmed": {
+    "source": "its inferred profile region could not be confirmed by the source body check",
+    "text": "无法通过与源实体的核对来确认其推断出的轮廓区域"
+  },
+  "reason.base_body_later_changed": {
+    "source": "its body is stored only as the design ends, and the later feature \"{name}\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file",
+    "text": "其实体只保存了设计最终状态，而后续特征“{name}”会修改它；要重放它，需要一个在此基体特征结束时唯一保存的实体，本文件暂不支持"
+  },
+  "reason.native_body": {
+    "source": "a native body reference is not supported yet: cadmpeg does not resolve it to a model body",
+    "text": "暂不支持原生实体引用：cadmpeg 无法将它解析为模型实体"
+  },
+  "reason.unresolved_body": {
+    "source": "an unresolved body reference is not supported yet: cadmpeg did not resolve it to a model body",
+    "text": "暂不支持未解析的实体引用：cadmpeg 未能将它解析为模型实体"
+  },
+  "reason.historical_body": {
+    "source": "a body from an earlier history state is not supported yet",
+    "text": "暂不支持来自较早历史状态的实体"
+  },
+  "reason.native_face": {
+    "source": "a native face reference is not supported yet: cadmpeg does not resolve it to a model face",
+    "text": "暂不支持原生面引用：cadmpeg 无法将它解析为模型面"
+  },
+  "reason.unresolved_face": {
+    "source": "an unresolved face reference is not supported yet: cadmpeg did not resolve it to a model face",
+    "text": "暂不支持未解析的面引用：cadmpeg 未能将它解析为模型面"
+  },
+  "reason.historical_face": {
+    "source": "a face from an earlier history state is not supported yet",
+    "text": "暂不支持来自较早历史状态的面"
+  },
+  "reason.native_edge": {
+    "source": "a native edge reference is not supported yet: cadmpeg does not resolve it to a model edge",
+    "text": "暂不支持原生边引用：cadmpeg 无法将它解析为模型边"
+  },
+  "reason.unresolved_edge": {
+    "source": "an unresolved edge reference is not supported yet: cadmpeg did not resolve it to a model edge",
+    "text": "暂不支持未解析的边引用：cadmpeg 未能将它解析为模型边"
+  },
+  "reason.historical_edge": {
+    "source": "a edge from an earlier history state is not supported yet",
+    "text": "暂不支持来自较早历史状态的边"
+  },
+  "reason.after_first_blocker": {
+    "source": "after the first blocking feature; kept in the imported final shape",
+    "text": "位于第一个阻断特征之后；保留在导入的最终形状中"
+  },
+  "reason.kind_not_mapped": {
+    "source": "{kind} is not mapped yet",
+    "text": "暂未支持映射 {kind}"
+  },
+  "reason.crossed_profile": {
+    "source": "a profile crossed by its own sketch's curves is not mapped yet",
+    "text": "暂未支持映射被其自身草图曲线穿过的轮廓"
+  },
+  "reason.merged_regions": {
+    "source": "its profile is several selected regions merged into one self-crossing loop; this is not mapped yet",
+    "text": "其轮廓是合并为一个自相交环的多个选定区域；暂未支持映射"
+  },
+  "reason.unresolved_profile_count": {
+    "source": "a profile cadmpeg does not resolve, in a sketch of {count} profiles, is not mapped yet",
+    "text": "暂未支持映射 cadmpeg 无法解析的轮廓（草图中有 {count} 个轮廓）"
+  },
+  "reason.unresolved_profile_regions": {
+    "source": "a profile cadmpeg does not resolve, in a sketch whose curves divide its one profile into several regions, is not mapped yet",
+    "text": "暂未支持映射 cadmpeg 无法解析的轮廓（草图曲线将唯一的轮廓分成多个区域）"
+  },
+  "reason.face_extrude_direction": {
+    "source": "an extrude of a face in a direction of its own is not mapped yet",
+    "text": "暂未支持映射沿自定义方向拉伸面"
+  },
+  "reason.thin_wall_ends": {
+    "source": "thin-wall end and corner treatments are not supported yet",
+    "text": "暂不支持薄壁的端部和拐角处理"
+  },
+  "reason.no_decoded_history_one": {
+    "source": "no feature history cadmpeg decodes: its one feature is kept in its native form",
+    "text": "没有 cadmpeg 可解码的特征历史：唯一的特征以原生形式保留"
+  },
+  "reason.no_decoded_history_many": {
+    "source": "no feature history cadmpeg decodes: its {count} features are kept in their native form",
+    "text": "没有 cadmpeg 可解码的特征历史：{count} 个特征以原生形式保留"
+  },
+  "sketch.left_out": {
+    "source": "sketch left out: {reason}",
+    "text": "草图已略去：{reason}"
+  },
+  "sketch.left_out_3d": {
+    "source": "3D sketch left out: {reason}",
+    "text": "3D 草图已略去：{reason}"
+  },
+  "sketch.unresolved": {
+    "source": "sketch left out: {reason}; later features that use its curves continue with them",
+    "text": "草图已略去：{reason}；使用其曲线的后续特征仍沿用这些曲线"
+  },
+  "history.split_face_left_out": {
+    "source": "Split Face left out: {reason}; later features continue on the unpartitioned faces",
+    "text": "Split Face 已略去：{reason}；后续特征在未分割的面上继续"
+  },
+  "history.left_out_for_checks": {
+    "source": "the feature history, sketches, and parameters are left out and the geometry is written alone: {reason}",
+    "text": "特征历史、草图和参数已略去，仅写出几何：{reason}"
+  },
+  "history.solid_edge_part": {
+    "source": "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written",
+    "text": "实体以几何形式写出；暂未读取 Solid Edge 特征历史，因此不写出任何历史、草图或参数"
+  },
+  "summary.rebuilt": {
+    "source": "{rebuilt} of {total} features rebuilt",
+    "text": "共 {total} 个特征，已重建 {rebuilt} 个"
+  },
+  "summary.target_version": {
+    "source": "{reason}; target SolidCraft {version}",
+    "text": "{reason}；目标 SolidCraft {version}"
+  },
+  "summary.verified": {
+    "source": "{reason}; verified against the original in SolidCraft",
+    "text": "{reason}；已在 SolidCraft 中对照原始形状验证"
+  },
+  "summary.unverified": {
+    "source": "{reason}; unverified: {why}",
+    "text": "{reason}；未验证：{why}"
+  },
+  "summary.unverified_hidden": {
+    "source": "{reason}; unverified: {why}; kept hidden beside the original, which stays the visible model",
+    "text": "{reason}；未验证：{why}；以隐藏方式保留在原始模型旁，可见模型仍是原始模型"
+  },
+  "summary.prefix_unverified": {
+    "source": "{reason}; prefix unverified: {why}",
+    "text": "{reason}；保留的前段历史未验证：{why}"
+  },
+  "summary.prefix_replays": {
+    "source": "{reason}; retained features replay in SolidCraft; the full history is not verified",
+    "text": "{reason}；保留的特征可在 SolidCraft 中重建；完整历史未验证"
+  },
+  "summary.stopped": {
+    "source": "history stopped at {reason} ({rebuilt} of {total} features rebuilt); the rest is the imported final shape",
+    "text": "历史停在 {reason}（共 {total} 个特征，已重建 {rebuilt} 个）；其余部分为导入的最终形状"
+  },
+  "gap.blend_overlap": {
+    "source": "The overlapping selections have different tangent propagation settings; an equivalent combined blend has not been proven. The imported final geometry is retained. {reason}",
+    "text": "重叠的选择具有不同的切线延伸设置；尚未证明存在等效的合并过渡。保留导入的最终几何。{reason}"
+  },
+  "gap.terminal_cylinder": {
+    "source": "The extrusion direction is parallel to the terminal cylinder axis, so intersecting that cylindrical surface does not define a unique end. The imported final geometry is retained. {reason}",
+    "text": "拉伸方向与终止圆柱的轴线平行，因此与该圆柱面求交无法确定唯一的终点。保留导入的最终几何。{reason}"
+  },
+  "gap.curved_face_hole": {
+    "source": "A curved support does not define a single sketch plane; a proven hole axis and entry location are needed. The imported final geometry is retained. {reason}",
+    "text": "曲面支撑无法确定唯一的草图平面；需要经过验证的孔轴线和入口位置。保留导入的最终几何。{reason}"
+  },
+  "gap.through_all_body": {
+    "source": "A through-all cut needs its earlier body resolved before its scope can be selected. The imported final geometry is retained. {reason}",
+    "text": "完全贯穿切除需要先解析出其之前的实体，才能选择作用范围。保留导入的最终几何。{reason}"
+  },
+  "gap.face_extrude_object": {
+    "source": "A body-face profile with object extents needs a proven start frame and terminating surface. The imported final geometry is retained. {reason}",
+    "text": "以实体面为轮廓并延伸到对象时，需要经过验证的起始基准和终止面。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_radius": {
+    "source": "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "此类圆角暂无精确的可编辑映射；用固定半径替代会改变形状。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_two_offset": {
+    "source": "This fillet has an offset on each face and its editable form is not proven here; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "此圆角在每个面上各有偏移量，其可编辑形式在此未经验证；用固定半径替代会改变形状。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_variable": {
+    "source": "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "此圆角的半径沿边变化，暂无精确的可编辑映射；用固定半径替代会改变形状。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_curvature": {
+    "source": "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
+    "text": "此圆角为曲率连续过渡，暂无精确的可编辑映射；用圆弧圆角替代会改变形状。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_weight": {
+    "source": "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
+    "text": "此圆角的相切权重暂无精确的可编辑映射；用圆弧圆角替代会改变形状。保留导入的最终几何。{reason}"
+  },
+  "gap.fillet_edge_ambiguous": {
+    "source": "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge. The imported final geometry is retained. {reason}",
+    "text": "源文件为此圆角给出了多条可能的边，无法确认实际倒圆的是哪一条；对最可能的边倒圆可能会倒错边。保留导入的最终几何。{reason}"
+  },
+  "gap.thread_units": {
+    "source": "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation. The imported final geometry is retained. {reason}",
+    "text": "螺纹代号与数值尺寸不一致；需先确定源螺纹表的单位，才能写出可编辑的标注。保留导入的最终几何。{reason}"
+  },
+  "parts.unplaced_one": {
+    "source": "1 part couldn't be placed (its position in the archive couldn't be read).",
+    "text": "1 个零件无法放置（无法读取其在归档中的位置）。"
+  },
+  "parts.unplaced_many": {
+    "source": "{count} parts couldn't be placed (their position in the archive couldn't be read).",
+    "text": "{count} 个零件无法放置（无法读取它们在归档中的位置）。"
+  },
+  "parts.cause": {
+    "source": "{file} ×{count}: {reason}",
+    "text": "{file} ×{count}：{reason}"
+  },
+  "parts.more_causes": {
+    "source": "and {count} more causes (--json lists them all)",
+    "text": "另有 {count} 个原因（--json 列出全部）"
+  },
+  "parts.not_found_one": {
+    "source": "1 part file was not found: {names}",
+    "text": "未找到 1 个零件文件：{names}"
+  },
+  "parts.not_found_many": {
+    "source": "{count} part files were not found: {names}",
+    "text": "未找到 {count} 个零件文件：{names}"
+  },
+  "parts.not_found_unnamed": {
+    "source": "Its part files were not found.",
+    "text": "未找到它的零件文件。"
+  },
+  "parts.names_more": {
+    "source": "{names}, and {count} more",
+    "text": "{names} 等另外 {count} 个"
+  },
+  "linked.one": {
+    "source": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+    "text": "此文件不包含 1 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边。"
+  },
+  "linked.many": {
+    "source": "{count} linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+    "text": "此文件不包含 {count} 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边。"
+  },
+  "linked.missing": {
+    "source": "Missing: {names}",
+    "text": "缺少：{names}"
+  },
+  "linked.and_more": {
+    "source": "{names} … and {count} more",
+    "text": "{names} …另有 {count} 个"
+  },
+  "linked.and_more_designs": {
+    "source": "{names} … and at least {count} more designs",
+    "text": "{names} …另有至少 {count} 个设计"
+  },
+  "linked.maybe_more": {
+    "source": "{names} … (more designs may be missing)",
+    "text": "{names} …（可能还缺少其他设计）"
+  },
+  "source_errors.freecad": {
+    "source": "This file already had errors in FreeCAD before converting: {names} (fix them in FreeCAD for a full conversion).",
+    "text": "此文件在转换前已在 FreeCAD 中存在错误：{names}（请在 FreeCAD 中修复后再进行完整转换）。"
+  },
+  "geometry.the_part": {
+    "source": "the part",
+    "text": "（未命名零件）"
+  },
+  "geometry.body_missing": {
+    "source": "a body is missing from {name}",
+    "text": "{name} 缺少一个实体"
+  },
+  "geometry.bodies_missing_one": {
+    "source": "{missing} of {total} bodies is missing from {name}",
+    "text": "{name} 缺少实体：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.bodies_missing_many": {
+    "source": "{missing} of {total} bodies are missing from {name}",
+    "text": "{name} 缺少实体：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_from_one": {
+    "source": "{missing} of {total} faces is missing from {name}",
+    "text": "{name} 缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_one": {
+    "source": "{missing} of {total} faces is missing",
+    "text": "缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_from_many": {
+    "source": "{missing} of {total} faces are missing from {name}",
+    "text": "{name} 缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_many": {
+    "source": "{missing} of {total} faces are missing",
+    "text": "缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.edge_unread_of": {
+    "source": "1 edge of {name} is incomplete: we can't read its curve yet",
+    "text": "{name} 有 1 条边不完整：我们暂时无法读取其曲线"
+  },
+  "geometry.edge_unread": {
+    "source": "1 edge is incomplete: we can't read its curve yet",
+    "text": "1 条边不完整：我们暂时无法读取其曲线"
+  },
+  "geometry.edges_unread_of": {
+    "source": "{count} edges of {name} are incomplete: we can't read their curves yet",
+    "text": "{name} 有 {count} 条边不完整：我们暂时无法读取它们的曲线"
+  },
+  "geometry.edges_unread": {
+    "source": "{count} edges are incomplete: we can't read their curves yet",
+    "text": "{count} 条边不完整：我们暂时无法读取它们的曲线"
+  },
+  "geometry.open_surface": {
+    "source": "{name} opens as an open surface, not a solid",
+    "text": "{name} 打开后是开放曲面，而不是实体"
+  },
+  "geometry.open_surface_it": {
+    "source": "it opens as an open surface, not a solid",
+    "text": "它打开后是开放曲面，而不是实体"
+  },
+  "geometry.open_solids_in_one": {
+    "source": "{missing} of {total} solids in {name} opens as an open surface",
+    "text": "{name} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.open_solids_one": {
+    "source": "{missing} of its {total} solids opens as an open surface",
+    "text": "它的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.open_solids_in_many": {
+    "source": "{missing} of {total} solids in {name} open as open surfaces",
+    "text": "{name} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.open_solids_many": {
+    "source": "{missing} of its {total} solids open as open surfaces",
+    "text": "它的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.no_volume": {
+    "source": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
+    "text": "SolidCraft 无法测量 {name} 的体积，因此它不是完整的实体"
+  },
+  "geometry.no_volume_it": {
+    "source": "SolidCraft can't measure its volume",
+    "text": "SolidCraft 无法测量它的体积"
+  },
+  "geometry.no_volume_in": {
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
+    "text": "SolidCraft 无法测量 {name} 的 {total} 个实体中 {missing} 个的体积"
+  },
+  "geometry.no_volume_of_its": {
+    "source": "SolidCraft can't measure a volume for {missing} of its {total} solids",
+    "text": "SolidCraft 无法测量它的 {total} 个实体中 {missing} 个的体积"
+  },
+  "geometry.not_checked": {
+    "source": "SolidCraft didn't check the result",
+    "text": "SolidCraft 未检查结果"
+  },
+  "assembly.no_joints": {
+    "source": "{components}, no joints",
+    "text": "{components}，无联接"
+  },
+  "assembly.one_joint": {
+    "source": "{components}, 1 joint ({kinds})",
+    "text": "{components}，1 个联接（{kinds}）"
+  },
+  "assembly.joints": {
+    "source": "{components}, {count} joints ({kinds})",
+    "text": "{components}，{count} 个联接（{kinds}）"
+  },
+  "assembly.one_component": {
+    "source": "1 component",
+    "text": "1 个元件"
+  },
+  "assembly.components": {
+    "source": "{count} components",
+    "text": "{count} 个元件"
+  },
+  "assembly.placed": {
+    "source": "{placed} of {total} components placed",
+    "text": "共 {total} 个元件，已放置 {placed} 个"
+  },
+  "assembly.placed_empty": {
+    "source": "{components}; {empty} placed empty",
+    "text": "{components}；放置为空 {empty} 个"
+  },
+  "subject.history": {
+    "source": "history",
+    "text": "历史"
+  },
+  "subject.feature_history": {
+    "source": "feature history",
+    "text": "特征历史"
+  },
+  "subject.sketch": {
+    "source": "sketch \"{name}\"",
+    "text": "草图“{name}”"
+  },
+  "subject.feature": {
+    "source": "feature \"{name}\"",
+    "text": "特征“{name}”"
+  },
+  "subject.linked": {
+    "source": "linked components",
+    "text": "链接的元件"
+  },
+  "heading.design": {
+    "source": "The design",
+    "text": "设计"
+  },
+  "heading.flattened": {
+    "source": "history flattened ({reason})",
+    "text": "历史已扁平化（{reason}）"
+  }
+}

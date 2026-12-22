@@ -1,0 +1,458 @@
+{
+  "up_axis.unrecognized": {
+    "source": "AssetSettings stores the direction pair front {front}, up {up}; neither is a Y-up or Z-up document form, so the document states no up axis",
+    "text": "AssetSettings speichert das Richtungspaar vorne {front}, oben {up}; keines ist eine Dokumentform mit Y oder Z nach oben, daher nennt das Dokument keine Hochachse"
+  },
+  "up_axis.unrecognized_copies_differ": {
+    "source": "AssetSettings stores the direction pair front {front}, up {up}, and its two copies differ; neither is a Y-up or Z-up document form, so the document states no up axis",
+    "text": "AssetSettings speichert das Richtungspaar vorne {front}, oben {up}, und seine zwei Kopien weichen voneinander ab; keines ist eine Dokumentform mit Y oder Z nach oben, daher nennt das Dokument keine Hochachse"
+  },
+  "appearance.base_color_one": {
+    "source": "1 appearance asset was reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
+    "text": "1 Darstellung wurde auf STYLED_ITEM-Grundfarben reduziert; nicht unterstützte Schemas, Texturen und Shader-Eigenschaften wurden nicht in die STEP-Datei geschrieben"
+  },
+  "appearance.base_color_many": {
+    "source": "{count} appearance assets were reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
+    "text": "{count} Darstellungen wurden auf STYLED_ITEM-Grundfarben reduziert; nicht unterstützte Schemas, Texturen und Shader-Eigenschaften wurden nicht in die STEP-Datei geschrieben"
+  },
+  "carrier.not_written_one": {
+    "source": "1 geometry carrier was not written: {names}",
+    "text": "1 Geometrieträger wurde nicht geschrieben: {names}"
+  },
+  "carrier.not_written_many": {
+    "source": "{count} geometry carriers were not written: {names}",
+    "text": "{count} Geometrieträger wurden nicht geschrieben: {names}"
+  },
+  "carrier.construction_one": {
+    "source": "1 construction-only geometry carrier was not written; the written geometry does not depend on them: {names}",
+    "text": "1 reiner Konstruktions-Geometrieträger wurde nicht geschrieben; die geschriebene Geometrie hängt nicht davon ab: {names}"
+  },
+  "carrier.construction_many": {
+    "source": "{count} construction-only geometry carriers were not written; the written geometry does not depend on them: {names}",
+    "text": "{count} reine Konstruktions-Geometrieträger wurden nicht geschrieben; die geschriebene Geometrie hängt nicht davon ab: {names}"
+  },
+  "topology.solid_as_surface": {
+    "source": "region {region} was written as a surface model because its solid shells are incomplete or open",
+    "text": "Region {region} wurde als Flächenmodell geschrieben, weil ihre Volumenkörperhüllen unvollständig oder offen sind"
+  },
+  "topology.face_omitted": {
+    "source": "shell {shell} omitted face {face} because the face has no writable topology",
+    "text": "In Hülle {shell} wurde Fläche {face} ausgelassen, weil die Fläche keine schreibbare Topologie hat"
+  },
+  "history.flattened": {
+    "source": "flattened: {reason}",
+    "text": "ohne Verlauf übernommen: {reason}"
+  },
+  "history.not_written": {
+    "source": "not written: {reason}",
+    "text": "nicht geschrieben: {reason}"
+  },
+  "history.replay_differs": {
+    "source": "replay differs ({reason})",
+    "text": "der Neuaufbau weicht ab ({reason})"
+  },
+  "history.no_step_identified": {
+    "source": "{reason}; difference in the whole history; no step identified",
+    "text": "{reason}; Abweichung im gesamten Verlauf; kein Schritt ermittelt"
+  },
+  "history.feature_reason": {
+    "source": "feature \"{name}\": {reason}",
+    "text": "Feature „{name}“: {reason}"
+  },
+  "reason.profile_unconfirmed": {
+    "source": "its inferred profile region could not be confirmed by the source body check",
+    "text": "sein abgeleiteter Profilbereich konnte nicht durch die Prüfung mit dem Quellkörper bestätigt werden"
+  },
+  "reason.base_body_later_changed": {
+    "source": "its body is stored only as the design ends, and the later feature \"{name}\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file",
+    "text": "sein Körper ist nur im Endzustand der Konstruktion gespeichert, und das spätere Feature „{name}“ ändert ihn; zum Nachvollziehen brauchen wir einen eindeutigen gespeicherten Körper vom Ende dieses Basis-Features, was für diese Datei noch nicht unterstützt wird"
+  },
+  "reason.native_body": {
+    "source": "a native body reference is not supported yet: cadmpeg does not resolve it to a model body",
+    "text": "eine native Körperreferenz wird noch nicht unterstützt: cadmpeg ordnet sie nicht einem Modellkörper zu"
+  },
+  "reason.unresolved_body": {
+    "source": "an unresolved body reference is not supported yet: cadmpeg did not resolve it to a model body",
+    "text": "eine nicht aufgelöste Körperreferenz wird noch nicht unterstützt: cadmpeg hat sie nicht einem Modellkörper zugeordnet"
+  },
+  "reason.historical_body": {
+    "source": "a body from an earlier history state is not supported yet",
+    "text": "ein Körper aus einem früheren Verlaufsstand wird noch nicht unterstützt"
+  },
+  "reason.native_face": {
+    "source": "a native face reference is not supported yet: cadmpeg does not resolve it to a model face",
+    "text": "eine native Flächenreferenz wird noch nicht unterstützt: cadmpeg ordnet sie nicht einer Modellfläche zu"
+  },
+  "reason.unresolved_face": {
+    "source": "an unresolved face reference is not supported yet: cadmpeg did not resolve it to a model face",
+    "text": "eine nicht aufgelöste Flächenreferenz wird noch nicht unterstützt: cadmpeg hat sie nicht einer Modellfläche zugeordnet"
+  },
+  "reason.historical_face": {
+    "source": "a face from an earlier history state is not supported yet",
+    "text": "eine Fläche aus einem früheren Verlaufsstand wird noch nicht unterstützt"
+  },
+  "reason.native_edge": {
+    "source": "a native edge reference is not supported yet: cadmpeg does not resolve it to a model edge",
+    "text": "eine native Kantenreferenz wird noch nicht unterstützt: cadmpeg ordnet sie nicht einer Modellkante zu"
+  },
+  "reason.unresolved_edge": {
+    "source": "an unresolved edge reference is not supported yet: cadmpeg did not resolve it to a model edge",
+    "text": "eine nicht aufgelöste Kantenreferenz wird noch nicht unterstützt: cadmpeg hat sie nicht einer Modellkante zugeordnet"
+  },
+  "reason.historical_edge": {
+    "source": "a edge from an earlier history state is not supported yet",
+    "text": "eine Kante aus einem früheren Verlaufsstand wird noch nicht unterstützt"
+  },
+  "reason.after_first_blocker": {
+    "source": "after the first blocking feature; kept in the imported final shape",
+    "text": "nach dem ersten blockierenden Feature; in der importierten Endform beibehalten"
+  },
+  "reason.kind_not_mapped": {
+    "source": "{kind} is not mapped yet",
+    "text": "{kind} wird noch nicht übertragen"
+  },
+  "reason.crossed_profile": {
+    "source": "a profile crossed by its own sketch's curves is not mapped yet",
+    "text": "ein von Kurven der eigenen Skizze gekreuztes Profil wird noch nicht übertragen"
+  },
+  "reason.merged_regions": {
+    "source": "its profile is several selected regions merged into one self-crossing loop; this is not mapped yet",
+    "text": "sein Profil besteht aus mehreren ausgewählten Bereichen, die zu einer sich selbst kreuzenden Schleife verbunden sind; das wird noch nicht übertragen"
+  },
+  "reason.unresolved_profile_count": {
+    "source": "a profile cadmpeg does not resolve, in a sketch of {count} profiles, is not mapped yet",
+    "text": "ein von cadmpeg nicht aufgelöstes Profil in einer Skizze mit {count} Profilen wird noch nicht übertragen"
+  },
+  "reason.unresolved_profile_regions": {
+    "source": "a profile cadmpeg does not resolve, in a sketch whose curves divide its one profile into several regions, is not mapped yet",
+    "text": "ein von cadmpeg nicht aufgelöstes Profil in einer Skizze, deren Kurven ihr eines Profil in mehrere Bereiche teilen, wird noch nicht übertragen"
+  },
+  "reason.face_extrude_direction": {
+    "source": "an extrude of a face in a direction of its own is not mapped yet",
+    "text": "eine Extrusion einer Fläche in eigener Richtung wird noch nicht übertragen"
+  },
+  "reason.thin_wall_ends": {
+    "source": "thin-wall end and corner treatments are not supported yet",
+    "text": "End- und Eckbehandlungen dünnwandiger Features werden noch nicht unterstützt"
+  },
+  "reason.no_decoded_history_one": {
+    "source": "no feature history cadmpeg decodes: its one feature is kept in its native form",
+    "text": "kein von cadmpeg decodierbarer Feature-Verlauf: sein einziges Feature bleibt in der nativen Form erhalten"
+  },
+  "reason.no_decoded_history_many": {
+    "source": "no feature history cadmpeg decodes: its {count} features are kept in their native form",
+    "text": "kein von cadmpeg decodierbarer Feature-Verlauf: seine {count} Features bleiben in der nativen Form erhalten"
+  },
+  "sketch.left_out": {
+    "source": "sketch left out: {reason}",
+    "text": "Skizze ausgelassen: {reason}"
+  },
+  "sketch.left_out_3d": {
+    "source": "3D sketch left out: {reason}",
+    "text": "3D-Skizze ausgelassen: {reason}"
+  },
+  "sketch.unresolved": {
+    "source": "sketch left out: {reason}; later features that use its curves continue with them",
+    "text": "Skizze ausgelassen: {reason}; spätere Features, die ihre Kurven verwenden, arbeiten mit diesen weiter"
+  },
+  "history.split_face_left_out": {
+    "source": "Split Face left out: {reason}; later features continue on the unpartitioned faces",
+    "text": "„Split Face“ ausgelassen: {reason}; spätere Features arbeiten mit den ungeteilten Flächen weiter"
+  },
+  "history.left_out_for_checks": {
+    "source": "the feature history, sketches, and parameters are left out and the geometry is written alone: {reason}",
+    "text": "Feature-Verlauf, Skizzen und Parameter wurden ausgelassen, und nur die Geometrie wurde geschrieben: {reason}"
+  },
+  "history.solid_edge_part": {
+    "source": "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written",
+    "text": "Die Körper wurden als Geometrie geschrieben; der Solid-Edge-Feature-Verlauf wird noch nicht gelesen, daher werden weder Verlauf noch Skizzen oder Parameter geschrieben"
+  },
+  "summary.rebuilt": {
+    "source": "{rebuilt} of {total} features rebuilt",
+    "text": "{rebuilt} von {total} Features neu aufgebaut"
+  },
+  "summary.target_version": {
+    "source": "{reason}; target SolidCraft {version}",
+    "text": "{reason}; Ziel: SolidCraft {version}"
+  },
+  "summary.verified": {
+    "source": "{reason}; verified against the original in SolidCraft",
+    "text": "{reason}; in SolidCraft mit dem Original verglichen und bestätigt"
+  },
+  "summary.unverified": {
+    "source": "{reason}; unverified: {why}",
+    "text": "{reason}; nicht überprüft: {why}"
+  },
+  "summary.unverified_hidden": {
+    "source": "{reason}; unverified: {why}; kept hidden beside the original, which stays the visible model",
+    "text": "{reason}; nicht überprüft: {why}; ausgeblendet neben dem Original behalten, das das sichtbare Modell bleibt"
+  },
+  "summary.prefix_unverified": {
+    "source": "{reason}; prefix unverified: {why}",
+    "text": "{reason}; der beibehaltene Anfang des Verlaufs ist nicht überprüft: {why}"
+  },
+  "summary.prefix_replays": {
+    "source": "{reason}; retained features replay in SolidCraft; the full history is not verified",
+    "text": "{reason}; die beibehaltenen Features werden in SolidCraft neu aufgebaut; der vollständige Verlauf ist nicht überprüft"
+  },
+  "summary.stopped": {
+    "source": "history stopped at {reason} ({rebuilt} of {total} features rebuilt); the rest is the imported final shape",
+    "text": "Verlauf angehalten bei {reason} ({rebuilt} von {total} Features neu aufgebaut); der Rest ist die importierte Endform"
+  },
+  "gap.blend_overlap": {
+    "source": "The overlapping selections have different tangent propagation settings; an equivalent combined blend has not been proven. The imported final geometry is retained. {reason}",
+    "text": "Die überlappenden Auswahlen haben unterschiedliche Einstellungen zur Tangentenfortsetzung; eine gleichwertige kombinierte Verrundung ist nicht nachgewiesen. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.terminal_cylinder": {
+    "source": "The extrusion direction is parallel to the terminal cylinder axis, so intersecting that cylindrical surface does not define a unique end. The imported final geometry is retained. {reason}",
+    "text": "Die Extrusionsrichtung ist parallel zur Achse des abschließenden Zylinders, daher ergibt der Schnitt mit dieser Zylinderfläche kein eindeutiges Ende. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.curved_face_hole": {
+    "source": "A curved support does not define a single sketch plane; a proven hole axis and entry location are needed. The imported final geometry is retained. {reason}",
+    "text": "Eine gekrümmte Auflagefläche bestimmt keine einzelne Skizzenebene; nötig sind eine nachgewiesene Bohrungsachse und Ansatzposition. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.through_all_body": {
+    "source": "A through-all cut needs its earlier body resolved before its scope can be selected. The imported final geometry is retained. {reason}",
+    "text": "Bei einem Schnitt „Durch alle“ muss der frühere Körper aufgelöst sein, bevor sein Wirkbereich gewählt werden kann. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.face_extrude_object": {
+    "source": "A body-face profile with object extents needs a proven start frame and terminating surface. The imported final geometry is retained. {reason}",
+    "text": "Ein Profil aus einer Körperfläche mit Ausdehnung bis zu einem Objekt braucht einen nachgewiesenen Startbezug und eine Endfläche. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_radius": {
+    "source": "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "Für diese Verrundungsart gibt es noch keine exakte bearbeitbare Übertragung; ein konstanter Radius würde die Form verändern. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_two_offset": {
+    "source": "This fillet has an offset on each face and its editable form is not proven here; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "Diese Verrundung hat auf jeder Fläche einen Abstand, und ihre bearbeitbare Form ist hier nicht nachgewiesen; ein konstanter Radius würde die Form verändern. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_variable": {
+    "source": "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
+    "text": "Der Radius dieser Verrundung ändert sich entlang der Kanten und hat noch keine exakte bearbeitbare Übertragung; ein konstanter Radius würde die Form verändern. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_curvature": {
+    "source": "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
+    "text": "Diese Verrundung ist krümmungsstetig und hat noch keine exakte bearbeitbare Übertragung; eine kreisförmige Verrundung würde die Form verändern. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_weight": {
+    "source": "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
+    "text": "Die Tangentengewichtung dieser Verrundung hat noch keine exakte bearbeitbare Übertragung; eine kreisförmige Verrundung würde die Form verändern. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.fillet_edge_ambiguous": {
+    "source": "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge. The imported final geometry is retained. {reason}",
+    "text": "Die Quelle nennt mehrere mögliche Kanten für diese Verrundung, und die verrundete ist nicht nachgewiesen; die wahrscheinlichste zu verrunden könnte die falsche Kante treffen. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "gap.thread_units": {
+    "source": "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation. The imported final geometry is retained. {reason}",
+    "text": "Gewindebezeichnung und Zahlenmaße widersprechen sich; vor dem Schreiben einer bearbeitbaren Anmerkung müssen die Einheiten der Gewindetabelle der Quelle geklärt werden. Die importierte Endgeometrie wird beibehalten. {reason}"
+  },
+  "parts.unplaced_one": {
+    "source": "1 part couldn't be placed (its position in the archive couldn't be read).",
+    "text": "1 Teil konnte nicht platziert werden (seine Position im Archiv konnte nicht gelesen werden)."
+  },
+  "parts.unplaced_many": {
+    "source": "{count} parts couldn't be placed (their position in the archive couldn't be read).",
+    "text": "{count} Teile konnten nicht platziert werden (ihre Position im Archiv konnte nicht gelesen werden)."
+  },
+  "parts.cause": {
+    "source": "{file} ×{count}: {reason}",
+    "text": "{file} ×{count}: {reason}"
+  },
+  "parts.more_causes": {
+    "source": "and {count} more causes (--json lists them all)",
+    "text": "und {count} weitere Ursachen (--json listet alle auf)"
+  },
+  "parts.not_found_one": {
+    "source": "1 part file was not found: {names}",
+    "text": "1 Teiledatei wurde nicht gefunden: {names}"
+  },
+  "parts.not_found_many": {
+    "source": "{count} part files were not found: {names}",
+    "text": "{count} Teiledateien wurden nicht gefunden: {names}"
+  },
+  "parts.not_found_unnamed": {
+    "source": "Its part files were not found.",
+    "text": "Die zugehörigen Teiledateien wurden nicht gefunden."
+  },
+  "parts.names_more": {
+    "source": "{names}, and {count} more",
+    "text": "{names} und {count} weitere"
+  },
+  "linked.one": {
+    "source": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+    "text": "1 verknüpfte Komponente ist nicht in dieser Datei enthalten. Exportiere die Baugruppe in Fusion als .f3z, oder lege die .f3d-Dateien der verknüpften Konstruktionen daneben."
+  },
+  "linked.many": {
+    "source": "{count} linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+    "text": "{count} verknüpfte Komponenten sind nicht in dieser Datei enthalten. Exportiere die Baugruppe in Fusion als .f3z, oder lege die .f3d-Dateien der verknüpften Konstruktionen daneben."
+  },
+  "linked.missing": {
+    "source": "Missing: {names}",
+    "text": "Fehlend: {names}"
+  },
+  "linked.and_more": {
+    "source": "{names} … and {count} more",
+    "text": "{names} … und {count} weitere"
+  },
+  "linked.and_more_designs": {
+    "source": "{names} … and at least {count} more designs",
+    "text": "{names} … und mindestens {count} weitere Konstruktionen"
+  },
+  "linked.maybe_more": {
+    "source": "{names} … (more designs may be missing)",
+    "text": "{names} … (möglicherweise fehlen weitere Konstruktionen)"
+  },
+  "source_errors.freecad": {
+    "source": "This file already had errors in FreeCAD before converting: {names} (fix them in FreeCAD for a full conversion).",
+    "text": "Diese Datei hatte schon vor der Konvertierung Fehler in FreeCAD: {names} (behebe sie in FreeCAD, um vollständig zu konvertieren)."
+  },
+  "geometry.the_part": {
+    "source": "the part",
+    "text": "(unbenanntes Teil)"
+  },
+  "geometry.body_missing": {
+    "source": "a body is missing from {name}",
+    "text": "ein Körper fehlt in {name}"
+  },
+  "geometry.bodies_missing_one": {
+    "source": "{missing} of {total} bodies is missing from {name}",
+    "text": "{missing} von {total} Körpern fehlt in {name}"
+  },
+  "geometry.bodies_missing_many": {
+    "source": "{missing} of {total} bodies are missing from {name}",
+    "text": "{missing} von {total} Körpern fehlen in {name}"
+  },
+  "geometry.faces_missing_from_one": {
+    "source": "{missing} of {total} faces is missing from {name}",
+    "text": "{missing} von {total} Flächen fehlt in {name}"
+  },
+  "geometry.faces_missing_one": {
+    "source": "{missing} of {total} faces is missing",
+    "text": "{missing} von {total} Flächen fehlt"
+  },
+  "geometry.faces_missing_from_many": {
+    "source": "{missing} of {total} faces are missing from {name}",
+    "text": "{missing} von {total} Flächen fehlen in {name}"
+  },
+  "geometry.faces_missing_many": {
+    "source": "{missing} of {total} faces are missing",
+    "text": "{missing} von {total} Flächen fehlen"
+  },
+  "geometry.edge_unread_of": {
+    "source": "1 edge of {name} is incomplete: we can't read its curve yet",
+    "text": "1 Kante von {name} ist unvollständig: Wir können ihre Kurve noch nicht lesen"
+  },
+  "geometry.edge_unread": {
+    "source": "1 edge is incomplete: we can't read its curve yet",
+    "text": "1 Kante ist unvollständig: Wir können ihre Kurve noch nicht lesen"
+  },
+  "geometry.edges_unread_of": {
+    "source": "{count} edges of {name} are incomplete: we can't read their curves yet",
+    "text": "{count} Kanten von {name} sind unvollständig: Wir können ihre Kurven noch nicht lesen"
+  },
+  "geometry.edges_unread": {
+    "source": "{count} edges are incomplete: we can't read their curves yet",
+    "text": "{count} Kanten sind unvollständig: Wir können ihre Kurven noch nicht lesen"
+  },
+  "geometry.open_surface": {
+    "source": "{name} opens as an open surface, not a solid",
+    "text": "{name} wird als offene Fläche geöffnet, nicht als Volumenkörper"
+  },
+  "geometry.open_surface_it": {
+    "source": "it opens as an open surface, not a solid",
+    "text": "es wird als offene Fläche geöffnet, nicht als Volumenkörper"
+  },
+  "geometry.open_solids_in_one": {
+    "source": "{missing} of {total} solids in {name} opens as an open surface",
+    "text": "{missing} von {total} Volumenkörpern in {name} wird als offene Fläche geöffnet"
+  },
+  "geometry.open_solids_one": {
+    "source": "{missing} of its {total} solids opens as an open surface",
+    "text": "{missing} seiner {total} Volumenkörper wird als offene Fläche geöffnet"
+  },
+  "geometry.open_solids_in_many": {
+    "source": "{missing} of {total} solids in {name} open as open surfaces",
+    "text": "{missing} von {total} Volumenkörpern in {name} werden als offene Flächen geöffnet"
+  },
+  "geometry.open_solids_many": {
+    "source": "{missing} of its {total} solids open as open surfaces",
+    "text": "{missing} seiner {total} Volumenkörper werden als offene Flächen geöffnet"
+  },
+  "geometry.no_volume": {
+    "source": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
+    "text": "SolidCraft kann für {name} kein Volumen messen, es ist also kein vollständiger Volumenkörper"
+  },
+  "geometry.no_volume_it": {
+    "source": "SolidCraft can't measure its volume",
+    "text": "SolidCraft kann sein Volumen nicht messen"
+  },
+  "geometry.no_volume_in": {
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
+    "text": "SolidCraft kann für {missing} der {total} Volumenkörper in {name} kein Volumen messen"
+  },
+  "geometry.no_volume_of_its": {
+    "source": "SolidCraft can't measure a volume for {missing} of its {total} solids",
+    "text": "SolidCraft kann für {missing} seiner {total} Volumenkörper kein Volumen messen"
+  },
+  "geometry.not_checked": {
+    "source": "SolidCraft didn't check the result",
+    "text": "SolidCraft hat das Ergebnis nicht geprüft"
+  },
+  "assembly.no_joints": {
+    "source": "{components}, no joints",
+    "text": "{components}, keine Verbindungen"
+  },
+  "assembly.one_joint": {
+    "source": "{components}, 1 joint ({kinds})",
+    "text": "{components}, 1 Verbindung ({kinds})"
+  },
+  "assembly.joints": {
+    "source": "{components}, {count} joints ({kinds})",
+    "text": "{components}, {count} Verbindungen ({kinds})"
+  },
+  "assembly.one_component": {
+    "source": "1 component",
+    "text": "1 Komponente"
+  },
+  "assembly.components": {
+    "source": "{count} components",
+    "text": "{count} Komponenten"
+  },
+  "assembly.placed": {
+    "source": "{placed} of {total} components placed",
+    "text": "{placed} von {total} Komponenten platziert"
+  },
+  "assembly.placed_empty": {
+    "source": "{components}; {empty} placed empty",
+    "text": "{components}; {empty} leer platziert"
+  },
+  "subject.history": {
+    "source": "history",
+    "text": "Verlauf"
+  },
+  "subject.feature_history": {
+    "source": "feature history",
+    "text": "Feature-Verlauf"
+  },
+  "subject.sketch": {
+    "source": "sketch \"{name}\"",
+    "text": "Skizze „{name}“"
+  },
+  "subject.feature": {
+    "source": "feature \"{name}\"",
+    "text": "Feature „{name}“"
+  },
+  "subject.linked": {
+    "source": "linked components",
+    "text": "verknüpfte Komponenten"
+  },
+  "heading.design": {
+    "source": "The design",
+    "text": "Die Konstruktion"
+  },
+  "heading.flattened": {
+    "source": "history flattened ({reason})",
+    "text": "ohne Verlauf übernommen ({reason})"
+  }
+}
