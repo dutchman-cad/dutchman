@@ -977,5 +977,5 @@ length when a unique body captured immediately after the step proves one new cap
 plane perpendicular to travel. That plane must also agree with a stored input
 plane or a stated distance. The length is measured from the extrusion's start,
 including a sketch-plane offset. Cylinder rim heights alone never establish an
-end. Missing captures, multiple cap heights, and unclassified new curved or
-slanted faces remain unsupported.
+end. Missing, stale, or failed captures, multiple cap heights, and unclassified
+new curved or slanted faces remain unsupported.
