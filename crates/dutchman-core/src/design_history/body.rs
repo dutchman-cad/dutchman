@@ -416,7 +416,7 @@ pub(super) fn input_bodies(
     feature: &str,
     plan: &Plan,
 ) -> Result<Vec<String>, String> {
-    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    super::ops::refuse_selection(value, &["at", "picks"])?;
     let mut states = plan
         .input_topologies
         .iter()

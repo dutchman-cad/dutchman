@@ -139,7 +139,7 @@ pub(super) fn faces(
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
-    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    super::ops::refuse_selection(value, &["at", "picks"])?;
     if value.get("at") != Some(&json!({"kind":"current"})) {
         return Err("its extent anchor is not supported yet".into());
     }
@@ -195,7 +195,7 @@ pub(super) fn faces(
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
 pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
-    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    super::ops::refuse_selection(value, &["at", "picks"])?;
     if kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named") {
         return Err("its extent faces are not named input picks".into());
     }
@@ -309,7 +309,7 @@ fn face_surface_input(
     let Some([pick]) = picks.map(Vec::as_slice) else {
         return Ok(false);
     };
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    super::ops::refuse_selection(selection, &["at", "picks"])?;
     super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
     if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
         || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),

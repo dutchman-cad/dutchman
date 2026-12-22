@@ -345,3 +345,27 @@ fn a_body_named_by_its_feature_needs_one_held_result_of_an_earlier_feature() {
     let unstored = input_bodies(&maker, "consumer", &plan).unwrap_err();
     assert!(unstored.contains("without a stored result"), "{unstored}");
 }
+
+#[test]
+fn a_selection_may_state_its_source_record_beside_named_picks() {
+    let mut selection = json!({"at":{"kind":"input"},"native":["record"],
+        "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"body"}}]}});
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+    .unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer","bodies":["body"]})];
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body"]
+    );
+
+    // Any other field stays refused by name.
+    selection["domain"] = json!("part");
+    let other = input_bodies(&selection, "consumer", &plan).unwrap_err();
+    assert!(other.contains("it states domain"), "{other}");
+
+    // Without named picks the record is the only statement, and nothing reads it.
+    let unread = json!({"at":{"kind":"input"},"native":["record"],"picks":{"kind":"unread"}});
+    let refused = input_bodies(&unread, "consumer", &plan).unwrap_err();
+    assert!(refused.contains("it states native"), "{refused}");
+}

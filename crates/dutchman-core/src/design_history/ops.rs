@@ -788,6 +788,15 @@ pub(super) fn refuse_stated(
     Ok(())
 }
 
+/// Refuses every stated field of a selection outside `known`. Beside named picks, the selection's
+/// own source record is admitted: each pick states what it selects.
+pub(super) fn refuse_selection(selection: &Value, known: &[&str]) -> Result<(), String> {
+    if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named") {
+        return refuse_stated(selection, &[known, &["native"]].concat(), &[]);
+    }
+    refuse_stated(selection, known, &[])
+}
+
 /// The operand keys of an extrusion that the projection reads or ignores by design.
 pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "profile",

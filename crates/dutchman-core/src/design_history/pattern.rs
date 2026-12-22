@@ -162,7 +162,7 @@ pub(super) fn generated_seeds(
         }
         None => return Err(format!("its seed {producer} is not part of the history")),
     }
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    super::ops::refuse_selection(selection, &["at", "picks"])?;
     let picks = selection
         .pointer("/picks/value")
         .and_then(Value::as_array)

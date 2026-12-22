@@ -1120,7 +1120,7 @@ fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<b
     {
         return Ok(false);
     }
-    super::ops::refuse_stated(targets, &["kind", "at", "picks"], &[])?;
+    super::ops::refuse_selection(targets, &["kind", "at", "picks"])?;
     super::ops::refuse_stated(pick, &["target", "native"], &[])?;
     let producer = pick
         .pointer("/target/value/within/value")
