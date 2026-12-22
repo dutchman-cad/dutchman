@@ -151,3 +151,7 @@ for the operations and ends that this covers.
 
 An extrude that ends at a constructed reference plane uses the stored position of the plane,
 and the report says that the link is not kept.
+
+Two ends on the same side of the sketch, at planes, vertices, or lengths, become the slab
+between their stored positions. See [history](history.md) for the other
+pairs of ends.

@@ -363,7 +363,11 @@ pub(crate) fn map(
                         .flatten()
                 })
         }) {
-            extent.insert("distance".to_owned(), json!(expression));
+            // SolidCraft keeps the length along the normal in `distance`. The first side of a
+            // reversed two-sided extrude runs the other way, so its length is `distance2`.
+            let against = !forward && extent.contains_key("distance2");
+            let key = if against { "distance2" } else { "distance" };
+            extent.insert(key.to_owned(), json!(expression));
         }
     }
     if let Some(expression) = thin

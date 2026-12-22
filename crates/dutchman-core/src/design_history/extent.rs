@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 use super::json::{at_input, kind, payload, state_input_after};
 use super::parameters::Binder;
 
+mod fixed;
+pub(super) use fixed::fix_ends;
+
 /// One end of a span.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum End {
@@ -20,9 +23,23 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
         Some("amount") => Ok(End::Amount(binder.number(payload(limit))?)),
         Some("through_all") => Ok(End::ThroughAll),
         Some("next") => Ok(End::Next),
-        Some(other) => Err(format!("a {other} limit is not projected yet")),
-        None => Err("a limit is malformed".to_owned()),
+        _ => Err(unsupported_end("an extrude", limit)),
     }
+}
+
+/// Names the end that `what` cannot have, in the user's words.
+fn unsupported_end(what: &str, limit: &Value) -> String {
+    let place = match kind(limit) {
+        Some("at_origin") => "at its own start",
+        Some("to_point") => "at a vertex",
+        Some("to_plane") => "at a plane",
+        Some("to_geometry") => "at a face",
+        Some("next") => "at the next face",
+        Some("last") => "at the last face",
+        Some("unread") => return format!("{what} has an end that could not be read"),
+        _ => return format!("{what} has an end of a kind that is not supported yet"),
+    };
+    format!("{what} that ends {place} is not supported yet")
 }
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
@@ -97,6 +114,9 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
             json!({"kind": "two_sided", "first": blind(along), "second": blind(against)}),
             false,
         )),
+        (End::Amount(against), End::ThroughAll) if against < 0.0 => {
+            Err(OFFSET_BEFORE_THROUGH_ALL.to_owned())
+        }
         (End::Amount(against), End::ThroughAll) => Ok((
             json!({"kind": "two_sided", "first": through_all(), "second": blind(against)}),
             false,
@@ -111,12 +131,32 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
             json!({"kind": "symmetric", "side": through_all()}),
             false,
         )),
-        _ => Err("this combination of span ends is not projected yet".to_owned()),
+        // Both ends lie against the direction, so the sweep turns around. The negative second
+        // extent keeps the start of the slab, as it does along the direction.
+        (End::Amount(against), End::Amount(along)) if against > 0.0 => Ok((
+            json!({"kind": "two_sided", "first": blind(against), "second": blind(along)}),
+            true,
+        )),
+        (End::Amount(_), End::Amount(_)) => Err(SWAPPED_ENDS.to_owned()),
+        (End::ThroughAll, End::Amount(_)) => Err(OFFSET_BEFORE_THROUGH_ALL.to_owned()),
+        (End::AtOrigin, End::AtOrigin) => Err(NO_LENGTH.to_owned()),
+        (End::AtOrigin, End::Amount(_)) | (End::Amount(_), End::AtOrigin) => {
+            Err("the length of its span is not usable".to_owned())
+        }
     }
 }
 
+const NO_LENGTH: &str = "both ends of its span are at the same place, so it has no length";
+const SWAPPED_ENDS: &str =
+    "the start of its span is ahead of its sketch and its end is behind it, which is not supported yet";
+const OFFSET_BEFORE_THROUGH_ALL: &str =
+    "an extrude between an offset on one side and the whole part on the same side is not supported yet";
+
 const NO_VERTEX_POSITION: &str =
     "a to-vertex extrude needs a resolved input vertex position; the source states none";
+
+/// A point closer to the profile plane than this, in millimeters, lies on it.
+const ON_PLANE: f64 = 1e-6;
 
 /// Replace a stored vertex endpoint with its distance from the profile plane.
 /// This uses the witness only as a point, never as a topology resolution.
@@ -126,7 +166,6 @@ pub(super) fn vertex_span(
     normal: [f64; 3],
     reversed: bool,
 ) -> Result<(Value, bool), String> {
-    let refused = "its limit construction is not supported yet";
     let mut span = span.clone();
     let mut changed = false;
     for (key, sign) in [("start", -1.0), ("end", 1.0)] {
@@ -134,79 +173,89 @@ pub(super) fn vertex_span(
         if kind(limit) != Some("to_point") {
             continue;
         }
-        let construction = payload(limit);
-        super::ops::refuse_stated(
-            construction,
-            &["inputs", "after", "resolved", "resolved_in"],
-            &[],
-        )?;
-        let inputs = construction
-            .get("inputs")
-            .and_then(Value::as_array)
-            .ok_or(refused)?;
-        let states_a_point = inputs
-            .iter()
-            .filter_map(|input| input.pointer("/reference/value/picks/value"))
-            .filter_map(Value::as_array)
-            .flatten()
-            .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
-        if !states_a_point {
-            return Err(NO_VERTEX_POSITION.into());
-        }
-        let [input] = inputs.as_slice() else {
-            return Err(refused.into());
-        };
-        super::ops::refuse_stated(input, &["role", "reference"], &[])?;
-        if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
-            || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
-            || construction.get("after") != Some(&json!([]))
-            || construction.get("resolved_in") != Some(&json!({}))
-        {
-            return Err(refused.into());
-        }
-        let selection = input.pointer("/reference/value").ok_or(refused)?;
-        super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
-        if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-            return Err(refused.into());
-        }
-        let picks = selection
-            .pointer("/picks/value")
-            .and_then(Value::as_array)
-            .ok_or(refused)?;
-        let [pick] = picks.as_slice() else {
-            return Err(refused.into());
-        };
-        super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
-        let witness = pick.get("witness").ok_or(refused)?;
-        super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
-        if witness.get("curves") != Some(&json!([]))
-            || pick
-                .get("resolved")
-                .is_some_and(|v| !v.is_null() && v != &json!([]))
-        {
-            return Err(refused.into());
-        }
-        let point = witness
-            .get("point")
-            .and_then(super::json::vector)
-            .ok_or(refused)?;
-        let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
-        let distance = point
-            .into_iter()
-            .zip(origin)
-            .zip(normal)
-            .map(|((p, o), n)| (p - o) * (n / norm))
-            .sum::<f64>()
-            * sign
-            * if reversed { -1.0 } else { 1.0 };
-        if !distance.is_finite() || distance <= 0.0 {
+        let distance =
+            vertex_distance(limit, origin, normal)? * sign * if reversed { -1.0 } else { 1.0 };
+        if distance <= ON_PLANE {
             return Err("its limiting vertex is not along the selected extrude side".into());
         }
-        let slot = span.get_mut(key).ok_or(refused)?;
-        *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
-        changed = true;
+        if let Some(slot) = span.get_mut(key) {
+            *slot = json!({"kind":"amount","value":{"kind":"literal","value":distance}});
+            changed = true;
+        }
     }
     Ok((span, changed))
+}
+
+/// The signed distance of a limit's one stored vertex from the profile plane, along its normal.
+fn vertex_distance(limit: &Value, origin: [f64; 3], normal: [f64; 3]) -> Result<f64, String> {
+    let refused = "its limit construction is not supported yet";
+    let construction = payload(limit);
+    super::ops::refuse_stated(
+        construction,
+        &["inputs", "after", "resolved", "resolved_in"],
+        &[],
+    )?;
+    let inputs = construction
+        .get("inputs")
+        .and_then(Value::as_array)
+        .ok_or(refused)?;
+    let states_a_point = inputs
+        .iter()
+        .filter_map(|input| input.pointer("/reference/value/picks/value"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .any(|pick| pick.pointer("/witness/point").is_some_and(|v| !v.is_null()));
+    if !states_a_point {
+        return Err(NO_VERTEX_POSITION.into());
+    }
+    let [input] = inputs.as_slice() else {
+        return Err(refused.into());
+    };
+    super::ops::refuse_stated(input, &["role", "reference"], &[])?;
+    if input.get("role") != Some(&json!({"subject":"whole","relation":{"kind":"coincident"}}))
+        || input.pointer("/reference/kind").and_then(Value::as_str) != Some("picks")
+        || construction.get("after") != Some(&json!([]))
+        || construction.get("resolved_in") != Some(&json!({}))
+    {
+        return Err(refused.into());
+    }
+    let selection = input.pointer("/reference/value").ok_or(refused)?;
+    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Err(refused.into());
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or(refused)?;
+    let [pick] = picks.as_slice() else {
+        return Err(refused.into());
+    };
+    super::ops::refuse_stated(pick, &["target", "native", "witness", "resolved"], &[])?;
+    let witness = pick.get("witness").ok_or(refused)?;
+    super::ops::refuse_stated(witness, &["point", "curves"], &[])?;
+    if witness.get("curves") != Some(&json!([]))
+        || pick
+            .get("resolved")
+            .is_some_and(|v| !v.is_null() && v != &json!([]))
+    {
+        return Err(refused.into());
+    }
+    let point = witness
+        .get("point")
+        .and_then(super::json::vector)
+        .ok_or(refused)?;
+    let norm = normal.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+    let distance = point
+        .into_iter()
+        .zip(origin)
+        .zip(normal)
+        .map(|((p, o), n)| (p - o) * (n / norm))
+        .sum::<f64>();
+    if !distance.is_finite() {
+        return Err("the position of its limiting vertex is not usable".into());
+    }
+    Ok(distance)
 }
 
 /// A resolved constructed plane, with axes expressed in the mapper's frame names.
@@ -540,7 +589,7 @@ pub(super) fn extrude_selected(
                 End::Amount(n) if n > 0.0 => Ok(blind(n)),
                 End::ThroughAll => Ok(through_all()),
                 End::Next => Ok(json!({"termination":{"kind":"through_next"}})),
-                _ => Err("this object span end is not supported yet".into()),
+                _ => Err("an extrude that starts at an offset on the same side as its end at a plane, vertex, or face is not supported yet".into()),
             };
         }
         let body = payload(limit);
@@ -620,7 +669,7 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
                 };
                 Ok(json!({"kind":"to_face","offset":offset}))
             }
-            _ => Err("this revolve limit is not supported yet".into()),
+            _ => Err(unsupported_end("a revolve", limit)),
         }
     };
     let start = span.get("start").ok_or("the span has no start")?;
@@ -703,6 +752,52 @@ mod tests {
         let span = json!({"kind":"symmetric","measure":"half",
                           "amount":{"kind":"literal","value":f64::MAX}});
         assert!(total(&span, &binder).unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn refused_ends_are_named_in_plain_words() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let amount = |v: f64| json!({"kind":"amount","value":{"kind":"literal","value":v}});
+        let origin = json!({"kind":"at_origin"});
+        let all = json!({"kind":"through_all"});
+        for (start, end, words) in [
+            (origin.clone(), json!({"kind":"last"}), "at the last face"),
+            (
+                origin.clone(),
+                json!({"kind":"unread"}),
+                "could not be read",
+            ),
+            (origin.clone(), origin.clone(), "has no length"),
+            (amount(-5.0), amount(-2.0), "its end is behind it"),
+            (amount(-5.0), all.clone(), "the whole part on the same side"),
+            (all, amount(-5.0), "the whole part on the same side"),
+        ] {
+            let span = json!({"kind":"between","start":start,"end":end});
+            let why = extrude(&span, &binder).unwrap_err();
+            assert!(why.contains(words) && !why.contains('_'), "{why}");
+        }
+        for (limit, words) in [("to_plane", "at a plane"), ("to_point", "at a vertex")] {
+            let span = json!({"kind":"between","start":origin,"end":{"kind":limit}});
+            let why = revolve(&span, &binder).unwrap_err();
+            assert!(why.contains(words) && !why.contains('_'), "{why}");
+        }
+    }
+
+    #[test]
+    fn two_amounts_against_the_direction_turn_the_sweep_around() {
+        // From 5 to 2 mm behind the sketch: a slab of 3 mm.
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let amount = |v: f64| json!({"kind":"amount","value":{"kind":"literal","value":v}});
+        let span = json!({"kind":"between","start":amount(5.0),"end":amount(-2.0)});
+        assert_eq!(
+            extrude(&span, &binder).unwrap(),
+            (
+                json!({"kind":"two_sided","first":blind(5.0),"second":blind(-2.0)}),
+                true
+            )
+        );
     }
 
     #[test]

@@ -1196,6 +1196,27 @@ pub(super) fn extrude(
         }
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
+    // Ends that a stored plane or vertex fixes become lengths before the span is read.
+    let frame = profile(operation.get("profile"), feature, plan, sketches)
+        .ok()
+        .and_then(|(sketch, _)| Some((sketches.origin(sketch)?, sketches.normal(sketch)?)));
+    let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
+        extent::faces(Some(selection), feature, plan)
+    })?;
+    let operation = match &fixed {
+        Some(fixed) => {
+            for (field, lost) in [
+                ("source_vertex_limit", fixed.vertex),
+                ("source_plane_limit", fixed.plane),
+            ] {
+                if lost {
+                    row.insert(field.to_owned(), json!(true));
+                }
+            }
+            &fixed.operation
+        }
+        None => operation,
+    };
     match operation.get("origin") {
         None => {}
         Some(origin) if kind(origin) == Some("profile_plane") => {

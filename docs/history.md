@@ -1008,6 +1008,15 @@ plane's stored position. The report then carries the Info code
 A plane whose position depends on the configuration still stops the history, and so does a
 plane with no stored position.
 
+The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
+any pair. When both are on the same side of the sketch, the extrusion becomes the slab between
+their stored positions. When one lies there and the other end runs to a face or through the
+whole part, the extrusion starts at that position. An end on the sketch plane leaves a
+one-sided extrusion. An extrusion to both sides that ends at a plane becomes a fixed length of
+twice the distance to the plane. The report says that these ends no longer follow the plane or
+vertex. A plane that isn't parallel to the sketch is not supported yet, and neither are two
+ends that give no length.
+
 ### Profiles from several whole sketches
 
 An extrude or a revolve can take two or more whole sketches as its profile. Dutchman writes
