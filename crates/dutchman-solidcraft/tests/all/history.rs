@@ -31761,6 +31761,11 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
 /// Synthetic SolidWorks mapper regressions: a 30 by 20 by 10 block, with
 /// either a centered outside cut or a hole starting three millimeters above it.
 fn solidworks_outside_datum_model(outside: bool) -> Model {
+    solidworks_datum_model(outside, 13.0, |_| {})
+}
+
+/// The same model with its hole's datum at `height` and `change` applied to the hole.
+fn solidworks_datum_model(outside: bool, height: f64, change: impl FnOnce(&mut Value)) -> Model {
     let mut model = holed_cube(4.0, directed_hole);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
@@ -31802,7 +31807,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
         datum["name"] = json!("Hole start plane");
         datum["ordinal"] = json!(3);
         datum["definition"]["value"] = json!({"kind":"datum_plane","value":{"frame":{
-            "origin":{"x":0.0,"y":0.0,"z":13.0},
+            "origin":{"x":0.0,"y":0.0,"z":height},
             "normal":{"x":0.0,"y":0.0,"z":1.0},
             "u_axis":{"x":1.0,"y":0.0,"z":0.0}
         }}});
@@ -31811,6 +31816,7 @@ fn solidworks_outside_datum_model(outside: bool) -> Model {
             json!({"kind":"blind","length":7.0});
         // This fixture measures a cylindrical bore with a flat floor.
         m["features"][3]["definition"]["value"]["value"]["bottom"] = json!({"kind":"flat"});
+        change(&mut m["features"][3]["definition"]["value"]["value"]);
         m["features"].as_array_mut().unwrap().insert(3, datum);
     }
     let ir = common::legacy::from_value(wire).unwrap();
@@ -31907,6 +31913,81 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
         assert_eq!(got.len(), 1);
         assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
     }
+}
+
+/// A pointed hole 7 mm deep from a datum 3 mm above the block goes 4 mm into it, plus its point.
+#[test]
+fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
+    let _integration_test = crate::parallel_test();
+    let model = solidworks_datum_model(false, 13.0, |hole| {
+        hole["bottom"] = json!({"kind": "angled", "included_angle": std::f64::consts::FRAC_PI_2,
+            "depth_to_tip": false});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let hole = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "hole")
+        .unwrap();
+    assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]));
+    assert!(hole.get("depth").is_none(), "{hole}");
+    let Some(cli) = datum_hole_cli() else { return };
+    let got = volumes(&cli, &written(&model).0);
+    let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+}
+
+/// SolidCraft cuts a counterbore from the face the hole enters: right when the datum lies on
+/// that face, too deep when it stands above it.
+#[test]
+fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = datum_hole_cli() else { return };
+    let counterbore = |hole: &mut Value| {
+        hole["shape"]["construction"]["value"]["kind"] =
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0});
+    };
+    let (bytes, report) = written(&solidworks_datum_model(false, 10.0, counterbore));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let got = volumes(&cli, &bytes);
+    let expected = 6000.0 - std::f64::consts::PI * (4.0 * 7.0 + (16.0 - 4.0) * 2.0);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+
+    let (_, report) = written(&solidworks_datum_model(false, 13.0, counterbore));
+    assert!(
+        hole_reason(&report)
+            .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// Holes that start on a datum keep their end position from SolidCraft 0.60 on.
+fn datum_hole_cli() -> Option<PathBuf> {
+    let cli = solidcraft()?;
+    let version = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: holes from a datum need SolidCraft 0.60.0 or newer");
+        return None;
+    }
+    Some(cli)
 }
 
 /// Synthetic CADIR: an unchanged captured box followed by an outward directed bore.
