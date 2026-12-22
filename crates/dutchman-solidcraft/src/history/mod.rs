@@ -3282,6 +3282,7 @@ pub(crate) fn prove_blends(
                                     && blend::chain_adds_edges(&selections, &before.bodies);
                                 let at = pending.feature.saturating_add(inserted);
                                 if pending.setback_corners {
+                                    blend::setback_sets_apart(&blends, index)?;
                                     let feature = history.features.get(at).ok_or(blend::SETBACK)?;
                                     setback_corner = blend::setback_corner(&selections, &before.bodies,
                                         feature.get("tangent_chain") != Some(&json!(false)))?;
@@ -3345,7 +3346,11 @@ pub(crate) fn prove_blends(
         });
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
         let proven = match proven {
-            Err(reason) if !pending.setback_corners && pending.face.is_none() && reason.starts_with(blend::UNPROVEN) => {
+            Err(reason)
+                if !pending.setback_corners
+                    && pending.face.is_none()
+                    && reason.starts_with(blend::UNPROVEN) =>
+            {
                 let at = pending.feature.saturating_add(inserted);
                 let bodies = replayed
                     .as_ref()
@@ -3399,14 +3404,24 @@ pub(crate) fn prove_blends(
         if let Ok(Proven::Bodies { added, .. }) = &proven {
             let at = pending.feature.saturating_add(inserted);
             if setback_corner {
-                setback_candidates.extend(history.features.iter().skip(at).take(added.saturating_add(1))
-                    .filter_map(|feature| feature.get("id").and_then(Value::as_u64)));
+                setback_candidates.extend(
+                    history
+                        .features
+                        .iter()
+                        .skip(at)
+                        .take(added.saturating_add(1))
+                        .filter_map(|feature| feature.get("id").and_then(Value::as_u64)),
+                );
             }
-            let last_set = blends.get(index.saturating_add(1))
+            let last_set = blends
+                .get(index.saturating_add(1))
                 .is_none_or(|next| next.outcome != pending.outcome);
             if last_set && !setback_candidates.is_empty() {
-                let id = history.features.get(at.saturating_add(*added))
-                    .and_then(|feature| feature.get("id")).and_then(Value::as_u64);
+                let id = history
+                    .features
+                    .get(at.saturating_add(*added))
+                    .and_then(|feature| feature.get("id"))
+                    .and_then(Value::as_u64);
                 let matched = id.and_then(|id| blend_result(history, id, &setback_candidates));
                 if let Some(note) = matched {
                     mapping.notes.push(Severity::Info, &pending.subject, note);
@@ -3453,7 +3468,9 @@ pub(crate) fn prove_blends(
                     chain_candidates.clear();
                 }
                 inserted = inserted.saturating_add(added);
-                if (added > 0 || changed || repaired || setback_corner) && index.saturating_add(1) < blends.len() {
+                if (added > 0 || changed || repaired || setback_corner)
+                    && index.saturating_add(1) < blends.len()
+                {
                     // Later blends must see all per-body operations, including earlier
                     // radius groups, as written. Their original last IDs remain rollback markers.
                     let remaining: Vec<u64> = after

@@ -1546,7 +1546,8 @@ fn blend(
         if let Some(style) = operation
             .get("corner_style")
             .filter(|style| !style.is_null())
-            .or_else(|| operation.pointer("/controls/corner_style")) {
+            .or_else(|| operation.pointer("/controls/corner_style"))
+        {
             normalized["corner_style"] = style.clone();
         }
         if let Some(flip) = flip {
@@ -2849,25 +2850,40 @@ mod blend_tests {
             let mut nested = operation.clone();
             nested.as_object_mut().unwrap().remove("corner_style");
             nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"setback"});
-            let (mapped, _) = blend("fillet", &nested, "blend", std::slice::from_ref(&state),
-                false, &Binder::new(&Value::Null)).unwrap();
+            let (mapped, _) = blend(
+                "fillet",
+                &nested,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
             assert_eq!(mapped, expected);
         }
         for location in ["", "/groups/0"] {
             let mut nested = legacy.clone();
             nested.as_object_mut().unwrap().remove("corner_style");
-            nested["groups"][0].as_object_mut().unwrap().remove("corner_style");
+            nested["groups"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("corner_style");
             nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"setback"});
-            let (mapped, _) = blend("fillet", &nested, "blend", std::slice::from_ref(&state),
-                false, &Binder::new(&Value::Null)).unwrap();
+            let (mapped, _) = blend(
+                "fillet",
+                &nested,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
             assert_eq!(mapped, expected);
         }
-        for (style, reason) in [
-            (
-                json!({"kind":"native","value":"synthetic"}),
-                "its corner style is not supported yet",
-            ),
-        ] {
+        for (style, reason) in [(
+            json!({"kind":"native","value":"synthetic"}),
+            "its corner style is not supported yet",
+        )] {
             operation["corner_style"] = style;
             assert_eq!(
                 blend(

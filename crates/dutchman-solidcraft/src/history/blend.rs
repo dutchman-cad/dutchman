@@ -2624,7 +2624,50 @@ fn walk_chain<'a>(
     true
 }
 
-pub(super) const SETBACK: &str = "setback fillet corners are not supported yet without a matching stored source body";
+pub(super) const SETBACK: &str =
+    "setback fillet corners are not supported yet without a matching stored source body";
+
+/// The sets of one source blend are written as one fillet each, so a corner whose edges are in
+/// different sets has no single fillet to set it back in: refuse it instead of rolling it.
+/// Judged on the source's own edges, as an earlier set moves the later ones' ends.
+pub(super) fn setback_sets_apart(blends: &[Pending], index: usize) -> Result<(), String> {
+    let Some(own) = blends.get(index) else {
+        return Err(SETBACK.to_owned());
+    };
+    let sets: Vec<&Pending> = blends
+        .iter()
+        .filter(|other| other.outcome == own.outcome)
+        .collect();
+    if sets.len() < 2 {
+        return Ok(());
+    }
+    // An edge known only by name or carrier states no ends, so where it meets the others is not known.
+    if sets
+        .iter()
+        .any(|set| !set.named_edges.is_empty() || !set.carriers.is_empty())
+    {
+        return Err(SETBACK.to_owned());
+    }
+    let meeting = |set: &Pending, vertex: V3| {
+        set.edges
+            .iter()
+            .filter(|edge| near(vertex, edge.ends.0) || near(vertex, edge.ends.1))
+            .count()
+    };
+    let shared = own.edges.iter().any(|edge| {
+        [edge.ends.0, edge.ends.1].into_iter().any(|vertex| {
+            let all: usize = sets.iter().map(|set| meeting(set, vertex)).sum();
+            all >= 3 && all > meeting(own, vertex)
+        })
+    });
+    if shared {
+        return Err(
+            "setback fillet corners between edges of different sizes are not supported yet"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
 
 /// Count distinct blended edges at each vertex, including tangent continuation.
 /// Failure to finish the bounded walk cannot prove that a corner has no effect.
@@ -2634,28 +2677,42 @@ pub(super) fn setback_corner(
     runs_on: bool,
 ) -> Result<bool, String> {
     for selection in selections {
-        let (_, edges) = bodies.iter().find(|(name, _)| *name == selection.body)
+        let (_, edges) = bodies
+            .iter()
+            .find(|(name, _)| *name == selection.body)
             .ok_or(SETBACK)?;
         let mut blended: Vec<&ReplayedEdge> = Vec::new();
-        for edge in edges.iter().filter(|edge| selection.points.iter().any(|point| {
-            if straight(edge) { on_segment(*point, (edge.start, edge.end)) }
-            else { near(*point, edge.mid) }
-        })) {
+        for edge in edges.iter().filter(|edge| {
+            selection.points.iter().any(|point| {
+                if straight(edge) {
+                    on_segment(*point, (edge.start, edge.end))
+                } else {
+                    near(*point, edge.mid)
+                }
+            })
+        }) {
             if !blended.iter().any(|other| std::ptr::eq(*other, edge)) {
                 blended.push(edge);
             }
-            if runs_on && !walk_chain(edge, edges, |other| {
-                if !blended.iter().any(|seen| std::ptr::eq(*seen, other)) {
-                    blended.push(other);
-                }
-                blended.len() <= LIMIT
-            }) {
+            if runs_on
+                && !walk_chain(edge, edges, |other| {
+                    if !blended.iter().any(|seen| std::ptr::eq(*seen, other)) {
+                        blended.push(other);
+                    }
+                    blended.len() <= LIMIT
+                })
+            {
                 return Err(SETBACK.to_owned());
             }
         }
         for edge in &blended {
             for vertex in [edge.start, edge.end] {
-                if blended.iter().filter(|other| near(vertex, other.start) || near(vertex, other.end)).count() >= 3 {
+                if blended
+                    .iter()
+                    .filter(|other| near(vertex, other.start) || near(vertex, other.end))
+                    .count()
+                    >= 3
+                {
                     return Ok(true);
                 }
             }
@@ -5102,13 +5159,20 @@ mod tests {
     #[test]
     fn setback_corners_count_picks_and_tangent_continuations() {
         let body = cube("Body", 0.0);
-        for (indices, expected) in [(vec![0], false), (vec![0, 11], false), (vec![0, 1, 2], true)] {
+        for (indices, expected) in [
+            (vec![0], false),
+            (vec![0, 11], false),
+            (vec![0, 1, 2], true),
+        ] {
             let selections = vec![super::Selection {
                 body: "Body".to_owned(),
                 points: indices.iter().map(|i| body.1[*i].mid).collect(),
             }];
             for runs_on in [false, true] {
-                assert_eq!(super::setback_corner(&selections, std::slice::from_ref(&body), runs_on), Ok(expected));
+                assert_eq!(
+                    super::setback_corner(&selections, std::slice::from_ref(&body), runs_on),
+                    Ok(expected)
+                );
             }
         }
         // Two picks: a remote straight seed and the upright at the origin. The seed's
@@ -5124,8 +5188,38 @@ mod tests {
             points: vec![edges[0].mid, edges[1].mid],
         }];
         let bodies = vec![("Body".to_owned(), edges)];
-        assert_eq!(super::setback_corner(&selections, &bodies, false), Ok(false));
+        assert_eq!(
+            super::setback_corner(&selections, &bodies, false),
+            Ok(false)
+        );
         assert_eq!(super::setback_corner(&selections, &bodies, true), Ok(true));
+    }
+
+    #[test]
+    fn a_setback_corner_between_two_sets_is_refused() {
+        // Three edges at the block's corner in two sets of different sizes, then the third set
+        // moved to an edge away from it, then to another source blend.
+        let body = cube("Body", 0.0);
+        let input = |index: usize| {
+            let edge = &body.1[index];
+            super::Input {
+                point: edge.mid,
+                ends: (edge.start, edge.end),
+                tangent: super::unit(super::sub(edge.end, edge.start)).unwrap(),
+                length: edge.length,
+                straight: true,
+                circle: None,
+            }
+        };
+        let two = proof(vec![input(0), input(1)]);
+        let meets = proof(vec![input(2)]);
+        assert!(super::setback_sets_apart(&[two.clone(), meets.clone()], 0).is_err());
+        assert!(super::setback_sets_apart(&[two.clone(), meets.clone()], 1).is_err());
+        let away = proof(vec![input(11)]);
+        assert_eq!(super::setback_sets_apart(&[two.clone(), away], 0), Ok(()));
+        let mut other = meets;
+        other.outcome = 1;
+        assert_eq!(super::setback_sets_apart(&[two, other], 0), Ok(()));
     }
 
     #[test]
@@ -5134,34 +5228,50 @@ mod tests {
             for count in [1, 2, 3] {
                 for matched in [false, true] {
                     let body = cube("Body", 0.0);
-                    let indices = if count == 2 { vec![0, 11] } else { (0..count).collect() };
-                    let inputs = indices.iter().map(|index| &body.1[*index]).map(|edge| super::Input {
-                        point: edge.mid,
-                        ends: (edge.start, edge.end),
-                        tangent: super::unit(super::sub(edge.end, edge.start)).unwrap(),
-                        length: edge.length,
-                        straight: true,
-                        circle: None,
-                    }).collect();
+                    let indices = if count == 2 {
+                        vec![0, 11]
+                    } else {
+                        (0..count).collect()
+                    };
+                    let inputs = indices
+                        .iter()
+                        .map(|index| &body.1[*index])
+                        .map(|edge| super::Input {
+                            point: edge.mid,
+                            ends: (edge.start, edge.end),
+                            tangent: super::unit(super::sub(edge.end, edge.start)).unwrap(),
+                            length: edge.length,
+                            straight: true,
+                            circle: None,
+                        })
+                        .collect();
                     let mut pending = proof(inputs);
                     pending.feature = 1;
                     pending.setback_corners = true;
                     let history = super::super::History {
-                        features: vec![json!({"id":1,"type":"extrude"}),
-                            json!({"id":2,"type":kind,"radius":"2 mm","style":{"type":"constant"}})],
+                        features: vec![
+                            json!({"id":1,"type":"extrude"}),
+                            json!({"id":2,"type":kind,"radius":"2 mm","style":{"type":"constant"}}),
+                        ],
                         blends: vec![pending],
                         ..Default::default()
                     };
                     let mut mapping = super::super::Mapping {
-                        notes: Default::default(), result: Ok(history), features: Vec::new(),
-                        references: Default::default(), keep_sketches: false,
+                        notes: Default::default(),
+                        result: Ok(history),
+                        features: Vec::new(),
+                        references: Default::default(),
+                        keep_sketches: false,
                     };
                     let mut calls = 0;
                     super::super::prove_blends(
                         &mut mapping,
-                        |_, _, _| Ok(vec![Ok(crate::verify::Replay {
-                            bodies: vec![body.clone()], faces: Vec::new(),
-                        })]),
+                        |_, _, _| {
+                            Ok(vec![Ok(crate::verify::Replay {
+                                bodies: vec![body.clone()],
+                                faces: Vec::new(),
+                            })])
+                        },
                         |_, _| super::super::infer::Fit::Unknown,
                         |_, _, _, _| Ok(super::super::infer::Fit::Unknown),
                         |history, id, candidates| {
