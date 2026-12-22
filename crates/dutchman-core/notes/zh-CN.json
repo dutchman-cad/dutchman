@@ -100,7 +100,7 @@
     "text": "暂不支持未解析的边引用：cadmpeg 未能将它解析为模型边"
   },
   "reason.historical_edge": {
-    "source": "a edge from an earlier history state is not supported yet",
+    "source": "an edge from an earlier history state is not supported yet",
     "text": "暂不支持来自较早历史状态的边"
   },
   "reason.after_first_blocker": {
@@ -281,11 +281,11 @@
   },
   "linked.one": {
     "source": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
-    "text": "此文件不包含 1 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边。"
+    "text": "此文件不包含 1 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边。"
   },
   "linked.many": {
     "source": "{count} linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
-    "text": "此文件不包含 {count} 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边。"
+    "text": "此文件不包含 {count} 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边。"
   },
   "linked.missing": {
     "source": "Missing: {names}",
@@ -307,89 +307,157 @@
     "source": "This file already had errors in FreeCAD before converting: {names} (fix them in FreeCAD for a full conversion).",
     "text": "此文件在转换前已在 FreeCAD 中存在错误：{names}（请在 FreeCAD 中修复后再进行完整转换）。"
   },
-  "geometry.the_part": {
-    "source": "the part",
-    "text": "（未命名零件）"
+  "report.more_parts_one": {
+    "source": "1 more part is incomplete.",
+    "text": "另有 1 个零件不完整。"
+  },
+  "report.more_parts_many": {
+    "source": "{count} more parts are incomplete.",
+    "text": "另有 {count} 个零件不完整。"
+  },
+  "report.solids_left_out_one": {
+    "source": "1 solid is left out; the report names it.",
+    "text": "1 个实体已略去；报告中列出了它。"
+  },
+  "report.solids_left_out_many": {
+    "source": "{count} solids are left out; the report names them.",
+    "text": "{count} 个实体已略去；报告中列出了它们。"
+  },
+  "report.parts_left_out_one": {
+    "source": "1 part is left out; the report says why.",
+    "text": "1 个零件已略去；报告中说明了原因。"
+  },
+  "report.parts_left_out_many": {
+    "source": "{count} parts are left out; the report says why.",
+    "text": "{count} 个零件已略去；报告中说明了原因。"
   },
   "geometry.body_missing": {
-    "source": "a body is missing from {name}",
-    "text": "{name} 缺少一个实体"
+    "source": "a body is missing from {part}",
+    "text": "{part} 缺少一个实体"
+  },
+  "geometry.body_missing_unnamed": {
+    "source": "a body is missing from the part",
+    "text": "该零件缺少一个实体"
   },
   "geometry.bodies_missing_one": {
-    "source": "{missing} of {total} bodies is missing from {name}",
-    "text": "{name} 缺少实体：共 {total} 个，缺 {missing} 个"
+    "source": "{missing} of {total} bodies is missing from {part}",
+    "text": "{part} 缺少实体：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.bodies_missing_one_unnamed": {
+    "source": "{missing} of {total} bodies is missing from the part",
+    "text": "该零件缺少实体：共 {total} 个，缺 {missing} 个"
   },
   "geometry.bodies_missing_many": {
-    "source": "{missing} of {total} bodies are missing from {name}",
-    "text": "{name} 缺少实体：共 {total} 个，缺 {missing} 个"
+    "source": "{missing} of {total} bodies are missing from {part}",
+    "text": "{part} 缺少实体：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.bodies_missing_many_unnamed": {
+    "source": "{missing} of {total} bodies are missing from the part",
+    "text": "该零件缺少实体：共 {total} 个，缺 {missing} 个"
   },
   "geometry.faces_missing_from_one": {
-    "source": "{missing} of {total} faces is missing from {name}",
-    "text": "{name} 缺少面：共 {total} 个，缺 {missing} 个"
+    "source": "{missing} of {total} faces is missing from {part}",
+    "text": "{part} 缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_from_one_unnamed": {
+    "source": "{missing} of {total} faces is missing from the part",
+    "text": "该零件缺少面：共 {total} 个，缺 {missing} 个"
   },
   "geometry.faces_missing_one": {
     "source": "{missing} of {total} faces is missing",
     "text": "缺少面：共 {total} 个，缺 {missing} 个"
   },
   "geometry.faces_missing_from_many": {
-    "source": "{missing} of {total} faces are missing from {name}",
-    "text": "{name} 缺少面：共 {total} 个，缺 {missing} 个"
+    "source": "{missing} of {total} faces are missing from {part}",
+    "text": "{part} 缺少面：共 {total} 个，缺 {missing} 个"
+  },
+  "geometry.faces_missing_from_many_unnamed": {
+    "source": "{missing} of {total} faces are missing from the part",
+    "text": "该零件缺少面：共 {total} 个，缺 {missing} 个"
   },
   "geometry.faces_missing_many": {
     "source": "{missing} of {total} faces are missing",
     "text": "缺少面：共 {total} 个，缺 {missing} 个"
   },
   "geometry.edge_unread_of": {
-    "source": "1 edge of {name} is incomplete: we can't read its curve yet",
-    "text": "{name} 有 1 条边不完整：我们暂时无法读取其曲线"
+    "source": "1 edge of {part} is incomplete: we can't read its curve yet",
+    "text": "{part} 有 1 条边不完整：我们暂时无法读取其曲线"
+  },
+  "geometry.edge_unread_of_unnamed": {
+    "source": "1 edge of the part is incomplete: we can't read its curve yet",
+    "text": "该零件有 1 条边不完整：我们暂时无法读取其曲线"
   },
   "geometry.edge_unread": {
     "source": "1 edge is incomplete: we can't read its curve yet",
     "text": "1 条边不完整：我们暂时无法读取其曲线"
   },
   "geometry.edges_unread_of": {
-    "source": "{count} edges of {name} are incomplete: we can't read their curves yet",
-    "text": "{name} 有 {count} 条边不完整：我们暂时无法读取它们的曲线"
+    "source": "{count} edges of {part} are incomplete: we can't read their curves yet",
+    "text": "{part} 有 {count} 条边不完整：我们暂时无法读取它们的曲线"
+  },
+  "geometry.edges_unread_of_unnamed": {
+    "source": "{count} edges of the part are incomplete: we can't read their curves yet",
+    "text": "该零件有 {count} 条边不完整：我们暂时无法读取它们的曲线"
   },
   "geometry.edges_unread": {
     "source": "{count} edges are incomplete: we can't read their curves yet",
     "text": "{count} 条边不完整：我们暂时无法读取它们的曲线"
   },
   "geometry.open_surface": {
-    "source": "{name} opens as an open surface, not a solid",
-    "text": "{name} 打开后是开放曲面，而不是实体"
+    "source": "{part} opens as an open surface, not a solid",
+    "text": "{part} 打开后是开放曲面，而不是实体"
+  },
+  "geometry.open_surface_unnamed": {
+    "source": "the part opens as an open surface, not a solid",
+    "text": "该零件打开后是开放曲面，而不是实体"
   },
   "geometry.open_surface_it": {
     "source": "it opens as an open surface, not a solid",
     "text": "它打开后是开放曲面，而不是实体"
   },
   "geometry.open_solids_in_one": {
-    "source": "{missing} of {total} solids in {name} opens as an open surface",
-    "text": "{name} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+    "source": "{missing} of {total} solids in {part} opens as an open surface",
+    "text": "{part} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.open_solids_in_one_unnamed": {
+    "source": "{missing} of {total} solids in the part opens as an open surface",
+    "text": "该零件的 {total} 个实体中有 {missing} 个打开后是开放曲面"
   },
   "geometry.open_solids_one": {
     "source": "{missing} of its {total} solids opens as an open surface",
     "text": "它的 {total} 个实体中有 {missing} 个打开后是开放曲面"
   },
   "geometry.open_solids_in_many": {
-    "source": "{missing} of {total} solids in {name} open as open surfaces",
-    "text": "{name} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+    "source": "{missing} of {total} solids in {part} open as open surfaces",
+    "text": "{part} 的 {total} 个实体中有 {missing} 个打开后是开放曲面"
+  },
+  "geometry.open_solids_in_many_unnamed": {
+    "source": "{missing} of {total} solids in the part open as open surfaces",
+    "text": "该零件的 {total} 个实体中有 {missing} 个打开后是开放曲面"
   },
   "geometry.open_solids_many": {
     "source": "{missing} of its {total} solids open as open surfaces",
     "text": "它的 {total} 个实体中有 {missing} 个打开后是开放曲面"
   },
   "geometry.no_volume": {
-    "source": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
-    "text": "SolidCraft 无法测量 {name} 的体积，因此它不是完整的实体"
+    "source": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid",
+    "text": "SolidCraft 无法测量 {part} 的体积，因此它不是完整的实体"
+  },
+  "geometry.no_volume_unnamed": {
+    "source": "SolidCraft can't measure a volume for the part, so it isn't a complete solid",
+    "text": "SolidCraft 无法测量该零件的体积，因此它不是完整的实体"
   },
   "geometry.no_volume_it": {
     "source": "SolidCraft can't measure its volume",
     "text": "SolidCraft 无法测量它的体积"
   },
   "geometry.no_volume_in": {
-    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
-    "text": "SolidCraft 无法测量 {name} 的 {total} 个实体中 {missing} 个的体积"
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {part}",
+    "text": "SolidCraft 无法测量 {part} 的 {total} 个实体中 {missing} 个的体积"
+  },
+  "geometry.no_volume_in_unnamed": {
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in the part",
+    "text": "SolidCraft 无法测量该零件的 {total} 个实体中 {missing} 个的体积"
   },
   "geometry.no_volume_of_its": {
     "source": "SolidCraft can't measure a volume for {missing} of its {total} solids",
@@ -449,19 +517,19 @@
   },
   "linked.why_one": {
     "source": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
-    "text": "此文件不包含 1 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边"
+    "text": "此文件不包含 1 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边"
   },
   "linked.why_one_named": {
     "source": "1 linked component isn't in this file ({names}). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
-    "text": "此文件不包含 1 个链接的元件（{names}）。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边"
+    "text": "此文件不包含 1 个链接的元件（{names}）。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边"
   },
   "linked.why_many": {
     "source": "{count} linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
-    "text": "此文件不包含 {count} 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边"
+    "text": "此文件不包含 {count} 个链接的元件。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边"
   },
   "linked.why_many_named": {
     "source": "{count} linked components aren't in this file ({names}). In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
-    "text": "此文件不包含 {count} 个链接的元件（{names}）。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在它旁边"
+    "text": "此文件不包含 {count} 个链接的元件（{names}）。请在 Fusion 中将装配体导出为 .f3z，或将链接设计的 .f3d 文件放在此文件旁边"
   },
   "assembly.no_joints": {
     "source": "{components}, no joints",
@@ -489,7 +557,7 @@
   },
   "assembly.placed_empty": {
     "source": "{components}; {empty} placed empty",
-    "text": "{components}；放置为空 {empty} 个"
+    "text": "{components}；{empty} 个放置后为空"
   },
   "subject.history": {
     "source": "history",

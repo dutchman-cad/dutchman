@@ -473,6 +473,9 @@ jobs:
           shared-key: clippy-linux-debug
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # This job has the pinned cadmpeg, which the translated notes are checked against.
+      - name: Check the translated notes against cadmpeg
+        run: python3 scripts/check-note-text.py --require-cadmpeg
 
   # The plugin build: the core libraries must keep compiling for WebAssembly, so a native-only
   # change (a thread, a process, a platform call) fails here instead of in the plugin.

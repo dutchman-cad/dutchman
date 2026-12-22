@@ -103,7 +103,7 @@
   "reason.historical_body": {
     "text": "a body from an earlier history state is not supported yet",
     "file": "crates/dutchman-solidcraft/src/history/mod.rs",
-    "anchor": "a {noun} from an earlier history state is not supported yet"
+    "anchor": "{a} {noun} from an earlier history state is not supported yet"
   },
   "reason.native_face": {
     "text": "a native face reference is not supported yet: cadmpeg does not resolve it to a model face",
@@ -118,7 +118,7 @@
   "reason.historical_face": {
     "text": "a face from an earlier history state is not supported yet",
     "file": "crates/dutchman-solidcraft/src/history/mod.rs",
-    "anchor": "a {noun} from an earlier history state is not supported yet"
+    "anchor": "{a} {noun} from an earlier history state is not supported yet"
   },
   "reason.native_edge": {
     "text": "a native edge reference is not supported yet: cadmpeg does not resolve it to a model edge",
@@ -131,9 +131,9 @@
     "anchor": "an unresolved {noun} reference is not supported yet: cadmpeg did not resolve it to a model {noun}"
   },
   "reason.historical_edge": {
-    "text": "a edge from an earlier history state is not supported yet",
+    "text": "an edge from an earlier history state is not supported yet",
     "file": "crates/dutchman-solidcraft/src/history/mod.rs",
-    "anchor": "a {noun} from an earlier history state is not supported yet"
+    "anchor": "{a} {noun} from an earlier history state is not supported yet"
   },
   "reason.after_first_blocker": {
     "text": "after the first blocking feature; kept in the imported final shape",
@@ -357,6 +357,7 @@
   },
   "parts.names_more": {
     "text": "{names}, and {count} more",
+    "nested": true,
     "file": "crates/dutchman/src/present.rs",
     "anchor": "{} more"
   },
@@ -377,16 +378,19 @@
   },
   "linked.and_more": {
     "text": "{names} … and {count} more",
+    "nested": true,
     "file": "crates/dutchman/src/present.rs",
     "anchor": " … and {remaining} more"
   },
   "linked.and_more_designs": {
     "text": "{names} … and at least {count} more designs",
+    "nested": true,
     "file": "crates/dutchman/src/present.rs",
     "anchor": " … and at least {remaining} more designs"
   },
   "linked.maybe_more": {
     "text": "{names} … (more designs may be missing)",
+    "nested": true,
     "file": "crates/dutchman/src/present.rs",
     "anchor": " … (more designs may be missing)"
   },
@@ -395,31 +399,80 @@
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "This file already had errors in FreeCAD before converting: {list} (fix them in FreeCAD for a full conversion)."
   },
-  "geometry.the_part": {
-    "text": "the part",
+  "report.more_parts_one": {
+    "text": "1 more part is incomplete.",
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "the part"
+    "anchor": "1 more part is incomplete."
+  },
+  "report.more_parts_many": {
+    "text": "{count} more parts are incomplete.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{n} more parts are incomplete."
+  },
+  "report.solids_left_out_one": {
+    "text": "1 solid is left out; the report names it.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "1 solid is left out; the report names it."
+  },
+  "report.solids_left_out_many": {
+    "text": "{count} solids are left out; the report names them.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{n} solids are left out; the report names them."
+  },
+  "report.parts_left_out_one": {
+    "text": "1 part is left out; the report says why.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "1 part is left out; the report says why."
+  },
+  "report.parts_left_out_many": {
+    "text": "{count} parts are left out; the report says why.",
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{n} parts are left out; the report says why."
   },
   "geometry.body_missing": {
-    "text": "a body is missing from {name}",
+    "text": "a body is missing from {part}",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "a body is missing from {name}"
+    "anchor": "a body is missing from {part}"
+  },
+  "geometry.body_missing_unnamed": {
+    "text": "a body is missing from the part",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "a body is missing from {part}"
   },
   "geometry.bodies_missing_one": {
-    "text": "{missing} of {total} bodies is missing from {name}",
+    "text": "{missing} of {total} bodies is missing from {part}",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "{} of {} bodies {} missing from {name}"
+    "anchor": "{} of {} bodies {} missing from {part}"
+  },
+  "geometry.bodies_missing_one_unnamed": {
+    "text": "{missing} of {total} bodies is missing from the part",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} of {} bodies {} missing from {part}"
   },
   "geometry.bodies_missing_many": {
-    "text": "{missing} of {total} bodies are missing from {name}",
+    "text": "{missing} of {total} bodies are missing from {part}",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "{} of {} bodies {} missing from {name}"
+    "anchor": "{} of {} bodies {} missing from {part}"
+  },
+  "geometry.bodies_missing_many_unnamed": {
+    "text": "{missing} of {total} bodies are missing from the part",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} of {} bodies {} missing from {part}"
   },
   "geometry.faces_missing_from_one": {
-    "text": "{missing} of {total} faces is missing from {name}",
+    "text": "{missing} of {total} faces is missing from {part}",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} of {} faces {} missing{from}"
+  },
+  "geometry.faces_missing_from_one_unnamed": {
+    "text": "{missing} of {total} faces is missing from the part",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} of {} faces {} missing{from}"
@@ -431,7 +484,13 @@
     "anchor": "{} of {} faces {} missing{from}"
   },
   "geometry.faces_missing_from_many": {
-    "text": "{missing} of {total} faces are missing from {name}",
+    "text": "{missing} of {total} faces are missing from {part}",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} of {} faces {} missing{from}"
+  },
+  "geometry.faces_missing_from_many_unnamed": {
+    "text": "{missing} of {total} faces are missing from the part",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} of {} faces {} missing{from}"
@@ -443,7 +502,13 @@
     "anchor": "{} of {} faces {} missing{from}"
   },
   "geometry.edge_unread_of": {
-    "text": "1 edge of {name} is incomplete: we can't read its curve yet",
+    "text": "1 edge of {part} is incomplete: we can't read its curve yet",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
+  },
+  "geometry.edge_unread_of_unnamed": {
+    "text": "1 edge of the part is incomplete: we can't read its curve yet",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
@@ -455,7 +520,13 @@
     "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
   },
   "geometry.edges_unread_of": {
-    "text": "{count} edges of {name} are incomplete: we can't read their curves yet",
+    "text": "{count} edges of {part} are incomplete: we can't read their curves yet",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
+  },
+  "geometry.edges_unread_of_unnamed": {
+    "text": "{count} edges of the part are incomplete: we can't read their curves yet",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
@@ -467,10 +538,16 @@
     "anchor": "{} {edges}{of} {} incomplete: we can't read {curves} yet"
   },
   "geometry.open_surface": {
-    "text": "{name} opens as an open surface, not a solid",
+    "text": "{part} opens as an open surface, not a solid",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "{name} opens as an open surface, not a solid"
+    "anchor": "{part} opens as an open surface, not a solid"
+  },
+  "geometry.open_surface_unnamed": {
+    "text": "the part opens as an open surface, not a solid",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{part} opens as an open surface, not a solid"
   },
   "geometry.open_surface_it": {
     "text": "it opens as an open surface, not a solid",
@@ -479,7 +556,13 @@
     "anchor": "it opens as an open surface, not a solid"
   },
   "geometry.open_solids_in_one": {
-    "text": "{missing} of {total} solids in {name} opens as an open surface",
+    "text": "{missing} of {total} solids in {part} opens as an open surface",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} {of} {} solids{within} {opens}"
+  },
+  "geometry.open_solids_in_one_unnamed": {
+    "text": "{missing} of {total} solids in the part opens as an open surface",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} {of} {} solids{within} {opens}"
@@ -491,7 +574,13 @@
     "anchor": "{} {of} {} solids{within} {opens}"
   },
   "geometry.open_solids_in_many": {
-    "text": "{missing} of {total} solids in {name} open as open surfaces",
+    "text": "{missing} of {total} solids in {part} open as open surfaces",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "{} {of} {} solids{within} {opens}"
+  },
+  "geometry.open_solids_in_many_unnamed": {
+    "text": "{missing} of {total} solids in the part open as open surfaces",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "{} {of} {} solids{within} {opens}"
@@ -503,10 +592,16 @@
     "anchor": "{} {of} {} solids{within} {opens}"
   },
   "geometry.no_volume": {
-    "text": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
+    "text": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
-    "anchor": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid"
+    "anchor": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid"
+  },
+  "geometry.no_volume_unnamed": {
+    "text": "SolidCraft can't measure a volume for the part, so it isn't a complete solid",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid"
   },
   "geometry.no_volume_it": {
     "text": "SolidCraft can't measure its volume",
@@ -515,7 +610,13 @@
     "anchor": "SolidCraft can't measure its volume"
   },
   "geometry.no_volume_in": {
-    "text": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
+    "text": "SolidCraft can't measure a volume for {missing} of the {total} solids in {part}",
+    "clause": true,
+    "file": "crates/dutchman-core/src/report.rs",
+    "anchor": "SolidCraft can't measure a volume for {} {of} {} solids{within}"
+  },
+  "geometry.no_volume_in_unnamed": {
+    "text": "SolidCraft can't measure a volume for {missing} of the {total} solids in the part",
     "clause": true,
     "file": "crates/dutchman-core/src/report.rs",
     "anchor": "SolidCraft can't measure a volume for {} {of} {} solids{within}"
@@ -627,21 +728,25 @@
   },
   "assembly.one_component": {
     "text": "1 component",
+    "nested": true,
     "file": "crates/dutchman/src/json.rs",
     "anchor": "{placed} component{}"
   },
   "assembly.components": {
     "text": "{count} components",
+    "nested": true,
     "file": "crates/dutchman/src/json.rs",
     "anchor": "{placed} component{}"
   },
   "assembly.placed": {
     "text": "{placed} of {total} components placed",
+    "nested": true,
     "file": "crates/dutchman/src/json.rs",
     "anchor": "{placed} of {placements} components placed"
   },
   "assembly.placed_empty": {
     "text": "{components}; {empty} placed empty",
+    "nested": true,
     "file": "crates/dutchman/src/json.rs",
     "anchor": "; {empty} placed empty"
   },

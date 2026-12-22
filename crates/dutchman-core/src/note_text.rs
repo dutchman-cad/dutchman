@@ -4,7 +4,8 @@
 //! keep it that way. A front end showing another language looks the sentence up here: each
 //! entry of `notes/en.json` is one English template with `{name}` placeholders, and
 //! `notes/<tag>.json` holds its translation. A note is translated only when a whole template
-//! matches it, so a reworded or new note stays in English until its entry follows.
+//! matches it and every placeholder's value is of that placeholder's kind, so a reworded note,
+//! a new one, or a doubtful match stays in English.
 //! `scripts/check-note-text.py` checks every entry against the code that writes the note.
 
 use std::sync::OnceLock;
@@ -56,6 +57,8 @@ struct Entry {
     code: Option<String>,
     /// One clause of a sentence whose clauses are joined with "; ".
     clause: bool,
+    /// A fragment that only stands as the value of another entry's placeholder.
+    nested: bool,
     english: String,
     text: String,
 }
@@ -85,6 +88,7 @@ fn load(catalog: &str) -> Vec<Entry> {
             Some(Entry {
                 code: item.get("code").and_then(Value::as_str).map(str::to_owned),
                 clause: item.get("clause").and_then(Value::as_bool) == Some(true),
+                nested: item.get("nested").and_then(Value::as_bool) == Some(true),
                 english: source.to_owned(),
                 text: translation.get("text")?.as_str()?.to_owned(),
             })
@@ -116,7 +120,14 @@ pub fn note_subject(language: NoteLanguage, subject: &str) -> String {
     if let Some(translated) = translate(language, None, subject, 0) {
         return translated;
     }
-    if let Some((part, last)) = subject.rsplit_once(": ") {
+    // The longest tail first: a name may hold ": " itself, so never split inside quotes.
+    for (at, _) in subject.match_indices(": ") {
+        let (Some(part), Some(last)) = (subject.get(..at), subject.get(at + 2..)) else {
+            continue;
+        };
+        if !quotes_pair(part) {
+            continue;
+        }
         if let Some(translated) = translate(language, None, last, 0) {
             return format!("{part}{}{translated}", language.colon());
         }
@@ -138,6 +149,7 @@ fn translate(
         .iter()
         .filter(|entry| {
             !entry.clause
+                && (depth > 0 || !entry.nested)
                 && (code.is_none() || entry.code.is_none() || entry.code.as_deref() == code)
         })
         .find_map(|entry| {
@@ -164,6 +176,7 @@ fn clauses(language: NoteLanguage, message: &str, depth: usize) -> Option<String
     }
     let (join, stop) = match language {
         NoteLanguage::ZhCn => ("\u{ff1b}", "\u{3002}"),
+        NoteLanguage::Fr => ("\u{a0}; ", "."),
         _ => ("; ", "."),
     };
     Some(format!("{}{stop}", said.join(join)))
@@ -197,15 +210,90 @@ fn captures<'t, 'm>(template: &'t str, message: &'m str) -> Option<Vec<(&'t str,
         .then_some(values)
 }
 
-/// Whether `value` is the kind of thing the placeholder `name` stands for.
+/// Whether `value` is the kind of thing the placeholder `name` stands for. A template is
+/// only an instance when every value is, so a name the template does not expect cannot take
+/// the next sentence with it.
 fn fits(name: &str, value: &str) -> bool {
-    match name {
-        "count" | "missing" | "total" | "rebuilt" | "placed" | "empty" => {
-            !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-        }
-        "kind" | "version" => !value.is_empty() && !value.contains(char::is_whitespace),
-        _ => !value.is_empty(),
+    if value.is_empty() || value.contains('\n') {
+        return false;
     }
+    // One sentence or one name: no sentence break and no second clause.
+    let single = !value.contains(". ") && !value.contains("; ");
+    match name {
+        "count" | "missing" | "total" | "rebuilt" | "placed" | "empty" => digits(value),
+        "version" => value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.'),
+        // A region, shell, or face number or id.
+        "region" | "shell" | "face" => !value.contains(char::is_whitespace),
+        // A feature kind, never a pronoun.
+        "kind" => {
+            !matches!(value, "it" | "this" | "that")
+                && value
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
+        }
+        // A direction, as `[0.0, 0.0, 1.0]`.
+        "front" | "up" => value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .is_some_and(|inside| inside.chars().all(|c| "0123456789.-+, e".contains(c))),
+        // Joint kinds, as `5 revolute, 1 rigid`.
+        "kinds" => value.split(", ").all(|item| {
+            item.split_once(' ').is_some_and(|(count, kind)| {
+                digits(count)
+                    && !kind.is_empty()
+                    && kind
+                        .chars()
+                        .all(|c| c.is_ascii_alphabetic() || " _-".contains(c))
+            })
+        }),
+        // A name the template puts quotes around.
+        "name" => !value.contains('"'),
+        // One part's name with its quotes.
+        "part" => value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .is_some_and(|inside| !inside.is_empty() && !inside.contains('"')),
+        "what" => single,
+        "file" => single && !value.contains(": "),
+        "path" => ![
+            " its Inventor project file names",
+            " folder given",
+            " folders given",
+            "(the search stopped",
+        ]
+        .iter()
+        .any(|suffix| value.contains(suffix)),
+        "names" => single,
+        "components" => component_count(value),
+        "reason" | "why" => quotes_pair(value),
+        _ => false,
+    }
+}
+
+fn digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn quotes_pair(value: &str) -> bool {
+    value.matches('"').count().is_multiple_of(2)
+}
+
+/// The start of an assembly line: `6 components` or `18 of 20 components placed`, with
+/// `; 2 placed empty` when some were.
+fn component_count(value: &str) -> bool {
+    let (head, empty) = match value.split_once("; ") {
+        Some((head, tail)) => (head, tail.strip_suffix(" placed empty")),
+        None => (value, Some("0")),
+    };
+    let counted = head == "1 component"
+        || head.strip_suffix(" components").is_some_and(digits)
+        || head
+            .strip_suffix(" components placed")
+            .and_then(|counts| counts.split_once(" of "))
+            .is_some_and(|(placed, total)| digits(placed) && digits(total));
+    counted && empty.is_some_and(digits)
 }
 
 /// Fills `text` with the values, each once: a name holding braces is shown as it is.
@@ -223,12 +311,11 @@ fn fill(language: NoteLanguage, text: &str, values: &[(&str, &str)], depth: usiz
             rest = after;
             continue;
         };
-        // Reasons are sentences of their own; "the part" is what an unnamed part is called.
+        // Reasons, lists, and counts of components are texts with entries of their own.
         let translated = match name {
             "reason" | "why" | "names" | "components" => {
                 translate(language, None, value, depth + 1)
             }
-            "name" if value == "the part" => translate(language, None, value, depth + 1),
             _ => None,
         };
         let value = translated.as_deref().unwrap_or(value);
@@ -343,12 +430,126 @@ mod tests {
         };
         assert_eq!(
             note_message(NoteLanguage::De, None, &part.message()).unwrap(),
-            "2 von 8 Flächen fehlen in (unbenanntes Teil); 1 Kante ist unvollständig: Wir können ihre Kurve \
+            "2 von 8 Flächen fehlen im Teil; 1 Kante ist unvollständig: Wir können ihre Kurve \
              noch nicht lesen; SolidCraft hat das Ergebnis nicht geprüft."
         );
         // One clause without an entry leaves the whole sentence in English.
         let unknown = "a body is missing from \"A\"; something new.";
         assert_eq!(note_message(NoteLanguage::De, None, unknown), None);
+    }
+
+    #[test]
+    fn a_count_never_moves_to_another_part() {
+        let joined = "2 of 8 faces are missing from \"Lid\". 1 of 4 faces is missing from \
+                      \"Base\".";
+        for language in NoteLanguage::ALL {
+            assert_eq!(note_message(language, None, joined), None, "{language:?}");
+        }
+        for one in joined.split_inclusive("\". ") {
+            assert!(note_message(NoteLanguage::Fr, None, one.trim_end()).is_some());
+        }
+    }
+
+    #[test]
+    fn a_doubtful_value_keeps_the_whole_sentence_in_english() {
+        for doubtful in [
+            // A fragment on its own.
+            "three holes, and 2 more",
+            "1 component",
+            // Not a count of components.
+            "The lid was checked, no joints",
+            // A suffix of the search, not part of the folder's name.
+            "not found at its stored path or in the project folder /a, the folder its Inventor \
+             project file names",
+            // A quoted name holding the separator.
+            "feature \"a\": b\": loft is not mapped yet",
+            "it is not mapped yet",
+        ] {
+            assert_eq!(
+                note_message(NoteLanguage::De, None, doubtful),
+                None,
+                "{doubtful}"
+            );
+        }
+        assert!(note_message(NoteLanguage::De, None, "3 components, no joints").is_some());
+        assert_eq!(
+            note_subject(NoteLanguage::De, "pin.ipt: feature \"a: b\""),
+            "pin.ipt: Feature „a: b“"
+        );
+    }
+
+    /// A value of the kind each placeholder takes.
+    fn example(name: &str) -> &'static str {
+        match name {
+            "count" | "missing" | "total" | "rebuilt" | "placed" | "empty" => "1",
+            "version" => "0.69.1",
+            "region" | "shell" | "face" => "7",
+            "kind" => "loft",
+            "front" | "up" => "[0.0, 0.0, 1.0]",
+            "kinds" => "1 rigid",
+            "part" => "\"Lid\"",
+            "components" => "1 component",
+            _ => "Pin",
+        }
+    }
+
+    fn filled(template: &str) -> String {
+        names(template)
+            .iter()
+            .fold(template.to_owned(), |text, name| {
+                text.replace(&format!("{{{name}}}"), example(name))
+            })
+    }
+
+    #[test]
+    fn a_report_keeps_every_note_about_one_thing_as_its_entry_has_it() {
+        let english: Value = serde_json::from_str(ENGLISH).unwrap();
+        let mut notes: Vec<(String, String)> = english
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| id.split(['.', '_']).any(|part| part == "one"))
+            .map(|(id, item)| {
+                let text = filled(item["text"].as_str().unwrap());
+                (id.clone(), text)
+            })
+            .collect();
+        // The producers that write "(s)" for any count.
+        for (id, raw) in [
+            (
+                "appearance.base_color_one",
+                "1 appearance asset(s) were reduced to STYLED_ITEM base colors; unsupported \
+                 schemas, textures, and shader properties were not written to STEP",
+            ),
+            (
+                "carrier.not_written_one",
+                "1 geometry carrier(s) were not written: Pin",
+            ),
+            (
+                "carrier.construction_one",
+                "1 construction-only geometry carrier(s) were not written; the written geometry \
+                 does not depend on them: Pin",
+            ),
+        ] {
+            notes.push((id.to_owned(), raw.to_owned()));
+        }
+        for (id, note) in notes {
+            let mut report = crate::Report::default();
+            report.push(crate::Severity::Dropped, "part", note);
+            let detail = report.losses().first().unwrap().detail.clone();
+            let expected = filled(english[&id]["text"].as_str().unwrap());
+            assert_eq!(detail, expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn every_placeholder_has_a_kind() {
+        let english: Value = serde_json::from_str(ENGLISH).unwrap();
+        for item in english.as_object().unwrap().values() {
+            for name in names(item["text"].as_str().unwrap()) {
+                assert!(fits(name, example(name)), "{name}");
+            }
+        }
     }
 
     #[test]

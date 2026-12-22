@@ -1,35 +1,35 @@
 {
   "up_axis.unrecognized": {
     "source": "AssetSettings stores the direction pair front {front}, up {up}; neither is a Y-up or Z-up document form, so the document states no up axis",
-    "text": "AssetSettings enregistre la paire de directions avant {front}, haut {up} ; aucune n'est une forme de document avec Y ou Z vers le haut, le document n'indique donc aucun axe vertical"
+    "text": "AssetSettings enregistre la paire de directions avant {front}, haut {up} ; aucune n'est une forme de document avec Y ou Z vers le haut, le document n'indique donc aucun axe vertical"
   },
   "up_axis.unrecognized_copies_differ": {
     "source": "AssetSettings stores the direction pair front {front}, up {up}, and its two copies differ; neither is a Y-up or Z-up document form, so the document states no up axis",
-    "text": "AssetSettings enregistre la paire de directions avant {front}, haut {up}, et ses deux copies diffèrent ; aucune n'est une forme de document avec Y ou Z vers le haut, le document n'indique donc aucun axe vertical"
+    "text": "AssetSettings enregistre la paire de directions avant {front}, haut {up}, et ses deux copies diffèrent ; aucune n'est une forme de document avec Y ou Z vers le haut, le document n'indique donc aucun axe vertical"
   },
   "appearance.base_color_one": {
     "source": "1 appearance asset was reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
-    "text": "1 apparence a été réduite à des couleurs de base STYLED_ITEM ; les schémas non pris en charge, les textures et les propriétés de shader n'ont pas été écrits dans le STEP"
+    "text": "1 apparence a été réduite à des couleurs de base STYLED_ITEM ; les schémas non pris en charge, les textures et les propriétés de shader n'ont pas été écrits dans le STEP"
   },
   "appearance.base_color_many": {
     "source": "{count} appearance assets were reduced to STYLED_ITEM base colors; unsupported schemas, textures, and shader properties were not written to STEP",
-    "text": "{count} apparences ont été réduites à des couleurs de base STYLED_ITEM ; les schémas non pris en charge, les textures et les propriétés de shader n'ont pas été écrits dans le STEP"
+    "text": "{count} apparences ont été réduites à des couleurs de base STYLED_ITEM ; les schémas non pris en charge, les textures et les propriétés de shader n'ont pas été écrits dans le STEP"
   },
   "carrier.not_written_one": {
     "source": "1 geometry carrier was not written: {names}",
-    "text": "1 support géométrique n'a pas été écrit : {names}"
+    "text": "1 support géométrique n'a pas été écrit : {names}"
   },
   "carrier.not_written_many": {
     "source": "{count} geometry carriers were not written: {names}",
-    "text": "{count} supports géométriques n'ont pas été écrits : {names}"
+    "text": "{count} supports géométriques n'ont pas été écrits : {names}"
   },
   "carrier.construction_one": {
     "source": "1 construction-only geometry carrier was not written; the written geometry does not depend on them: {names}",
-    "text": "1 support géométrique de construction n'a pas été écrit ; la géométrie écrite n'en dépend pas : {names}"
+    "text": "1 support géométrique de construction n'a pas été écrit ; la géométrie écrite n'en dépend pas : {names}"
   },
   "carrier.construction_many": {
     "source": "{count} construction-only geometry carriers were not written; the written geometry does not depend on them: {names}",
-    "text": "{count} supports géométriques de construction n'ont pas été écrits ; la géométrie écrite n'en dépend pas : {names}"
+    "text": "{count} supports géométriques de construction n'ont pas été écrits ; la géométrie écrite n'en dépend pas : {names}"
   },
   "topology.solid_as_surface": {
     "source": "region {region} was written as a surface model because its solid shells are incomplete or open",
@@ -41,11 +41,11 @@
   },
   "history.flattened": {
     "source": "flattened: {reason}",
-    "text": "historique aplati : {reason}"
+    "text": "historique aplati : {reason}"
   },
   "history.not_written": {
     "source": "not written: {reason}",
-    "text": "non écrit : {reason}"
+    "text": "non écrit : {reason}"
   },
   "history.replay_differs": {
     "source": "replay differs ({reason})",
@@ -53,11 +53,11 @@
   },
   "history.no_step_identified": {
     "source": "{reason}; difference in the whole history; no step identified",
-    "text": "{reason} ; écart sur l'ensemble de l'historique ; aucune étape identifiée"
+    "text": "{reason} ; écart sur l'ensemble de l'historique ; aucune étape identifiée"
   },
   "history.feature_reason": {
     "source": "feature \"{name}\": {reason}",
-    "text": "fonction « {name} » : {reason}"
+    "text": "fonction « {name} » : {reason}"
   },
   "reason.profile_unconfirmed": {
     "source": "its inferred profile region could not be confirmed by the source body check",
@@ -65,15 +65,15 @@
   },
   "reason.base_body_later_changed": {
     "source": "its body is stored only as the design ends, and the later feature \"{name}\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file",
-    "text": "son corps n'est enregistré que dans l'état final de la conception, et la fonction ultérieure « {name} » le modifie ; pour la rejouer, il nous faut un corps enregistré unique à la fin de cette fonction de base, ce qui n'est pas encore pris en charge pour ce fichier"
+    "text": "son corps n'est enregistré que dans l'état final de la conception, et la fonction ultérieure « {name} » le modifie ; pour la rejouer, il nous faut un corps enregistré unique à la fin de cette fonction de base, ce qui n'est pas encore pris en charge pour ce fichier"
   },
   "reason.native_body": {
     "source": "a native body reference is not supported yet: cadmpeg does not resolve it to a model body",
-    "text": "une référence native à un corps n'est pas encore prise en charge : cadmpeg ne la relie pas à un corps du modèle"
+    "text": "une référence native à un corps n'est pas encore prise en charge : cadmpeg ne la relie pas à un corps du modèle"
   },
   "reason.unresolved_body": {
     "source": "an unresolved body reference is not supported yet: cadmpeg did not resolve it to a model body",
-    "text": "une référence non résolue à un corps n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à un corps du modèle"
+    "text": "une référence non résolue à un corps n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à un corps du modèle"
   },
   "reason.historical_body": {
     "source": "a body from an earlier history state is not supported yet",
@@ -81,11 +81,11 @@
   },
   "reason.native_face": {
     "source": "a native face reference is not supported yet: cadmpeg does not resolve it to a model face",
-    "text": "une référence native à une face n'est pas encore prise en charge : cadmpeg ne la relie pas à une face du modèle"
+    "text": "une référence native à une face n'est pas encore prise en charge : cadmpeg ne la relie pas à une face du modèle"
   },
   "reason.unresolved_face": {
     "source": "an unresolved face reference is not supported yet: cadmpeg did not resolve it to a model face",
-    "text": "une référence non résolue à une face n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à une face du modèle"
+    "text": "une référence non résolue à une face n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à une face du modèle"
   },
   "reason.historical_face": {
     "source": "a face from an earlier history state is not supported yet",
@@ -93,19 +93,19 @@
   },
   "reason.native_edge": {
     "source": "a native edge reference is not supported yet: cadmpeg does not resolve it to a model edge",
-    "text": "une référence native à une arête n'est pas encore prise en charge : cadmpeg ne la relie pas à une arête du modèle"
+    "text": "une référence native à une arête n'est pas encore prise en charge : cadmpeg ne la relie pas à une arête du modèle"
   },
   "reason.unresolved_edge": {
     "source": "an unresolved edge reference is not supported yet: cadmpeg did not resolve it to a model edge",
-    "text": "une référence non résolue à une arête n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à une arête du modèle"
+    "text": "une référence non résolue à une arête n'est pas encore prise en charge : cadmpeg ne l'a pas reliée à une arête du modèle"
   },
   "reason.historical_edge": {
-    "source": "a edge from an earlier history state is not supported yet",
+    "source": "an edge from an earlier history state is not supported yet",
     "text": "une arête d'un état antérieur de l'historique n'est pas encore prise en charge"
   },
   "reason.after_first_blocker": {
     "source": "after the first blocking feature; kept in the imported final shape",
-    "text": "après la première fonction bloquante ; conservée dans la forme finale importée"
+    "text": "après la première fonction bloquante ; conservée dans la forme finale importée"
   },
   "reason.kind_not_mapped": {
     "source": "{kind} is not mapped yet",
@@ -117,7 +117,7 @@
   },
   "reason.merged_regions": {
     "source": "its profile is several selected regions merged into one self-crossing loop; this is not mapped yet",
-    "text": "son profil réunit plusieurs régions sélectionnées en une boucle qui se recoupe ; ce cas n'est pas encore transposé"
+    "text": "son profil réunit plusieurs régions sélectionnées en une boucle qui se recoupe ; ce cas n'est pas encore transposé"
   },
   "reason.unresolved_profile_count": {
     "source": "a profile cadmpeg does not resolve, in a sketch of {count} profiles, is not mapped yet",
@@ -137,79 +137,79 @@
   },
   "reason.no_decoded_history_one": {
     "source": "no feature history cadmpeg decodes: its one feature is kept in its native form",
-    "text": "aucun historique de fonctions que cadmpeg décode : son unique fonction est conservée sous sa forme native"
+    "text": "aucun historique de fonctions que cadmpeg décode : son unique fonction est conservée sous sa forme native"
   },
   "reason.no_decoded_history_many": {
     "source": "no feature history cadmpeg decodes: its {count} features are kept in their native form",
-    "text": "aucun historique de fonctions que cadmpeg décode : ses {count} fonctions sont conservées sous leur forme native"
+    "text": "aucun historique de fonctions que cadmpeg décode : ses {count} fonctions sont conservées sous leur forme native"
   },
   "sketch.left_out": {
     "source": "sketch left out: {reason}",
-    "text": "esquisse omise : {reason}"
+    "text": "esquisse omise : {reason}"
   },
   "sketch.left_out_3d": {
     "source": "3D sketch left out: {reason}",
-    "text": "esquisse 3D omise : {reason}"
+    "text": "esquisse 3D omise : {reason}"
   },
   "sketch.unresolved": {
     "source": "sketch left out: {reason}; later features that use its curves continue with them",
-    "text": "esquisse omise : {reason} ; les fonctions suivantes qui utilisent ses courbes continuent avec celles-ci"
+    "text": "esquisse omise : {reason} ; les fonctions suivantes qui utilisent ses courbes continuent avec celles-ci"
   },
   "history.split_face_left_out": {
     "source": "Split Face left out: {reason}; later features continue on the unpartitioned faces",
-    "text": "Split Face omise : {reason} ; les fonctions suivantes continuent sur les faces non divisées"
+    "text": "Split Face omise : {reason} ; les fonctions suivantes continuent sur les faces non divisées"
   },
   "history.left_out_for_checks": {
     "source": "the feature history, sketches, and parameters are left out and the geometry is written alone: {reason}",
-    "text": "l'historique des fonctions, les esquisses et les paramètres sont omis et seule la géométrie est écrite : {reason}"
+    "text": "l'historique des fonctions, les esquisses et les paramètres sont omis et seule la géométrie est écrite : {reason}"
   },
   "history.solid_edge_part": {
     "source": "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written",
-    "text": "les corps sont écrits en tant que géométrie ; l'historique des fonctions Solid Edge n'est pas encore lu, donc aucun historique, esquisse ni paramètre n'est écrit"
+    "text": "les corps sont écrits en tant que géométrie ; l'historique des fonctions Solid Edge n'est pas encore lu, donc aucun historique, esquisse ni paramètre n'est écrit"
   },
   "summary.rebuilt": {
     "source": "{rebuilt} of {total} features rebuilt",
-    "text": "fonctions reconstruites : {rebuilt} sur {total}"
+    "text": "fonctions reconstruites : {rebuilt} sur {total}"
   },
   "summary.target_version": {
     "source": "{reason}; target SolidCraft {version}",
-    "text": "{reason} ; cible : SolidCraft {version}"
+    "text": "{reason} ; cible : SolidCraft {version}"
   },
   "summary.verified": {
     "source": "{reason}; verified against the original in SolidCraft",
-    "text": "{reason} ; vérifié dans SolidCraft par rapport à l'original"
+    "text": "{reason} ; vérifié dans SolidCraft par rapport à l'original"
   },
   "summary.unverified": {
     "source": "{reason}; unverified: {why}",
-    "text": "{reason} ; non vérifié : {why}"
+    "text": "{reason} ; non vérifié : {why}"
   },
   "summary.unverified_hidden": {
     "source": "{reason}; unverified: {why}; kept hidden beside the original, which stays the visible model",
-    "text": "{reason} ; non vérifié : {why} ; conservé masqué à côté de l'original, qui reste le modèle visible"
+    "text": "{reason} ; non vérifié : {why} ; conservé masqué à côté de l'original, qui reste le modèle visible"
   },
   "summary.prefix_unverified": {
     "source": "{reason}; prefix unverified: {why}",
-    "text": "{reason} ; début conservé de l'historique non vérifié : {why}"
+    "text": "{reason} ; début conservé de l'historique non vérifié : {why}"
   },
   "summary.prefix_replays": {
     "source": "{reason}; retained features replay in SolidCraft; the full history is not verified",
-    "text": "{reason} ; les fonctions conservées se reconstruisent dans SolidCraft ; l'historique complet n'est pas vérifié"
+    "text": "{reason} ; les fonctions conservées se reconstruisent dans SolidCraft ; l'historique complet n'est pas vérifié"
   },
   "summary.stopped": {
     "source": "history stopped at {reason} ({rebuilt} of {total} features rebuilt); the rest is the imported final shape",
-    "text": "historique arrêté à {reason} (fonctions reconstruites : {rebuilt} sur {total}) ; le reste est la forme finale importée"
+    "text": "historique arrêté à cet endroit : {reason} (fonctions reconstruites : {rebuilt} sur {total}) ; le reste est la forme finale importée"
   },
   "gap.blend_overlap": {
     "source": "The overlapping selections have different tangent propagation settings; an equivalent combined blend has not been proven. The imported final geometry is retained. {reason}",
-    "text": "Les sélections qui se chevauchent ont des réglages de propagation tangente différents ; un raccord combiné équivalent n'a pas été prouvé. La géométrie finale importée est conservée. {reason}"
+    "text": "Les sélections qui se chevauchent ont des réglages de propagation tangente différents ; un raccord combiné équivalent n'a pas été prouvé. La géométrie finale importée est conservée. {reason}"
   },
   "gap.terminal_cylinder": {
     "source": "The extrusion direction is parallel to the terminal cylinder axis, so intersecting that cylindrical surface does not define a unique end. The imported final geometry is retained. {reason}",
-    "text": "La direction d'extrusion est parallèle à l'axe du cylindre terminal ; l'intersection avec cette surface cylindrique ne définit donc pas une extrémité unique. La géométrie finale importée est conservée. {reason}"
+    "text": "La direction d'extrusion est parallèle à l'axe du cylindre terminal ; l'intersection avec cette surface cylindrique ne définit donc pas une extrémité unique. La géométrie finale importée est conservée. {reason}"
   },
   "gap.curved_face_hole": {
     "source": "A curved support does not define a single sketch plane; a proven hole axis and entry location are needed. The imported final geometry is retained. {reason}",
-    "text": "Un support courbe ne définit pas un plan d'esquisse unique ; il faut un axe de perçage et un point d'entrée établis. La géométrie finale importée est conservée. {reason}"
+    "text": "Un support courbe ne définit pas un plan d'esquisse unique ; il faut un axe de perçage et un point d'entrée établis. La géométrie finale importée est conservée. {reason}"
   },
   "gap.through_all_body": {
     "source": "A through-all cut needs its earlier body resolved before its scope can be selected. The imported final geometry is retained. {reason}",
@@ -221,31 +221,31 @@
   },
   "gap.fillet_radius": {
     "source": "This fillet construction has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
-    "text": "Ce type de congé n'a pas encore de transposition modifiable exacte ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
+    "text": "Ce type de congé n'a pas encore de transposition modifiable exacte ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
   },
   "gap.fillet_two_offset": {
     "source": "This fillet has an offset on each face and its editable form is not proven here; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
-    "text": "Ce congé a un décalage sur chaque face et sa forme modifiable n'est pas établie ici ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
+    "text": "Ce congé a un décalage sur chaque face et sa forme modifiable n'est pas établie ici ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
   },
   "gap.fillet_variable": {
     "source": "This fillet's radius changes along its edges and has no exact editable mapping yet; substituting a constant radius would change its shape. The imported final geometry is retained. {reason}",
-    "text": "Le rayon de ce congé varie le long de ses arêtes et n'a pas encore de transposition modifiable exacte ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
+    "text": "Le rayon de ce congé varie le long de ses arêtes et n'a pas encore de transposition modifiable exacte ; le remplacer par un rayon constant changerait sa forme. La géométrie finale importée est conservée. {reason}"
   },
   "gap.fillet_curvature": {
     "source": "This fillet blends with curvature continuity and has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
-    "text": "Ce congé assure une continuité de courbure et n'a pas encore de transposition modifiable exacte ; le remplacer par un congé circulaire changerait sa forme. La géométrie finale importée est conservée. {reason}"
+    "text": "Ce congé assure une continuité de courbure et n'a pas encore de transposition modifiable exacte ; le remplacer par un congé circulaire changerait sa forme. La géométrie finale importée est conservée. {reason}"
   },
   "gap.fillet_weight": {
     "source": "This fillet's tangency weight has no exact editable mapping yet; substituting a circular fillet would change its shape. The imported final geometry is retained. {reason}",
-    "text": "La pondération de tangence de ce congé n'a pas encore de transposition modifiable exacte ; le remplacer par un congé circulaire changerait sa forme. La géométrie finale importée est conservée. {reason}"
+    "text": "La pondération de tangence de ce congé n'a pas encore de transposition modifiable exacte ; le remplacer par un congé circulaire changerait sa forme. La géométrie finale importée est conservée. {reason}"
   },
   "gap.fillet_edge_ambiguous": {
     "source": "The source names several possible edges for this fillet and the rounded one is not proven; rounding the likeliest could put the fillet on the wrong edge. The imported final geometry is retained. {reason}",
-    "text": "La source désigne plusieurs arêtes possibles pour ce congé et l'arête arrondie n'est pas établie ; arrondir la plus probable pourrait placer le congé sur la mauvaise arête. La géométrie finale importée est conservée. {reason}"
+    "text": "La source désigne plusieurs arêtes possibles pour ce congé et l'arête arrondie n'est pas établie ; arrondir la plus probable pourrait placer le congé sur la mauvaise arête. La géométrie finale importée est conservée. {reason}"
   },
   "gap.thread_units": {
     "source": "The thread designation and numeric dimensions disagree; resolve the source thread table units before writing an editable annotation. The imported final geometry is retained. {reason}",
-    "text": "La désignation du filetage et les cotes numériques ne concordent pas ; il faut clarifier les unités de la table de filetage source avant d'écrire une annotation modifiable. La géométrie finale importée est conservée. {reason}"
+    "text": "La désignation du filetage et les cotes numériques ne concordent pas ; il faut clarifier les unités de la table de filetage source avant d'écrire une annotation modifiable. La géométrie finale importée est conservée. {reason}"
   },
   "parts.unplaced_one": {
     "source": "1 part couldn't be placed (its position in the archive couldn't be read).",
@@ -257,7 +257,7 @@
   },
   "parts.cause": {
     "source": "{file} ×{count}: {reason}",
-    "text": "{file} ×{count} : {reason}"
+    "text": "{file} ×{count} : {reason}"
   },
   "parts.more_causes": {
     "source": "and {count} more causes (--json lists them all)",
@@ -265,11 +265,11 @@
   },
   "parts.not_found_one": {
     "source": "1 part file was not found: {names}",
-    "text": "1 fichier de pièce est introuvable : {names}"
+    "text": "1 fichier de pièce est introuvable : {names}"
   },
   "parts.not_found_many": {
     "source": "{count} part files were not found: {names}",
-    "text": "{count} fichiers de pièce sont introuvables : {names}"
+    "text": "{count} fichiers de pièce sont introuvables : {names}"
   },
   "parts.not_found_unnamed": {
     "source": "Its part files were not found.",
@@ -289,7 +289,7 @@
   },
   "linked.missing": {
     "source": "Missing: {names}",
-    "text": "Manquants : {names}"
+    "text": "Manquants : {names}"
   },
   "linked.and_more": {
     "source": "{names} … and {count} more",
@@ -305,95 +305,163 @@
   },
   "source_errors.freecad": {
     "source": "This file already had errors in FreeCAD before converting: {names} (fix them in FreeCAD for a full conversion).",
-    "text": "Ce fichier contenait déjà des erreurs dans FreeCAD avant la conversion : {names} (corrigez-les dans FreeCAD pour une conversion complète)."
+    "text": "Ce fichier contenait déjà des erreurs dans FreeCAD avant la conversion : {names} (corrigez-les dans FreeCAD pour une conversion complète)."
   },
-  "geometry.the_part": {
-    "source": "the part",
-    "text": "(pièce sans nom)"
+  "report.more_parts_one": {
+    "source": "1 more part is incomplete.",
+    "text": "1 autre pièce est incomplète."
+  },
+  "report.more_parts_many": {
+    "source": "{count} more parts are incomplete.",
+    "text": "{count} autres pièces sont incomplètes."
+  },
+  "report.solids_left_out_one": {
+    "source": "1 solid is left out; the report names it.",
+    "text": "1 solide est omis ; le rapport le nomme."
+  },
+  "report.solids_left_out_many": {
+    "source": "{count} solids are left out; the report names them.",
+    "text": "{count} solides sont omis ; le rapport les nomme."
+  },
+  "report.parts_left_out_one": {
+    "source": "1 part is left out; the report says why.",
+    "text": "1 pièce est omise ; le rapport en donne la raison."
+  },
+  "report.parts_left_out_many": {
+    "source": "{count} parts are left out; the report says why.",
+    "text": "{count} pièces sont omises ; le rapport en donne la raison."
   },
   "geometry.body_missing": {
-    "source": "a body is missing from {name}",
-    "text": "un corps manque dans {name}"
+    "source": "a body is missing from {part}",
+    "text": "un corps manque dans {part}"
+  },
+  "geometry.body_missing_unnamed": {
+    "source": "a body is missing from the part",
+    "text": "un corps manque dans la pièce"
   },
   "geometry.bodies_missing_one": {
-    "source": "{missing} of {total} bodies is missing from {name}",
-    "text": "corps manquants dans {name} : {missing} sur {total}"
+    "source": "{missing} of {total} bodies is missing from {part}",
+    "text": "corps manquants dans {part} : {missing} sur {total}"
+  },
+  "geometry.bodies_missing_one_unnamed": {
+    "source": "{missing} of {total} bodies is missing from the part",
+    "text": "corps manquants dans la pièce : {missing} sur {total}"
   },
   "geometry.bodies_missing_many": {
-    "source": "{missing} of {total} bodies are missing from {name}",
-    "text": "corps manquants dans {name} : {missing} sur {total}"
+    "source": "{missing} of {total} bodies are missing from {part}",
+    "text": "corps manquants dans {part} : {missing} sur {total}"
+  },
+  "geometry.bodies_missing_many_unnamed": {
+    "source": "{missing} of {total} bodies are missing from the part",
+    "text": "corps manquants dans la pièce : {missing} sur {total}"
   },
   "geometry.faces_missing_from_one": {
-    "source": "{missing} of {total} faces is missing from {name}",
-    "text": "faces manquantes dans {name} : {missing} sur {total}"
+    "source": "{missing} of {total} faces is missing from {part}",
+    "text": "faces manquantes dans {part} : {missing} sur {total}"
+  },
+  "geometry.faces_missing_from_one_unnamed": {
+    "source": "{missing} of {total} faces is missing from the part",
+    "text": "faces manquantes dans la pièce : {missing} sur {total}"
   },
   "geometry.faces_missing_one": {
     "source": "{missing} of {total} faces is missing",
-    "text": "faces manquantes : {missing} sur {total}"
+    "text": "faces manquantes : {missing} sur {total}"
   },
   "geometry.faces_missing_from_many": {
-    "source": "{missing} of {total} faces are missing from {name}",
-    "text": "faces manquantes dans {name} : {missing} sur {total}"
+    "source": "{missing} of {total} faces are missing from {part}",
+    "text": "faces manquantes dans {part} : {missing} sur {total}"
+  },
+  "geometry.faces_missing_from_many_unnamed": {
+    "source": "{missing} of {total} faces are missing from the part",
+    "text": "faces manquantes dans la pièce : {missing} sur {total}"
   },
   "geometry.faces_missing_many": {
     "source": "{missing} of {total} faces are missing",
-    "text": "faces manquantes : {missing} sur {total}"
+    "text": "faces manquantes : {missing} sur {total}"
   },
   "geometry.edge_unread_of": {
-    "source": "1 edge of {name} is incomplete: we can't read its curve yet",
-    "text": "1 arête de {name} est incomplète : nous ne savons pas encore lire sa courbe"
+    "source": "1 edge of {part} is incomplete: we can't read its curve yet",
+    "text": "1 arête de {part} est incomplète : nous ne savons pas encore lire sa courbe"
+  },
+  "geometry.edge_unread_of_unnamed": {
+    "source": "1 edge of the part is incomplete: we can't read its curve yet",
+    "text": "1 arête de la pièce est incomplète : nous ne savons pas encore lire sa courbe"
   },
   "geometry.edge_unread": {
     "source": "1 edge is incomplete: we can't read its curve yet",
-    "text": "1 arête est incomplète : nous ne savons pas encore lire sa courbe"
+    "text": "1 arête est incomplète : nous ne savons pas encore lire sa courbe"
   },
   "geometry.edges_unread_of": {
-    "source": "{count} edges of {name} are incomplete: we can't read their curves yet",
-    "text": "{count} arêtes de {name} sont incomplètes : nous ne savons pas encore lire leurs courbes"
+    "source": "{count} edges of {part} are incomplete: we can't read their curves yet",
+    "text": "{count} arêtes de {part} sont incomplètes : nous ne savons pas encore lire leurs courbes"
+  },
+  "geometry.edges_unread_of_unnamed": {
+    "source": "{count} edges of the part are incomplete: we can't read their curves yet",
+    "text": "{count} arêtes de la pièce sont incomplètes : nous ne savons pas encore lire leurs courbes"
   },
   "geometry.edges_unread": {
     "source": "{count} edges are incomplete: we can't read their curves yet",
-    "text": "{count} arêtes sont incomplètes : nous ne savons pas encore lire leurs courbes"
+    "text": "{count} arêtes sont incomplètes : nous ne savons pas encore lire leurs courbes"
   },
   "geometry.open_surface": {
-    "source": "{name} opens as an open surface, not a solid",
-    "text": "{name} s'ouvre comme une surface ouverte, pas comme un solide"
+    "source": "{part} opens as an open surface, not a solid",
+    "text": "{part} s'ouvre comme une surface ouverte, pas comme un solide"
+  },
+  "geometry.open_surface_unnamed": {
+    "source": "the part opens as an open surface, not a solid",
+    "text": "la pièce s'ouvre comme une surface ouverte, pas comme un solide"
   },
   "geometry.open_surface_it": {
     "source": "it opens as an open surface, not a solid",
     "text": "elle s'ouvre comme une surface ouverte, pas comme un solide"
   },
   "geometry.open_solids_in_one": {
-    "source": "{missing} of {total} solids in {name} opens as an open surface",
-    "text": "solides de {name} qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+    "source": "{missing} of {total} solids in {part} opens as an open surface",
+    "text": "solides de {part} qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+  },
+  "geometry.open_solids_in_one_unnamed": {
+    "source": "{missing} of {total} solids in the part opens as an open surface",
+    "text": "solides de la pièce qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
   },
   "geometry.open_solids_one": {
     "source": "{missing} of its {total} solids opens as an open surface",
-    "text": "solides qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+    "text": "solides qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
   },
   "geometry.open_solids_in_many": {
-    "source": "{missing} of {total} solids in {name} open as open surfaces",
-    "text": "solides de {name} qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+    "source": "{missing} of {total} solids in {part} open as open surfaces",
+    "text": "solides de {part} qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+  },
+  "geometry.open_solids_in_many_unnamed": {
+    "source": "{missing} of {total} solids in the part open as open surfaces",
+    "text": "solides de la pièce qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
   },
   "geometry.open_solids_many": {
     "source": "{missing} of its {total} solids open as open surfaces",
-    "text": "solides qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
+    "text": "solides qui s'ouvrent comme des surfaces ouvertes : {missing} sur {total}"
   },
   "geometry.no_volume": {
-    "source": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
-    "text": "SolidCraft ne peut pas mesurer de volume pour {name}, ce n'est donc pas un solide complet"
+    "source": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid",
+    "text": "SolidCraft ne peut pas mesurer de volume pour {part}, ce n'est donc pas un solide complet"
+  },
+  "geometry.no_volume_unnamed": {
+    "source": "SolidCraft can't measure a volume for the part, so it isn't a complete solid",
+    "text": "SolidCraft ne peut pas mesurer de volume pour la pièce, ce n'est donc pas un solide complet"
   },
   "geometry.no_volume_it": {
     "source": "SolidCraft can't measure its volume",
     "text": "SolidCraft ne peut pas mesurer son volume"
   },
   "geometry.no_volume_in": {
-    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
-    "text": "solides de {name} dont SolidCraft ne peut pas mesurer le volume : {missing} sur {total}"
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {part}",
+    "text": "solides de {part} dont SolidCraft ne peut pas mesurer le volume : {missing} sur {total}"
+  },
+  "geometry.no_volume_in_unnamed": {
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in the part",
+    "text": "solides de la pièce dont SolidCraft ne peut pas mesurer le volume : {missing} sur {total}"
   },
   "geometry.no_volume_of_its": {
     "source": "SolidCraft can't measure a volume for {missing} of its {total} solids",
-    "text": "solides dont SolidCraft ne peut pas mesurer le volume : {missing} sur {total}"
+    "text": "solides dont SolidCraft ne peut pas mesurer le volume : {missing} sur {total}"
   },
   "geometry.not_checked": {
     "source": "SolidCraft didn't check the result",
@@ -413,7 +481,7 @@
   },
   "missing.input_folder": {
     "source": "not found in the input folder; keep the referenced part there with its expected name and relative path",
-    "text": "introuvable dans le dossier d'entrée ; placez-y la pièce référencée avec le nom et le chemin relatif attendus"
+    "text": "introuvable dans le dossier d'entrée ; placez-y la pièce référencée avec le nom et le chemin relatif attendus"
   },
   "missing.file.stored_path": {
     "source": "{file}: not found at its stored path or in the project folder {path}",
@@ -429,11 +497,11 @@
   },
   "missing.file.input_folder": {
     "source": "{file}: not found in the input folder; keep the referenced part there with its expected name and relative path",
-    "text": "{file} : introuvable dans le dossier d'entrée ; placez-y la pièce référencée avec le nom et le chemin relatif attendus"
+    "text": "{file} : introuvable dans le dossier d'entrée ; placez-y la pièce référencée avec le nom et le chemin relatif attendus"
   },
   "inserted.component": {
     "source": "the component {what} is inserted from another Fusion design that this .f3d doesn't contain, so it is left out",
-    "text": "le composant {what} est inséré depuis une autre conception Fusion que ce .f3d ne contient pas ; il est donc omis"
+    "text": "le composant {what} est inséré depuis une autre conception Fusion que ce .f3d ne contient pas ; il est donc omis"
   },
   "subject.inserted": {
     "source": "inserted design {what}",
@@ -441,11 +509,11 @@
   },
   "inserted.one": {
     "source": "1 inserted component comes from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export.",
-    "text": "1 composant inséré provient d'autres conceptions Fusion que ce .f3d ne contient pas ; convertissez tout le dossier d'export (ou son zip) pour que les conceptions insérées suivent, ou exportez l'assemblage en Fusion Archive (.f3z) avec File > Export dans Fusion."
+    "text": "1 composant inséré provient d'autres conceptions Fusion que ce .f3d ne contient pas ; convertissez tout le dossier d'export (ou son zip) pour que les conceptions insérées suivent, ou exportez l'assemblage en Fusion Archive (.f3z) avec File > Export dans Fusion."
   },
   "inserted.many": {
     "source": "{count} inserted components come from other Fusion designs that this .f3d doesn't contain; convert the whole export folder (or its zip) so the inserted designs come along, or export the assembly as a Fusion Archive (.f3z) from Fusion's File > Export.",
-    "text": "{count} composants insérés proviennent d'autres conceptions Fusion que ce .f3d ne contient pas ; convertissez tout le dossier d'export (ou son zip) pour que les conceptions insérées suivent, ou exportez l'assemblage en Fusion Archive (.f3z) avec File > Export dans Fusion."
+    "text": "{count} composants insérés proviennent d'autres conceptions Fusion que ce .f3d ne contient pas ; convertissez tout le dossier d'export (ou son zip) pour que les conceptions insérées suivent, ou exportez l'assemblage en Fusion Archive (.f3z) avec File > Export dans Fusion."
   },
   "linked.why_one": {
     "source": "1 linked component isn't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it",
@@ -485,11 +553,11 @@
   },
   "assembly.placed": {
     "source": "{placed} of {total} components placed",
-    "text": "composants placés : {placed} sur {total}"
+    "text": "composants placés : {placed} sur {total}"
   },
   "assembly.placed_empty": {
     "source": "{components}; {empty} placed empty",
-    "text": "{components} ; placés vides : {empty}"
+    "text": "{components} ; placés vides : {empty}"
   },
   "subject.history": {
     "source": "history",
@@ -501,11 +569,11 @@
   },
   "subject.sketch": {
     "source": "sketch \"{name}\"",
-    "text": "esquisse « {name} »"
+    "text": "esquisse « {name} »"
   },
   "subject.feature": {
     "source": "feature \"{name}\"",
-    "text": "fonction « {name} »"
+    "text": "fonction « {name} »"
   },
   "subject.linked": {
     "source": "linked components",

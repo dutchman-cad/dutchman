@@ -4,16 +4,19 @@
     python3 scripts/check-note-text.py
 
 Each entry of en.json names the source file that writes its sentence. The check fails when
-that file no longer has the sentence, so a reworded note cannot silently fall back to English:
-update the entry's "text" (and its "anchor", where it has one) to the new wording. It also
-fails when a translation drops or renames a placeholder.
+that file no longer has the sentence, or when the entry's "text" no longer agrees with it, so a
+reworded note cannot silently fall back to English: update both "text" and "anchor" (an entry
+without an anchor has only "text") to the new wording. It also fails when a translation drops
+or renames a placeholder.
 
 A translation made from older English, or not made yet, is listed and is not a failure for a
 draft language; the app shows English for it. A reviewed language must translate every entry.
 
 Entries for cadmpeg's notes are checked against the pinned cadmpeg checkout when Cargo has
-one on this computer, and listed as unchecked when not.
+one on this computer, and listed as unchecked when not. --require-cadmpeg fails instead, for a
+CI job that has fetched it.
 """
+import difflib
 import importlib.util
 import json
 import os
@@ -48,12 +51,53 @@ def shape(sentence):
     return PLACEHOLDER.sub('\0', sentence)
 
 
-def rust_shapes(source):
-    return {
-        shape(unescape(token.group()))
+def literals(source):
+    return [
+        unescape(token.group())
         for token in ui.TOKEN.finditer(ui.production_source(source))
         if token.group().startswith(('"', 'r"', 'r#'))
-    }
+    ]
+
+
+def pattern(anchor):
+    """What a sentence built from `anchor` can read: a placeholder stands for anything, and a
+    "(s)" ending takes either number."""
+    pieces = PLACEHOLDER.split(anchor)
+    out = []
+    for piece in pieces:
+        piece = re.escape(piece)
+        if r'\(s\)' in piece or r'\(es\)' in piece:
+            piece = piece.replace(r'\(s\)', 's?').replace(r'\(es\)', '(?:es)?')
+            piece = re.sub(r'(?<![a-z])(?:were|was)(?![a-z])', '(?:were|was)', piece)
+            piece = re.sub(r'(?<![a-z])(?:are|is)(?![a-z])', '(?:are|is)', piece)
+        out.append(piece)
+    return '(.*?)'.join(out)
+
+
+def agrees(text, anchor, written):
+    """Whether every word of `text` is in the anchor or in a string of the source. A number is
+    no word: the code fills it in."""
+    anchor = anchor.strip()
+
+    def known(fragment):
+        return any(fragment in literal for literal in written)
+
+    def built(fragment, strings=3):
+        """In one string, or a few joined, as `edges`, `of`, and `the part` are."""
+        words = fragment.split(' ')
+        return fragment.isdigit() or known(fragment) or strings > 1 and any(
+            known(' '.join(words[:at])) and built(' '.join(words[at:]), strings - 1)
+            for at in range(1, len(words)))
+
+    found = re.search(pattern(anchor), text, re.DOTALL)
+    if not found:
+        return False
+    # The anchor may be one end of the sentence, so end it where the text does.
+    if anchor.endswith('}') or not anchor:
+        found = re.search(pattern(anchor) + r'\Z', text, re.DOTALL) or found
+    outside = [text[:found.start()], *found.groups(), text[found.end():]]
+    fragments = (piece.strip(' .,;:()') for part in outside for piece in PLACEHOLDER.split(part))
+    return all(built(fragment) for fragment in fragments if fragment)
 
 
 def cadmpeg_crates(root):
@@ -67,7 +111,7 @@ def cadmpeg_crates(root):
     return found[0] if found else None
 
 
-def audit(root=ROOT, notes=None):
+def audit(root=ROOT, notes=None, require_cadmpeg=False):
     notes = [] if notes is None else notes
     failures = []
     catalogs = root / 'crates/dutchman-core/notes'
@@ -77,16 +121,16 @@ def audit(root=ROOT, notes=None):
 
     english = load('en.json')
     cadmpeg = cadmpeg_crates(root)
-    shapes = {}
+    sources = {}
 
-    def has(path, sentence):
-        if path not in shapes:
-            shapes[path] = rust_shapes(path.read_text(encoding='utf-8')) if path.is_file() else set()
-        return shape(sentence) in shapes[path]
+    def written(path):
+        if path not in sources:
+            sources[path] = literals(path.read_text(encoding='utf-8')) if path.is_file() else []
+        return sources[path]
 
     unchecked = 0
     for key, entry in english.items():
-        sentence = entry.get('anchor', entry['text'])
+        anchor = entry.get('anchor', entry['text'])
         if 'file' in entry:
             path = root / entry['file']
         elif cadmpeg:
@@ -94,13 +138,22 @@ def audit(root=ROOT, notes=None):
         else:
             unchecked += 1
             continue
-        if not has(path, sentence):
-            where = entry.get('file') or entry['cadmpeg']
-            failures.append(
-                f'en: {key}: {where} no longer writes "{sentence}"; bring the entry in '
-                'crates/dutchman-core/notes/en.json up to date with the new wording')
+        found = written(path)
+        has_anchor = shape(anchor) in {shape(literal) for literal in found}
+        if has_anchor and agrees(entry['text'], anchor, found):
+            continue
+        where = entry.get('file') or entry['cadmpeg']
+        near = difflib.get_close_matches(anchor, found, n=1, cutoff=0.6)
+        problem = (f'"text" no longer agrees with what {where} writes' if has_anchor
+                   else f'{where} no longer writes "{anchor}"')
+        now = f'; it now writes "{near[0]}"' if near and near[0] != anchor else ''
+        failures.append(
+            f'en: {key}: {problem}{now}. Update both "text" and "anchor" of this entry in '
+            'crates/dutchman-core/notes/en.json')
     if unchecked:
-        notes.append(f'en: {unchecked} cadmpeg entries unchecked: no pinned cadmpeg checkout')
+        message = (f'en: {unchecked} cadmpeg entries NOT CHECKED: Cargo has not fetched the pinned '
+                   'cadmpeg here (any cargo build or cargo fetch does)')
+        (failures if require_cadmpeg else notes).append(message)
 
     for tag, language in load('languages.json').items():
         translations = load(f'{tag}.json')
@@ -123,7 +176,7 @@ def audit(root=ROOT, notes=None):
 
 def main():
     notes = []
-    failures = audit(notes=notes)
+    failures = audit(notes=notes, require_cadmpeg='--require-cadmpeg' in sys.argv[1:])
     for line in notes + failures:
         print(line)
     if failures:

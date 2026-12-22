@@ -65,7 +65,7 @@
   },
   "reason.base_body_later_changed": {
     "source": "its body is stored only as the design ends, and the later feature \"{name}\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file",
-    "text": "o corpo dele só está armazenado como o design termina, e o recurso posterior \"{name}\" o altera; para reproduzi-lo precisamos de um único corpo armazenado ao final deste recurso base, o que ainda não é compatível com este arquivo"
+    "text": "o corpo dele só está armazenado no estado final do design, e o recurso posterior \"{name}\" o altera; para reproduzi-lo precisamos de um único corpo armazenado ao final deste recurso base, o que ainda não é compatível com este arquivo"
   },
   "reason.native_body": {
     "source": "a native body reference is not supported yet: cadmpeg does not resolve it to a model body",
@@ -100,7 +100,7 @@
     "text": "uma referência não resolvida a uma aresta ainda não é compatível: o cadmpeg não a associou a uma aresta do modelo"
   },
   "reason.historical_edge": {
-    "source": "a edge from an earlier history state is not supported yet",
+    "source": "an edge from an earlier history state is not supported yet",
     "text": "uma aresta de um estado anterior do histórico ainda não é compatível"
   },
   "reason.after_first_blocker": {
@@ -197,7 +197,7 @@
   },
   "summary.stopped": {
     "source": "history stopped at {reason} ({rebuilt} of {total} features rebuilt); the rest is the imported final shape",
-    "text": "histórico interrompido em {reason} (recursos reconstruídos: {rebuilt} de {total}); o restante é a forma final importada"
+    "text": "histórico interrompido neste ponto: {reason} (recursos reconstruídos: {rebuilt} de {total}); o restante é a forma final importada"
   },
   "gap.blend_overlap": {
     "source": "The overlapping selections have different tangent propagation settings; an equivalent combined blend has not been proven. The imported final geometry is retained. {reason}",
@@ -249,11 +249,11 @@
   },
   "parts.unplaced_one": {
     "source": "1 part couldn't be placed (its position in the archive couldn't be read).",
-    "text": "1 peça não pôde ser posicionada (não foi possível ler a posição dela no arquivo)."
+    "text": "1 peça não pôde ser posicionada (não foi possível ler a posição dela no arquivo compactado)."
   },
   "parts.unplaced_many": {
     "source": "{count} parts couldn't be placed (their position in the archive couldn't be read).",
-    "text": "{count} peças não puderam ser posicionadas (não foi possível ler a posição delas no arquivo)."
+    "text": "{count} peças não puderam ser posicionadas (não foi possível ler a posição delas no arquivo compactado)."
   },
   "parts.cause": {
     "source": "{file} ×{count}: {reason}",
@@ -307,89 +307,157 @@
     "source": "This file already had errors in FreeCAD before converting: {names} (fix them in FreeCAD for a full conversion).",
     "text": "Este arquivo já tinha erros no FreeCAD antes da conversão: {names} (corrija-os no FreeCAD para uma conversão completa)."
   },
-  "geometry.the_part": {
-    "source": "the part",
-    "text": "(peça sem nome)"
+  "report.more_parts_one": {
+    "source": "1 more part is incomplete.",
+    "text": "Mais 1 peça está incompleta."
+  },
+  "report.more_parts_many": {
+    "source": "{count} more parts are incomplete.",
+    "text": "Mais {count} peças estão incompletas."
+  },
+  "report.solids_left_out_one": {
+    "source": "1 solid is left out; the report names it.",
+    "text": "1 sólido foi deixado de fora; o relatório informa qual é."
+  },
+  "report.solids_left_out_many": {
+    "source": "{count} solids are left out; the report names them.",
+    "text": "{count} sólidos foram deixados de fora; o relatório informa quais são."
+  },
+  "report.parts_left_out_one": {
+    "source": "1 part is left out; the report says why.",
+    "text": "1 peça foi deixada de fora; o relatório diz o motivo."
+  },
+  "report.parts_left_out_many": {
+    "source": "{count} parts are left out; the report says why.",
+    "text": "{count} peças foram deixadas de fora; o relatório diz o motivo."
   },
   "geometry.body_missing": {
-    "source": "a body is missing from {name}",
-    "text": "falta um corpo em {name}"
+    "source": "a body is missing from {part}",
+    "text": "falta um corpo em {part}"
+  },
+  "geometry.body_missing_unnamed": {
+    "source": "a body is missing from the part",
+    "text": "falta um corpo na peça"
   },
   "geometry.bodies_missing_one": {
-    "source": "{missing} of {total} bodies is missing from {name}",
-    "text": "corpos ausentes em {name}: {missing} de {total}"
+    "source": "{missing} of {total} bodies is missing from {part}",
+    "text": "corpos ausentes em {part}: {missing} de {total}"
+  },
+  "geometry.bodies_missing_one_unnamed": {
+    "source": "{missing} of {total} bodies is missing from the part",
+    "text": "corpos ausentes na peça: {missing} de {total}"
   },
   "geometry.bodies_missing_many": {
-    "source": "{missing} of {total} bodies are missing from {name}",
-    "text": "corpos ausentes em {name}: {missing} de {total}"
+    "source": "{missing} of {total} bodies are missing from {part}",
+    "text": "corpos ausentes em {part}: {missing} de {total}"
+  },
+  "geometry.bodies_missing_many_unnamed": {
+    "source": "{missing} of {total} bodies are missing from the part",
+    "text": "corpos ausentes na peça: {missing} de {total}"
   },
   "geometry.faces_missing_from_one": {
-    "source": "{missing} of {total} faces is missing from {name}",
-    "text": "faces ausentes em {name}: {missing} de {total}"
+    "source": "{missing} of {total} faces is missing from {part}",
+    "text": "faces ausentes em {part}: {missing} de {total}"
+  },
+  "geometry.faces_missing_from_one_unnamed": {
+    "source": "{missing} of {total} faces is missing from the part",
+    "text": "faces ausentes na peça: {missing} de {total}"
   },
   "geometry.faces_missing_one": {
     "source": "{missing} of {total} faces is missing",
     "text": "faces ausentes: {missing} de {total}"
   },
   "geometry.faces_missing_from_many": {
-    "source": "{missing} of {total} faces are missing from {name}",
-    "text": "faces ausentes em {name}: {missing} de {total}"
+    "source": "{missing} of {total} faces are missing from {part}",
+    "text": "faces ausentes em {part}: {missing} de {total}"
+  },
+  "geometry.faces_missing_from_many_unnamed": {
+    "source": "{missing} of {total} faces are missing from the part",
+    "text": "faces ausentes na peça: {missing} de {total}"
   },
   "geometry.faces_missing_many": {
     "source": "{missing} of {total} faces are missing",
     "text": "faces ausentes: {missing} de {total}"
   },
   "geometry.edge_unread_of": {
-    "source": "1 edge of {name} is incomplete: we can't read its curve yet",
-    "text": "1 aresta de {name} está incompleta: ainda não conseguimos ler a curva dela"
+    "source": "1 edge of {part} is incomplete: we can't read its curve yet",
+    "text": "1 aresta de {part} está incompleta: ainda não conseguimos ler a curva dela"
+  },
+  "geometry.edge_unread_of_unnamed": {
+    "source": "1 edge of the part is incomplete: we can't read its curve yet",
+    "text": "1 aresta da peça está incompleta: ainda não conseguimos ler a curva dela"
   },
   "geometry.edge_unread": {
     "source": "1 edge is incomplete: we can't read its curve yet",
     "text": "1 aresta está incompleta: ainda não conseguimos ler a curva dela"
   },
   "geometry.edges_unread_of": {
-    "source": "{count} edges of {name} are incomplete: we can't read their curves yet",
-    "text": "{count} arestas de {name} estão incompletas: ainda não conseguimos ler as curvas delas"
+    "source": "{count} edges of {part} are incomplete: we can't read their curves yet",
+    "text": "{count} arestas de {part} estão incompletas: ainda não conseguimos ler as curvas delas"
+  },
+  "geometry.edges_unread_of_unnamed": {
+    "source": "{count} edges of the part are incomplete: we can't read their curves yet",
+    "text": "{count} arestas da peça estão incompletas: ainda não conseguimos ler as curvas delas"
   },
   "geometry.edges_unread": {
     "source": "{count} edges are incomplete: we can't read their curves yet",
     "text": "{count} arestas estão incompletas: ainda não conseguimos ler as curvas delas"
   },
   "geometry.open_surface": {
-    "source": "{name} opens as an open surface, not a solid",
-    "text": "{name} abre como uma superfície aberta, não como um sólido"
+    "source": "{part} opens as an open surface, not a solid",
+    "text": "{part} abre como uma superfície aberta, não como um sólido"
+  },
+  "geometry.open_surface_unnamed": {
+    "source": "the part opens as an open surface, not a solid",
+    "text": "a peça abre como uma superfície aberta, não como um sólido"
   },
   "geometry.open_surface_it": {
     "source": "it opens as an open surface, not a solid",
     "text": "abre como uma superfície aberta, não como um sólido"
   },
   "geometry.open_solids_in_one": {
-    "source": "{missing} of {total} solids in {name} opens as an open surface",
-    "text": "sólidos de {name} que abrem como superfícies abertas: {missing} de {total}"
+    "source": "{missing} of {total} solids in {part} opens as an open surface",
+    "text": "sólidos de {part} que abrem como superfícies abertas: {missing} de {total}"
+  },
+  "geometry.open_solids_in_one_unnamed": {
+    "source": "{missing} of {total} solids in the part opens as an open surface",
+    "text": "sólidos da peça que abrem como superfícies abertas: {missing} de {total}"
   },
   "geometry.open_solids_one": {
     "source": "{missing} of its {total} solids opens as an open surface",
     "text": "sólidos que abrem como superfícies abertas: {missing} de {total}"
   },
   "geometry.open_solids_in_many": {
-    "source": "{missing} of {total} solids in {name} open as open surfaces",
-    "text": "sólidos de {name} que abrem como superfícies abertas: {missing} de {total}"
+    "source": "{missing} of {total} solids in {part} open as open surfaces",
+    "text": "sólidos de {part} que abrem como superfícies abertas: {missing} de {total}"
+  },
+  "geometry.open_solids_in_many_unnamed": {
+    "source": "{missing} of {total} solids in the part open as open surfaces",
+    "text": "sólidos da peça que abrem como superfícies abertas: {missing} de {total}"
   },
   "geometry.open_solids_many": {
     "source": "{missing} of its {total} solids open as open surfaces",
     "text": "sólidos que abrem como superfícies abertas: {missing} de {total}"
   },
   "geometry.no_volume": {
-    "source": "SolidCraft can't measure a volume for {name}, so it isn't a complete solid",
-    "text": "o SolidCraft não consegue medir um volume para {name}, então não é um sólido completo"
+    "source": "SolidCraft can't measure a volume for {part}, so it isn't a complete solid",
+    "text": "o SolidCraft não consegue medir um volume para {part}, então não é um sólido completo"
+  },
+  "geometry.no_volume_unnamed": {
+    "source": "SolidCraft can't measure a volume for the part, so it isn't a complete solid",
+    "text": "o SolidCraft não consegue medir um volume para a peça, então não é um sólido completo"
   },
   "geometry.no_volume_it": {
     "source": "SolidCraft can't measure its volume",
     "text": "o SolidCraft não consegue medir o volume dele"
   },
   "geometry.no_volume_in": {
-    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {name}",
-    "text": "sólidos de {name} cujo volume o SolidCraft não consegue medir: {missing} de {total}"
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in {part}",
+    "text": "sólidos de {part} cujo volume o SolidCraft não consegue medir: {missing} de {total}"
+  },
+  "geometry.no_volume_in_unnamed": {
+    "source": "SolidCraft can't measure a volume for {missing} of the {total} solids in the part",
+    "text": "sólidos da peça cujo volume o SolidCraft não consegue medir: {missing} de {total}"
   },
   "geometry.no_volume_of_its": {
     "source": "SolidCraft can't measure a volume for {missing} of its {total} solids",
