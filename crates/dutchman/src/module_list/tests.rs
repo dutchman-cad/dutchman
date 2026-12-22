@@ -1338,6 +1338,84 @@ fn the_age_of_a_saved_list_is_in_plain_words() {
 }
 
 #[test]
+fn an_age_is_a_count_of_whole_units_or_nothing_under_a_minute() {
+    assert_eq!(age_parts(0), None);
+    assert_eq!(age_parts(59), None);
+    assert_eq!(age_parts(60), Some((1, AgeUnit::Minute)));
+    assert_eq!(age_parts(3599), Some((59, AgeUnit::Minute)));
+    assert_eq!(age_parts(3600), Some((1, AgeUnit::Hour)));
+    assert_eq!(age_parts(86_399), Some((23, AgeUnit::Hour)));
+    assert_eq!(age_parts(86_400 * 3), Some((3, AgeUnit::Day)));
+    assert_eq!(age_parts(u64::MAX), Some((u64::MAX / 86_400, AgeUnit::Day)));
+}
+
+#[test]
+fn ours_names_only_unchanged_programs_we_installed() {
+    let (_dir, modules) = folder();
+    assert!(ours(&modules).is_empty());
+    assert!(ours(&modules.join("missing")).is_empty());
+    installed_widget(&modules);
+    assert_eq!(ours(&modules), BTreeSet::from(["widget".to_owned()]));
+    // A program that changed since is no longer ours.
+    std::fs::write(modules.join(program_file("widget")), b"changed").unwrap();
+    assert!(ours(&modules).is_empty());
+    // Nor is a record whose program is gone, or a program nobody recorded.
+    std::fs::remove_file(modules.join(program_file("widget"))).unwrap();
+    assert!(ours(&modules).is_empty());
+    std::fs::write(modules.join(program_file("other")), b"x").unwrap();
+    assert!(ours(&modules).is_empty());
+}
+
+#[test]
+fn a_message_is_tied_to_its_reason_for_front_ends_that_word_it_themselves() {
+    // No connection.
+    let world = Fake::new();
+    let error = load(&world, None, true).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::NoConnection), "{error}");
+    // Not ours: on install, and on remove.
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.0.0");
+    let list = list_of(&[&m]);
+    std::fs::write(modules.join(program_file("widget")), b"their own build").unwrap();
+    let error = prepare(&list, "widget", &modules, Some(LINUX), false).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::NotOurs), "{error}");
+    let error = remove("widget", &modules, false).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::NotOurs), "{error}");
+    // Changed since we installed it.
+    let (_dir, modules) = folder();
+    installed_widget(&modules);
+    std::fs::write(modules.join(program_file("widget")), b"edited by hand").unwrap();
+    let error = remove("widget", &modules, false).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::Changed), "{error}");
+    // Changed while the install was going on.
+    let (_dir, modules) = folder();
+    let plan = ready(&list, "widget", &modules, false);
+    std::fs::write(&plan.target, b"appeared meanwhile").unwrap();
+    let error = still_replaceable(&plan, &modules).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::Changed), "{error}");
+    // A download that is not what the list says: checksum, size, and the program's own version.
+    let (_dir, modules) = folder();
+    let mut served = module("widget", "1.0.0");
+    served.download = vec![b'x'; m.download.len()];
+    let world = world_serving(&[&served]);
+    world.answer("widget", "1.0.0", 1);
+    let error = install(&world, &ready(&list, "widget", &modules, false), &modules).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::Mismatch), "{error}");
+    served.download = vec![b'x'; m.download.len() - 1];
+    let world = world_serving(&[&served]);
+    let error = install(&world, &ready(&list, "widget", &modules, false), &modules).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::Mismatch), "{error}");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "2.0.0", 1);
+    let error = install(&world, &ready(&list, "widget", &modules, false), &modules).unwrap_err();
+    assert_eq!(reason(&error), Some(Reason::Mismatch), "{error}");
+    // Anything else has no reason.
+    let error = prepare(&list, "unknown", &modules, Some(LINUX), false).unwrap_err();
+    assert_eq!(reason(&error), None, "{error}");
+    assert_eq!(reason(""), None);
+}
+
+#[test]
 fn what_is_installed_is_read_from_the_record_and_nothing_is_started() {
     let (_dir, modules) = folder();
     let m = module("widget", "1.2.0");
