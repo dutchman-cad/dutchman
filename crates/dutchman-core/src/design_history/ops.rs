@@ -693,9 +693,9 @@ fn boolean_subset(output: &Value, feature: &str, plan: &Plan) -> Result<Option<V
     ))
 }
 
-/// `output` without its target list, when the input state cannot prove the list and every pick
-/// names a body only by the feature that made it. The writer resolves those from the design
-/// record or refuses the extrude; it never applies them to every body.
+/// `output` without its target list, when every pick names a body only by the feature that made
+/// it and the stored states neither prove the list nor speak against it. The writer resolves
+/// those from the design record or refuses the extrude; it never applies them to every body.
 fn without_writer_targets(output: &Value, feature: &str, plan: &Plan) -> Option<Value> {
     let targets = output.pointer("/boolean/targets")?;
     let picks = targets.pointer("/picks/value")?.as_array()?;
@@ -710,6 +710,7 @@ fn without_writer_targets(output: &Value, feature: &str, plan: &Plan) -> Option<
         || picks.is_empty()
         || !picks.iter().all(by_producer)
         || boolean_subset(output, feature, plan).is_ok()
+        || super::body::producer_picks_refuted(picks, feature, plan)
     {
         return None;
     }
@@ -3964,6 +3965,46 @@ mod boolean_target_tests {
                 None
             );
         }
+        plan.input_topologies.clear();
+        assert!(
+            without_writer_targets(&output(json!({"target":producer})), "consumer", &plan)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_producer_pick_the_stored_states_refute_is_not_left_to_the_writer() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.positions = [("maker", 0), ("consumer", 1)]
+            .map(|(id, at)| (id.to_owned(), at))
+            .into();
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"}}]}}}});
+        let refused = |plan: &Plan, reason: &str| {
+            assert_eq!(without_writer_targets(&output, "consumer", plan), None);
+            let error = extrude_op(&output, "consumer", plan).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        };
+
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":"consumer","bodies":["other","third"]})];
+        plan.target_producers
+            .insert("maker".into(), vec!["body".into()]);
+        refused(&plan, "consumed");
+
+        plan.input_topologies[0]["bodies"] = json!(["body", "second", "other"]);
+        let made = vec!["body".to_owned(), "second".to_owned()];
+        plan.target_producers.insert("maker".into(), made.clone());
+        plan.target_windows.insert(
+            "maker".into(),
+            crate::design_history::states::BodyWindow {
+                bodies: made,
+                stored_after: "maker".into(),
+            },
+        );
+        refused(&plan, "only some input bodies");
     }
 }
 
