@@ -24267,6 +24267,102 @@ fn design_block(span: Value) -> Model {
     )
 }
 
+/// An edge pick by its stored straight edge alone, as the Solid Edge codec states it.
+fn witness_line(start: [f64; 3], direction: [f64; 3], length: f64) -> Value {
+    let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+    let end = std::array::from_fn(|k| start[k] + direction[k] * length);
+    json!({"target": {"kind": "native", "value": {}}, "witness": {
+        "direction": point(direction), "endpoints": [point(start), point(end)], "curves": []}})
+}
+
+/// A block whose top front edge is chamfered and whose top back edge is then rounded, both
+/// known only by their stored lines, with `extra` picks after the round's own.
+fn block_with_witness_blends(extra: &[Value]) -> Model {
+    let span = design_span(json!({"kind": "at_origin"}), design_amount(10.0));
+    let named = |picks: Vec<Value>| json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}});
+    let size = |kind: &str| json!({"kind": kind, "value": {"kind": "literal", "value": 1.0}});
+    let blend = |kind: &str, set: Value| {
+        json!({"kind": kind, "value": {"sets": [set],
+            "controls": {"corners": [], "limits": [], "transitions": []},
+            "native_options": {}, "source_settings": {}}})
+    };
+    let along = [1.0, 0.0, 0.0];
+    let mut back = vec![witness_line([0.0, 10.0, 10.0], along, 10.0)];
+    back.extend_from_slice(extra);
+    design_cube(
+        vec![
+            design_feature(
+                1,
+                "Block",
+                design_extrude(1, span, json!({"kind": "new_body"})),
+            ),
+            design_feature(
+                2,
+                "Bevel",
+                blend(
+                    "chamfer",
+                    json!({"edges": named(vec![witness_line([0.0, 0.0, 10.0], along, 10.0)]),
+                        "size": size("distance")}),
+                ),
+            ),
+            design_feature(
+                3,
+                "Round",
+                blend(
+                    "fillet",
+                    json!({"kind": "edges", "edges": named(back),
+                        "section": {"size": size("radius")}, "hold": [null, null]}),
+                ),
+            ),
+        ],
+        &[(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn solidcraft_rounds_an_edge_after_a_chamfer_when_both_are_known_by_their_lines() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, report) = written_with(&block_with_witness_blends(&[]), &replaying(&cli));
+    let outcomes = &report.outcome().unwrap().features;
+    assert!(
+        outcomes
+            .iter()
+            .all(|f| f.status == dutchman_core::FeatureStatus::Mapped),
+        "{report:?}"
+    );
+    let volumes = volumes(&cli, &bytes);
+    assert_eq!(volumes.len(), 1);
+    let expected = 1000.0 - 5.0 - 10.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+    assert!(
+        (volumes[0] - expected).abs() < 0.05,
+        "{volumes:?} {expected}"
+    );
+}
+
+/// The cube the file ends with has no round at all, so the comparison refuses the part of the
+/// round that could be read, and the chamfer before it stays.
+#[test]
+fn solidcraft_refuses_a_round_with_an_unread_edge_whose_part_does_not_match() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let unread = json!({"target": {"kind": "native", "value": {}},
+        "native": {"codec": "solidedge", "value": {"kind": "integers", "value": [7, 1]}}});
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::With(cli.clone()))
+        .replay(Verification::With(cli));
+    let (_, report) = written_with(&block_with_witness_blends(&[unread]), &writer);
+    let outcomes = &report.outcome().unwrap().features;
+    let round = outcomes.last().unwrap();
+    assert_eq!(round.status, dutchman_core::FeatureStatus::Blocked);
+    let reason = round.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("1 of its 2 selected edges could not be read"),
+        "{reason}"
+    );
+}
+
 #[test]
 fn a_design_only_sketch_and_blind_extrude_are_mapped() {
     let _integration_test = crate::parallel_test();

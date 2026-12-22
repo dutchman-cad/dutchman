@@ -3171,11 +3171,12 @@ fn orient_unequal(
 
 /// What proving a pending feature settled.
 enum Proven {
-    /// The blend is proven and emitted, with `added` additional per-body operations; `flipped`
-    /// when an unequal chamfer had to take SolidCraft's other face first.
+    /// The blend is proven and emitted, with `added` additional per-body operations; `changed`
+    /// when it now does something else than in the replays so far: an unequal chamfer had to
+    /// take SolidCraft's other face first, or it had no edges before.
     Bodies {
         added: usize,
-        flipped: bool,
+        changed: bool,
     },
     /// A sweep path bound to the unique earlier body carrying all its edges.
     Path,
@@ -3299,6 +3300,14 @@ pub(crate) fn prove_blends(
                                     .transpose()?;
                                 let added = selections.len().saturating_sub(1);
                                 let at = pending.feature.saturating_add(inserted);
+                                // A pick known only by its curve gives no point to write before
+                                // this proof, so every replay so far ran this blend without edges.
+                                let unfilled = history
+                                    .features
+                                    .get(at)
+                                    .and_then(|feature| feature.get("edges"))
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty);
                                 split_blend(history, at, pending.outcome, selections)?;
                                 let flipped = match cuts {
                                     Some(cuts) => {
@@ -3306,7 +3315,10 @@ pub(crate) fn prove_blends(
                                     }
                                     None => false,
                                 };
-                                Ok(Proven::Bodies { added, flipped })
+                                Ok(Proven::Bodies {
+                                    added,
+                                    changed: flipped || unfilled,
+                                })
                             },
                         ),
                         Some(face) if face.inferred_target => {
@@ -3375,7 +3387,7 @@ pub(crate) fn prove_blends(
                             }
                             Proven::Bodies {
                                 added,
-                                flipped: false,
+                                changed: false,
                             }
                         })
                     }
@@ -3401,7 +3413,7 @@ pub(crate) fn prove_blends(
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
                 let (added, changed) = match proven {
-                    Proven::Bodies { added, flipped } => (added, flipped),
+                    Proven::Bodies { added, changed } => (added, changed),
                     _ => (0, true),
                 };
                 inserted = inserted.saturating_add(added);
@@ -3614,9 +3626,87 @@ pub(crate) fn prove_blends(
             }
         }
     }
-    if let Some((source, reason)) = first {
+    if let Some((source, reason)) = refuse_unread_picks(mapping, &blends, first, measure) {
         shorten(mapping, source, reason);
     }
+}
+
+/// Where the history stops once the blends with unread edge picks are judged, given where it
+/// stops (`first`) without them. Such a blend may round fewer edges than the source did, so it
+/// stays only in a history that runs to its end and whose rebuilt part `measure` finds to match
+/// the source's final shape: its surfaces, and its number of faces, because a small edge left
+/// sharp can lie within the surfaces' allowance.
+fn refuse_unread_picks(
+    mapping: &mut Mapping,
+    blends: &[blend::Pending],
+    first: Option<(usize, String)>,
+    mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
+) -> Option<(usize, String)> {
+    let unread: Vec<(&blend::Pending, usize, usize)> = blends
+        .iter()
+        .filter_map(|pending| {
+            let (unread, listed) = pending.unread_picks()?;
+            Some((pending, unread, listed))
+        })
+        .filter(|(pending, _, _)| {
+            first
+                .as_ref()
+                .is_none_or(|(source, _)| pending.outcome < *source)
+        })
+        .collect();
+    let Some((earliest, _, _)) = unread.first() else {
+        return first;
+    };
+    let source = earliest.outcome;
+    let fit = match &mapping.result {
+        Ok(history) if first.is_none() && history.stop.is_none() => {
+            measure(history, infer::MEASURE_BUDGET)
+        }
+        _ => infer::Fit::Differs("the history stops at a later step".to_owned()),
+    };
+    let why = match fit {
+        infer::Fit::Matches(measure) => match measure.deviation {
+            Some(deviation) if !deviation.within() => {
+                Some(format!("surfaces differ by {:.6} mm", deviation.max))
+            }
+            Some(deviation) => match deviation.faces {
+                Some((rebuilt, original)) if rebuilt == original => None,
+                Some((rebuilt, original)) => Some(format!(
+                    "it has {rebuilt} faces and the original {original}"
+                )),
+                None => Some("the faces were not counted".to_owned()),
+            },
+            None => Some("the surfaces were not compared".to_owned()),
+        },
+        infer::Fit::Differs(why) | infer::Fit::Exhausted(why) => Some(why),
+        infer::Fit::Unknown => Some("no comparison is available".to_owned()),
+    };
+    let mut stop = None;
+    for (pending, unread, listed) in unread {
+        let Some(why) = &why else {
+            mapping.notes.push(
+                Severity::Info,
+                &pending.subject,
+                format!(
+                    "{unread} of its {listed} selected edges could not be read from the file; \
+                     the rebuilt part matches the original without them"
+                ),
+            );
+            continue;
+        };
+        let reason = format!(
+            "{unread} of its {listed} selected edges could not be read from the file, which is \
+             supported only when the rebuilt part matches the original: {why}"
+        );
+        if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+            outcome.status = FeatureStatus::Blocked;
+            outcome.reason = Some(reason.clone());
+        }
+        if pending.outcome == source {
+            stop.get_or_insert_with(|| (source, format!("{}: {reason}", pending.subject)));
+        }
+    }
+    stop.or(first)
 }
 
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
@@ -6803,6 +6893,231 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+
+    /// A block, then a chamfer and a fillet whose edges are known only by their curves, the
+    /// fillet with `unread` more picks that have none.
+    fn witness_blends(unread: usize) -> Mapping {
+        let row = |id: u64, name: &str, kind: &str| json!({"id": id, "name": name, "type": kind, "edges": []});
+        let pending = |feature: usize, y: f64, unread: usize| {
+            let mut carriers = vec![blend::Carrier::Segment {
+                start: [0.0, y, 10.0],
+                end: [10.0, y, 10.0],
+            }];
+            carriers.extend((0..unread).map(|_| blend::Carrier::Unread));
+            blend::Pending {
+                feature,
+                outcome: feature,
+                subject: format!("step {feature}"),
+                edges: Vec::new(),
+                named_edges: Vec::new(),
+                carriers,
+                angle_chamfer: false,
+                curvature: false,
+                square_faces: false,
+                unequal: None,
+                face: None,
+                extra: None,
+                trimmed: false,
+                path: false,
+                chain: false,
+            }
+        };
+        let outcome = |kind: &str| FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        };
+        Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: vec![
+                    json!({"id": 1, "name": "Block", "type": "extrude"}),
+                    row(2, "Bevel", "chamfer"),
+                    row(3, "Round", "fillet"),
+                ],
+                next_id: 4,
+                sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+                blends: vec![pending(1, 0.0, 0), pending(2, 10.0, unread)],
+                ..History::default()
+            }),
+            features: ["extrude", "chamfer", "fillet"].map(outcome).to_vec(),
+            references: History::default(),
+            keep_sketches: false,
+        }
+    }
+
+    /// Answers as SolidCraft does: a step fails while a blend up to it selects no edges.
+    fn replay_witness_blends(history: &History, after: &[u64]) -> Replayed {
+        let edge = |y: f64| crate::verify::ReplayedEdge {
+            start: [0.0, y, 10.0],
+            end: [10.0, y, 10.0],
+            mid: [5.0, y, 10.0],
+            length: 10.0,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        Ok(after
+            .iter()
+            .map(|id| {
+                let empty = history
+                    .features
+                    .iter()
+                    .filter(|feature| feature["id"].as_u64() <= Some(*id))
+                    .find(|feature| feature["edges"] == json!([]));
+                match empty {
+                    Some(feature) => Err(format!(
+                        "feature {} failed there: no edges selected",
+                        feature["name"]
+                    )),
+                    None => Ok(crate::verify::Replay {
+                        bodies: vec![("Block".to_owned(), vec![edge(0.0), edge(10.0)])],
+                        faces: Vec::new(),
+                    }),
+                }
+            })
+            .collect())
+    }
+
+    fn statuses(mapping: &Mapping) -> Vec<bool> {
+        mapping
+            .features
+            .iter()
+            .map(|feature| feature.status == FeatureStatus::Mapped)
+            .collect()
+    }
+
+    #[test]
+    fn a_blend_after_one_known_by_its_curves_is_proven_on_a_replay_with_that_ones_edges() {
+        let mut mapping = witness_blends(0);
+        let mut replays = 0;
+        prove_blends(
+            &mut mapping,
+            |history, after, _| {
+                replays += 1;
+                replay_witness_blends(history, after)
+            },
+            |_, _| panic!("complete picks need no comparison"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true; 3], "{:?}", mapping.features);
+        assert_eq!(replays, 2);
+        let history = mapping.result.unwrap();
+        assert!(history.stop.is_none());
+        assert_eq!(history.features[1]["edges"], json!([[5.0, 0.0, 10.0]]));
+        assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+    }
+
+    #[test]
+    fn a_blend_still_without_edges_keeps_solidcrafts_refusal() {
+        let mut mapping = witness_blends(0);
+        // Nothing here proves the chamfer, so it stays empty and so does the refusal.
+        mapping.result.as_mut().unwrap().blends.remove(0);
+        prove_blends(
+            &mut mapping,
+            |history, after, _| replay_witness_blends(history, after),
+            |_, _| infer::Fit::Unknown,
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true, true, false]);
+        let reason = mapping.features[2].reason.as_deref().unwrap();
+        assert!(reason.contains("no edges selected"), "{reason}");
+    }
+
+    #[test]
+    fn a_blend_with_unread_picks_stays_only_when_the_rebuilt_part_matches() {
+        let measured = |max: f64, faces| {
+            infer::Fit::Matches(infer::Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: Some(crate::verify::Deviation {
+                    max,
+                    size: 17.0,
+                    faces,
+                }),
+            })
+        };
+        let unmeasured = infer::Fit::Matches(infer::Measure {
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation: None,
+        });
+        let cases = [
+            (measured(0.0, Some((8, 8))), None),
+            // One edge left sharp: the surfaces are near enough, the faces are not all there.
+            (
+                measured(0.0, Some((8, 9))),
+                Some("it has 8 faces and the original 9"),
+            ),
+            (measured(0.0, None), Some("the faces were not counted")),
+            (measured(2.0, Some((8, 8))), Some("surfaces differ by")),
+            (unmeasured, Some("the surfaces were not compared")),
+            (
+                infer::Fit::Differs("the volumes differ".to_owned()),
+                Some("the volumes differ"),
+            ),
+            (infer::Fit::Unknown, Some("no comparison is available")),
+        ];
+        for (fit, refusal) in cases {
+            let mut mapping = witness_blends(2);
+            prove_blends(
+                &mut mapping,
+                |history, after, _| replay_witness_blends(history, after),
+                |history, _| {
+                    assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+                    fit.clone()
+                },
+                |_, _, _, _| Ok(infer::Fit::Unknown),
+            );
+            let kept = refusal.is_none();
+            assert_eq!(statuses(&mapping), [true, true, kept], "{fit:?}");
+            let history = mapping.result.as_ref().unwrap();
+            assert_eq!(history.features.len(), if kept { 3 } else { 2 });
+            assert_eq!(history.stop.is_none(), kept);
+            let said = match refusal {
+                None => mapping.notes.losses()[0].detail.clone(),
+                Some(why) => {
+                    let reason = mapping.features[2].reason.clone().unwrap();
+                    assert!(reason.contains(why), "{reason}");
+                    reason
+                }
+            };
+            assert!(said.starts_with("2 of its 3 selected edges"), "{said}");
+        }
+    }
+
+    /// A history that stops later has no final shape of its own to compare.
+    #[test]
+    fn a_blend_with_unread_picks_is_refused_when_the_history_stops_after_it() {
+        let mut mapping = witness_blends(0);
+        let history = mapping.result.as_mut().unwrap();
+        history.stop = Some("step 3: not supported yet".to_owned());
+        history.blends[0].carriers.push(blend::Carrier::Unread);
+        prove_blends(
+            &mut mapping,
+            |history, after, _| replay_witness_blends(history, after),
+            |_, _| panic!("a stopped history is not compared"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+        );
+        assert_eq!(statuses(&mapping), [true, false, false]);
+        let reason = mapping.features[1].reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("1 of its 2 selected edges")
+                && reason.contains("stops at a later step"),
+            "{reason}"
+        );
+        assert_eq!(mapping.result.unwrap().features.len(), 1);
     }
 
     /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.

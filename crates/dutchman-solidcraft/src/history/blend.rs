@@ -165,7 +165,18 @@ impl Pending {
             || self
                 .carriers
                 .iter()
-                .any(|carrier| matches!(carrier, Carrier::Circle(_)))
+                .any(|carrier| matches!(carrier, Carrier::Circle { .. }))
+    }
+
+    /// How many of its edge picks the source gives no geometry for, and how many it lists.
+    /// `None` when every pick has some.
+    pub(super) fn unread_picks(&self) -> Option<(usize, usize)> {
+        let unread = self
+            .carriers
+            .iter()
+            .filter(|carrier| matches!(carrier, Carrier::Unread))
+            .count();
+        (unread > 0).then_some((unread, self.carriers.len()))
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
@@ -1675,12 +1686,24 @@ fn select_midpoint(
     true
 }
 
-/// The unbounded curve an edge pick's witness states, in model coordinates.
+/// The curve an edge pick's witness states, in model coordinates.
 #[derive(Clone, Debug)]
 pub(super) enum Carrier {
-    Segment { start: V3, end: V3 },
-    Line { origin: V3, direction: V3 },
-    Circle(CutCircle),
+    Segment {
+        start: V3,
+        end: V3,
+    },
+    Line {
+        origin: V3,
+        direction: V3,
+    },
+    Circle {
+        circle: CutCircle,
+        /// An arc's ends, which choose between several rebuilt edges on the circle.
+        ends: Option<Segment>,
+    },
+    /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
+    Unread,
 }
 
 impl Carrier {
@@ -1699,7 +1722,7 @@ impl Carrier {
                         near(point, add(origin, along))
                     })
             }
-            Self::Circle(circle) => {
+            Self::Circle { circle, .. } => {
                 let measured = edge.circle.as_ref().map(|found| {
                     near(found.center, circle.centre)
                         && same_length(found.radius, circle.radius)
@@ -1714,7 +1737,13 @@ impl Carrier {
                             && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
                     })
             }
+            Self::Unread => false,
         }
+    }
+
+    /// Whether `edge` has the ends this arc states, in either order.
+    fn ends_at(&self, edge: &ReplayedEdge) -> bool {
+        matches!(*self, Self::Circle { ends: Some(ends), .. } if same(ends, (edge.start, edge.end)))
     }
 }
 
@@ -1742,6 +1771,9 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                 }
                 return Ok(Carrier::Segment { start, end });
             }
+            if row.get("unread").and_then(Value::as_bool) == Some(true) {
+                return Ok(Carrier::Unread);
+            }
             let curve = row.get("curve").ok_or(CARRIER)?;
             let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
             match curve.get("kind").and_then(Value::as_str) {
@@ -1749,31 +1781,53 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                     origin: point("origin")?,
                     direction: unit(point("direction")?).ok_or(CARRIER)?,
                 }),
-                Some("circle") => Ok(Carrier::Circle(CutCircle {
-                    centre: point("center")?,
-                    axis: unit(point("axis")?).ok_or(CARRIER)?,
-                    radius: number(curve.get("radius"))
-                        .filter(|radius| *radius > TOLERANCE)
-                        .ok_or(CARRIER)?,
-                })),
+                Some("circle") => Ok(Carrier::Circle {
+                    circle: CutCircle {
+                        centre: point("center")?,
+                        axis: unit(point("axis")?).ok_or(CARRIER)?,
+                        radius: number(curve.get("radius"))
+                            .filter(|radius| *radius > TOLERANCE)
+                            .ok_or(CARRIER)?,
+                    },
+                    ends: match row.get("ends") {
+                        Some(ends) => Some((
+                            v3(ends.get(0)).ok_or(CARRIER)?,
+                            v3(ends.get(1)).ok_or(CARRIER)?,
+                        )),
+                        None => None,
+                    },
+                }),
                 _ => Err(CARRIER.to_owned()),
             }
         })
         .collect()
 }
 
-/// Each witness carrier must hold exactly one edge of the rebuilt input body.
+/// Each witness carrier must hold exactly one edge of the rebuilt input body. Where an arc's
+/// circle holds several, its ends must pick one of them. An unread pick chooses nothing here:
+/// [`super::prove_blends`] keeps such a blend only when the whole rebuilt part matches.
 fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
     let mut chosen = BTreeSet::new();
     let mut selections = Vec::new();
     for carrier in carriers {
-        let mut on = bodies.iter().enumerate().flat_map(|(b, (body, edges))| {
-            edges
-                .iter()
-                .enumerate()
-                .filter(|(_, edge)| carrier.holds(edge))
-                .map(move |(e, edge)| (b, e, body, edge, edges))
-        });
+        if matches!(carrier, Carrier::Unread) {
+            continue;
+        }
+        let mut on: Vec<_> = bodies
+            .iter()
+            .enumerate()
+            .flat_map(|(b, (body, edges))| {
+                edges
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, edge)| carrier.holds(edge))
+                    .map(move |(e, edge)| (b, e, body, edge, edges))
+            })
+            .collect();
+        if on.len() > 1 && on.iter().any(|(_, _, _, edge, _)| carrier.ends_at(edge)) {
+            on.retain(|(_, _, _, edge, _)| carrier.ends_at(edge));
+        }
+        let mut on = on.into_iter();
         let (b, e, body, edge, edges) = on
             .next()
             .ok_or("no rebuilt edge lies on its edge witness carrier")?;
@@ -4803,6 +4857,51 @@ mod tests {
         ctx.feature_ids.clear();
         let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
         assert!(reason.contains("not replayed"), "{reason}");
+    }
+
+    /// Two arcs of one circle, as a slot across a round boss leaves them.
+    #[test]
+    fn an_arc_pick_takes_the_arc_with_its_ends_when_its_circle_holds_several() {
+        let model = blend_edges();
+        let ctx = Context::testing(&model);
+        let half = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        let arc = |side: f64| crate::verify::ReplayedEdge {
+            start: [side * half, -half, 0.0],
+            end: [side * half, half, 0.0],
+            mid: [side * 2.0, 0.0, 0.0],
+            length: std::f64::consts::PI,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let prove = |ends: Option<[[f64; 3]; 2]>, edges: Vec<crate::verify::ReplayedEdge>| {
+            let mut row = json!({"curve": {"kind": "circle", "center": point([0.0; 3]),
+                "axis": point([0.0, 0.0, 1.0]), "radius": 2.0}});
+            if let Some([start, end]) = ends {
+                row["ends"] = json!([point(start), point(end)]);
+            }
+            let selection = json!({"kind": "carrier_edge", "value": {"edges": [row]}});
+            let carriers = super::carrier_edges(&selection, &ctx).unwrap();
+            super::prove_carriers(&carriers, &vec![("Body".to_owned(), edges)])
+        };
+        let both = || vec![arc(-1.0), arc(1.0)];
+        for (side, reversed) in [(1.0, false), (1.0, true), (-1.0, false)] {
+            let mut ends = [[side * half, -half, 0.0], [side * half, half, 0.0]];
+            if reversed {
+                ends.reverse();
+            }
+            let picked = prove(Some(ends), both()).unwrap();
+            assert_eq!(picked[0].points, vec![[side * 2.0, 0.0, 0.0]]);
+        }
+        // A circle alone, and ends that no arc has, do not choose between the two.
+        for ends in [None, Some([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]])] {
+            assert!(prove(ends, both())
+                .unwrap_err()
+                .contains("more than one rebuilt edge"));
+        }
+        // The only arc on the circle needs no ends to choose it.
+        assert!(prove(Some([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]]), vec![arc(1.0)]).is_ok());
     }
 
     #[test]

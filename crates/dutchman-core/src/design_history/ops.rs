@@ -2385,7 +2385,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
 
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
 /// be joined to the body before the blend. Keep each pick's witness carrier, for the writer to
-/// find on the body it rebuilds. `None` unless every pick is a whole edge with a carrier.
+/// find on the body it rebuilds. A pick the source names but gives no geometry for is kept as
+/// unread beside the others, so the writer can count it and never takes the list for complete.
+/// `None` unless a pick has a carrier and every other one is a whole edge or unread.
 fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
@@ -2398,8 +2400,15 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
         })?
         .as_array()
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
+    if picks.iter().all(unread_pick) {
+        return None;
+    }
     let mut edges = Vec::new();
     for pick in picks {
+        if unread_pick(pick) {
+            edges.push(json!({"unread": true}));
+            continue;
+        }
         if ["context", "domain"]
             .iter()
             .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
@@ -2421,7 +2430,15 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
         let curves = pick.pointer("/witness/curves")?.as_array()?;
         let mut edge = match curves.as_slice() {
             [] => json!({"segment": segment_witness(pick)?}),
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => json!({"curve":curve}),
+            [curve] if kind(curve) == Some("circle") => {
+                let mut edge = json!({"curve":curve});
+                // An arc's ends tell it from another arc of the same circle.
+                if let (Some(row), Some(ends)) = (edge.as_object_mut(), arc_ends(pick)) {
+                    row.insert("ends".to_owned(), ends);
+                }
+                edge
+            }
+            [curve] if kind(curve) == Some("line") => json!({"curve":curve}),
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
@@ -2433,6 +2450,33 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
         edges.push(edge);
     }
     Some(Ok(json!({"kind":"carrier_edge","value":{"edges":edges}})))
+}
+
+/// Whether the source names a pick and states nothing else about it: no geometry, no entity it
+/// resolves to, and no part of one.
+fn unread_pick(pick: &Value) -> bool {
+    let stated = |key: &str| pick.get(key).is_some_and(|v| !v.is_null());
+    pick.get("target").and_then(kind) == Some("native")
+        && pick
+            .pointer("/target/value/within")
+            .is_none_or(Value::is_null)
+        && stated("native")
+        && !["context", "domain", "witness", "resolved", "resolution"]
+            .into_iter()
+            .any(stated)
+}
+
+/// The two finite ends an edge pick's witness states.
+fn arc_ends(pick: &Value) -> Option<Value> {
+    let ends = pick.pointer("/witness/endpoints")?;
+    let [start, end] = ends.as_array()?.as_slice() else {
+        return None;
+    };
+    vector(start)?
+        .into_iter()
+        .chain(vector(end)?)
+        .all(f64::is_finite)
+        .then(|| ends.clone())
 }
 
 // An empty curve list can still state a bounded straight edge, but only when
@@ -2824,6 +2868,58 @@ mod blend_tests {
         assert!(carrier_edges(&selection(&pick)).is_none());
         pick["witness"]["endpoints"] = json!([]);
         assert!(carrier_edges(&selection(&pick)).is_none());
+    }
+
+    #[test]
+    fn an_edge_pick_without_geometry_is_counted_beside_the_ones_that_have_it() {
+        let selection =
+            |picks: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        let line = json!({"target":{"kind":"native","value":{}},"witness":{
+            "curves":[],"endpoints":[{"x":0.0,"y":0.0,"z":0.0},{"x":6.0,"y":0.0,"z":0.0}],
+            "direction":{"x":1.0,"y":0.0,"z":0.0}}});
+        let unread = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"synthetic","value":{"kind":"integers","value":[7, 1]}}});
+        let edges = |picks: Value| {
+            let mapped = carrier_edges(&selection(picks)).unwrap().unwrap();
+            assert_eq!(mapped["kind"], "carrier_edge");
+            mapped["value"]["edges"].clone()
+        };
+        let mixed = edges(json!([line, unread]));
+        assert_eq!(mixed[0]["segment"]["end"]["x"], 6.0);
+        assert_eq!(mixed[1], json!({"unread": true}));
+        // Nothing to find on the rebuilt body: the missing input state stays the reason.
+        assert!(carrier_edges(&selection(json!([unread]))).is_none());
+        // Anything else the source says of a pick is not an unread pick.
+        for (key, value) in [
+            ("context", json!({"kind":"synthetic"})),
+            ("resolved", json!([{"kind":"edge","value":"a"}])),
+            ("resolution", json!({"kind":"alias"})),
+        ] {
+            let mut stated = unread.clone();
+            stated[key] = value;
+            assert!(carrier_edges(&selection(json!([line, stated]))).is_none());
+        }
+        let mut unnamed = unread.clone();
+        unnamed.as_object_mut().unwrap().remove("native");
+        assert!(carrier_edges(&selection(json!([line, unnamed]))).is_none());
+        let mut scoped = unread;
+        scoped["target"]["value"]["within"] = json!({"kind":"feature","value":"producer"});
+        assert!(carrier_edges(&selection(json!([line, scoped]))).is_none());
+    }
+
+    #[test]
+    fn an_arc_pick_keeps_the_ends_its_witness_states() {
+        let circle = json!({"kind":"circle","center":{"x":0.0,"y":0.0,"z":0.0},
+            "axis":{"x":0.0,"y":0.0,"z":1.0},"radius":2.0});
+        let ends = json!([{"x":2.0,"y":0.0,"z":0.0},{"x":0.0,"y":2.0,"z":0.0}]);
+        let edge = |witness: Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},"witness":witness}]}});
+            carrier_edges(&selection).unwrap().unwrap()["value"]["edges"][0].clone()
+        };
+        let arc = edge(json!({"curves":[circle],"endpoints":ends}));
+        assert_eq!(arc, json!({"curve":circle,"ends":ends}));
+        assert_eq!(edge(json!({"curves":[circle]})), json!({"curve":circle}));
     }
 
     #[test]
