@@ -77,6 +77,8 @@ history, with no flattened-history warning.
   solids against the original, and `--to freecad --verify` runs the same check on a macro.
 - Every conversion lists what it could not carry across, as Info, Degraded, or Dropped.
 
+When the rebuilt final shape differs, Dutchman retains the longest prefix accepted by the partial-history proof within its replay bound and uses the stored shape as the finished body; without a proven prefix, it keeps imported geometry.
+
 ## How a history is checked
 
 A converted history is checked by replaying it in `solidcraft-cli` and comparing the bodies
