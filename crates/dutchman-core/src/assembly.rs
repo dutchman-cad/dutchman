@@ -5056,6 +5056,37 @@ fn slice(
                 keep.insert(id, ());
                 carried_features.insert((*id).to_owned());
             }
+            // Only the design of a step that isn't projected names the sketch, so the walk
+            // above has not reached it or what it holds.
+            let mut reached: Vec<&str> = Vec::new();
+            if let Some((id, _)) = rows.get_key_value(sketch) {
+                if keep.insert(id.as_str(), ()).is_none() {
+                    reached.push(id.as_str());
+                }
+            }
+            while let Some(id) = reached.pop() {
+                let Some(entry) = rows.get(id) else {
+                    continue;
+                };
+                let value = entry.row.value()?;
+                let mut refs: Vec<&str> = slices
+                    .children
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect();
+                strings(value.as_ref(), &mut refs);
+                for reference in refs {
+                    if let Some((id, entry)) = rows.get_key_value(reference) {
+                        if !NOT_GEOMETRY.contains(&entry.arena)
+                            && keep.insert(id.as_str(), ()).is_none()
+                        {
+                            reached.push(id.as_str());
+                        }
+                    }
+                }
+            }
         }
     }
     // The steps this part takes over, and the sketches they use, become its own.
@@ -7304,6 +7335,16 @@ mod tests {
         )
         .expect("the foreign-profile history slice must be readable");
         assert!(feature_ids(block).contains(&builder));
+        let entities = |ir: &cadmpeg_ir::CadIr| {
+            let sketch = design::sketch_id(2);
+            ir.design
+                .sketch_entities
+                .iter()
+                .filter(|entity| entity.sketch.as_str() == sketch)
+                .count()
+        };
+        assert!(entities(&block.ir) > 0);
+        assert_eq!(entities(&block.ir), entities(&model.ir));
         // Once the extent is supplied, projection must reach the extrude with
         // the foreign sketch already present in the sliced history.
         let mut wire = crate::ir_wire::to_value(&block.ir).unwrap();
