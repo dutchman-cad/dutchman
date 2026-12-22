@@ -379,9 +379,9 @@ pub(crate) fn write(
         retain_unassigned_rows(projected, &mut builder.outcomes);
     }
     if builder.outcomes.len() > before {
-        builder.histories.push((model.name.clone(), Check::Partial(
-            "some read steps could not be assigned to a part; the original geometry is retained".to_owned(),
-        )));
+        builder
+            .histories
+            .push((model.name.clone(), unassigned_check()));
     }
     let result = rooted(
         model,
@@ -597,6 +597,11 @@ pub(crate) fn plan(
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
     plan_parts(writer, &parts, report, &mut checks, &mut features);
+    let projected = if writer.import_only {
+        Value::Null
+    } else {
+        design_rows(model)
+    };
     if writer.sketches && !writer.import_only {
         let (kept, _) = history::sketches(model, report);
         let mut emitted = BTreeMap::<String, Vec<u64>>::new();
@@ -609,7 +614,7 @@ pub(crate) fn plan(
                 emitted.entry(source.clone()).or_default().push(id);
             }
         }
-        let mut rows = independent_sketch_outcomes(model, &design_rows(model), &emitted, &features);
+        let mut rows = independent_sketch_outcomes(model, &projected, &emitted, &features);
         if !rows.is_empty() {
             crate::output_links::not_written(&mut rows);
             let check = sketches_check(writer);
@@ -620,6 +625,11 @@ pub(crate) fn plan(
             checks.push((name, check));
             features.extend(rows);
         }
+    }
+    let before = features.len();
+    retain_unassigned_rows(&projected, &mut features);
+    if features.len() > before {
+        checks.push((model.name.clone(), unassigned_check()));
     }
     rooted(model, writer.import_only, outcome(&checks, features))
 }
@@ -2143,6 +2153,14 @@ fn snap(frame: &[[f64; 4]; 3]) -> Value {
 fn design_rows(model: &Model) -> Value {
     dutchman_core::design_history::project(&model.ir, &mut Report::default())
         .map_or(Value::Null, |(rows, _)| rows)
+}
+
+/// Why an assembly with steps of no part is only partly rebuilt.
+fn unassigned_check() -> Check {
+    Check::Partial(
+        "some read steps could not be assigned to a part; the original geometry is retained"
+            .to_owned(),
+    )
 }
 
 // Slicing must never turn a read step into an absent step in the design totals.
