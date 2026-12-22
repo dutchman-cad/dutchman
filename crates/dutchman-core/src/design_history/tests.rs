@@ -4120,10 +4120,10 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
 
 #[test]
 fn feature_history_linked_scope_uses_unique_stated_body_membership() {
-    let definitions = json!([
+    let definitions = super::body_owners(&json!([
         {"id":"linked-component", "bodies":["body-a"]},
         {"id":"other-component", "bodies":["body-b"]}
-    ]);
+    ]));
     // No component field is stated by the linked document's feature.
     let row = json!({"product_definition":"f3d:xref:product-definition#document",
         "outputs":["body-a"]});
@@ -4146,9 +4146,9 @@ fn feature_history_linked_scope_uses_unique_stated_body_membership() {
     assert_eq!(
         super::output_owner(
             &row,
-            &json!([
+            &super::body_owners(&json!([
                 {"id":"first", "bodies":["body-a"]}, {"id":"second", "bodies":["body-a"]}
-            ])
+            ]))
         ),
         None
     );

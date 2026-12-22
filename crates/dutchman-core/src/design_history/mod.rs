@@ -662,7 +662,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     // A scope can name a document container while its output bodies belong to an
     // embedded component. Only explicit body membership can bridge those identities.
-    let definitions = serde_json::to_value(&ir.model.product_definitions).ok();
+    let mut owners: Option<BTreeMap<String, Option<String>>> = None;
     for row in &mut out.features {
         let id = row.get("id").and_then(Value::as_str);
         if id
@@ -672,7 +672,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         {
             continue;
         }
-        if let Some(owner) = output_owner(row, definitions.as_ref().unwrap_or(&Value::Null)) {
+        let owners = owners.get_or_insert_with(|| {
+            let definitions = serde_json::to_value(&ir.model.product_definitions);
+            body_owners(&definitions.unwrap_or(Value::Null))
+        });
+        if let Some(owner) = output_owner(row, owners) {
             if let Some(fields) = row.as_object_mut() {
                 fields.insert("product_definition".to_owned(), json!(owner));
             }
@@ -695,29 +699,40 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     out.finish(report, &plan)
 }
 
+/// The one definition that lists each body, or `None` for a body several definitions list.
+fn body_owners(definitions: &Value) -> BTreeMap<String, Option<String>> {
+    let mut owners = BTreeMap::new();
+    for definition in definitions.as_array().into_iter().flatten() {
+        let id = text(definition, "id").map(str::to_owned);
+        let bodies: BTreeSet<&str> = definition
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for body in bodies {
+            owners
+                .entry(body.to_owned())
+                .and_modify(|owner| *owner = None)
+                .or_insert_with(|| id.clone());
+        }
+    }
+    owners
+}
+
 /// Resolve every stated output to the same, unique definition. Missing or shared
 /// membership is not evidence of ownership.
-fn output_owner(row: &Value, definitions: &Value) -> Option<String> {
-    let outputs = row.get("outputs")?.as_array()?;
-    if outputs.is_empty() {
-        return None;
-    }
-    let mut owner = None;
-    for output in outputs {
-        let body = output.as_str()?;
-        let mut candidates = definitions.as_array()?.iter().filter(|definition| {
-            definition
-                .get("bodies")
-                .and_then(Value::as_array)
-                .is_some_and(|bodies| bodies.iter().any(|id| id.as_str() == Some(body)))
-        });
-        let id = text(candidates.next()?, "id")?;
-        if candidates.next().is_some() || owner.as_deref().is_some_and(|owner| owner != id) {
+fn output_owner(row: &Value, owners: &BTreeMap<String, Option<String>>) -> Option<String> {
+    let mut owner: Option<&String> = None;
+    for output in row.get("outputs")?.as_array()? {
+        let found = owners.get(output.as_str()?)?.as_ref()?;
+        if owner.is_some_and(|owner| owner != found) {
             return None;
         }
-        owner = Some(id.to_owned());
+        owner = Some(found);
     }
-    owner
+    owner.cloned()
 }
 
 /// The history the design states, ahead of any row.
