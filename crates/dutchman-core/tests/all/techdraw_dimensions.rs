@@ -1,15 +1,26 @@
-//! TechDraw dimensions are matched to the model on a committed CC0 fixture: a 30 x 20 x 10
-//! box and a radius 7 cylinder of height 10, both at the origin.
+//! TechDraw dimensions are matched to the model on a committed CC0 fixture, a 30 x 20 x 10
+//! box and a radius 7 cylinder of height 10 both at the origin, and on a synthetic one with
+//! a placed copy.
 #![cfg(feature = "freecad")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 use std::path::Path;
 
 use dutchman_core::drawing::{code, plan_with, Along, DimensionPlan, Measure, Options, Plan};
 use dutchman_core::{read_drawings, Report};
 
 fn planned(dimensions: bool) -> (Plan, Report) {
+    planned_from("cadmpeg-techdraw-dimensions.FCStd", dimensions)
+}
+
+fn planned_from(fixture: &str, dimensions: bool) -> (Plan, Report) {
     let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/cadmpeg-techdraw-dimensions.FCStd");
+        .join("tests/fixtures")
+        .join(fixture);
     let model = read_drawings(&input, &mut Report::default()).unwrap();
     let mut report = Report::default();
     let options = Options {
@@ -123,4 +134,25 @@ fn an_angle_keeps_a_loss_of_its_own() {
     assert_eq!(angle.len(), 1);
     assert_eq!(angle[0].code.as_deref(), Some(code::DIMENSION_UNSUPPORTED));
     assert!(angle[0].detail.contains("angle"), "{}", angle[0].detail);
+}
+
+#[test]
+fn a_dimension_of_a_placed_copy_is_not_matched_to_the_one_at_the_origin() {
+    // Two identical boxes are stored at the origin; a part places "Held" 100 mm away.
+    let (plan, report) = planned_from("techdraw-dimensions.FCStd", true);
+    assert_eq!(plan.dimensions_read, 2);
+    let written = &plan.sheets[0].dimensions;
+    assert_eq!(written.len(), 1, "{report:?}");
+    let loose = named(&plan, "LooseLength");
+    assert!((loose.value - 30.0).abs() < 1e-9);
+    let (upper, lower) = loose.tolerance.unwrap();
+    assert!((upper - 0.2).abs() < 1e-9 && (lower + 0.1).abs() < 1e-9);
+    let held: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.subject == "HeldLength")
+        .collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].code.as_deref(), Some(code::DIMENSION_NOT_VERIFIED));
+    assert!(held[0].detail.contains("placed"), "{}", held[0].detail);
 }

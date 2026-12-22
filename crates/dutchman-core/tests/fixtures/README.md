@@ -141,6 +141,11 @@ and checks the dimension's 30 mm value and the template's title field before sav
 Regenerate with `DUTCHMAN_FIXTURE_OUT=/path/to/output flatpak run
 --command=FreeCADCmd org.freecad.FreeCAD techdraw.py`.
 
+`techdraw-dimensions.FCStd` was made the same way, with FreeCAD 26.3.0 and
+`techdraw-dimensions.py`: two identical boxes stored at the origin, one of them held by a part
+placed 100 mm away, each with a toleranced TechDraw dimension. The script removes the folder
+of its own template from the saved document.
+
 ### Neutral TechDraw content fixtures
 
 `techdraw.FCStd`, `techdraw-pages.FCStd`,

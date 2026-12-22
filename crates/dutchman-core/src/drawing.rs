@@ -656,6 +656,7 @@ fn plan_records(
     let mut views_total = 0_usize;
     let mut source_noted = false;
     let mut style_noted = false;
+    let mut sights = dimension::Sights::new();
     for page in pages {
         let DrawingDefinition::Sheet(stated) = &page.definition else {
             continue;
@@ -885,6 +886,24 @@ fn plan_records(
                 Some(PresentationForm::Dimension(display)) => {
                     plan.dimensions_read += 1;
                     if let Some(shapes) = shapes {
+                        let planned: usize = plan
+                            .sheets
+                            .iter()
+                            .chain(std::iter::once(&sheet_plan))
+                            .map(|sheet| sheet.dimensions.len())
+                            .sum();
+                        if planned >= dimension::MAX_DIMENSIONS {
+                            report.push_coded(
+                                Severity::Dropped,
+                                subject,
+                                code::DIMENSION_UNSUPPORTED,
+                                format!(
+                                    "a drawing takes at most {} dimensions; this one was left out",
+                                    dimension::MAX_DIMENSIONS
+                                ),
+                            );
+                            continue;
+                        }
                         let context = dimension::Context {
                             shapes,
                             arena: &arena,
@@ -893,6 +912,7 @@ fn plan_records(
                         };
                         sheet_plan.dimensions.extend(dimension::plan(
                             &context,
+                            &mut sights,
                             annotation,
                             presentation,
                             display,
