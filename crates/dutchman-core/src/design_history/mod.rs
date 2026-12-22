@@ -1119,7 +1119,7 @@ impl Plan {
             .flatten();
         if let Some(only) = only_body {
             let what = match only {
-                ops::OnlyBody::Target => "it names a target body that can't be identified; Dutchman takes the only body there is at this point, and keeps the step only if the finished shape matches the original",
+                ops::OnlyBody::Target => "the file doesn't settle which body it changes; Dutchman takes the only body there is at this point, and keeps the step only if the finished shape matches the original",
                 ops::OnlyBody::First => "it doesn't state which body it joins; Dutchman starts a new body with it, and keeps the step only if the finished shape matches the original",
             };
             report.push_coded(Severity::Info, &header.name, CODE_ONLY_BODY, what);

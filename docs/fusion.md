@@ -1296,7 +1296,8 @@ Infinite reference lines and retained construction curves remain available as di
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
 
-A join, cut, or intersect can name one target body that can't be identified. Dutchman then takes
+A join, cut, or intersect can name one target body that can't be identified, or that no stored
+state from before the step confirms. This goes for extrudes and revolves. Dutchman then takes
 the only body the part has at that point, when every earlier step was read and the finished part
 holds one solid. The step stays only when the finished shape matches the original. Otherwise the
 history stops before it, keeps the earlier steps, and the report names the step and the reason. A

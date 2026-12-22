@@ -650,7 +650,7 @@ const UNIDENTIFIED_TARGET: &str = "its target body could not be identified, and 
 /// be meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum OnlyBody {
-    /// The step names one target body that the reader could not identify.
+    /// The step names one target body, and no stored input state settles which one it is.
     Target,
     /// The step joins to an unstated target, before any body of its own component.
     First,
@@ -717,24 +717,37 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
     bodies == 1
 }
 
-/// One target body that the source names and the reader could not identify. Two such targets
-/// state more than one body.
-fn one_unidentified_target(output: &Value) -> bool {
-    let Some(targets) = output.pointer("/boolean/targets") else {
-        return false;
+/// The one target that the source names by its own reference. Two targets state more than one
+/// body.
+fn one_native_target(output: &Value) -> Option<&Value> {
+    let targets = output.pointer("/boolean/targets")?;
+    if kind(targets) != Some("selected")
+        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let [pick] = targets.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
     };
-    kind(targets) == Some("selected")
-        && targets.pointer("/at/kind").and_then(Value::as_str) == Some("input")
-        && targets.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
-        && targets
-            .pointer("/picks/value")
-            .and_then(Value::as_array)
-            .is_some_and(|picks| {
-                matches!(picks.as_slice(), [pick]
-                    if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
-                        && pick.get("resolved").is_none()
-                        && pick.get("witness").is_none())
-            })
+    (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+        && pick.get("witness").is_none())
+    .then_some(pick)
+}
+
+/// One target body that the source names and the reader could not identify.
+fn one_unidentified_target(output: &Value) -> bool {
+    one_native_target(output).is_some_and(|pick| pick.get("resolved").is_none())
+}
+
+/// One target that the reader resolved to a body. Without a stored input state nothing proves
+/// that this body, as the finished part names it, is the one the step changed.
+fn one_resolved_target(output: &Value) -> bool {
+    one_native_target(output)
+        .and_then(|pick| pick.get("resolved")?.as_array())
+        .is_some_and(
+            |entities| matches!(entities.as_slice(), [entity] if kind(entity) == Some("body")),
+        )
 }
 
 fn has_input_state(feature: &str, plan: &Plan) -> bool {
@@ -765,7 +778,7 @@ pub(super) fn only_body(output: &Value, feature: &str, plan: &Plan) -> Option<On
     if has_input_state(feature, plan) {
         return None;
     }
-    if one_unidentified_target(output) {
+    if one_unidentified_target(output) || one_resolved_target(output) {
         // A cut can leave two pieces, and a step kept in another part can add a body: both
         // leave a second solid in the finished part.
         return (plan.final_solids == 1 && one_body_before(feature, plan))
@@ -798,7 +811,7 @@ pub(super) fn extrude_op(
             if only_body(output, feature, plan).is_none() {
                 return Err(UNIDENTIFIED_TARGET.into());
             }
-        } else {
+        } else if only_body(output, feature, plan) != Some(OnlyBody::Target) {
             all_input_bodies(
                 boolean.get("targets").unwrap_or(&Value::Null),
                 feature,
@@ -1522,7 +1535,7 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    let op = if one_unidentified_target(output) {
+    let op = if one_native_target(output).is_some() {
         extrude_op(output, feature, plan)?
     } else {
         required_op(output)?
@@ -3768,6 +3781,87 @@ mod only_body_tests {
                 only_body(&output, "consumer", &part()),
                 Some(OnlyBody::Target)
             );
+        }
+    }
+
+    fn resolved(entities: Value) -> Value {
+        let mut picks = unidentified(1);
+        picks["value"][0]["resolved"] = entities;
+        picks
+    }
+
+    #[test]
+    fn one_resolved_target_without_an_input_state_is_the_only_body() {
+        let body = json!([{"kind":"body","value":"final"}]);
+        for op in ["join", "cut", "intersect"] {
+            let output = output(op, resolved(body.clone()));
+            assert_eq!(extrude_op(&output, "consumer", &part()), Ok(op));
+            assert_eq!(
+                only_body(&output, "consumer", &part()),
+                Some(OnlyBody::Target)
+            );
+        }
+        let cut = output("cut", resolved(body.clone()));
+        let mut plan = part();
+        plan.final_solids = 2;
+        assert!(extrude_op(&cut, "consumer", &plan).is_err());
+        assert_eq!(only_body(&cut, "consumer", &plan), None);
+        // The stored input state holds exactly the named body, so nothing has to be confirmed.
+        let mut plan = part();
+        plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["final"]})];
+        assert_eq!(extrude_op(&cut, "consumer", &plan), Ok("cut"));
+        assert_eq!(only_body(&cut, "consumer", &plan), None);
+        // The stored input state holds another body beside it.
+        plan.input_topologies = vec![json!({"input_of":"consumer","bodies":["final","other"]})];
+        assert!(extrude_op(&cut, "consumer", &plan).is_err());
+        // A face, or two bodies, is not one target body.
+        for entities in [
+            json!([{"kind":"face","value":"final"}]),
+            json!([{"kind":"body","value":"final"}, {"kind":"body","value":"other"}]),
+        ] {
+            let cut = output("cut", resolved(entities));
+            assert_eq!(only_body(&cut, "consumer", &part()), None);
+            assert!(extrude_op(&cut, "consumer", &part()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_revolve_cuts_the_only_body() {
+        use super::super::tests::{feature_id, sketch_id, square_sketch};
+        let (sketch, entities) = square_sketch(1, 1);
+        let mut seed = solid(json!({"kind":"new_body"}));
+        seed["id"] = json!(feature_id(1));
+        let mut consumer = step(json!({"kind":"revolve","value":{}}));
+        consumer["id"] = json!(feature_id(2));
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)},
+                {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[seed, consumer],"sketches":[sketch],"sketch_entities":entities});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.final_solids = 1;
+        for picks in [
+            unidentified(1),
+            resolved(json!([{"kind":"body","value":"final"}])),
+        ] {
+            let operation = json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"sketch","value":sketch_id(1)}}]}},
+                "axis":{"inputs":[],"resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},
+                    "direction":{"x":0.0,"y":1.0,"z":0.0}}},
+                "output":output("cut", picks)});
+            let run = |plan: &Plan| {
+                revolve(
+                    &operation,
+                    &feature_id(2),
+                    plan,
+                    &Sketches::new(&design),
+                    &Binder::new(&design),
+                )
+            };
+            assert_eq!(run(&plan).unwrap().0["value"]["op"], "cut");
+            plan.final_solids = 2;
+            assert!(run(&plan).is_err());
+            plan.final_solids = 1;
         }
     }
 
