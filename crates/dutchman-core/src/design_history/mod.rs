@@ -437,6 +437,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    outputs_index.release_sample();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
@@ -650,6 +651,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
         );
     }
+    // The last read of the stored states: free them before the rows are assembled.
+    drop(outputs_index);
     out.finish(report, &plan)
 }
 

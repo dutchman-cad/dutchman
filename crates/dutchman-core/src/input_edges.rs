@@ -8,12 +8,21 @@ use serde_json::{json, Value};
 /// intersection curves to about this, so an exact match would refuse ordinary edges.
 const END_MM: f64 = 1e-3;
 
+#[cfg(test)]
 pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
+    sample_in(&ir.geometry, id, body)
+}
+
+/// [`sample`], over the records of a stored state.
+pub(crate) fn sample_in(
+    geometry: &cadmpeg_ir::document::Topology,
+    id: &str,
+    body: &str,
+) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let transform = ir
-            .geometry
+        let transform = geometry
             .bodies
             .iter()
             .find(|row| row.id.as_str() == body)?
@@ -23,13 +32,8 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
             return None;
         }
         let placed = |point: cadmpeg_ir::units::FinitePoint3| transform.apply_point(point.get());
-        let edge = ir
-            .geometry
-            .edges
-            .iter()
-            .find(|edge| edge.id.as_str() == id)?;
-        let curve = ir
-            .geometry
+        let edge = geometry.edges.iter().find(|edge| edge.id.as_str() == id)?;
+        let curve = geometry
             .curves
             .iter()
             .find(|curve| Some(&curve.id) == edge.curve())?;
@@ -37,8 +41,8 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
         let curved = matches!(kind, "ellipse" | "nurbs");
         if edge.param_range().is_none() && kind == "line" {
             let position = |id: &cadmpeg_ir::ids::VertexId| {
-                let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-                ir.geometry
+                let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
+                geometry
                     .points
                     .iter()
                     .find(|p| p.id == vertex.point)
@@ -86,8 +90,8 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
         let (x, y, z) = (along.x, along.y, along.z);
         let mut tangent = cadmpeg_ir::units::UnitVector3::normalized(along)?;
         let position = |id: &cadmpeg_ir::ids::VertexId| {
-            let vertex = ir.geometry.vertices.iter().find(|v| v.id == *id)?;
-            ir.geometry
+            let vertex = geometry.vertices.iter().find(|v| v.id == *id)?;
+            geometry
                 .points
                 .iter()
                 .find(|p| p.id == vertex.point)
@@ -490,7 +494,7 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     };
     let geometry: Option<Vec<_>> = edges
         .iter()
-        .map(|edge| sample(&stored, edge, body))
+        .map(|edge| sample_in(&stored.geometry, edge, body))
         .collect();
     Some(json!({"input_of": id, "edges": edges, "edge_geometry": geometry?, "bodies": []}))
 }
