@@ -1,0 +1,106 @@
+{
+  "arch": "<identity>",
+  "commit": "<identity>",
+  "converted": 2,
+  "failed": 1,
+  "ok": false,
+  "os": "<identity>",
+  "plan": "0 assemblies, 3 parts, 0 STEP files",
+  "results": [
+    {
+      "arch": "<identity>",
+      "choices": {
+        "history": true,
+        "joints": true,
+        "part_positions": "smart",
+        "preset": "standard",
+        "sketches": true,
+        "stored_placements": false
+      },
+      "commit": "<identity>",
+      "elapsed_ms": 0,
+      "estimate": null,
+      "input": {
+        "path": "full.f3d"
+      },
+      "losses": [],
+      "mode": "geometry",
+      "ok": true,
+      "os": "<identity>",
+      "output": {
+        "path": "full.sc"
+      },
+      "schema": "dutchman.convert/1",
+      "solidcraft": {},
+      "solidcraft_target": null,
+      "verify": false,
+      "version": "<identity>"
+    },
+    {
+      "arch": "<identity>",
+      "choices": {
+        "history": true,
+        "joints": true,
+        "part_positions": "smart",
+        "preset": "standard",
+        "sketches": true,
+        "stored_placements": false
+      },
+      "commit": "<identity>",
+      "elapsed_ms": 0,
+      "estimate": null,
+      "input": {
+        "path": "partial.f3d"
+      },
+      "losses": [],
+      "mode": "partial_history",
+      "ok": true,
+      "os": "<identity>",
+      "output": {
+        "path": "partial.sc"
+      },
+      "schema": "dutchman.convert/1",
+      "solidcraft": {},
+      "solidcraft_target": null,
+      "verify": false,
+      "version": "<identity>"
+    },
+    {
+      "arch": "<identity>",
+      "choices": {
+        "history": true,
+        "joints": true,
+        "part_positions": "smart",
+        "preset": "standard",
+        "sketches": true,
+        "stored_placements": false
+      },
+      "commit": "<identity>",
+      "elapsed_ms": 0,
+      "error": {
+        "code": "unsupported",
+        "kind": "unsupported",
+        "message": "This synthetic input is not supported yet.",
+        "stage": "decode"
+      },
+      "estimate": null,
+      "input": {
+        "path": "unsupported.f3d"
+      },
+      "ok": false,
+      "os": "<identity>",
+      "schema": "dutchman.convert/1",
+      "solidcraft": {},
+      "solidcraft_target": null,
+      "verify": false,
+      "version": "<identity>"
+    }
+  ],
+  "resumed": 0,
+  "schema": "dutchman.convert-all/1",
+  "skipped": 0,
+  "skipped_by_extension": {},
+  "skipped_revisions": [],
+  "solidcraft_target": null,
+  "version": "<identity>"
+}

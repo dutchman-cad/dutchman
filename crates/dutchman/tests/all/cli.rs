@@ -7298,3 +7298,172 @@ fn version_json_matches_the_documented_contract() {
     assert!(report["schema"].is_string());
     assert!(schemas.contains(&report["schema"]));
 }
+
+#[test]
+fn formats_text_matches_the_golden() {
+    let _integration_test = crate::parallel_test();
+    let out = dutchman(&["formats"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Feature flags change conversion availability and descriptions; the electronics
+    // module changes only its conversion status. Keep every other byte, including
+    // blank lines and the final newline, so layout changes need an explicit update.
+    let normalized: String = text
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("FreeCAD document (") || line.starts_with("Onshape bundle (") {
+                let (prefix, _) = line.rsplit_once("  ").unwrap();
+                format!("{prefix}  <build-dependent>\n")
+            } else if line.starts_with("Circuit board (") {
+                let (prefix, description) = line.split_once(": ").unwrap();
+                let (prefix, _) = prefix.rsplit_once("  ").unwrap();
+                format!("{prefix}  <build-dependent>: {description}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(normalized, include_str!("../fixtures/formats.txt"));
+}
+
+
+#[test]
+fn json_report_paths_are_absolute_or_relative_to_working_folder() {
+    let _integration_test = crate::parallel_test();
+    for command in ["convert", "convert-all"] {
+        for separator in ['/', '\\'] {
+            for absolute in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                // On Windows both separators denote folders. On Unix backslashes
+                // are literal filename characters; preserve those too.
+                let source = PathBuf::from(format!("sources{separator}nested")).join("cube.f3d");
+                let destination = format!("outputs{separator}nested");
+                let input = if absolute {
+                    dir.path().join(&source)
+                } else {
+                    source.clone()
+                };
+                let output_dir = if absolute {
+                    dir.path().join(&destination)
+                } else {
+                    PathBuf::from(&destination)
+                };
+                let output = output_dir.join("cube.sc");
+                let source_on_disk = dir.path().join(&input);
+                std::fs::create_dir_all(source_on_disk.parent().unwrap()).unwrap();
+                std::fs::create_dir_all(dir.path().join(&output_dir)).unwrap();
+                std::fs::copy(fixture("generated_unit_cube.f3d"), &source_on_disk).unwrap();
+                let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                    .current_dir(dir.path())
+                    .env("DUTCHMAN_NO_TRASH", "1")
+                    .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                    .args([command, "--json", "--no-verify"])
+                    .arg(&input)
+                    .arg(if command == "convert" {
+                        "-o"
+                    } else {
+                        "--out-dir"
+                    })
+                    .arg(if command == "convert" {
+                        &output
+                    } else {
+                        &output_dir
+                    })
+                    .test_output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                let report = json_of(&result);
+                let conversion = if command == "convert" {
+                    &report
+                } else {
+                    assert_eq!(report["schema"], "dutchman.convert-all/1");
+                    assert_eq!(report["results"].as_array().unwrap().len(), 1);
+                    &report["results"][0]
+                };
+                assert_eq!(conversion["schema"], "dutchman.convert/1");
+                assert_eq!(conversion["input"]["path"], input.display().to_string());
+                let expected_output = output;
+                assert_eq!(
+                    conversion["output"]["path"],
+                    expected_output.display().to_string()
+                );
+                assert!(dir.path().join(&expected_output).is_file());
+            }
+        }
+    }
+}
+
+// Mask only the numeric duration token in the original stdout. Parsing and then
+// serializing a Value would sort its keys and conceal the regression we test.
+fn report_bytes_without_elapsed(stdout: &[u8]) -> String {
+    let text = std::str::from_utf8(stdout).unwrap();
+    let mut normalized = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\"elapsed_ms\":") {
+        let end = start + "\"elapsed_ms\":".len();
+        normalized.push_str(&rest[..end]);
+        rest = &rest[end..];
+        let whitespace = rest.len() - rest.trim_start().len();
+        normalized.push_str(&rest[..whitespace]);
+        rest = &rest[whitespace..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        assert!(digits > 0, "elapsed_ms must be a nonnegative integer");
+        normalized.push('0');
+        rest = &rest[digits..];
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+#[test]
+fn json_report_key_order_is_stable_between_runs() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let cube = fixture("generated_unit_cube.f3d");
+    let other = dir.path().join("other.f3d");
+    std::fs::copy(&cube, &other).unwrap();
+    let other = other.to_str().unwrap();
+    let output = dir.path().join("cube.sc");
+    let batch_output = dir.path().join("batch");
+    for command in ["convert", "convert-all", "inspect"] {
+        let mut args = vec![command, "--json", "--quiet"];
+        if command != "inspect" {
+            args.extend(["--no-verify", "--replace"]);
+        }
+        args.push(&cube);
+        if command == "convert" {
+            args.push(output.to_str().unwrap());
+        } else if command == "convert-all" {
+            args.extend([
+                other,
+                "--jobs",
+                "2",
+                "--out-dir",
+                batch_output.to_str().unwrap(),
+            ]);
+        }
+        let mut previous = None;
+        for _ in 0..3 {
+            let out = dutchman(&args);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let report = json_of(&out);
+            assert_eq!(report["ok"], true);
+            assert_eq!(report["schema"], format!("dutchman.{command}/1"));
+            if command == "convert-all" {
+                assert_eq!(report["converted"], 2);
+                assert_eq!(report["results"].as_array().unwrap().len(), 2);
+            }
+            let bytes = report_bytes_without_elapsed(&out.stdout);
+            if let Some(previous) = &previous {
+                assert_eq!(&bytes, previous, "{command} report changed between runs");
+            }
+            previous = Some(bytes);
+        }
+    }
+}

@@ -28,6 +28,10 @@
     }
   ],
   "findings": [],
+  "network_checks": {
+    "reason": "Doctor runs local checks only. No network access is needed, and nothing was sent.",
+    "status": "skipped"
+  },
   "ok": true,
   "os": "<os>",
   "planning_failed": 0,

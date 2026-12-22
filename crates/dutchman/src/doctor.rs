@@ -526,6 +526,8 @@ fn summarize(
     }
     json!({"schema": SCHEMA, "ok": planning_failed == 0 && reports.values().all(|r| r.get("ok") == Some(&json!(true))),
         "advisory": true, "files": files, "planning_failed": planning_failed,
+        "network_checks": {"status": "skipped",
+            "reason": "Doctor runs local checks only. No network access is needed, and nothing was sent."},
         "budget": {"jobs": workers, "memory_bytes": memory, "per_worker_bytes": memory / workers as u64},
         "findings": groups.into_values().collect::<Vec<_>>(),
         "summary": "Folder checks finished. Review findings before making a report. Only report.json is anonymous; keep all other output private. Nothing was sent."})

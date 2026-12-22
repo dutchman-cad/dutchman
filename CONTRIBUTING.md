@@ -476,6 +476,23 @@ To create or intentionally refresh a golden file, run the relevant test with
 `DUTCHMAN_UPDATE_GOLDEN=1`. Without it, missing files fail with creation instructions,
 and mismatches show a line diff. Review every golden change before committing it.
 
+The CLI text listing has a golden in `crates/dutchman/tests/fixtures/formats.txt`.
+The `formats_text_matches_the_golden` test normalizes conversion availability and
+descriptions for optional FreeCAD and Onshape readers, and the electronics module
+status. Review changes to this golden deliberately; row order, spacing, and footer
+text are part of the expected output.
+
+### Refresh batch summary goldens
+
+`crates/dutchman/tests/all/batch_summary.rs` runs three synthetic workers through the batch
+converter: full conversion, partial editable history, and an unsupported input. It compares
+both the text summary and the complete JSON report against `tests/batch-summary/summary.*`
+and checks that every JSON field name appears in `docs/json.md`. Build identity and elapsed
+time are normalized; conversion fields stay visible. Native decoding is tested separately.
+On a test runner, set `DUTCHMAN_UPDATE_GOLDEN=1` when running
+`cargo test -p dutchman --test all batch_summary::` to refresh both goldens. Review their diffs
+before accepting a change; a refresh does not authorize changing default output.
+
 ## Moving the cadmpeg pin
 
 Dutchman pins cadmpeg to one commit of its `main` (the `rev` in the workspace `Cargo.toml`).

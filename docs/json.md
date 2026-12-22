@@ -214,6 +214,11 @@ content and as text, with `isError` set when `ok` is false. The schema is named 
 added: none is renamed, retyped, or removed. A change that would break a reader gets a new
 version (`dutchman.convert/2`).
 
+The `convert`, `convert-all`, and `inspect` reports use ordered JSON object keys,
+including nested objects, so reports can be diffed between runs. For the same inputs,
+options, and output paths, elapsed durations may differ. Compare reports from the same
+build and environment; build identity and conversion settings are included in reports.
+
 Sketch losses describe unresolved distance operands and ambiguous curve-only coincidences
 specifically, including dimension values that match neither the line nor its finite endpoint. Cosmetic thread blockers distinguish missing diameter/pitch from historical
 faces without input surface geometry. Unspecified modeled construction, when an annotation
@@ -380,7 +385,23 @@ the offending `input`, `error`, `estimate`, and `choices`. A batch refuses befor
 its designs when a pre-read exceeds the budget; it also includes that file's refusal in
 `results` with `converted: 0` and `failed: 1`.
 
+The summary also carries the common build identity fields (`version`, `commit`,
+`solidcraft_target`, `os`, and `arch`) and the `plan` sentence described above.
+`converted` counts successful per-file reports, including a file with partial editable
+history (`mode: "partial_history"`); it does not mean every feature was carried over.
+`failed` counts reports with `ok: false`, including unsupported inputs named explicitly.
+Consult each entry in `results` for its conversion mode, losses, and reason.
+
 ## `dutchman.convert/1`
+
+Local `input.path` and `output.path` values are absolute or relative to the working
+folder of the process that ran the conversion, not to the JSON report or the output
+folder. Supplied paths retain their spelling; they are not made absolute or canonicalized.
+Path separators follow the host platform: Windows accepts slashes and backslashes;
+on Unix a backslash is a literal filename character. The same rule applies to each
+conversion in `dutchman.convert-all/1` under `results`.
+
+Conversion results, including each entry in `dutchman.convert-all/1`'s `results` array, do not record a content hash of the input file.
 
 Repeated stderr notes of the same kind are grouped with a count. `--verbose`, `--log`,
 and JSON retain each individual loss. Fusion’s material warning can also appear for a
@@ -2283,6 +2304,9 @@ checks passed. `files` contains numbered `file`, `converted`, `check_status`,
 `target_part`, `placement_checks`, `history_replay` (conversion verification status),
 and `step_comparison`. `planning_failed` counts planning errors without names.
 `budget` records actual `jobs`, total `memory_bytes` and `per_worker_bytes`.
+`network_checks` has `status: "skipped"` and a plain `reason`: doctor runs
+local checks only, requires no network access, and sends nothing. This skip does
+not change `ok` or prevent the per-file checks from completing.
 `advisory: true` requires review. `findings` groups a `dutchman.signature/1` signature,
 `count` and numbered `occurrences` (`file`, nullable `part`). A broad signature only
 suggests related failures. Checkpoints contain private conversion results and paths;
@@ -2297,6 +2321,7 @@ The complete doctor report fields are:
 | `advisory` | Always true; review the findings. |
 | `files` | Per-file checks, in numbered input order; see below. |
 | `planning_failed` | Number of planning errors. |
+| `network_checks` | `status` is `skipped` and `reason` says why: doctor runs local checks only. |
 | `budget` | Worker limits: `jobs`, `memory_bytes` (total bytes), and `per_worker_bytes`. |
 | `findings` | Grouped failures or degradation: `signature`, `count`, and `occurrences`. Each occurrence has `file` and nullable `part` numbers. The signature's `error` object contains `outcome`, `stage`, `kind`, and `codes`; see `dutchman.signature/1`. |
 | `summary` | Human-readable completion and privacy guidance. |
@@ -2307,8 +2332,7 @@ The complete doctor report fields are:
 | `arch` | CPU architecture identifier. |
 
 The last five fields describe the environment at the top level. Doctor does not
-currently emit an `environment` object or `network_checks`; it performs local checks
-without network requests.
+currently emit an `environment` object.
 
 Each object in `files` has these fields, including nullable checks:
 
