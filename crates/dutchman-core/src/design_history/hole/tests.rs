@@ -619,7 +619,7 @@ fn unread_hole_body_target_requires_one_stored_input_body() {
     plan.input_topologies[0]["bodies"] = json!(["first", "second"]);
     assert!(super::unread_target_body(Some(&target), "hole", &plan)
         .unwrap_err()
-        .contains("exactly one body"));
+        .contains("state is missing"));
 }
 
 #[test]
@@ -680,4 +680,88 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
     assert!(project(&plan, &operation)
         .unwrap_err()
         .contains("ambiguous"));
+}
+
+#[test]
+fn a_hole_in_a_body_named_by_its_feature_maps_like_the_resolved_body() {
+    let rows = |pick: Value| {
+        let ir = design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+                feature(
+                    2,
+                    "Hole",
+                    hole(bore(4.0), |value| {
+                        value["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+                            "picks": {"kind": "named", "value": [pick]}});
+                    }),
+                ),
+            ],
+            vec![square_sketch(1, 1), hole_sketch()],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let records: Value = serde_json::from_str(
+            &serde_json::to_string(&ir.geometry)
+                .unwrap()
+                .replace("synthetic:cube:", "synthetic:earlier:"),
+        )
+        .unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "test:design:evaluation#1", "scope": "test:design:product-definition#1",
+            "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": feature_id(1)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+        }]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        super::super::project(&ir, &mut Report::default())
+            .unwrap()
+            .0
+    };
+    let by_feature = rows(json!({"target": {"kind": "feature_result", "value": feature_id(1)}}));
+    let by_body = rows(json!({"target": {"kind": "native", "value": {}},
+        "resolved": [{"kind": "body", "value": "synthetic:earlier:body#0"}]}));
+    assert_eq!(by_feature["features"], by_body["features"]);
+    let made = by_feature["features"].as_array().unwrap();
+    assert!(
+        made.iter()
+            .any(|row| row.pointer("/definition/value/kind") == Some(&json!("hole"))),
+        "{by_feature}"
+    );
+}
+
+#[test]
+fn a_proven_multibody_hole_writes_only_its_target() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    plan.input_topologies
+        .push(json!({"input_of":feature_id(2),"bodies":["first","second"]}));
+    plan.hole_targets.insert(feature_id(2), Ok("second".into()));
+    let operation = hole(bore(4.0), |v| {
+        v["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    });
+    let row = super::project(
+        &operation["value"],
+        &feature_id(2),
+        &plan,
+        &super::Sketches::new(&design),
+        &super::Binder::new(&design),
+    )
+    .unwrap()
+    .0;
+    assert_eq!(
+        row["value"]["targets"],
+        json!({"kind":"bodies","value":["second"]})
+    );
+    assert!(row["value"].get("infer_target_body").is_none());
 }

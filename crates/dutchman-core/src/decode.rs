@@ -507,6 +507,42 @@ pub(crate) fn onshape_step(
     })
 }
 
+/// Decode assembly structure through cadmpeg, sharing the caller's resource session.
+#[cfg(feature = "onshape")]
+pub(crate) fn onshape_structure(
+    ctx: &DecodeContext<'_>,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<cadmpeg_ir::CadIr, Error> {
+    let catalog = InputCatalog::with_builtins();
+    let forced = forced_input("onshape").map_err(|error| Error::Decode(error.to_string()))?;
+    let root = View::over_retained(bytes);
+    let ResolvedSource::Native { codec, .. } = catalog
+        .resolve_source(ctx, root, forced)
+        .map_err(|error| Error::Decode(error.to_string()))?
+    else {
+        return Err(Error::Decode(
+            "Onshape assembly decoder is not available in this build".into(),
+        ));
+    };
+    let decoded = codec
+        .decode_with_context(
+            ctx,
+            root,
+            &cadmpeg_ir::report::strictness::Strictness::default(),
+            ContentDigest::Record,
+        )
+        .map_err(|error| decode_failure(Format::OnshapeBundle, error))?;
+    let (ir, decoded_report, _) = decoded.into_parts();
+    // Studio history is mapped by Dutchman's existing reader. Its diagnostics
+    // must not be replaced by the structure decoder's separate history mapping.
+    report.extend_from_cadmpeg(decoded_report.losses.iter().filter(|note| {
+        let code = note.code.to_string();
+        code.starts_with("onshape/assembly.") || code.starts_with("onshape/external.")
+    }));
+    Ok(ir)
+}
+
 /// Whether `format` is one of the Solid Edge document kinds read through cadmpeg.
 fn solid_edge(format: Format) -> bool {
     matches!(
@@ -731,7 +767,11 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            fallback.ir.design = model.ir.design;
+            // An assembly's model only holds its placed Part Studios, each with its own
+            // history: the whole bundle's design would name bodies the holder doesn't have.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.design;
+            }
             return Ok(fallback);
         }
         Err(error) => match refusal {
@@ -2297,6 +2337,12 @@ fn validate_decoded_inner(
     recover: bool,
     localize: bool,
 ) -> Result<(), Error> {
+    // Keep the quantities the file states: a repaired solid is compared with its stated volume.
+    let measures = if recover {
+        ir.model.declared_measures.clone()
+    } else {
+        Vec::new()
+    };
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
@@ -2314,20 +2360,20 @@ fn validate_decoded_inner(
         && !validation.is_ok()
         && (depth == DecodeDepth::Geometry || !check_facts(ir, &validation.findings).retry)
     {
-        if let Some((candidate, losses)) =
+        // An edge with one wrong copy is repaired first; a body is left out only when that fails.
+        // The repaired model has already passed the full check, so it is not run again here.
+        if let Some(repaired) =
+            crate::edge_repair::repair(ir, &validation.findings, &measures, policy, input_bytes)
+        {
+            repaired.report(report);
+            report_left_out_bodies(ir, &repaired.left_out, report);
+            *ir = repaired.ir;
+            validation = repaired.validation;
+        } else if let Some((candidate, failed)) =
             recover_checked_bodies(ir, &validation.findings, policy, input_bytes)
         {
+            report_left_out_bodies(ir, &failed, report);
             *ir = candidate;
-            for (body, checks) in losses {
-                report.saw(&body);
-                report.push_coded_at(
-                    Stage::Project,
-                    Severity::Dropped,
-                    format!("body {body}"),
-                    "body.check-failed",
-                    format!("left out: {checks} failed; not supported yet"),
-                );
-            }
             return validate_decoded_inner(
                 ir,
                 depth,
@@ -2829,14 +2875,12 @@ fn recover_checked_bodies(
     findings: &[cadmpeg_ir::report::check::Finding],
     policy: &DecodePolicy,
     input_bytes: u64,
-) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
-    use std::collections::{BTreeMap, BTreeSet};
-
+) -> Option<(cadmpeg_ir::CadIr, crate::edge_repair::FailedBodies)> {
     if ir.geometry.bodies.len() < 2 {
         return None;
     }
     let owners = body_owners(ir)?;
-    let mut failed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut failed = crate::edge_repair::FailedBodies::new();
     for finding in findings
         .iter()
         .filter(|f| f.severity >= CadmpegSeverity::Error)
@@ -2861,34 +2905,44 @@ fn recover_checked_bodies(
     if !validation.is_ok() {
         return None;
     }
-    let losses = ir
-        .geometry
-        .bodies
-        .iter()
-        .filter_map(|body| {
-            let checks = failed.get(body.id.as_str())?;
-            let name = body.name.clone().unwrap_or_else(|| body.id.to_string());
-            let part = ir
-                .model
-                .product_definitions
-                .iter()
-                .find(|definition| definition.bodies.contains(&body.id))
-                // Name the part only by the name people see; an internal id helps no one.
-                .and_then(|definition| {
-                    definition
-                        .label
-                        .as_deref()
-                        .or(definition.source_name.as_deref())
-                        .filter(|name| !name.is_empty())
-                        .map(str::to_owned)
-                });
-            Some((
-                part.map_or(name.clone(), |part| format!("{name} in part {part}")),
-                checks.iter().cloned().collect::<Vec<_>>().join(", "),
-            ))
-        })
-        .collect();
-    Some((candidate, losses))
+    Some((candidate, failed))
+}
+
+/// Name each body of `ir` left out for the checks it failed, and the part it belongs to.
+fn report_left_out_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    failed: &crate::edge_repair::FailedBodies,
+    report: &mut Report,
+) {
+    for body in &ir.geometry.bodies {
+        let Some(checks) = failed.get(body.id.as_str()) else {
+            continue;
+        };
+        let name = body.name.clone().unwrap_or_else(|| body.id.to_string());
+        let part = ir
+            .model
+            .product_definitions
+            .iter()
+            .find(|definition| definition.bodies.contains(&body.id))
+            // Name the part only by the name people see; an internal id helps no one.
+            .and_then(|definition| {
+                definition
+                    .label
+                    .as_deref()
+                    .or(definition.source_name.as_deref())
+                    .filter(|name| !name.is_empty())
+            });
+        let body = part.map_or(name.clone(), |part| format!("{name} in part {part}"));
+        let checks = checks.iter().cloned().collect::<Vec<_>>().join(", ");
+        report.saw(&body);
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Dropped,
+            format!("body {body}"),
+            "body.check-failed",
+            format!("left out: {checks} failed; not supported yet"),
+        );
+    }
 }
 
 /// Classify structured findings while the private model is still available.

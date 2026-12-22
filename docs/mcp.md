@@ -694,7 +694,8 @@ the default, currently 0.60). The rolling 14-day window
 is currently 0.58–0.69; older targets down to 0.18.2 get simplified features.
 Pitch/height/turn laws, handedness, axis, reversed travel, and Boolean operation carry across. Feature parameter
 bindings are retained when available, otherwise dimensions use resolved values. Conical
-and spiral sweeps report the missing SolidCraft cone-angle/radial-growth option.
+sweeps report the missing SolidCraft cone-angle/radial-growth option. Flat spirals map to
+equation-curve sweeps on SolidCraft 0.60 or newer.
 
 Hole history keeps chamfered entries and tapped holes (the bore and an ISO metric thread
 label); thread details it can't keep are `Degraded` losses. Unsupported hole forms,
@@ -934,10 +935,12 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.rebuilt` | Rebuilt feature count. |
 | `history.needing` | Features needing mapping. |
 | `history.reapplied` | Reapplied feature count. |
+| `history.unchecked` | Rebuilt features whose body was not confirmed against the original. |
 | `history.rest_imported_from` | Optional first feature retained as imported geometry. |
 | `history.features` | Source feature outcomes. |
 | `history.features[].selected_face_ids` | Optional selected source face identifiers. |
 | `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
+| `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
 | `history.features[].source` | Project that refused the feature. |

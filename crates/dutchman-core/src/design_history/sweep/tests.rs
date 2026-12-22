@@ -77,6 +77,23 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
     }]}});
     let _: cadmpeg_ir::design::selection::SetSelection =
         serde_json::from_value(selection.clone()).unwrap();
+    // A state another selection of the sweep pins is not a second input.
+    let mut with_pin = states.to_vec();
+    with_pin.push(
+        json!({"id":"test:design:evaluation#pin","input_of":"sweep","selection_at":{"kind":"pinned"},
+        "edges":["test:brep:edge#rail"]}),
+    );
+    let pinned_reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &with_pin,
+    };
+    assert_eq!(
+        pinned_reader.read(&selection, "path").unwrap()["value"]["state"],
+        "test:design:evaluation#input"
+    );
     let path = reader.read(&selection, "path").unwrap();
     assert_eq!(path["kind"], "historical_edges");
     assert_eq!(path["value"]["edges"], json!(["test:brep:edge#rail"]));

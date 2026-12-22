@@ -104,7 +104,8 @@ See [the port audit](cadir-v11.md) for the pinned reader contract.
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 a root Part Studio plus its captured Derived studios, including sketch-only bundles
-without STEP. Onshape assemblies are not supported yet. Supported history includes
+without STEP. Assembly bundles convert with each instance at its saved position; mates
+are not supported yet. Supported history includes
 built-in-plane sketches, tangent chains, construction-line revolve axes,
 counterbore/countersink holes, midpoint relations, assigned variables, and symmetric
 blind extrudes. Variables become SolidCraft parameters that keep sketch dimensions,
@@ -392,11 +393,23 @@ that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polyg
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
 
+When a history stops early, Dutchman compares the kept features with the bodies the source stores
+at that point. Many files store only the final shape, so the kept features can't be confirmed. The
+report then says for how many rebuilt features that holds: they replay, but could be in the wrong
+place or have the wrong shape. The imported final shape is not affected.
+
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
 candidate matches, the report gives the closest candidate's failure: the one that passed
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
+
+A Fusion base body stored only at the end can retain its timeline position when
+later operations only read it: new-body extrudes, revolves, sweeps and lofts,
+or resolved moves that copy it or select another body. A decoded input retained
+at the first later writer can supply the earlier shape when only explicit readers
+or construction helpers intervene. Unknown operations, ambiguous captures and
+opaque payload references cannot establish that shape and still stop history.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
@@ -722,7 +735,7 @@ what can be read; **Converts** describes what the output can keep.
 | Rhino | `.3dm` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | ACIS | `.sat`, `.sab`, `.smt`, `.smb` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
+| Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
@@ -1894,9 +1907,8 @@ An older electronics module must be updated before we can offer these choices.
 
 Before you convert in the desktop app, a short note below **Convert** explains what
 to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
-linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
-time and does not convert Onshape assemblies yet. Each note links to the export
-guide.
+linked components need a .f3z export; Onshape assembly instances keep their saved
+positions, but mates are not converted yet. Each note links to the export guide.
 
 ### Missing linked components
 
@@ -2107,6 +2119,18 @@ If a CATPart file looks incomplete, open it in CATIA and save it again, then ret
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.
 
+When one saved copy of an edge fails cadmpeg's model checks and the other copies prove it
+wrong, we drop that copy and check the whole model again. A curve on a face, or a face's own
+3D curve for the edge, is dropped only when the edge's 3D curve meets both vertices, lies on
+every face of the edge, and agrees with every copy that stays, all along the edge. The 3D
+curve is dropped only when the curves on both faces meet the vertices and agree along the
+edge. An edge that runs against its curve is reversed only when that makes its ends meet.
+The repaired model is used only when it passes every check, each repaired body is still one
+closed solid, and a volume the file states for it or its part matches. A
+degraded `edge.check-failed` loss names the edge, the check, the distance, and the dropped
+copy. Seam edges, edges whose copies all disagree, and every other kind of failure are
+handled as before. No tolerance changes, and a file that passes the checks converts as before.
+
 When cadmpeg's model checks identify failing bodies, we leave out those bodies
 and convert the rest only if the retained design passes the checks again. Each omitted
 body is named in a loss with the failed check. Failures without a body attribution, or
@@ -2168,6 +2192,19 @@ permissions for other files. If access is unavailable, the message names the pat
 and suggests `flatpak override --user --filesystem='<dir>' <id>`; run it yourself
 only for folders you want to share, then retry. Dutchman does not change overrides.
 
+### Saved cylindrical hole supports
+
+A hole referring to a saved cylindrical face can be rebuilt when the solid
+operation just before it proves the entire entry wall: a full cylinder primitive,
+or a blind, undrafted new-body solid extrusion of one filled circle. Reference
+geometry and suppressed features in between do not count. The face must share the
+cylinder's axis and radius, and the hole must enter within the height that
+operation made. Directed placements retain their entry point and drilling
+direction. Unsigned axes retain the radial-entry rule, including refusal when the
+origin cannot choose an entry side. Other intervening operations, reversed faces,
+annular profiles, thin walls, sheets, draft, and unmatched cylinders are not
+supported yet by this saved-face proof.
+
 ## Activity log
 
 Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
@@ -2176,3 +2213,15 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+## Profile sketch references
+
+Profile sketch references prefer exact identities, then a unique match after decoding one
+percent-encoding layer or removing a member qualifier. Two different member qualifiers never
+match each other. A complete reference sketch outside the timeline is carried once, before the
+first feature that names it as its profile or loft section. Sweep sections, helix sections and
+sheet-metal profiles do not carry one yet. Forward timeline references remain unsupported.
+Unsupported profile targets name their target kind without exposing identities.
+
+Fusion feature dimension lookup retains member identity when matching encoded stream
+keys. Missing or ambiguous bindings stop with a named reason.

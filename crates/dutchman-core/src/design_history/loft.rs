@@ -29,6 +29,9 @@ pub(super) fn project(
         .collect();
     let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
     let profile = |selection: &Value| {
+        let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
+        let normalized = super::ops::native_sketch_profile(&held, feature, plan, _sketches)?;
+        let selection = normalized.as_ref().unwrap_or(selection);
         let (sketch, _) = super::ops::profile(Some(selection), feature, plan, _sketches)?;
         let selection = _sketches.profile_selection(selection, sketch)?;
         Ok(_sketches.selected(&selection, sketch))
@@ -46,7 +49,16 @@ pub(super) fn project(
             .ok_or("a loft has no timeline position")?,
         input_after: plan.input_after(feature),
     };
-    let row = normalize(operation, &selections)?;
+    let mut normalized = operation.clone();
+    if let Some(output) = operation.get("output") {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert(
+                "output".into(),
+                super::ops::first_body_output(output, feature, plan),
+            );
+        }
+    }
+    let row = normalize(&normalized, &selections)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"loft","value":row}), dependencies))
 }
@@ -134,7 +146,21 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
-        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
+        // A sketch pick becomes a body face only when the source states that face.
+        let stated = picks.iter().any(|pick| pick.get("resolved").is_some());
+        if !path
+            && !stated
+            && picks.iter().any(|pick| {
+                pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                    && pick
+                        .pointer("/target/value/within/kind")
+                        .and_then(Value::as_str)
+                        == Some("sketch")
+            })
+        {
+            return (self.profile)(selection);
+        }
+        if !path && stated {
             // A face section keeps its input membership proof; the replay proves the face.
             let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
             let mut row = (self.faces)(&held)?;

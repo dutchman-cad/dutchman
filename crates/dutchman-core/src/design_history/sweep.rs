@@ -38,6 +38,14 @@ pub(super) fn project(
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let mut normalized = operation.clone();
+    if let Some(output) = operation.get("output") {
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert(
+                "output".into(),
+                super::ops::first_body_output(output, feature, plan),
+            );
+        }
+    }
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
@@ -151,7 +159,7 @@ impl Selections<'_> {
             let mut states = self
                 .topologies
                 .iter()
-                .filter(|state| text(state, "input_of") == Some(self.consumer));
+                .filter(|state| super::implicit_input_of(state, self.consumer));
             let Some(state) = states.next() else {
                 return targets(value);
             };
@@ -189,7 +197,7 @@ impl Selections<'_> {
         let mut inputs = self
             .topologies
             .iter()
-            .filter(|state| text(state, "input_of") == Some(self.consumer));
+            .filter(|state| super::implicit_input_of(state, self.consumer));
         let state = inputs.next();
         if let Some(state) = state.filter(|_| inputs.next().is_none()) {
             let resolved: Option<Vec<_>> = picks
@@ -253,7 +261,7 @@ impl Selections<'_> {
         let mut states = self
             .topologies
             .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+            .filter(|state| super::implicit_input_of(state, self.consumer));
         let state = states
             .next()
             .ok_or("its resolved historical input topology is missing")?;

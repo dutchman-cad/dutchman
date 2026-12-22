@@ -140,7 +140,7 @@ pub(super) fn project(
     {
         return Err("this coil result form is not supported yet".into());
     }
-    let result = match super::ops::extrude_op(output, feature, plan)? {
+    let result = match super::ops::coil_op(output, feature, plan)? {
         "new_body" => json!({"kind": "new_body"}),
         op @ ("join" | "cut" | "intersect") => json!({"kind": "boolean", "operation": op}),
         _ => return Err("its result is not stated".into()),

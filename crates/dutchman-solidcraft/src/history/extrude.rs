@@ -88,6 +88,8 @@ pub(crate) fn map(
     // The projected selection. It applies, errors included, only where the typed record's
     // targets do not.
     let scoped_targets = boolean_targets(feature, definition, ctx);
+    let every_input_body =
+        definition.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -243,9 +245,7 @@ pub(crate) fn map(
         if states.len() > 10_000 {
             return Err("through-next input topology exceeds the resolution limit".to_owned());
         }
-        let mut states = states
-            .iter()
-            .filter(|state| super::own_input_state(state, feature));
+        let mut states = ctx.implicit_input_states(feature);
         let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
         if states.next().is_some() {
             return Err("through-next extrude input topology is not uniquely resolved".to_owned());
@@ -575,7 +575,8 @@ pub(crate) fn map(
     // A typed thin extrusion refuses targets it cannot resolve, as it refused every named
     // target before. Other extrudes keep combining with the bodies they meet, as before.
     let targets = match stored_targets(feature, ctx) {
-        _ if operation == "new_body" => None,
+        // A list proven to be the whole input is the join's mapping, without names.
+        _ if operation == "new_body" || every_input_body => None,
         Ok(targets) => targets,
         Err(_) if matches!(scoped_targets, Ok(Some(_))) => None,
         Err(why) => {

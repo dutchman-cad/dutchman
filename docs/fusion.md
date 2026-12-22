@@ -896,6 +896,8 @@ transform, and each component as a product definition.
   layout) is left out as before.
 - **Joints** between components become SolidCraft joints: fixed ones rigid (their offset kept),
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
+  A joint's rest position isn't carried over. A joint whose limits can't be read is written
+  without them. The report says both.
   Each connector frame is in its own part. Offsets apply to the second connector:
   `C0 = C1 * T(offset) * Rz(angle) * F`, where `C0` and `C1` are the stored connector
   world frames. `F` is a half turn about x for `opposed` frame sense (also the default),
@@ -1305,7 +1307,23 @@ Infinite reference lines and retained construction curves remain available as di
 anchors and do not count as lost profile curves. Unresolved curves that are actually
 left out still report a loss, or stop profile mapping.
 
+Native profile picks can use explicit sketch regions or boundary curves in an earlier sketch.
+Opaque native tokens are never interpreted as geometry. A pick explicitly bound to a sketch
+can also use a complete convex line boundary or disjoint circles: without a point there must
+be exactly one region; a point must lie strictly inside one region and in the sketch plane.
+A pick that states only the sketch's own plane counts as one without a point.
+A surface does not use this rule, because such a pick does not say which curves it takes.
+The pick must be read in the feature's input state.
+Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
+original geometry. Witnessed explicit resolutions still require a supported proof.
+
+Feature dimension bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes. Exact identities take precedence. A stream
+identity that states no member matches one that does, but two different members never match.
+Missing or ambiguous references retain a named refusal. Sketch dimension constraints match
+exact parameter identities only.
+
 Repeated picks that resolve to the same body form one body operand. Different
 resolved bodies remain separate operands; picks with several possible identities
-remain unsupported. An exact stored input position takes precedence when several
-container boundaries share a timeline traversal position.
+remain unsupported. An input position stored by the consumer's own component takes
+precedence when several container boundaries share a timeline traversal position.

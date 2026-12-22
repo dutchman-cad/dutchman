@@ -374,6 +374,20 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
         &Binder::new(&Value::Null),
     )
     .unwrap();
+    let mut repeated = value.clone();
+    repeated["native_options"]["inventor:attachment_edges"] =
+        json!({"kind":"ordered_selection","value":value["kind"]["value"]["attachment"]});
+    assert_eq!(
+        project(
+            &checked_attachment_options(&repeated).unwrap(),
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+        .unwrap(),
+        (row.clone(), dependencies.clone())
+    );
     assert_eq!(row["kind"], "sheet_metal_attached_plate");
     assert_eq!(row["value"]["profile"]["value"], sketch_id(1));
     assert_eq!(row["value"]["side"], "forward");
@@ -560,4 +574,156 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     )
     .unwrap_err()
     .contains("thickness conflicts"));
+}
+
+#[test]
+fn attached_options_require_complete_exact_typed_duplicates() {
+    let attachment = json!({"at":{"kind":"input"},"native":["test:attachment"],
+        "picks":{"kind":"named","value":[
+            {"target":{"kind":"native","value":{}},
+             "native":{"codec":"inventor","value":{"kind":"integers","value":[901]}},
+             "witness":{"point":{"x":3.0,"y":4.0,"z":0.0}}},
+            {"target":{"kind":"edge","value":"test:other-edge"}}]}});
+    let mut source = sheet(
+        "attached_bend",
+        json!({"attachment":attachment,
+        "plate":"test:plate", "transition_radius":{"kind":"literal","value":2.0},
+        "relief":{"minimum_remnant":{"kind":"literal","value":0.5},
+            "width":{"kind":"literal","value":1.0},
+            "depth":{"kind":"parameter","value":"test:depth"},
+            "seam_gap":{"kind":"literal","value":0.25}}}),
+    );
+    let data = source["kind"]["value"].clone();
+    source["native_options"] = json!({
+        "inventor:attachment_edges":{"kind":"ordered_selection","value":attachment},
+        "inventor:attachment":{"kind":"text","value":{"kind":"literal","value":"test:attachment"}},
+        "inventor:paired_plate":{"kind":"text","value":{"kind":"literal","value":"test:plate"}},
+        "inventor:transition_radius":{"kind":"length","value":data["transition_radius"]},
+        "inventor:minimum_remnant":{"kind":"length","value":data["relief"]["minimum_remnant"]},
+        "inventor:relief_width":{"kind":"length","value":data["relief"]["width"]},
+        "inventor:relief_depth":{"kind":"length","value":data["relief"]["depth"]},
+        "inventor:seam_gap":{"kind":"length","value":data["relief"]["seam_gap"]}});
+    let checked = checked_attachment_options(&source).unwrap();
+    assert_eq!(checked["native_options"], json!({}));
+    assert_eq!(checked["kind"], source["kind"]);
+    for name in source["native_options"].as_object().unwrap().keys() {
+        for replacement in [Value::Null, json!({"kind":"text","value":"different"})] {
+            let mut changed = source.clone();
+            changed["native_options"][name] = replacement;
+            let why = checked_attachment_options(&changed).unwrap_err();
+            assert!(why.contains(name) && why.contains("differs"), "{why}");
+        }
+    }
+    for field in ["attachment", "plate", "relief", "transition_radius"] {
+        let mut missing = source.clone();
+        missing["kind"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(checked_attachment_options(&missing)
+            .unwrap_err()
+            .contains("no matching typed operand"));
+    }
+    let mut unknown = source.clone();
+    unknown["native_options"]["inventor:unknown"] = json!(true);
+    assert!(checked_attachment_options(&unknown)
+        .unwrap_err()
+        .contains("inventor:unknown"));
+    for mutation in ["order", "witness", "native", "context", "extra"] {
+        let mut changed = source.clone();
+        let option = &mut changed["native_options"]["inventor:attachment_edges"];
+        match mutation {
+            "order" => option["value"]["picks"]["value"]
+                .as_array_mut()
+                .unwrap()
+                .reverse(),
+            "witness" => option["value"]["picks"]["value"][0]["witness"]["point"]["x"] = json!(8.0),
+            "native" => {
+                option["value"]["picks"]["value"][0]["native"]["value"]["value"] = json!([902])
+            }
+            "context" => option["value"]["at"] = json!({"kind":"current"}),
+            _ => option["extra"] = json!(true),
+        }
+        assert!(checked_attachment_options(&changed)
+            .unwrap_err()
+            .contains("inventor:attachment_edges"));
+    }
+    // Equality only discharges the duplicate option. Existing recipe checks still run.
+    assert!(run(checked).is_err());
+}
+
+// A plate or bend as Inventor states it: native picks proven by their witnesses, and options
+// that repeat the typed operands before those proofs.
+#[test]
+fn repeated_options_and_witnessed_native_picks_reach_the_attached_rows() {
+    let d = design();
+    let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
+    let direction = json!({"x":1.0,"y":0.0,"z":0.0});
+    let edges = ["test:geometry:edge#a", "test:geometry:edge#b"];
+    let sample = |edge: &str, y: f64| {
+        json!({"edge":edge,"start":point(0.0,y),"end":point(4.0,y),"interior":point(2.0,y),
+            "tangent":direction,"curve_kind":"line"})
+    };
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"input","input_of":feature_id(2),"edges":edges,
+            "edge_geometry":[sample(edges[0], 0.0), sample(edges[1], 3.0)]}));
+    let pick = |name: u32, y: f64| {
+        json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"inventor","value":{"kind":"integers","value":[name]}},
+            "witness":{"point":point(2.0,y),"direction":direction,
+                "endpoints":[point(0.0,y),point(4.0,y)],"curves":[]}})
+    };
+    let attachment = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[pick(1, 0.0), pick(2, 3.0)]},
+        "native":["inventor:pmdc:feature-property#183"]});
+    let option = json!({"kind":"ordered_selection","value":attachment});
+    let project_value = |plan: &Plan, value: &Value| {
+        super::super::ops::project(
+            &json!({"kind":"sheet_metal","value":value}),
+            &feature_id(2),
+            plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+
+    let mut plate = sheet(
+        "attached_plate",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.0},"side":"along","attachment":attachment}),
+    );
+    plate["native_options"]["inventor:attachment_edges"] = option.clone();
+    let (row, dependencies) = project_value(&plan, &plate).unwrap();
+    assert_eq!(row["kind"], "sheet_metal_attached_plate");
+    assert_eq!(row["value"]["attachment"]["value"]["edges"], json!(edges));
+    assert!(row["value"].get("unread_sheet_options").is_none());
+    assert_eq!(dependencies, vec![feature_id(1)]);
+
+    let mut bend = sheet(
+        "attached_bend",
+        json!({"plate":feature_id(1),"attachment":attachment,
+            "inside_radius":{"kind":"literal","value":2.0}}),
+    );
+    bend["native_options"]["inventor:attachment_edges"] = option;
+    bend["native_options"]["inventor:attachment"] = json!({"kind":"text",
+        "value":{"kind":"literal","value":"inventor:pmdc:feature-property#183"}});
+    let (row, _) = project_value(&plan, &bend).unwrap();
+    assert_eq!(row["value"]["attachment"]["value"]["edges"], json!(edges));
+
+    // A stated identity is not taken when the input state cannot check its witness.
+    let mut swapped = plate.clone();
+    swapped["native_options"] = json!({});
+    let attachment = &mut swapped["kind"]["value"]["attachment"];
+    attachment.as_object_mut().unwrap().remove("native");
+    attachment["picks"]["value"][0]["resolved"] = json!([{"kind":"edge","value":edges[0]}]);
+    attachment["picks"]["value"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    plan.input_topologies[0]["edge_geometry"] = json!([sample(edges[1], 3.0)]);
+    assert_eq!(
+        project_value(&plan, &swapped).unwrap_err(),
+        super::super::native_picks::DISAGREEMENT
+    );
 }
