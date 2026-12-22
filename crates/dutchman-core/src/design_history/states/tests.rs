@@ -1365,3 +1365,22 @@ fn the_history_readers_get_no_stored_records_of_an_evaluation() {
     }
     assert_eq!(read, stated);
 }
+
+#[test]
+fn samples_are_kept_only_as_far_as_the_room_given() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    let first = index.resolve(&ir.design.evaluations[0]).unwrap();
+    let second = index.resolve(&ir.design.evaluations[1]).unwrap();
+    let held = || index.sampled.borrow().len();
+    let one = index.sampled_input(&first);
+    index.sampled_input(&second);
+    assert_eq!(held(), 1);
+    index.keep_samples(2);
+    assert_eq!(index.sampled_input(&first), one);
+    assert_eq!(held(), 2);
+    index.sampled_input(&second);
+    assert_eq!(held(), 2);
+    index.release_samples();
+    assert_eq!(held(), 0);
+}

@@ -350,6 +350,9 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
+/// How many sampled input states are kept while pinned selections are read.
+const PINNED_SAMPLES: usize = 3;
+
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     if states_no_history(design) {
@@ -440,6 +443,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
+    // Sets and blends may pin a few positions in turn, so more than one sample is kept.
+    outputs_index.keep_samples(PINNED_SAMPLES);
     for id in &plan.order.members {
         let Some(operation) = plan
             .features
@@ -473,7 +478,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    outputs_index.release_sample();
+    outputs_index.release_samples();
     // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order

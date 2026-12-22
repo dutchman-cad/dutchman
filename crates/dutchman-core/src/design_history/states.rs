@@ -459,9 +459,10 @@ pub struct StateIndex<'a> {
     final_faces: OnceCell<FinalFaces<'a>>,
     #[cfg(test)]
     final_faces_built: std::cell::Cell<usize>,
-    /// The last sampled input state. Steps that read one state are usually neighbors, and a
-    /// sample is a large JSON copy of the state, so no more than one is kept.
-    sampled: RefCell<Option<Sample>>,
+    /// The sampled input states read last, newest at the end. A sample is a large JSON copy of
+    /// a state, so only `sample_room` of them are kept.
+    sampled: RefCell<Vec<Sample>>,
+    sample_room: std::cell::Cell<usize>,
 }
 
 /// A stored state and its sampled input rows.
@@ -548,35 +549,37 @@ impl<'a> StateIndex<'a> {
             final_faces: OnceCell::new(),
             #[cfg(test)]
             final_faces_built: std::cell::Cell::new(0),
-            sampled: RefCell::new(None),
+            sampled: RefCell::new(Vec::new()),
+            sample_room: std::cell::Cell::new(1),
         }
     }
 
     fn sampled_input(&self, state: &Rc<StoredState>) -> Option<Value> {
-        if let Some((held, sample)) = self.sampled.borrow().as_ref() {
-            if Rc::ptr_eq(held, state) {
-                return sample.clone();
-            }
+        let mut kept = self.sampled.borrow_mut();
+        if let Some(at) = kept.iter().position(|(held, _)| Rc::ptr_eq(held, state)) {
+            let hit = kept.remove(at);
+            let sample = hit.1.clone();
+            kept.push(hit);
+            return sample;
         }
-        // Free the earlier sample before the next one is built.
-        self.sampled.borrow_mut().take();
+        // Free the oldest sample before the next one is built.
+        while !kept.is_empty() && kept.len() >= self.sample_room.get() {
+            kept.remove(0);
+        }
         let sample = sample_input(state);
-        let copy = sample.clone();
-        *self.sampled.borrow_mut() = Some((state.clone(), sample));
-        copy
+        kept.push((state.clone(), sample.clone()));
+        sample
     }
 
-    /// Drop the kept sample once no more input topologies are read.
-    pub(super) fn release_sample(&self) {
-        self.sampled.borrow_mut().take();
+    /// Keep up to `count` samples, for reads that go back and forth between states. Steps in
+    /// timeline order read one state after another, and need one.
+    pub(super) fn keep_samples(&self, count: usize) {
+        self.sample_room.set(count);
     }
 
-    fn final_faces(&self) -> &FinalFaces<'a> {
-        self.final_faces.get_or_init(|| {
-            #[cfg(test)]
-            self.final_faces_built.set(self.final_faces_built.get() + 1);
-            FinalFaces::new(&self.ir.geometry)
-        })
+    /// Drop the kept samples once no more input topologies are read.
+    pub(super) fn release_samples(&self) {
+        self.sampled.borrow_mut().clear();
     }
 
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {

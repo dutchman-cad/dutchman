@@ -293,13 +293,73 @@ pub(crate) fn reachable<'a>(
     Some(reached)
 }
 
+/// Each projected feature row's timeline ordinal and dependencies: all that binding a stored
+/// edge pick reads of the history rows.
+#[derive(Default)]
+pub struct FeatureOrder {
+    rows: BTreeMap<String, (Option<u64>, BTreeSet<String>)>,
+}
+
+impl FeatureOrder {
+    /// From feature rows the caller has already projected. The first row of an id counts.
+    #[must_use]
+    pub fn from_rows(rows: &[Value]) -> Self {
+        let mut order = Self::default();
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            order.rows.entry(id.to_owned()).or_insert_with(|| {
+                (
+                    row.get("ordinal").and_then(Value::as_u64),
+                    row.get("dependencies")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                )
+            });
+        }
+        order
+    }
+
+    /// From a projection of `ir`, for a caller that holds no rows. It projects the whole
+    /// history, so it is built once for a model and kept.
+    #[must_use]
+    pub fn projected(ir: &cadmpeg_ir::CadIr) -> Self {
+        crate::design_history::project(ir, &mut crate::Report::default())
+            .and_then(|(rows, _)| {
+                rows.get("features")
+                    .and_then(Value::as_array)
+                    .map(|rows| Self::from_rows(rows))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether `consumer` comes after `producer` and depends on it.
+    fn follows(&self, consumer: &str, producer: &str) -> bool {
+        let (Some((Some(at), dependencies)), Some((Some(made), _))) =
+            (self.rows.get(consumer), self.rows.get(producer))
+        else {
+            return false;
+        };
+        made < at && dependencies.contains(producer)
+    }
+}
+
 /// Retain a resolved design pick from a standalone stored dependency evaluation.
 /// The caller must still prove the sampled edge on the rebuilt body.
-pub fn resolved_blend_input(
+///
+/// `order` is asked for only when the feature holds a resolved pick.
+pub fn resolved_blend_input<'o>(
     ir: &cadmpeg_ir::CadIr,
     feature: &str,
+    order: impl FnOnce() -> &'o FeatureOrder,
 ) -> Result<Option<Value>, String> {
-    // Most blends hold no resolved pick, so look at this feature alone before the whole design.
+    let unreadable = |_: serde_json::Error| "its stored design could not be read".to_owned();
+    // Most blends hold no resolved pick, so look at this feature alone first.
     let own = ir
         .design
         .features
@@ -307,8 +367,27 @@ pub fn resolved_blend_input(
         .filter(|row| row.id.as_str() == feature)
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "its stored design could not be read".to_owned())?;
-    let resolved = own
+        .map_err(unreadable)?;
+    let resolved = picks(&own).any(|pick| {
+        pick.get("resolved")
+            .and_then(Value::as_array)
+            .is_some_and(|edges| !edges.is_empty())
+    });
+    if !resolved {
+        return Ok(None);
+    }
+    blend_design(ir, feature, &own)
+        .map_err(unreadable)?
+        .and_then(|design| resolved_blend_state(&design, order(), feature))
+        .map(Some)
+        .ok_or_else(|| {
+            "its native edge pick carries a resolved edge, but Dutchman could not bind it to a unique stored dependency edge; this selection is not supported yet".to_owned()
+        })
+}
+
+/// The edge picks of the sets of each of `features`.
+fn picks(features: &[Value]) -> impl Iterator<Item = &Value> {
+    features
         .iter()
         .filter_map(|row| {
             row.pointer("/definition/operation/value/sets")
@@ -317,22 +396,59 @@ pub fn resolved_blend_input(
         .flatten()
         .filter_map(|set| set.pointer("/edges/picks/value").and_then(Value::as_array))
         .flatten()
-        .any(|pick| {
-            pick.get("resolved")
-                .and_then(Value::as_array)
-                .is_some_and(|edges| !edges.is_empty())
-        });
-    if !resolved {
-        return Ok(None);
-    }
-    let design = serde_json::to_value(&ir.design)
-        .map_err(|_| "its stored design could not be read".to_owned())?;
-    resolved_blend_state(ir, &design, feature).map(Some).ok_or_else(|| {
-        "its native edge pick carries a resolved edge, but Dutchman could not bind it to a unique stored dependency edge; this selection is not supported yet".to_owned()
-    })
 }
 
-fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Option<Value> {
+/// The part of the design that binding the picks of `id` reads, as JSON: the feature, the
+/// features its picks are within, the one scope, and the states stored after the one producer.
+/// The whole design holds every stored state, and its JSON is many times its size.
+/// `None` when the design is past the limits or states other than one scope.
+fn blend_design(
+    ir: &cadmpeg_ir::CadIr,
+    id: &str,
+    own: &[Value],
+) -> Result<Option<Value>, serde_json::Error> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let design = &ir.design;
+    let [scope] = design.scopes.as_slice() else {
+        return Ok(None);
+    };
+    if design.features.len() > LIMIT || design.evaluations.len() > LIMIT {
+        return Ok(None);
+    }
+    let producers: BTreeSet<&str> = picks(own)
+        .filter_map(|pick| pick.pointer("/target/value/within/value")?.as_str())
+        .collect();
+    // Every row of a repeated id is kept, so that it is still seen to be repeated.
+    let features = design
+        .features
+        .iter()
+        .filter(|row| row.id.as_str() == id || producers.contains(row.id.as_str()))
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Picks within several features are refused. A second state of the producer refuses too,
+    // so two are enough to see that.
+    let mut evaluations = Vec::new();
+    if let (Some(producer), 1) = (producers.first(), producers.len()) {
+        for evaluation in design
+            .evaluations
+            .iter()
+            .filter(|evaluation| {
+                matches!(&evaluation.of, Evaluated::State(Position::After(Member::Feature(after)))
+                    if after.as_str() == *producer)
+            })
+            .take(2)
+        {
+            evaluations.push(serde_json::to_value(evaluation)?);
+        }
+    }
+    Ok(Some(json!({
+        "scopes": [serde_json::to_value(scope)?],
+        "features": features,
+        "evaluations": evaluations,
+    })))
+}
+
+fn resolved_blend_state(design: &Value, order: &FeatureOrder, id: &str) -> Option<Value> {
     let features = design
         .get("features")?
         .as_array()
@@ -398,21 +514,7 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     }
     let producer = producer?;
     // Dependencies and timeline order are independently retained in the projected rows.
-    let (projected, _) = crate::design_history::project(ir, &mut crate::Report::default())?;
-    let rows = projected.get("features")?.as_array()?;
-    let consumer = rows
-        .iter()
-        .find(|f| f.get("id").and_then(Value::as_str) == Some(id))?;
-    let previous = rows
-        .iter()
-        .find(|f| f.get("id").and_then(Value::as_str) == Some(producer))?;
-    if previous.get("ordinal")?.as_u64()? >= consumer.get("ordinal")?.as_u64()?
-        || !consumer
-            .get("dependencies")?
-            .as_array()?
-            .iter()
-            .any(|d| d.as_str() == Some(producer))
-    {
+    if !order.follows(id, producer) {
         return None;
     }
     let evaluations = design
@@ -460,8 +562,7 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     if count > LIMIT {
         return None;
     }
-    let mut stored = ir.clone();
-    stored.geometry = serde_json::from_value(records.clone()).ok()?;
+    let geometry: cadmpeg_ir::document::Topology = serde_json::from_value(records.clone()).ok()?;
     let rows: BTreeMap<&str, &Value> = records
         .as_object()?
         .values()
@@ -492,11 +593,11 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
     let [body] = owners.as_slice() else {
         return None;
     };
-    let geometry: Option<Vec<_>> = edges
+    let samples: Option<Vec<_>> = edges
         .iter()
-        .map(|edge| sample_in(&stored.geometry, edge, body))
+        .map(|edge| sample_in(&geometry, edge, body))
         .collect();
-    Some(json!({"input_of": id, "edges": edges, "edge_geometry": geometry?, "bodies": []}))
+    Some(json!({"input_of": id, "edges": edges, "edge_geometry": samples?, "bodies": []}))
 }
 
 #[cfg(test)]
@@ -1131,23 +1232,32 @@ mod curved_tests {
                 "members": {}, "owners": {}, "records": wire["geometry"]
             }}
         }]});
-        let state = resolved_blend_state(&ir, &design, "test:design:feature#2").unwrap();
+        let order = FeatureOrder::projected(&ir);
+        // Binding reads the rows it is given and projects nothing, however many blends ask.
+        let projections = || crate::design_history::PROJECTION_CALLS.with(std::cell::Cell::get);
+        let before = projections();
+        for _ in 0..3 {
+            assert!(resolved_blend_state(&design, &order, "test:design:feature#2").is_some());
+        }
+        assert_eq!(projections(), before);
+        let state = resolved_blend_state(&design, &order, "test:design:feature#2").unwrap();
         assert_eq!(state["edges"], json!([edge]));
         assert_eq!(state["edge_geometry"].as_array().unwrap().len(), 1);
         let baseline = design.clone();
         design["features"][1]["definition"]["operation"]["value"]["sets"][0]["edges"]["picks"]
             ["value"][0]["resolved"][0]["value"] = json!("test:model:edge#missing");
-        assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
+        assert!(resolved_blend_state(&design, &order, "test:design:feature#2").is_none());
         design = baseline.clone();
         design["evaluations"]
             .as_array_mut()
             .unwrap()
             .push(baseline["evaluations"][0].clone());
-        assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
+        assert!(resolved_blend_state(&design, &order, "test:design:feature#2").is_none());
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         wire["design"]["sketches"][1]["plane"]["inputs"] = json!([]);
         ir = crate::ir_wire::from_value(wire).unwrap();
-        assert!(resolved_blend_state(&ir, &baseline, "test:design:feature#2").is_none());
+        let order = FeatureOrder::projected(&ir);
+        assert!(resolved_blend_state(&baseline, &order, "test:design:feature#2").is_none());
     }
 
     #[test]
