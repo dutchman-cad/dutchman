@@ -46,7 +46,7 @@ impl Card {
             summary: prepared.bundle_sha256.is_none(),
             prepared,
             folder,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             public_test: false,
             status: String::new(),
             failed: false,
@@ -861,7 +861,7 @@ mod batch_tests {
             .build_state(
                 |ctx, state: &mut Batch| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        state.ui(ui, Locale::default(), None, &mut Vec::new());
+                        state.ui(ui, Locale::En, None, &mut Vec::new());
                     });
                 },
                 batch,
@@ -947,5 +947,29 @@ mod batch_tests {
             .folder
             .join("submission.json")
             .exists());
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let prepared = dutchman::report_send::Prepared::new(
+            "0123456789abcdef",
+            "f3d",
+            "decode",
+            None,
+            folder.path(),
+        )
+        .unwrap();
+        let card = super::Card::new(0, prepared, folder.path().to_path_buf());
+        assert_eq!(card.locale, Locale::De);
     }
 }

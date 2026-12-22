@@ -63,7 +63,7 @@ fn uuid_v4() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| {
         i18n::format(
-            Locale::default(),
+            i18n::current_locale(),
             Text::OnshapeLifeboatJobIdFailed,
             &[("reason", &e.to_string())],
         )
@@ -228,7 +228,7 @@ impl Status {
 
     /// The headline for the person, in plain words.
     pub fn headline(&self) -> String {
-        self.headline_in(Locale::default(), unix_now())
+        self.headline_in(i18n::current_locale(), unix_now())
     }
 
     /// The headline in `locale`, with a paused export's wait counted from `now` (Unix time).
@@ -384,7 +384,9 @@ impl Request {
             .cad
             .clone()
             .or_else(agent::cad_export_dir)
-            .ok_or_else(|| i18n::text(Locale::default(), Text::OnshapeLifeboatNoHome).to_owned())?;
+            .ok_or_else(|| {
+                i18n::text(i18n::current_locale(), Text::OnshapeLifeboatNoHome).to_owned()
+            })?;
         let dir = cad.join(JOBS);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let id = uuid_v4()?;
@@ -442,7 +444,7 @@ impl Request {
             None => Ok(None),
             Some(text) => serde_json::from_str::<Value>(&text)
                 .map_err(|e| e.to_string())
-                .and_then(|v| Status::parse(&v, id, Locale::default()))
+                .and_then(|v| Status::parse(&v, id, i18n::current_locale()))
                 .map(Some),
         });
         match read {
@@ -477,7 +479,7 @@ impl Request {
     }
 
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
-        let locale = Locale::default();
+        let locale = i18n::current_locale();
         let tr = |text| i18n::text(locale, text);
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
             ui.label(tr(Text::OnshapeLifeboatWaitingToOpen));
@@ -592,7 +594,7 @@ mod tests {
 
     #[test]
     fn the_request_errors_keep_their_english_and_have_german() {
-        for locale in [Locale::En, Locale::Pending, Locale::default()] {
+        for locale in [Locale::En, Locale::Pending] {
             assert_eq!(
                 i18n::format(
                     locale,
@@ -1088,5 +1090,30 @@ mod tests {
         h.get_by_label(tr(Text::OnshapeLifeboatOpen)).click();
         h.run_steps(2);
         assert_eq!(h.state().pending, Some(PathBuf::from("two.onshape-bundle")));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        let status = super::Status {
+            state: super::State::Queued,
+            reason: super::Reason::Error,
+            message: String::new(),
+            done: 0,
+            total: None,
+            resumes: None,
+            saved: Vec::new(),
+        };
+        assert_eq!(
+            status.headline(),
+            i18n::text(Locale::De, Text::OnshapeLifeboatQueued)
+        );
     }
 }

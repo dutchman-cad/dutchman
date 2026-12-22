@@ -51,6 +51,7 @@ pub(crate) fn font() -> Option<&'static SystemFont> {
     FONT.get_or_init(|| {
         let found = first_usable(candidates());
         if found.is_none() {
+            // A log line: English on purpose.
             log::warn!("{}", i18n::text(Locale::En, Text::NoChineseFont));
         }
         found
@@ -62,6 +63,7 @@ pub(crate) fn font() -> Option<&'static SystemFont> {
 pub(crate) fn notice(ui: &mut egui::Ui) {
     if i18n::chosen_locale() == Locale::ZhCn && font().is_none() {
         let colour = ui.visuals().warn_fg_color;
+        // No font can draw the Chinese: English on purpose.
         ui.colored_label(colour, i18n::text(Locale::En, Text::NoChineseFont));
     }
 }

@@ -303,7 +303,7 @@ impl Supervisor {
             notifier,
             state_path,
             running: BTreeMap::new(),
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             activity: Arc::new(Activity::default()),
         }
     }
@@ -750,6 +750,14 @@ pub mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(rig(Vec::new(), None).supervisor.locale, Locale::De);
+    }
 
     #[test]
     fn enabled_folders_are_prepared_then_watched_and_others_are_not() {

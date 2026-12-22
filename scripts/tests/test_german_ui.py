@@ -45,6 +45,48 @@ class GermanUiTests(unittest.TestCase):
             {'English raw text'},
         )
 
+    def test_drawing_code_cannot_pick_its_own_language(self):
+        source = '''
+        // Locale::default() in a comment
+        let a = Locale::default();
+        let b = i18n::text(crate::i18n::Locale::En, Text::Title);
+        if locale == Locale::En {}
+        if crate::i18n::Locale::En != locale {}
+        match locale { Locale::En => 1, _ => 2 }
+        let c = i18n::current_locale();
+        // A terminal message: English on purpose.
+        let d = Locale::En;
+        '''
+        self.assertEqual(audit.fixed_language(source), [3, 4])
+
+    def test_every_spelling_of_a_fixed_language_is_found(self):
+        for source in (
+            'let a = <Locale>::default();',
+            'let a = <Locale>::En;',
+            'use crate::i18n::Locale as L;',
+            'use crate::i18n::Locale::En;',
+            'let a = Some(Locale::En);',
+            'f(window, Locale::En)',
+            'Panel { locale: Locale::En }',
+            'fn f() -> Locale { Locale::En }',
+            'let a = f(Locale::En) || true;',
+        ):
+            self.assertEqual(audit.fixed_language(source), [1], source)
+
+    def test_reading_the_language_is_not_picking_one(self):
+        for source in (
+            'if matches!(locale, Locale::En) {}',
+            'if matches!(locale, Locale::De | Locale::En) {}',
+            'match locale { Locale::En | Locale::De => 1, _ => 2 }',
+            'match locale { Some(Locale::En) => 1, _ => 2 }',
+            'match locale { (Locale::En, true) if ok => 1, _ => 2 }',
+            'if let Some(Locale::En) = locale {}',
+            'for locale in [Locale::En, Locale::De] {}',
+            'const ALL: &[Locale] = &[Locale::De, Locale::En];',
+            'use crate::i18n::{self, Locale};',
+        ):
+            self.assertEqual(audit.fixed_language(source), [], source)
+
     def test_keys_need_direct_production_references(self):
         definitions = 'DownloadFile => "ui.audit_0",'
         dead = audit.unreferenced_keys(

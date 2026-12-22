@@ -112,7 +112,7 @@ impl Panel {
             open: false,
             assembly_step: false,
             min_interval: 0.0,
-            locale: crate::i18n::Locale::default(),
+            locale: crate::i18n::current_locale(),
             lifeboat: lifeboat::Request::default(),
             output_dir: None,
             connected: false,
@@ -1706,5 +1706,22 @@ mod pace_options_tests {
         super::apply_pace(&mut options, panel.min_interval).unwrap();
         assert_eq!(options.min_interval, 1.25);
         assert!(super::apply_pace(&mut options, f64::NAN).is_err());
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::Panel::new(&eframe::egui::Context::default()).locale,
+            Locale::De
+        );
     }
 }

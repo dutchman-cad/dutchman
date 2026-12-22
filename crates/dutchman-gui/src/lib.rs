@@ -229,6 +229,8 @@ pub mod update;
 mod diagnose;
 
 mod i18n;
+#[cfg(test)]
+mod language_test;
 
 mod cjk;
 

@@ -55,7 +55,7 @@ impl Privacy {
     ) -> Self {
         let mut privacy = Self {
             env,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             view: View::default(),
             loaded: None,
             notice_hidden: false,
@@ -491,5 +491,19 @@ mod tests {
             p.viewer(ctx);
         });
         assert!(!dir.path().join("config").exists());
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(super::Privacy::new().locale, Locale::De);
     }
 }

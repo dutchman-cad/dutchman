@@ -59,7 +59,7 @@ impl Page {
             target: 1,
             previews: Vec::new(),
             plan: None,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             sender,
             receiver,
         }
@@ -660,5 +660,19 @@ mod captured_step_tests {
                 assert_eq!(std::fs::read(step).unwrap(), b"synthetic STEP");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(super::Page::new(None).locale, Locale::De);
     }
 }

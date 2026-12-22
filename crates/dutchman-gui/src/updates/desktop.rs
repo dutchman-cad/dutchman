@@ -91,7 +91,7 @@ impl Desktop {
             Arc::new(solidcraft::SolidCraft { installed: None }),
         ];
         Self {
-            locale: crate::i18n::Locale::default(),
+            locale: crate::i18n::current_locale(),
             scheduler: Scheduler::new(
                 Context {
                     clock: Arc::new(SystemClock),
@@ -237,7 +237,7 @@ impl Desktop {
                     self.scheduler.snapshot.errors.insert(
                         "install".into(),
                         crate::i18n::text(
-                            crate::i18n::Locale::default(),
+                            crate::i18n::current_locale(),
                             crate::i18n::Text::UpdatesStopped,
                         )
                         .into(),
@@ -340,7 +340,7 @@ mod tests {
     }
     fn desktop() -> Desktop {
         Desktop {
-            locale: crate::i18n::Locale::default(),
+            locale: crate::i18n::Locale::En,
             scheduler: Scheduler::new(
                 Context {
                     clock: Arc::new(Clock),
@@ -413,5 +413,19 @@ mod tests {
         assert!(desktop.installing());
         desktop.poll(&egui::Context::default(), false);
         assert_eq!(desktop.app.unwrap().item, "app");
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(super::Desktop::new(None, None).locale, Locale::De);
     }
 }

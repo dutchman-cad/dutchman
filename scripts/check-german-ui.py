@@ -58,7 +58,7 @@ def production_source(source):
     # Remove test-only items, preserving offsets and line numbers for diagnostics. The item
     # can be a block, a statement, or a single enum variant, field, or match arm.
     ranges = []
-    for match in re.finditer(r'#\[cfg\(test\)\]', source):
+    for match in re.finditer(r'#\[cfg\((?:all\()?test\b[^\]]*\]', source):
         depth = 0
         for token in TOKEN.finditer(source, match.end()):
             value = token.group()
@@ -90,6 +90,75 @@ KNOWN_UNUSED = {
     'module_update.up_to_date',
     'module_update.updated',
 }
+
+
+# Marks, on the line or the one above, a place that keeps English: a terminal message.
+ENGLISH_ON_PURPOSE = 'English on purpose'
+
+
+def used_as_value(words, start, end):
+    """Whether the `Locale::En` at `words[start:end]` is handed on as a language to draw in,
+    rather than compared with, matched against, or listed beside the others."""
+    comparisons = (['=', '='], ['!', '='])
+    if words[max(start - 2, 0):start] in comparisons or words[end:end + 2] in comparisons:
+        return False
+    depth = 0
+    for i in range(start - 1, -1, -1):
+        word = words[i]
+        if word in (')', ']', '}'):
+            depth += 1
+        elif word in ('(', '[', '{'):
+            if depth:
+                depth -= 1
+                continue
+            if word == '{':
+                break
+            # A list of languages, or anything inside matches!(..).
+            if word == '[' or words[max(i - 2, 0):i] == ['matches', '!']:
+                return False
+    # A pattern: `Locale::En =>`, `Some(Locale::En) | ..`, a guard, or `if let .. = ..`.
+    after = end
+    while after < len(words) and words[after] in (')', ']', ','):
+        if words[after] == ',':
+            # Skip the rest of a tuple pattern; a list or a block ends elsewhere.
+            depth = 0
+            while after + 1 < len(words) and (depth or words[after + 1] not in (')', ']', '}', ';')):
+                after += 1
+                depth += (words[after] in ('(', '[', '{')) - (words[after] in (')', ']', '}'))
+        after += 1
+    following = words[after:after + 2]
+    if following[:1] == ['|']:
+        return following == ['|', '|']
+    return following[:1] not in (['='], ['if'])
+
+
+def fixed_language(source):
+    """Lines of production code that pick a language instead of being handed the selected one:
+    `Locale::En` as a value outside marked places, `Locale::default`, and imports that would
+    hide either. `Locale` has no `Default`, so the compiler rejects the other spellings."""
+    code = [token for token in TOKEN.finditer(source)
+            if not token.group().startswith(('//', '/*'))]
+    words = [token.group() for token in code]
+    rows = source.split('\n')
+    lines = []
+    for i, word in enumerate(words):
+        if word != 'Locale':
+            continue
+        rest = i + 1
+        if words[rest:rest + 1] == ['>']:  # `<Locale>::En`
+            rest += 1
+        renamed = words[rest:rest + 1] == ['as'] and 'use' in words[max(i - 12, 0):i]
+        name = words[rest + 2] if words[rest:rest + 2] == [':', ':'] else None
+        imported = name in ('En', '*', '{') and 'use' in words[max(i - 12, 0):i]
+        start = i - 1 if words[i - 1:i] == ['<'] else i
+        while words[max(start - 2, 0):start] == [':', ':']:
+            start -= 3
+        line = source[:code[i].start()].count('\n') + 1
+        marked = any(ENGLISH_ON_PURPOSE in text for text in rows[max(line - 2, 0):line])
+        if (renamed or imported or name == 'default'
+                or (name == 'En' and not marked and used_as_value(words, start, rest + 3))):
+            lines.append(line)
+    return lines
 
 
 def declared_texts(definitions):
@@ -231,6 +300,13 @@ def audit(root=ROOT, notes=None):
         if 'tests' in path.parts or path.name == 'i18n.rs':
             continue
         source = production_source(path.read_text(encoding='utf-8'))
+        if path.name != 'tests.rs' and not path.stem.endswith('_tests'):
+            failures.extend(
+                f'{path.relative_to(root)}:{line}: draw in the selected language: pass the '
+                'window\'s locale or i18n::current_locale(); if it really is English, say '
+                f'"{ENGLISH_ON_PURPOSE}" in a comment on that line or the one above '
+                '(docs/translations.md)'
+                for line in fixed_language(source))
         for start, (_, value) in literals(source).items():
             if value in {'electronics', 'app', '<company>.onshape.com', '{RELEASES}/tag/{}'}:  # Source ids, a host hint, and release URLs are language-neutral.
                 continue

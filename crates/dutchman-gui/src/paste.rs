@@ -409,7 +409,7 @@ pub(crate) struct Inbox {
 impl Inbox {
     pub(crate) fn new() -> Self {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let locale = Locale::default();
+        let locale = i18n::current_locale();
         Self {
             locale,
             sender,
@@ -1008,5 +1008,19 @@ mod tests {
                 Some(CANNOT_OPEN)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(super::Inbox::new().locale, Locale::De);
     }
 }

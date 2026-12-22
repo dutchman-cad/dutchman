@@ -858,7 +858,7 @@ fn waiting_hint_appears_after_fifteen_seconds_until_claimed() {
             waiting_export(dir.path(), &addin, |_| {}).0
         };
         let hint = crate::i18n::text(
-            crate::i18n::Locale::default(),
+            crate::i18n::Locale::En,
             crate::i18n::Text::FusionWindowWaitingHint,
         );
         panel.running.as_mut().unwrap().since = Instant::now() - Duration::from_secs(14);

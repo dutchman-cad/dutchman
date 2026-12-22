@@ -208,7 +208,7 @@ impl Installer {
                         .strong()
                         .color(palette.spectre),
                 );
-                ui.label(running_line(Locale::default(), agent));
+                ui.label(running_line(i18n::current_locale(), agent));
             }
             Presence::Unresponsive(agent) => {
                 ui.horizontal(|ui| {
@@ -216,7 +216,7 @@ impl Installer {
                     ui.label(RichText::new(tr(Text::FusionWindowBusyTitle)).strong());
                 });
                 ui.label(i18n::format(
-                    Locale::default(),
+                    i18n::current_locale(),
                     Text::FusionWindowBusyBody,
                     &[("version", &agent.version)],
                 ));
@@ -272,7 +272,7 @@ impl Installer {
         if let Some(have) = self.installed.clone() {
             ui.label(RichText::new(tr(Text::FusionWindowSwitchedOffTitle)).strong());
             ui.label(i18n::format(
-                Locale::default(),
+                i18n::current_locale(),
                 Text::FusionWindowSwitchedOffBody,
                 &[("version", &have)],
             ));
@@ -362,7 +362,7 @@ impl Drop for Installer {
 
 /// A string of this window in the app's language.
 fn tr(text: Text) -> &'static str {
-    i18n::text(Locale::default(), text)
+    i18n::text(i18n::current_locale(), text)
 }
 
 /// "Version 0.4.0, in Fusion 2.0.21508."
@@ -399,7 +399,7 @@ fn switch_on_steps(ui: &mut egui::Ui) {
     ui.add_space(theme::SPACE_2);
     ui.label(RichText::new(tr(Text::FusionWindowSwitchOnTitle)).strong());
     for (number, step) in (1..).zip(SWITCH_ON_STEPS) {
-        ui.label(switch_on_step(Locale::default(), number, step));
+        ui.label(switch_on_step(i18n::current_locale(), number, step));
     }
     ui.add_space(theme::SPACE_2);
     ui.label(tr(Text::FusionWindowSwitchOnManual));
@@ -808,5 +808,21 @@ mod tests {
         h.get_by_label(tr(Text::FusionWindowSwitchOnTitle));
         h.get_by_label("3. Tick Run on Startup.");
         h.get_by_label(tr(Text::FusionWindowSwitchOnWaiting));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::tr(Text::FusionWindowAppInstall),
+            i18n::text(Locale::De, Text::FusionWindowAppInstall)
+        );
     }
 }

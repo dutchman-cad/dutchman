@@ -2285,7 +2285,7 @@
   },
   "update_package.msi_not_installer": {
     "source": "This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.",
-    "text": "Cette copie n'a pas été installée avec le programme d'installation Windows. Réessayez, ou téléchargez celui-ci sur dutchmancad.xyz."
+    "text": "Cette copie n'a pas été installée avec le programme d'installation Windows. Réessayez, ou téléchargez le programme d'installation sur dutchmancad.xyz."
   },
   "update_package.msi_prepare_failed": {
     "source": "Could not prepare the update: {reason}. Retry, or download the installer from dutchmancad.xyz.",
@@ -4230,5 +4230,25 @@
   "language.no_chinese_font": {
     "source": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman.",
     "text": "Le chinois est sélectionné, mais Dutchman n’a trouvé aucune police chinoise sur cet ordinateur ; il est donc en anglais. Installez une police pour le chinois simplifié, par exemple Microsoft YaHei sous Windows ou Noto Sans CJK sous Linux, puis redémarrez Dutchman."
+  },
+  "update_package.advice_download": {
+    "source": "Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Réessayez, ou téléchargez le programme d'installation sur dutchmancad.xyz."
+  },
+  "update_package.advice_powershell": {
+    "source": "Copy the command to retry in PowerShell.",
+    "text": "Copiez la commande pour réessayer dans PowerShell."
+  },
+  "update_package.advice_command": {
+    "source": "Copy the command to retry.",
+    "text": "Copiez la commande pour réessayer."
+  },
+  "update_package.advice_portable": {
+    "source": "Close other Dutchman copies and restart before updating this portable folder.",
+    "text": "Fermez les autres copies de Dutchman et redémarrez avant de mettre à jour ce dossier."
+  },
+  "update_package.advice_manual": {
+    "source": "Use the manual download link to get the new version.",
+    "text": "Utilisez le lien de téléchargement manuel pour obtenir la nouvelle version."
   }
 }

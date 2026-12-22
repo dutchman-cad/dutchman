@@ -30,37 +30,26 @@ service retain their supplied language. The Discord bot message also stays Engli
 because it is input to the bot. Translating a surrounding explanation does not
 rewrite these values.
 
-Install errors for Windows installer, Scoop, and AppImage updates, the release download and
-checksum errors, the portable ZIP update errors, and the update download's progress line have
-catalog entries in both languages. Like the other package-manager errors, they are still shown
-in English, so the update card can shorten them by their English advice. The system's reason,
-network details, HTTP codes, log paths, file names, and processor names inside them are not
-translated.
+Errors shown in a window or a notification are in the selected language, including install,
+update-check, link-record, and CAD Lifeboat errors. A failed update's card shortens an error by
+the recovery advice of its language, so an error and its advice (`update_package.advice_*`)
+must be translated with the same words. The system's reason, network details, HTTP codes, log
+paths, file names, and processor names inside a message are not translated.
 
-Errors about a design's link record, the report attachment, handing a design to Dutchman or
-another Dutchman instance, and opening a design in SolidCraft also have catalog entries in both
-languages and are still shown in English. The paths, program names, and system reasons inside
-them are not translated.
+Some text stays English on purpose, because it is pasted into bug reports, searched for, or read
+by another program:
 
-The update check's cache and server errors, and the CAD Lifeboat request errors for a missing
-home folder or a job id that cannot be made, have catalog entries in both languages too. They
-are still shown in English, and the system's reason inside them is not translated.
+- messages printed in the terminal: the desktop app's and Dutchman Sync's startup errors and
+  command-line help
+- log lines, the activity log, the saved full log, and the JSON reports
+- the messages copied for a Discord direct message or a GitHub issue, and the prompt copied for
+  an AI assistant
+- commands, file contents, settings keys, format names, and codes
 
-The desktop app's startup errors in the terminal, for a missing or unknown command-line argument,
-a design or link record that cannot be found, another instance that cannot be reached, and
-graphics that do not start, have catalog entries in both languages as well. They are still
-printed in English, and the argument and system reason inside them are not translated.
-
-Dutchman Sync's startup errors in the terminal, for a program or config folder that cannot be
-found, a running copy that cannot be checked or listened for, and a window that cannot open, and
-the two engine reasons in its cannot-watch notification, for an output folder that cannot be
-created and a converter that cannot start, have catalog entries in both languages as well. They are still shown in English, and the system
-reason inside them is not translated.
-
-Its Start at login errors, for a login entry that cannot be written or removed, its `--add` and
-unknown-argument usage messages, and the message for a pause or resume that cannot be saved
-have catalog entries in both languages too. They are still shown in English, and the folder,
-argument, and system reason inside them are not translated.
+Draw window text with the locale the window is handed, or with `i18n::current_locale()`.
+`Locale` has no `Default`, and `check-german-ui.py` rejects a fixed `Locale::En` that is handed
+on as the language to draw in. Comparing with it, matching it, and listing it are fine. Where
+English is wanted, say so with a comment containing "English on purpose".
 
 `python3 scripts/check-german-ui.py` walks the GUI Rust source for literal widget
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
@@ -148,6 +137,10 @@ In `<tag>.json`, give the id the current English as `source` and your translatio
 reviewed language takes translations only from people who speak it; please don't submit
 unreviewed machine translation to one.
 
+The German for the messages that the windows, result cards, and progress lines used to show in
+English has not had a review by a native speaker yet. Corrections from German speakers are
+welcome.
+
 ## Draft languages
 
 A draft language is a complete or partial first translation that no native speaker has reviewed
@@ -218,10 +211,9 @@ English lacks or an empty text, that a reviewed language translates every id fro
 English, that every English string has exactly the placeholders the code fills in, and that
 each current translation keeps them.
 
-The circuit board model-folder controls and source messages accept an explicit
-`DUTCHMAN_LANGUAGE=de` (or `de-DE`) override; `LANG` does not select these messages.
-Other windows retain their current language handling. The screenshot test sets
-this override in an isolated child process.
+Every window follows `DUTCHMAN_LANGUAGE`; `LANG` does not choose a language. Rust tests that
+need a window to start in another language run themselves again with the variable set
+(`src/language_test.rs`). The screenshot tests set the variable in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.

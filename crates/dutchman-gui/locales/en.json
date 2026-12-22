@@ -1056,5 +1056,10 @@
   "addins.in_use": "{program} is using the old add-in. Close {program} and try again.",
   "addins.script": "The add-in's installer stopped: {detail}",
   "check.details": "{memory} of memory and {time}",
-  "language.no_chinese_font": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman."
+  "language.no_chinese_font": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman.",
+  "update_package.advice_download": "Retry, or download the installer from dutchmancad.xyz.",
+  "update_package.advice_powershell": "Copy the command to retry in PowerShell.",
+  "update_package.advice_command": "Copy the command to retry.",
+  "update_package.advice_portable": "Close other Dutchman copies and restart before updating this portable folder.",
+  "update_package.advice_manual": "Use the manual download link to get the new version."
 }

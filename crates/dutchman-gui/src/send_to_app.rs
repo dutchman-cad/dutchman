@@ -33,6 +33,7 @@ enum Message {
     NotMade,
     DesignUnreadable,
     DesignNotSupported,
+    Onshape,
     /// The source isn't where the link record says; both paths are shown.
     Missing {
         source: String,
@@ -54,6 +55,7 @@ impl Message {
             Self::NotMade => Text::SendToAppNotMadeExplained,
             Self::DesignUnreadable => Text::SendToAppDesignUnreadable,
             Self::DesignNotSupported => Text::SendToAppDesignNotSupported,
+            Self::Onshape => Text::SyncWindowStatusOnshape,
             Self::Checking => Text::SendToAppChecking,
             Self::Missing { source, record } => {
                 return Cow::Owned(i18n::format(
@@ -124,9 +126,7 @@ impl Design {
                     Some(change) if change.missing => Message::InputMissing,
                     Some(_) => Message::InputChanged,
                 },
-                dutchman::sync::ScanStatus::Onshape => {
-                    Message::Plain(dutchman::sync::ONSHAPE_STATUS.to_owned())
-                }
+                dutchman::sync::ScanStatus::Onshape => Message::Onshape,
                 dutchman::sync::ScanStatus::Missing => Message::Missing {
                     source: entry.source.display().to_string(),
                     record: entry.record.display().to_string(),
@@ -143,7 +143,7 @@ impl Design {
             entry,
             message,
             update: None,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
         }
     }
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Action> {
@@ -354,6 +354,7 @@ pub fn evidence_with(
     converted: &str,
     format: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    // English on purpose: the dialog translates it itself.
     evidence_of(changed, saved, converted, format).map(|evidence| evidence.text(Locale::En))
 }
 
@@ -433,7 +434,7 @@ pub fn report_bundle(
         if let Some(input) = input {
             let mut file = std::fs::File::open(input).map_err(|e| {
                 i18n::format(
-                    Locale::default(),
+                    i18n::current_locale(),
                     Text::SendToAppAttachFailed,
                     &[
                         ("path", &input.display().to_string()),
@@ -443,7 +444,7 @@ pub fn report_bundle(
             })?;
             if file.metadata().map_err(|e| e.to_string())?.len() > dutchman_core::MAX_INPUT_BYTES {
                 return Err(
-                    i18n::text(Locale::default(), Text::SendToAppAttachmentTooLarge).into(),
+                    i18n::text(i18n::current_locale(), Text::SendToAppAttachmentTooLarge).into(),
                 );
             }
             let suffix = input.extension().unwrap_or_default().to_string_lossy();
@@ -462,17 +463,16 @@ pub fn report_bundle(
 /// Restore the recorded choices, bounding the amount read from the sidecar.
 pub fn original_options(entry: &dutchman::sync::Entry) -> Result<dutchman::ConvertOptions, String> {
     use std::io::Read;
-    let folder = entry
-        .record
-        .parent()
-        .ok_or_else(|| i18n::text(Locale::default(), Text::SendToAppRecordNoFolder).to_owned())?;
+    let folder = entry.record.parent().ok_or_else(|| {
+        i18n::text(i18n::current_locale(), Text::SendToAppRecordNoFolder).to_owned()
+    })?;
     let file = std::fs::File::open(&entry.record).map_err(record_unreadable)?;
     let mut bytes = Vec::new();
     file.take((1 << 20) + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() > 1 << 20 {
-        return Err(i18n::text(Locale::default(), Text::SendToAppRecordTooLarge).into());
+        return Err(i18n::text(i18n::current_locale(), Text::SendToAppRecordTooLarge).into());
     }
     let record = serde_json::from_slice(&bytes).map_err(record_unreadable)?;
     dutchman::link::options_from_record(&record, folder)
@@ -481,7 +481,7 @@ pub fn original_options(entry: &dutchman::sync::Entry) -> Result<dutchman::Conve
 /// The link record could not be opened or parsed.
 fn record_unreadable(e: impl std::fmt::Display) -> String {
     i18n::format(
-        Locale::default(),
+        i18n::current_locale(),
         Text::SendToAppRecordUnreadable,
         &[("reason", &e.to_string())],
     )
@@ -668,7 +668,7 @@ mod tests {
     #[test]
     fn the_handoff_errors_read_as_before_and_have_german() {
         for (text, values, english) in ERRORS {
-            for locale in [Locale::En, Locale::Pending, Locale::default()] {
+            for locale in [Locale::En, Locale::Pending] {
                 assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
             }
             let german = i18n::format(Locale::De, *text, values);
@@ -707,5 +707,25 @@ mod tests {
         harness.get_by_label("This design wasn't made by Dutchman, or its link record is missing.");
         harness.get_by_label("Report a problem");
         harness.get_by_label("Close");
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let design = super::Design::open(folder.path().join("missing.sc"));
+        assert_eq!(design.locale, Locale::De);
+        assert_eq!(
+            super::Message::Onshape.text(design.locale),
+            "Onshape-Quelle: Zum Aktualisieren erneut abrufen"
+        );
     }
 }

@@ -907,7 +907,7 @@ impl App {
             collision_rows: Vec::new(),
             collision_retries: Vec::new(),
             replace_choice: None,
-            replace_locale: crate::i18n::Locale::default(),
+            replace_locale: crate::i18n::current_locale(),
             solidcraft_preview: false,
             search_note,
             header_bottom: 72.0,
@@ -8216,7 +8216,7 @@ mod tests {
                             false,
                             None,
                             1,
-                            crate::i18n::Locale::default(),
+                            crate::i18n::Locale::En,
                         ),
                         Some(Action::Pick(Pick::Models(Some(0))))
                     ) {
@@ -9853,7 +9853,7 @@ mod tests {
                                     false,
                                     None,
                                     1,
-                                    crate::i18n::Locale::default(),
+                                    crate::i18n::Locale::En,
                                 );
                             })
                             .rect;
@@ -9945,7 +9945,7 @@ mod tests {
                     false,
                     None,
                     1,
-                    crate::i18n::Locale::default(),
+                    crate::i18n::Locale::En,
                 );
             });
         harness.run_steps(8);
@@ -10068,7 +10068,7 @@ mod tests {
                             false,
                             None,
                             1,
-                            crate::i18n::Locale::default(),
+                            crate::i18n::Locale::En,
                         );
                     });
                     ui.add_space(theme::SPACE_2);
@@ -10221,7 +10221,7 @@ mod tests {
                         false,
                         None,
                         1,
-                        crate::i18n::Locale::default(),
+                        crate::i18n::Locale::En,
                     );
                 });
             harness.run_steps(2);

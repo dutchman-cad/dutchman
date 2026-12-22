@@ -7,7 +7,7 @@ use std::time::Duration;
 use dutchman::sync_state::{self, State};
 
 use super::engine::Supervisor;
-use super::say;
+use super::say_terminal;
 use crate::i18n::Text;
 
 /// What the user asked for.
@@ -74,7 +74,7 @@ pub fn run(
                     // Say so instead of leaving the menu showing a state Sync isn't in.
                     eprintln!(
                         "{}",
-                        say(
+                        say_terminal(
                             Text::SyncControllerCannotSavePause,
                             &[("reason", &error.to_string())]
                         )

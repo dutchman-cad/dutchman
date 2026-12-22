@@ -6,7 +6,7 @@ use dutchman::diagnose::{narrow, Settings};
 use eframe::egui;
 use serde_json::Value;
 
-use crate::i18n::{text, Locale, Text};
+use crate::i18n::{self, text, Locale, Text};
 
 enum Message {
     Progress(String),
@@ -87,7 +87,7 @@ impl Wizard {
             small: None,
             checked: false,
             report_ready: false,
-            locale: Locale::default(),
+            locale: i18n::current_locale(),
             top: 80.0,
         }
     }
@@ -339,5 +339,20 @@ mod tests {
         harness.get_by_label("Make the report");
         harness.get_by_label("Open diagnosis folder");
         harness.get_by_label("Close");
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        let wizard = super::Wizard::new("missing.f3d".into(), Default::default());
+        assert_eq!(wizard.locale, Locale::De);
     }
 }

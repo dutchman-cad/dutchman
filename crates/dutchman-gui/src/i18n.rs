@@ -1280,14 +1280,20 @@ texts! {
     ShowActivity => "activity.show",
 
     CheckDetails => "check.details" [memory, time],
+    UpdatePackageAdviceDownload => "update_package.advice_download",
+    UpdatePackageAdvicePowerShell => "update_package.advice_powershell",
+    UpdatePackageAdviceCommand => "update_package.advice_command",
+    UpdatePackageAdvicePortable => "update_package.advice_portable",
+    UpdatePackageAdviceManual => "update_package.advice_manual",
 
     NoChineseFont => "language.no_chinese_font",
 }
 
 /// A language the app has a catalog for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// No `Default`: drawing code must be handed the selected language, and every spelling of a
+// default fails to compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Locale {
-    #[default]
     En,
     /// German; board controls use the explicit app language override.
     De,
@@ -1659,12 +1665,16 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
-/// Explicit app language override; LANG does not select Dutchman's UI language.
+/// Explicit app language override; LANG does not select Dutchman's UI language. Read once:
+/// nothing changes the variable while the app runs.
 pub(crate) fn chosen_locale() -> Locale {
-    std::env::var("DUTCHMAN_LANGUAGE")
-        .ok()
-        .and_then(|tag| Locale::from_tag(&tag))
-        .unwrap_or_default()
+    static CHOSEN: std::sync::OnceLock<Locale> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        std::env::var("DUTCHMAN_LANGUAGE")
+            .ok()
+            .and_then(|tag| Locale::from_tag(&tag))
+            .unwrap_or(Locale::En)
+    })
 }
 
 /// Match the shared core's complete templates without translating file or design names.

@@ -2,6 +2,7 @@
 mod test_support;
 
 use super::*;
+use crate::i18n::Locale;
 use std::io::Cursor;
 use std::time::Duration;
 

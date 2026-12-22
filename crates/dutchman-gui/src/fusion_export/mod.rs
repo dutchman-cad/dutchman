@@ -29,11 +29,11 @@ use installer::Installer;
 use inventory::Inventory;
 use job::{Kind, Next, Status, Update};
 
-use crate::i18n::{self, Locale, Text};
+use crate::i18n::{self, Text};
 
 /// One of the window's own messages, in the app's language, with `values` filled in.
 pub(crate) fn say(text: Text, values: &[(&str, &str)]) -> String {
-    i18n::format(Locale::default(), text, values)
+    i18n::format(i18n::current_locale(), text, values)
 }
 
 /// Where things live and how long to wait; replaced in tests and screenshots.
@@ -705,3 +705,19 @@ impl Panel {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::say(Text::FusionExportNoList, &[]),
+            i18n::text(Locale::De, Text::FusionExportNoList)
+        );
+    }
+}

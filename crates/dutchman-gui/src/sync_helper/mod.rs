@@ -27,7 +27,14 @@ use crate::i18n::{self, Locale, Text};
 
 /// A Sync error or usage message from the catalog, in English for now.
 pub(crate) fn say(text: Text, values: &[(&str, &str)]) -> String {
-    i18n::format(Locale::default(), text, values)
+    i18n::format(i18n::current_locale(), text, values)
+}
+
+/// A message printed in the terminal, which stays English so it can be searched for and
+/// pasted into a bug report.
+pub(crate) fn say_terminal(text: Text, values: &[(&str, &str)]) -> String {
+    // Printed in the terminal: English on purpose.
+    i18n::format(Locale::En, text, values)
 }
 
 #[cfg(test)]
@@ -150,5 +157,26 @@ mod tests {
                 assert!(german.contains(value), "{german}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::say(Text::SyncStartupNoConfigFolder, &[]),
+            i18n::text(Locale::De, Text::SyncStartupNoConfigFolder)
+        );
+        // Terminal messages stay English.
+        assert_eq!(
+            super::say_terminal(Text::SyncStartupNoConfigFolder, &[]),
+            i18n::text(Locale::En, Text::SyncStartupNoConfigFolder)
+        );
     }
 }

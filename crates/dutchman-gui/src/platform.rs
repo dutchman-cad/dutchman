@@ -52,7 +52,7 @@ impl Os {
 /// The message for a chosen `solidcraft-cli` that has no SolidCraft app next to it.
 fn cli_only_message(cli: &Path) -> String {
     i18n::format(
-        Locale::default(),
+        i18n::current_locale(),
         Text::PlatformCliOnly,
         &[("cli", &cli.display().to_string())],
     )
@@ -223,7 +223,7 @@ fn unix_reveal_command(path: &Path, macos: bool) -> Command {
 fn spawn(command: &mut Command, purpose: &str) -> Result<(), String> {
     dutchman_core::activity::launch(command, purpose).map_err(|err| {
         i18n::format(
-            Locale::default(),
+            i18n::current_locale(),
             Text::PlatformStartFailed,
             &[
                 ("program", &command.get_program().to_string_lossy()),
@@ -277,7 +277,7 @@ pub fn copy_log(source: &Path, destination: &Path) -> Result<(), String> {
         return Ok(());
     }
     let text = std::fs::read_to_string(source)
-        .map_err(|e| log_error(Locale::default(), Text::RunLogReadFailed, &e))?;
+        .map_err(|e| log_error(i18n::current_locale(), Text::RunLogReadFailed, &e))?;
     let header = text
         .lines()
         .find_map(|line| {
@@ -286,7 +286,7 @@ pub fn copy_log(source: &Path, destination: &Path) -> Result<(), String> {
         })
         .unwrap_or_else(|| dutchman::identity::header(&serde_json::Value::Null));
     std::fs::write(destination, format!("{header}\n{text}"))
-        .map_err(|e| log_error(Locale::default(), Text::RunLogCopyFailed, &e))
+        .map_err(|e| log_error(i18n::current_locale(), Text::RunLogCopyFailed, &e))
 }
 
 /// A failed read or copy of the log, with the system's reason, which stays English.
@@ -303,7 +303,7 @@ pub fn save_log(source: PathBuf) {
     std::thread::spawn(move || {
         let picked = pollster::block_on(
             rfd::AsyncFileDialog::new()
-                .set_title(i18n::text(Locale::default(), Text::RunLogCopyDialog))
+                .set_title(i18n::text(i18n::current_locale(), Text::RunLogCopyDialog))
                 .set_file_name(source.file_name().unwrap_or_default().to_string_lossy())
                 .save_file(),
         );
@@ -311,7 +311,10 @@ pub fn save_log(source: PathBuf) {
             if let Err(message) = copy_log(&source, file.path()) {
                 pollster::block_on(
                     rfd::AsyncMessageDialog::new()
-                        .set_title(i18n::text(Locale::default(), Text::RunLogCopyErrorTitle))
+                        .set_title(i18n::text(
+                            i18n::current_locale(),
+                            Text::RunLogCopyErrorTitle,
+                        ))
                         .set_description(message)
                         .set_level(rfd::MessageLevel::Error)
                         .show(),
@@ -346,7 +349,7 @@ fn log_controls_in(
 ) -> Result<(), String> {
     // Named as the run log, so the path doesn't read as stray text; long paths are cut and
     // shown whole on hover.
-    let locale = Locale::default();
+    let locale = i18n::current_locale();
     let t = |text| i18n::text(locale, text);
     let shown = display_path(path);
     ui.add(
@@ -636,5 +639,21 @@ mod tests {
         h.get_by_label(&run_log_line(Locale::En, &shown));
         h.get_by_label(i18n::text(Locale::En, Text::RunLogShow));
         h.get_by_label(i18n::text(Locale::En, Text::RunLogCopy));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::cli_only_message(std::path::Path::new("cli")),
+            i18n::format(Locale::De, Text::PlatformCliOnly, &[("cli", "cli")])
+        );
     }
 }

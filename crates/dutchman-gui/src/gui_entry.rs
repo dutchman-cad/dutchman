@@ -13,11 +13,13 @@ use std::time::Duration;
 
 /// The startup errors are in the catalogs under `startup.*` and still print in English.
 fn say(text: Text, values: &[(&str, &str)]) -> String {
-    i18n::format(Locale::default(), text, values)
+    // Printed in the terminal: English on purpose.
+    i18n::format(Locale::En, text, values)
 }
 
 fn graphics_help() -> &'static str {
-    i18n::text(Locale::default(), Text::StartupGraphicsHelp)
+    // Printed in the terminal: English on purpose.
+    i18n::text(Locale::En, Text::StartupGraphicsHelp)
 }
 
 const HELP: &str = "Convert native CAD designs into SolidCraft designs in a desktop window.

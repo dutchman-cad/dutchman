@@ -184,7 +184,8 @@ pub fn launch_request(dir: &Path, name: &str, request: &str) -> std::io::Result<
         }
     }
     Err(std::io::Error::other(i18n::text(
-        Locale::default(),
+        // Printed in the terminal: English on purpose.
+        Locale::En,
         Text::InstanceNotAnswering,
     )))
 }

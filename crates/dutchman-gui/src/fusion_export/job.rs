@@ -433,7 +433,7 @@ pub enum Next {
 /// A reason code in plain words, with what to do. A reason this program does not know is
 /// treated as `error`.
 pub fn reason_info(reason: &str, message: &str) -> (String, Next) {
-    reason_info_in(Locale::default(), reason, message)
+    reason_info_in(i18n::current_locale(), reason, message)
 }
 
 /// [`reason_info`] in `locale`.
@@ -606,6 +606,22 @@ mod tests {
         assert_eq!(
             reason_info("error", "{message}").0,
             "The Fusion exporter stopped with an unexpected error ({message}). Try again; if it happens again, report this error."
+        );
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::Locale;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::reason_info("folder_busy", ""),
+            super::reason_info_in(Locale::De, "folder_busy", "")
         );
     }
 }

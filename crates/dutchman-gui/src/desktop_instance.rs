@@ -23,7 +23,8 @@ pub fn launch(dir: &Path, path: &Path) -> std::io::Result<Launch> {
     let payload = serde_json::to_string(path).map_err(std::io::Error::other)?;
     if payload.len() > 60000 {
         return Err(std::io::Error::other(i18n::text(
-            Locale::default(),
+            // Printed in the terminal: English on purpose.
+            Locale::En,
             Text::DesktopInstancePathTooLong,
         )));
     }

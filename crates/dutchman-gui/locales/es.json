@@ -4230,5 +4230,25 @@
   "language.no_chinese_font": {
     "source": "Chinese is selected, but Dutchman found no Chinese font on this computer, so it is in English. Install a Simplified Chinese font, such as Microsoft YaHei on Windows or Noto Sans CJK on Linux, then restart Dutchman.",
     "text": "Se ha seleccionado el chino, pero Dutchman no encontró ninguna fuente china en este equipo, así que está en inglés. Instale una fuente de chino simplificado, como Microsoft YaHei en Windows o Noto Sans CJK en Linux, y reinicie Dutchman."
+  },
+  "update_package.advice_download": {
+    "source": "Retry, or download the installer from dutchmancad.xyz.",
+    "text": "Vuelva a intentarlo o descargue el instalador de dutchmancad.xyz."
+  },
+  "update_package.advice_powershell": {
+    "source": "Copy the command to retry in PowerShell.",
+    "text": "Copie el comando para reintentarlo en PowerShell."
+  },
+  "update_package.advice_command": {
+    "source": "Copy the command to retry.",
+    "text": "Copie el comando para reintentarlo."
+  },
+  "update_package.advice_portable": {
+    "source": "Close other Dutchman copies and restart before updating this portable folder.",
+    "text": "Cierre las demás copias de Dutchman y reinicie antes de actualizar esta carpeta."
+  },
+  "update_package.advice_manual": {
+    "source": "Use the manual download link to get the new version.",
+    "text": "Use el enlace de descarga manual para obtener la versión nueva."
   }
 }

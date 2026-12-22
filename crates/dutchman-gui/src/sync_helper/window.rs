@@ -587,14 +587,15 @@ pub fn first_screen_for_test(
     german: bool,
 ) -> impl eframe::App {
     let mut window = Window::new(cc, state_file);
+    // English on purpose: the screenshot test asks for it.
     window.locale = if german { Locale::De } else { Locale::En };
     window
 }
 
 /// Opens the window and returns when it is closed.
 pub fn run() -> Result<(), String> {
-    let state_file =
-        sync_state::path().ok_or_else(|| super::say(Text::SyncStartupNoConfigFolder, &[]))?;
+    let state_file = sync_state::path()
+        .ok_or_else(|| super::say_terminal(Text::SyncStartupNoConfigFolder, &[]))?;
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(i18n::text(i18n::current_locale(), Text::SyncWindowTitle))
         .with_app_id("dutchman-sync")
@@ -615,7 +616,7 @@ pub fn run() -> Result<(), String> {
         },
         Box::new(move |cc| Ok(Box::new(Window::new(cc, state_file)))),
     )
-    .map_err(|e| super::say(Text::SyncStartupWindow, &[("reason", &e.to_string())]))
+    .map_err(|e| super::say_terminal(Text::SyncStartupWindow, &[("reason", &e.to_string())]))
 }
 
 #[cfg(test)]

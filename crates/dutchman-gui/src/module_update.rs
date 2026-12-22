@@ -305,7 +305,7 @@ fn install_checked(
     }
     if busy() {
         return Err(crate::i18n::text(
-            crate::i18n::Locale::default(),
+            crate::i18n::current_locale(),
             crate::i18n::Text::UpdatesExportBusy,
         )
         .into());
@@ -808,17 +808,17 @@ mod install_tests {
 pub(crate) fn install_offer(offer: &crate::updates::model::Offer) -> Result<(), String> {
     let crate::updates::model::Action::Install { url, sha256 } = &offer.action else {
         return Err(crate::i18n::text(
-            crate::i18n::Locale::default(),
+            crate::i18n::current_locale(),
             crate::i18n::Text::UpdatesChooseModule,
         )
         .into());
     };
     let target = platform().ok_or(crate::i18n::text(
-        crate::i18n::Locale::default(),
+        crate::i18n::current_locale(),
         crate::i18n::Text::UpdatesModulePlatform,
     ))?;
     let file = url.rsplit('/').next().ok_or(crate::i18n::text(
-        crate::i18n::Locale::default(),
+        crate::i18n::current_locale(),
         crate::i18n::Text::UpdatesModuleDownload,
     ))?;
     let manifest = Manifest {
@@ -834,8 +834,31 @@ pub(crate) fn install_offer(offer: &crate::updates::model::Offer) -> Result<(), 
         )]),
     };
     let folder = dutchman_launcher::modules_folder().ok_or(crate::i18n::text(
-        crate::i18n::Locale::default(),
+        crate::i18n::current_locale(),
         crate::i18n::Text::UpdatesModuleFolder,
     ))?;
     install(&manifest, &folder)
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        let offer = crate::updates::model::Offer {
+            item: "electronics".into(),
+            installed: "0.1.0".into(),
+            version: "0.2.0".into(),
+            summary: String::new(),
+            action: crate::updates::model::Action::Releases(String::new()),
+        };
+        assert_eq!(
+            super::install_offer(&offer).err().as_deref(),
+            Some(i18n::text(Locale::De, Text::UpdatesChooseModule))
+        );
+    }
 }

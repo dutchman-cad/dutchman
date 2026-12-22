@@ -126,7 +126,7 @@ impl Panel {
                 if ui.button(tr(Text::FusionWindowClear)).clicked() {
                     self.picked.clear();
                 }
-                ui.label(shown_text(Locale::default(), shown, total));
+                ui.label(shown_text(i18n::current_locale(), shown, total));
             });
             let query = self.query.trim().to_lowercase();
             egui::ScrollArea::vertical()
@@ -144,8 +144,11 @@ impl Panel {
         if inventory.unreadable > 0 {
             let p = theme::palette(ui);
             ui.label(
-                RichText::new(unreadable_text(Locale::default(), inventory.unreadable))
-                    .color(p.lantern_text),
+                RichText::new(unreadable_text(
+                    i18n::current_locale(),
+                    inventory.unreadable,
+                ))
+                .color(p.lantern_text),
             );
         }
         if inventory.stopped {
@@ -155,7 +158,7 @@ impl Panel {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             let count = self.picked.len();
-            let label = export_label(Locale::default(), count);
+            let label = export_label(i18n::current_locale(), count);
             if ui
                 .add_enabled(count > 0, egui::Button::new(label))
                 .clicked()
@@ -184,7 +187,7 @@ impl Panel {
                     0.0
                 };
                 let text = progress_text(
-                    Locale::default(),
+                    i18n::current_locale(),
                     status.current_number,
                     status.total,
                     status.done,
@@ -196,7 +199,7 @@ impl Panel {
                 if status.failed > 0 {
                     let p = theme::palette(ui);
                     ui.label(
-                        RichText::new(failed_so_far_text(Locale::default(), status.failed))
+                        RichText::new(failed_so_far_text(i18n::current_locale(), status.failed))
                             .color(p.lantern_text),
                     );
                 }
@@ -231,8 +234,12 @@ impl Panel {
         match status.state.as_str() {
             "done" => {
                 ui.label(
-                    RichText::new(some_failed_text(Locale::default(), status.failed, kept))
-                        .color(p.lantern_text),
+                    RichText::new(some_failed_text(
+                        i18n::current_locale(),
+                        status.failed,
+                        kept,
+                    ))
+                    .color(p.lantern_text),
                 );
                 ui.label(tr(Text::FusionWindowTryFailedAgain));
                 ui.horizontal_wrapped(|ui| {
@@ -403,7 +410,7 @@ fn body(
 
 /// A string of this window in the app's language.
 fn tr(text: Text) -> &'static str {
-    i18n::text(Locale::default(), text)
+    i18n::text(i18n::current_locale(), text)
 }
 
 /// How many designs the search shows, out of all of them.
@@ -586,5 +593,21 @@ mod tests {
         for (text, english) in PLAIN {
             assert_eq!(tr(*text), *english, "{text:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::tr(Text::FusionWindowTitle),
+            i18n::text(Locale::De, Text::FusionWindowTitle)
+        );
     }
 }

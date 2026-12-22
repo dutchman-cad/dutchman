@@ -562,3 +562,38 @@ fn button_card_headlines_preserve_reasons_and_standalone_advice() {
         "An unfamiliar error. More detail."
     );
 }
+
+#[test]
+fn every_language_shortens_an_error_by_its_own_advice() {
+    use crate::i18n::{self, Locale, Text};
+    let english: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../locales/en.json")).unwrap();
+    let advice = [
+        Text::UpdatePackageAdviceDownload,
+        Text::UpdatePackageAdvicePowerShell,
+        Text::UpdatePackageAdviceCommand,
+        Text::UpdatePackageAdvicePortable,
+        Text::UpdatePackageAdviceManual,
+    ];
+    for text in Text::ALL
+        .iter()
+        .copied()
+        .filter(|text| text.id().starts_with("update_package.") && !text.id().contains("advice"))
+    {
+        let Some(advice) = advice.iter().copied().find(|advice| {
+            english[text.id()].ends_with(&format!(" {}", i18n::text(Locale::En, *advice)))
+        }) else {
+            continue;
+        };
+        for locale in Locale::ALL.iter().copied() {
+            let full = i18n::text(locale, text);
+            let headline = failure_headline_in(locale, full);
+            assert!(
+                headline.len() < full.len(),
+                "{locale:?} {}: {full}: translate it with the same advice as {}",
+                text.id(),
+                advice.id()
+            );
+        }
+    }
+}

@@ -27,6 +27,11 @@ pub(super) fn unreachable_message() -> &'static str {
 /// Button cards show the failure alone; logs and standalone errors keep recovery advice.
 /// Match only known trailing advice, so periods in OS reasons and paths are preserved.
 pub(crate) fn failure_headline(error: &str) -> &str {
+    failure_headline_in(i18n::current_locale(), error)
+}
+
+/// [`failure_headline`] for an error written in `locale`.
+fn failure_headline_in(locale: Locale, error: &str) -> &str {
     for (full, headline) in [
         (
             Text::UpdatePackageMetadataTooLarge,
@@ -106,8 +111,8 @@ pub(crate) fn failure_headline(error: &str) -> &str {
             Text::UpdatePackageRestartWorkerStartFailedHeadline,
         ),
     ] {
-        let full = i18n::text(Locale::default(), full);
-        let headline = i18n::text(Locale::default(), headline);
+        let full = i18n::text(locale, full);
+        let headline = i18n::text(locale, headline);
         if let Some(advice) = full.strip_prefix(headline) {
             if let Some(message) = error.strip_suffix(advice) {
                 return message;
@@ -115,14 +120,15 @@ pub(crate) fn failure_headline(error: &str) -> &str {
         }
     }
     for advice in [
-        " Retry, or download the installer from dutchmancad.xyz.",
-        " Copy the command to retry in PowerShell.",
-        " Copy the command to retry.",
-        " Close other Dutchman copies and restart before updating this portable folder.",
-        " Use the manual download link to get the new version.",
+        Text::UpdatePackageAdviceDownload,
+        Text::UpdatePackageAdvicePowerShell,
+        Text::UpdatePackageAdviceCommand,
+        Text::UpdatePackageAdvicePortable,
+        Text::UpdatePackageAdviceManual,
     ] {
-        if let Some(message) = error.strip_suffix(advice) {
-            return message;
+        if let Some(message) = error.strip_suffix(i18n::text(locale, advice)) {
+            // Chinese puts no space between sentences.
+            return message.strip_suffix(' ').unwrap_or(message);
         }
     }
     error
@@ -348,7 +354,7 @@ impl Install {
             Action::Msi => Text::UpdatePackageInstallCloses,
             Action::Zip | Action::AppImage => Text::UpdatePackageUpdateNow,
         };
-        i18n::text(Locale::default(), label)
+        i18n::text(i18n::current_locale(), label)
     }
 
     fn restart(&self) -> Result<Spec, String> {
@@ -988,3 +994,19 @@ mod tests;
 #[cfg(test)]
 pub(crate) use appimage::replace;
 pub(crate) use windows::{download, verify};
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::Install::Direct.label(),
+            i18n::text(Locale::De, Text::UpdateWindowDownload)
+        );
+    }
+}

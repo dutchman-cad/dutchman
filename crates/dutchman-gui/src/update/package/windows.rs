@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{Install, Spec};
-use crate::i18n::{self, Locale, Text};
+use crate::i18n::{self, Text};
 use crate::update::{version, Timeouts, RELEASES};
 use crate::updates::say;
 
@@ -49,7 +49,10 @@ fn allowed_url(url: &str) -> bool {
 
 /// Said whenever GitHub cannot be reached or stops answering; the installed copy is untouched.
 pub(super) fn unreachable() -> &'static str {
-    i18n::text(Locale::default(), Text::UpdatePackageReleaseUnreachable)
+    i18n::text(
+        i18n::current_locale(),
+        Text::UpdatePackageReleaseUnreachable,
+    )
 }
 
 /// Downloads up to this size are checksums and the like, not packages.
