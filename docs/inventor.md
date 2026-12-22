@@ -335,3 +335,13 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+Cylindrical sketch-profile coils accept an explicitly stated zero taper angle,
+including a parameter resolved to zero. The report records the parameter binding;
+later changes to that taper parameter do not carry over. Non-zero taper, unread
+angles, growth taper, and flat spirals remain unsupported. Flat start and end
+options must be off and their angles zero. A join with unread input targets
+joins the one body that a stored input state holds. It can make a new body only when its scope has no earlier possible body-producing step
+and no stored input state holds a body. Earlier unread steps or imported
+bodies keep the refusal, as do cut and intersect with unread targets. Replay and
+geometry verification still apply.
