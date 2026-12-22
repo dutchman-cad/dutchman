@@ -489,7 +489,9 @@ rebuilt faces (same plane, same area, every boundary edge on it and named for it
 a curved edge from its mesh, so an arc counts as found when the pieces it reports, a single chord
 for a small rounded corner, span the arc's whole turn about its center) and mirrors the
 sketch if it was written on the inner side; fillets and chamfers after a mirrored sketch are then
-proven on a fresh replay that has the extrude on its outward side. A face it cannot find exactly once, an edge that is
+proven on a fresh replay that has the extrude on its outward side. An extrude that starts at a
+plane parallel to the face starts on that plane whichever side the sketch was first written on:
+its start offset is restated along the outward normal. A face it cannot find exactly once, an edge that is
 not a line or circular arc, a boundary that does not close or is not flat, an input topology
 without edge geometry for the face, a direction of its own, ends to or from an object, and
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the

@@ -384,10 +384,23 @@ pub(crate) fn map(
             .zip(sketch.normal)
             .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
             .sum();
+        // The plane's distance turns with the sketch normal, the base does not: it is part of
+        // the span, which follows the face's outward side.
+        let mirrored = base - offset;
         let offset = offset + base;
         if offset.abs() > 1e-9 || same_side.is_some() {
             start_height = offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            // A face's sketch is written on a side the replay has yet to confirm.
+            if let Some(face) = ctx
+                .blends
+                .iter_mut()
+                .rev()
+                .filter_map(|pending| pending.face.as_mut())
+                .find(|face| face_profile && face.sketch == sketch_feature)
+            {
+                face.mirrored_start = Some(mirrored);
+            }
         }
     }
     let mut slanted_start = false;
@@ -1353,6 +1366,18 @@ pub(super) fn look(color: &Value) -> Option<Value> {
         "color": rgb,
         "opacity": opacity,
     }))
+}
+
+/// Restates the start offset of every extrude of the sketch `sketch`, which the replay has
+/// mirrored (the two sides of a split extrude share one sketch).
+pub(super) fn restate_start(features: &mut [Value], sketch: u64, offset: f64) {
+    for extent in features
+        .iter_mut()
+        .filter(|feature| feature.get("sketch").and_then(Value::as_u64) == Some(sketch))
+        .filter_map(|feature| feature.get_mut("extent")?.as_object_mut())
+    {
+        extent.insert("start_offset".to_owned(), json!(mm(offset)));
+    }
 }
 
 /// A length as a SolidCraft expression.

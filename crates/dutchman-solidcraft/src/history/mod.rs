@@ -3421,6 +3421,10 @@ pub(crate) fn prove_blends(
                             fields.insert("angle".to_owned(), json!(flipped));
                         }
                     }
+                    let start = pending.face.as_ref().and_then(|face| face.mirrored_start);
+                    if let (Some(start), Some(id)) = (start, id) {
+                        extrude::restate_start(&mut history.features, id, start);
+                    }
                     if index.saturating_add(1) < blends.len() {
                         // The extrude now runs the other way, so later proofs need a replay
                         // of the history as it will be written, not the one before the flip.
