@@ -128,6 +128,10 @@ whether a newer version is listed. Then it shows the modules you have that are n
 and a warning, with the reason given, for each one you have that was withdrawn. When there is no
 connection, it shows the copy of the list saved last time and says how old it is.
 
+`list` starts none of your modules. It knows the version of a module from the record made when you
+installed it. For a program you put there yourself, or one that changed since, it shows the name and
+says that the version is not known.
+
 `install` shows who made the module, its repository, license, standing, and version, and the
 warning above, then asks (the answer is no unless you type `y`). Without a terminal it needs
 `--yes`; `--yes` still prints the warning. Then it:
@@ -141,10 +145,15 @@ warning above, then asks (the answer is no unless you type `y`). Without a termi
    list;
 5. moves it into your modules folder in one step. If anything fails, the old version stays.
 
+**What the checksum proves:** the list and the download come from two places. The checksum is in the
+list, where it was set when the entry was merged, and the file comes from the author's own releases.
+A match means you got the file the entry was made for, and that nobody has swapped it since. It
+doesn't say who really made the file, or that it is safe.
+
 It refuses a module that was withdrawn, has no download for this computer, or uses a module
 interface this Dutchman does not. Installing a name again updates it; the same or an older
 version says so and changes nothing. A program of the same name that we did not install (or that
-changed since we installed it) is not replaced without `--force`, even when `list` shows an update. What we installed is recorded
+changed since we installed it) is not replaced without `--force`. What we installed is recorded
 in `modules-installed.json` in your modules folder (`dutchman.modules-installed/1`: name,
 version, SHA-256 of the program, repository, and time).
 

@@ -1338,18 +1338,47 @@ fn the_age_of_a_saved_list_is_in_plain_words() {
 }
 
 #[test]
-fn program_names_come_from_their_file_names() {
+fn what_is_installed_is_read_from_the_record_and_nothing_is_started() {
+    let (_dir, modules) = folder();
+    let m = module("widget", "1.2.0");
+    let world = world_serving(&[&m]);
+    world.answer("widget", "1.2.0", 1);
+    install(
+        &world,
+        &ready(&list_of(&[&m]), "widget", &modules, false),
+        &modules,
+    )
+    .unwrap();
+    let mine = modules.join(program_file("mine"));
+    std::fs::write(&mine, b"not a program that could answer").unwrap();
+    let found = found_in(&modules);
+    let brief: Vec<_> = found
+        .iter()
+        .map(|one| {
+            (
+                one.name.as_str(),
+                one.version.clone(),
+                one.problem.is_some(),
+            )
+        })
+        .collect();
     assert_eq!(
-        program_name(Path::new("/m/dutchman-widget")).as_deref(),
-        Some("widget")
+        brief,
+        [
+            ("mine", None, true),
+            ("widget", semver::Version::parse("1.2.0").ok(), false)
+        ]
     );
-    assert_eq!(
-        program_name(Path::new("/m/dutchman-widget.exe")).as_deref(),
-        Some("widget")
-    );
-    assert_eq!(program_name(Path::new("/m/widget")), None);
-    assert_eq!(program_name(Path::new("/m/dutchman-")), None);
-    assert_eq!(program_name(Path::new("/m/dutchman-..")), None);
+    // The one question asked was the one before installing.
+    assert_eq!(world.infos.get(), 1);
+
+    // A program that is no longer the one we installed keeps its name and nothing else.
+    std::fs::write(modules.join(program_file("widget")), b"other").unwrap();
+    let found = found_in(&modules);
+    let widget = found.iter().find(|one| one.name == "widget").unwrap();
+    assert_eq!(widget.version, None);
+    assert!(widget.problem.as_deref().unwrap().contains("changed"));
+    assert!(found_in(&modules.join("missing")).is_empty());
 }
 
 #[test]

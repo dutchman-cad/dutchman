@@ -84,37 +84,19 @@ fn the_example_module_answers_info() {
 }
 
 #[test]
-fn the_listing_asks_only_valid_names_in_the_folder() {
+fn the_listing_has_only_valid_names_in_the_folder() {
     let dir = tempfile::tempdir().unwrap();
     copy_to(dir.path(), SUMMARY, "summary");
     copy_to(dir.path(), MISBEHAVE, "info-name");
-    // A name Dutchman already uses, and files that are not modules, are never started.
+    // A name Dutchman already uses, and files that are not modules, are left out.
     copy_to(dir.path(), MISBEHAVE, "print");
     std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
     std::fs::create_dir(dir.path().join("dutchman-folder")).unwrap();
-    let mut listed = module_host::installed_in(dir.path());
-    for _ in 0..30 {
-        let busy = listed
-            .iter()
-            .any(|module| module.info.as_ref().is_err_and(|err| err.contains("busy")));
-        if !busy {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        listed = module_host::installed_in(dir.path());
-    }
-    let names: Vec<String> = listed
-        .iter()
-        .map(|module| {
-            let file = module.path.file_name().unwrap().to_string_lossy();
-            file.strip_suffix(std::env::consts::EXE_SUFFIX)
-                .unwrap_or(&file)
-                .to_owned()
-        })
+    let names: Vec<String> = module_host::programs_in(dir.path())
+        .into_iter()
+        .map(|(name, _)| name)
         .collect();
-    assert_eq!(names, ["dutchman-info-name", "dutchman-summary"]);
-    assert!(listed[0].info.as_ref().unwrap_err().contains("name"));
-    assert_eq!(listed[1].info.as_ref().unwrap().name, "summary");
+    assert_eq!(names, ["info-name", "summary"]);
 }
 
 #[test]

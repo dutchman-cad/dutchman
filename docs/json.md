@@ -2629,11 +2629,11 @@ file was written. See [Modules that write](modules.md#modules-that-write).
 | `modules[].reads`, `writes` | The extensions, without the dot. |
 | `modules[].interface`, `version` | The module interface and the version the list holds. |
 | `modules[].installed` | True when a program of this name is installed. |
-| `modules[].installed_version` | Its version; null when it is not installed or did not answer `info`. |
+| `modules[].installed_version` | Its version, as recorded when Dutchman installed it; null when it is not installed, Dutchman did not install it, or it changed since. |
 | `modules[].update_available` | True when a newer version is listed and can be installed on this computer. |
 | `modules[].available_here` | True when the list has a download for this computer and this Dutchman's interface. |
 | `modules[].withdrawn` | `{"reason"}` when the module was withdrawn; otherwise null. |
-| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why `info` failed). |
+| `installed_not_listed[]` | Installed modules the list does not hold: `name`, `version` (null when unknown), `path`, `problem` (null, or why the version is not known). |
 | `withdrawn_installed[]` | Installed modules the list withdrew: `name`, `reason`. |
 | `notes[]` | One sentence for each entry that was left out of the list, and why. |
 

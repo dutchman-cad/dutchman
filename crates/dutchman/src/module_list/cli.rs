@@ -4,13 +4,12 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
-use dutchman_core::module_host;
 use dutchman_core::module_package;
 use serde_json::{json, Value};
 
 use super::{
-    cache_file, downloads_off, install, load, overview, prepare, remove, seen, Entry, Installed,
-    Listing, Live, Overview, Plan, Prepared, Seen, World, NO_DOWNLOADS,
+    cache_file, downloads_off, found_in, install, load, overview, prepare, remove, Entry,
+    Installed, Listing, Live, Overview, Plan, Prepared, Seen, World, NO_DOWNLOADS,
 };
 
 /// Show the community modules and which of them are installed.
@@ -60,7 +59,10 @@ fn modules_folder() -> Result<std::path::PathBuf, String> {
 
 /// `dutchman module list`.
 pub fn run_list(args: &ListArgs) -> Result<String, String> {
-    let found = seen(&module_host::installed());
+    // Nothing is started to answer this: only what we recorded at install time is read.
+    let found = dutchman_launcher::modules_folder()
+        .map(|folder| found_in(&folder))
+        .unwrap_or_default();
     report(
         &Live,
         cache_file().as_deref(),
@@ -309,7 +311,7 @@ fn status(row: &super::Row) -> String {
     let mut parts = Vec::new();
     match (&row.installed_version, row.installed) {
         (Some(version), _) => parts.push(format!("installed ({version})")),
-        (None, true) => parts.push("installed, but it did not answer `info`".to_owned()),
+        (None, true) => parts.push("installed, version not known".to_owned()),
         (None, false) => parts.push("not installed".to_owned()),
     }
     if let Some(reason) = &entry.withdrawn {
@@ -358,8 +360,8 @@ fn text_report(listing: &Listing, view: &Overview) -> String {
         for one in &view.unlisted {
             let how = match (&one.version, &one.problem) {
                 (Some(version), _) => version.to_string(),
-                (None, Some(_)) => "it did not answer `info`".to_owned(),
-                (None, None) => "unknown version".to_owned(),
+                (None, Some(why)) => format!("({why})"),
+                (None, None) => "(version not known)".to_owned(),
             };
             let note = if one.name == "electronics" {
                 " (it updates itself in Settings)"

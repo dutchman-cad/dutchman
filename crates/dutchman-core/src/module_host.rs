@@ -2,9 +2,8 @@
 //! modules that write another program's files.
 //!
 //! The electronics module keeps its own, older code in [`crate::module`]. This is for the
-//! others. Dutchman never starts a program of its own accord unless it sits in the per-user
-//! modules folder ([`installed`]); a program elsewhere runs only when the person names it
-//! ([`find`]).
+//! others. Dutchman never starts one of its own accord: a module runs only when the person names it
+//! ([`find`]) or installs it. Listing them ([`programs_in`]) starts nothing.
 //!
 //! A module answers `info --json` ([`info`]) and, if it writes, `write <folder> --out <file>
 //! --json` ([`write`]). The contract is in docs/modules.md.
@@ -44,8 +43,6 @@ const MAX_EXTENSION_CHARS: usize = 16;
 const MAX_INSTALLED: usize = 200;
 /// The most directory entries looked at when listing modules.
 const MAX_SCANNED: usize = 10_000;
-/// How many modules are asked at once when listing.
-const ASK_AT_ONCE: usize = 8;
 /// The longest name a module may have.
 const MAX_NAME_CHARS: usize = 40;
 /// The most of `history.json` Dutchman reads to know the step ids.
@@ -118,14 +115,6 @@ pub struct ModuleInfo {
     pub writes: Vec<String>,
     pub author: Option<String>,
     pub homepage: Option<String>,
-}
-
-/// A module program in the per-user folder, and what it said about itself.
-#[derive(Clone, Debug)]
-pub struct Installed {
-    pub path: PathBuf,
-    /// The module's answer, or why there is none, ready to show.
-    pub info: Result<ModuleInfo, String>,
 }
 
 /// Whether `name` can be a module's name: a lowercase letter, then lowercase letters, digits and
@@ -433,17 +422,9 @@ fn extension_list(
     Ok(found)
 }
 
-/// The modules in the per-user modules folder, each asked about itself.
-pub fn installed() -> Vec<Installed> {
-    match dutchman_launcher::modules_folder() {
-        Some(folder) => installed_in(&folder),
-        None => Vec::new(),
-    }
-}
-
-/// The modules in `folder`: regular files named `dutchman-<name>` (`.exe` on Windows) where the
-/// name is [`valid_name`], sorted by name, at most 200. Nothing else in the folder is started.
-pub fn installed_in(folder: &Path) -> Vec<Installed> {
+/// The module programs in `folder`, by name: regular files named `dutchman-<name>` (`.exe` on
+/// Windows) where the name is [`valid_name`], sorted, at most 200. None of them is started.
+pub fn programs_in(folder: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
@@ -459,32 +440,7 @@ pub fn installed_in(folder: &Path) -> Vec<Installed> {
     }
     found.sort();
     found.truncate(MAX_INSTALLED);
-    let mut listed = Vec::with_capacity(found.len());
-    for group in found.chunks(ASK_AT_ONCE) {
-        let answers: Vec<Installed> = std::thread::scope(|scope| {
-            let started: Vec<_> = group
-                .iter()
-                .map(|(name, path)| {
-                    scope.spawn(move || Installed {
-                        path: path.clone(),
-                        info: info(path, name),
-                    })
-                })
-                .collect();
-            started
-                .into_iter()
-                .zip(group)
-                .map(|(handle, (_, path))| {
-                    handle.join().unwrap_or_else(|_| Installed {
-                        path: path.clone(),
-                        info: Err("asking the module failed unexpectedly".to_owned()),
-                    })
-                })
-                .collect()
-        });
-        listed.extend(answers);
-    }
-    listed
+    found
 }
 
 /// The program for a module the person named: a name looked up in the per-user modules folder,
@@ -1201,8 +1157,8 @@ mod tests {
             std::fs::write(folder.path().join(name), "x").unwrap();
         }
         std::fs::create_dir(folder.path().join("dutchman-folder")).unwrap();
-        assert!(installed_in(folder.path()).is_empty());
-        assert!(installed_in(&folder.path().join("missing")).is_empty());
+        assert!(programs_in(folder.path()).is_empty());
+        assert!(programs_in(&folder.path().join("missing")).is_empty());
     }
 
     #[test]
