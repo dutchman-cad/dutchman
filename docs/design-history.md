@@ -326,3 +326,9 @@ shell, draft, pattern, or blend replay checks.
 SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
 including when verification is turned off and the rebuilt history stays hidden beside
 its original geometry.
+
+A hole start pick may retain its native name beside a typed face target. Dutchman
+uses that target only when it belongs to the hole's unique stored input topology;
+it does not interpret the native name. Native-only targets, trimmed or split
+picks, witnesses, and missing or ambiguous input topology still stop the history
+and preserve the original geometry.

@@ -18,7 +18,10 @@ not interpret native selection identifiers.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
-starts remain not supported yet.
+starts remain not supported yet. An axial end can use a blind distance only when its
+own stored result cap identifies exactly one rim plane, with matching profile area;
+the earlier cylinder and the resulting geometry still require replay proofs. No
+near-rim or far-rim convention is assumed (see docs/history.md).
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 
@@ -72,8 +75,8 @@ generated in another component binds them to the feature that made them. Bodies 
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 
-Shell, Draft, and Offset Face steps accept a picked face that the design states together with its
-source record. The face must be resolved in the step's input state, or be the only face there on
+Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept a picked face that
+the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
 the stated surface; otherwise the step stops with that reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
@@ -431,6 +434,12 @@ conversion reports `its closed input edge has no resolved historical curve carri
 The samples alone cannot distinguish a circle from an ellipse or another closed
 curve. The original final geometry and the editable prefix are retained.
 
+A placed hole can state no drilling direction. Dutchman then drills along the hole axis the
+file states, and the start face only says which way along it is into the body. Without an axis,
+the hole drills straight into its start face. That needs flat start faces of a solid body, all
+facing the same way, as they were just before the hole; otherwise the report says why the hole
+was not rebuilt.
+
 Holes on planar historical entry faces can keep their editable history when the boundary
 includes circular arcs or whole circles, including a rounded corner or an earlier through
 hole. The source's own input-edge ends, midpoints, and tangents establish the circular
@@ -505,6 +514,36 @@ without edge geometry for the face, a direction of its own, ends to or from an o
 an extrude that re-applies to a base body cadmpeg gives only as the design ends (where the
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
+
+### Faces stated only by their planes
+
+Some designs store no evaluation for any step, so a picked face has no input state to be looked
+up in: the pick states only the plane the face lies on. For these designs Dutchman finds the face
+on the body SolidCraft rebuilds just before the step. Exactly one rebuilt flat face must lie on
+the plane, within the same position and angle limits as other face checks. When the pick also
+states curves around the face or its outward side, the face must have them. A plane's own normal is
+not taken as the outward side, as it belongs to the surface.
+
+This keeps Offset Face, Delete Face, Move Face, and Shell editable, and extrudes whose profile is
+one flat body face: the profile is that whole face with its holes, and the extrude runs along its
+outward side. The target must be SolidCraft 0.60 or newer. The step stops, with the reason, when no rebuilt face lies on the plane, when more
+than one does, when the face looks the other way or has another boundary, when two picks find the
+same face, or when the faces of one step belong to several bodies. The nearest or largest face is
+never chosen instead. Offset Face, Move Face, and Shell name the body the face was found on. Delete
+Face cannot name one yet, so it stops when faces of several bodies share the plane.
+
+A face that SolidCraft rebuilds flat but does not report as a plane also stops the step, rather
+than being left out of the count.
+
+The plane alone does not say which part of it the source meant. If SolidCraft rebuilt one face where
+the source had two on the same plane, or the source's face is missing and another lies on its plane,
+the step takes that face. The comparison of the finished shape with the source is what catches this.
+
+Not supported yet for these designs: picks that state only a curved surface, a Shell that also
+names its bodies, an extrude of several faces, an extrude of a face that starts at a plane or has
+two sides with an end that is not a set distance, and a Draft, which needs the outward side of its
+neutral face from a stored state. A design that stores states keeps using them: a pick they do not
+resolve is still refused. The finished shape is compared with the source as for any other history.
 
 ### Draft history
 
@@ -689,6 +728,18 @@ features need usable stored source bodies at that same state. Unknown or failed 
 feature. Every accepted inference adds `history/profile-region-inferred`; the original geometry
 remains available as before.
 
+A solid, blind, undrafted new-body extrude can also confirm a straight-sided region
+without a SolidCraft replay: its boundary must match the unique outward stored end cap,
+including vertex positions within the cap-plane tolerance. It must be the sole body builder,
+or its own final body must be provably untouched by every later operation. Body identity
+or equal area alone is insufficient. Curved or disconnected boundaries, transformed bodies,
+holes in the cap, multiple matching candidates, and missing end caps keep the existing replay
+requirement. Unknown later effects and implicit Boolean targets cannot establish that a body
+survives unchanged. Selections that choose a point in a divided sketch region still need
+replay to establish their emitted boundary. Component slices retain each selected scope's evaluation
+caches, including their predecessor states, so stored results remain available to the shared
+state resolver.
+
 When neither candidate is confirmed, measured inference takes over. The regions of the carrier
 sketch come from its loops, each loop with the loops directly inside it as holes (a ring and the
 disc inside it are two regions); a selection of one native pick tries each region, a selection of
@@ -728,6 +779,19 @@ curved) within 2 mm of its midpoint; every combination using distinct edges, up 
 and the complete replay compared with the original final shape. Blends before the last stay
 refused: the bodies the source stores after them barely move with a fillet, so they cannot tell
 candidate edges apart.
+
+## Profiles and axes picked by part
+
+A Fusion extrude or revolve can pick a part of a sketch without the file saying which region.
+Dutchman rebuilds it only when the sketch holds exactly one closed region: one closed curve, or
+one loop of lines and arcs that doesn't cross itself, with no other curves apart from
+construction ones. Any other sketch could mean a different region, so the feature is named as
+not rebuilt.
+
+A revolve's axis can name a line of its profile sketch or of another sketch. Dutchman keeps that
+link when all the named curves are in one sketch and lie on the axis the file states. Picks in
+several sketches, in another component, or off the stated axis are not rebuilt, and each says
+why. The axis itself must still lie in the plane of the profile.
 
 ## Coordinate orientation
 
@@ -1329,3 +1393,41 @@ topology their stored states share. Neither a name, nor timeline order, nor a si
 Every other step gets a row in the report with its reason: no stored state shows what it
 changes, it changes bodies of several parts, or its part sits elsewhere. Rebuilt and named
 rows add up to the source's steps; placements and joints are stated with the assembly.
+
+Open circular blend edges can match a complete measured partition on one rebuilt
+body. Gaps, overlaps, missing measurements and ambiguous picks still stop the
+history; path, trimmed and unequal chamfer selections retain their existing rules.
+When an input pick lies away from the rebuilt edge, the reason names the source
+feature the rebuilt body was checked after.
+
+A parallel displaced start on a one-sided blind drafted extrusion uses a translated
+fixed profile sketch. The helper preserves local curves and region selection but
+does not copy source constraints or external links. Slanted drafted starts and
+non-blind displaced draft are not supported yet. Reversed blind face starts also
+use the translated plane. These constructions require one stored source result
+checkpoint, and every stored edge sample must lie on the rebuilt result within
+the existing position tolerance. Missing or differing checks keep the original
+geometry; no alternative taper reference or sign is tried.
+
+Displaced extrusion starts can use sampled edges from the stored state immediately after
+the extrusion, including a checkpoint separated from it by sketches or datums. A state
+after another body-changing feature cannot prove the extrusion result; missing or stale
+checkpoints keep the original geometry with a named reason.
+
+Fusion feature patterns using Adjust compute retain their stored result when identical
+copies cannot be proven. The import replaces the resolved input bodies at that point in
+the timeline, and later history continues on the retained bodies. This requires SolidCraft
+0.58 or newer and complete stored input and output states. A rectangular pattern with
+only its original slot keeps the native pattern because it makes no adjusted copies.
+Patterns using identical compute keep their existing output.
+
+Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
+0.58.0 and newer when every section has one material region and the same hole count.
+Inner loops correspond in boundary order. Different hole counts stop the history with
+a named reason; ambiguous selections of several whole-sketch loops remain unsupported.
+
+An extrude starting on a historical planar input face with a nonzero offset uses a
+start offset measured along the profile normal: the signed distance to the input
+plane plus the stated offset in the extrusion's travel direction. Opposite face
+normals do not change that sign. Curved input faces and planes not parallel to the
+profile keep the original geometry with a named reason.

@@ -398,6 +398,11 @@ that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polyg
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
 
+For an inferred straight-sided region, a unique match of its complete boundary to its own
+outward end cap can confirm the selection without a SolidCraft replay. This requires a sole
+new-body extrude or a final body that every later operation provably leaves untouched. Holes,
+curved or disconnected edges, transforms, or several matching regions still require replay.
+
 When a history stops early, Dutchman compares the kept features with the bodies the source stores
 at that point. Many files store only the final shape, so the kept features can't be confirmed. The
 report then says for how many rebuilt features that holds: they replay, but could be in the wrong
@@ -408,6 +413,13 @@ its measured difference (such as area, volume, or face count) when available. If
 candidate matches, the report gives the closest candidate's failure: the one that passed
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
+
+A Fusion base body stored only at the end can retain its timeline position when
+later operations only read it: new-body extrudes, revolves, sweeps and lofts,
+or resolved moves that copy it or select another body. A decoded input retained
+at the first later writer can supply the earlier shape when only explicit readers
+or construction helpers intervene. Unknown operations, ambiguous captures and
+opaque payload references cannot establish that shape and still stop history.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
@@ -1008,6 +1020,11 @@ infers a transform from final geometry. Unresolved body selections, unresolved
 point-to-point motion, and copied body result identities remain blockers. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
+
+An axial historical cylinder end may be reported as a blind distance from a matching
+stored result cap. This preserves the recorded depth rather than retaining the curved
+face dependency. Missing or ambiguous cap evidence keeps the named refusal; both the
+input cylinder and the reduced result require replay verification (see [History](history.md)).
 
 [Feature history and the SolidCraft check](history.md)
 
@@ -2193,3 +2210,22 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+A translated extrusion start profile is reported as a fixed helper sketch. Its
+source constraints are not copied. Stored result checks must confirm the prescribed
+start and direction; otherwise Dutchman keeps the original geometry.
+
+Sheet-metal base flanges can use a selected region of one sketch when its boundary
+is proven from that sketch's curves. Contour flanges can use an open sketch or
+ordered picks of its curves. Projected curves need solved geometry in the sketch;
+a stored-state sketch copy needs its own curves and an earlier history carrier.
+An unsupported sheet operation stops rebuilding at that feature and retains the
+earlier editable history, including a prefix containing only sketches.
+
+For sheet profiles that carry a decoded geometric boundary and explicitly name
+its sketch, Dutchman proves each line or arc against a unique bounded carrier in
+that sketch (absolute tolerance 0.0000001 mm). Trimmed line segments and arc spans
+are retained as trimmed regions; the ordered outer loop and holes must close.
+This supports regions bounded by intersecting sketch lines without selecting the
+whole sketch. Missing, ambiguous, off-carrier, or open boundaries remain blocked.
+Opaque native profile identifiers still need decoded boundary data.

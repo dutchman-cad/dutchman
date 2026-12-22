@@ -781,7 +781,11 @@ fn spatial_placements(
     let mut entries = Vec::new();
     let mut single = definition.clone();
     for item in placements {
-        if item.get("kind").and_then(Value::as_str) != Some("directed") {
+        // An axis takes its side from the entry face, as a single one does.
+        if !matches!(
+            item.get("kind").and_then(Value::as_str),
+            Some("directed" | "axis")
+        ) {
             return Err("multiple spatial hole placements are not mapped yet".to_owned());
         }
         *single

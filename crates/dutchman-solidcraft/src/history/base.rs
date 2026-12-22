@@ -341,29 +341,67 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The history bodies of the source that `feature` made, from the stored states of its design
-/// layer.
 /// The body a base feature of one body made, as it stood when the base feature ended: the
-/// history body the source keeps for it, from the stored state after the feature. The design
-/// layer keeps one only when a later feature changes the body. None for a base feature of
-/// several bodies, or when the source keeps none or more than one.
+/// stored state after the feature, or the input of the first later feature that changes the
+/// body. None for a base feature of several bodies, or when the source keeps none or more
+/// than one.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let id = feature.get("id")?.as_str()?;
+    let states = ctx.states()?;
+    // Producer evidence, including ambiguity, takes precedence over any fallback. A state
+    // that belongs to another final body is no evidence for this one.
+    let made = states.made_by(id);
+    if !made.is_empty() {
+        let own = |nests: Vec<StoredBody>| {
+            unique(
+                nests
+                    .into_iter()
+                    .filter(|nest| nest.state_of.as_deref().is_none_or(|of| of == *body)),
+            )
+        };
+        return own(states.made_by_tool(id)).or_else(|| own(made));
+    }
+    let base_at = feature.get("ordinal")?.as_u64()?;
+    let changes = later_changes(feature, ids, ctx);
+    let first = changes.first()?;
+    let consumer = first.get("id")?.as_str()?;
+    let consumer_at = first.get("ordinal")?.as_u64()?;
+    if ctx.arena("features").iter().any(|row| {
+        row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row.get("id").and_then(Value::as_str) != Some(id)
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_none_or(|at| at > base_at && at < consumer_at)
+            && !reads_only(row, ids)
+            && !matches!(
+                super::operation_kind(row),
+                Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
+            )
+    }) {
+        return None;
+    }
+    states.captured_input_body(consumer, body)
+}
+
+/// The one body of `nests`; none when there are several.
+fn unique(nests: impl IntoIterator<Item = StoredBody>) -> Option<StoredBody> {
+    let mut nests = nests.into_iter();
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
     let states = ctx.states()?;
-    let unique = |mut nests: std::vec::IntoIter<StoredBody>| match (nests.next(), nests.next()) {
-        (Some(nest), None) => Some(nest),
-        _ => None,
-    };
     // A later feature's sampled input can state the body as it stood too. The producer's own
     // captured result is the one complete body the source keeps for it.
-    unique(states.made_by_tool(id).into_iter()).or_else(|| unique(states.made_by(id).into_iter()))
+    unique(states.made_by_tool(id)).or_else(|| unique(states.made_by(id)))
 }
 
 /// Imports a base feature's own body, `nest`, in place of the design's final body `body`.
@@ -580,6 +618,35 @@ fn reapplies(row: &Value) -> bool {
             && matches!(op, "join" | "cut" | "intersect"))
 }
 
+/// Output lists can retain an input body even when the operation only reads it.
+/// Only explicit operation semantics establish that it is unchanged; dependencies and
+/// face membership alone do not prove that a modifying operation leaves a body intact.
+fn reads_only(row: &Value, ids: &[&str]) -> bool {
+    let definition = super::operation(row);
+    match super::operation_kind(row) {
+        Some("extrude" | "revolve" | "sweep" | "loft") => {
+            definition.get("op").and_then(Value::as_str) == Some("new_body")
+        }
+        Some("move_body") => {
+            let resolved =
+                definition.pointer("/bodies/kind").and_then(Value::as_str) == Some("resolved");
+            let bodies = definition
+                .pointer("/bodies/value/bodies")
+                .and_then(Value::as_array);
+            resolved
+                && bodies.is_some_and(|bodies| {
+                    !bodies.is_empty()
+                        && bodies.iter().all(|body| body.as_str().is_some())
+                        && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                            || bodies
+                                .iter()
+                                .all(|body| body.as_str().is_some_and(|body| !ids.contains(&body))))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The active features after `feature` on the timeline that output one of the bodies `ids`,
 /// which they then change, in timeline order.
 fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'a Value> {
@@ -601,6 +668,7 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
                 .and_then(Value::as_u64)
                 .is_some_and(|at| at > ordinal)
         })
+        .filter(|row| !reads_only(row, ids))
         .filter(|row| {
             row.get("outputs")
                 .and_then(Value::as_array)
@@ -662,6 +730,57 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(mapped)
+}
+
+/// Replace an exactly resolved input inventory with the retained Adjust result.
+pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_58_0 {
+        return Err("Adjust pattern result imports need SolidCraft 0.58 or newer; keep the original geometry for this target".into());
+    }
+    require_history_version(ctx)?;
+    let feature_id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("its feature identity is missing")?;
+    let states = ctx.states().ok_or("its stored states are missing")?;
+    let input = states
+        .input_topology(feature_id)
+        .ok_or("its stored input is missing")?;
+    let results = states
+        .result_bodies(feature_id)
+        .ok_or("its complete stored pattern result is missing")?;
+    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
+    let names = super::modify::body_names(feature, &selection, ctx)?;
+    // Restate everything before changing the mapping context.
+    let mut imports = Vec::new();
+    for nest in &results {
+        imports.push(nest_step(
+            "adjusting pattern",
+            name(feature).unwrap_or("Pattern"),
+            nest,
+            ctx,
+        )?);
+    }
+    let remove_id = ctx.id();
+    ctx.extra.push(
+        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
+        "type":"remove","suppressed":false,"bodies":names}),
+    );
+    ctx.named_bodies.retain(|(_, name)| !names.contains(name));
+    ctx.generated_bodies
+        .retain(|(_, name)| !names.contains(name));
+    let mut mapped = Vec::new();
+    for (nest, text) in results.iter().zip(imports) {
+        let id = ctx.id();
+        let body = unique_name(nest, ctx);
+        ctx.named_bodies.push((nest.id.clone(), body.clone()));
+        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
+            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+    }
+    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
+    ctx.extra.extend(mapped);
+    ctx.builds = true;
+    Ok(last)
 }
 
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
@@ -756,7 +875,59 @@ pub(crate) fn store(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn adjust_pattern_without_retained_geometry_does_not_guess_a_result() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        let result = adjusted_pattern(&json!({"id":"grid","name":"Grid"}), &mut ctx);
+        assert!(result.is_err());
+        assert!(ctx.extra.is_empty());
+        assert!(ctx.named_bodies.is_empty());
+    }
+
+    #[test]
+    fn adjust_pattern_import_replaces_the_input_before_continuing() {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies":[input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        let mapped = adjusted_pattern(
+            &json!({"id":"test:design:feature#2","name":"Grid"}),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "remove");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+        assert_eq!(mapped["type"], "import");
+        assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(ctx.named_bodies.len(), 1);
+    }
 
     fn base(ordinal: u64) -> Value {
         json!({"id": "b", "name": "Base Feature 1", "ordinal": ordinal, "outputs": ["body#1"]})
@@ -1022,6 +1193,61 @@ mod tests {
             }]});
             let ctx = Context::testing(&model);
             assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
+        }
+    }
+
+    #[test]
+    fn readers_do_not_make_an_unchanged_base_look_modified() {
+        let reader = |kind: &str, definition: Value| {
+            json!({
+                "id": "reader", "name": "Consumer", "ordinal": 2,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}
+            })
+        };
+        for row in [
+            reader("extrude", json!({"op": "new_body"})),
+            reader("revolve", json!({"op": "new_body"})),
+            reader("sweep", json!({"op": "new_body"})),
+            reader("loft", json!({"op": "new_body"})),
+            reader(
+                "move_body",
+                json!({"copies": 1, "bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#1"]}}}),
+            ),
+            reader(
+                "move_body",
+                json!({"bodies": {
+                "kind": "resolved", "value": {"bodies": ["body#2"]}}}),
+            ),
+        ] {
+            let model = json!({"features": [base(1), row]});
+            let ctx = Context::testing(&model);
+            assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+        }
+        // A read before a real change does not hide that later change.
+        let model = json!({"features": [base(1),
+            reader("extrude", json!({"op": "new_body"})),
+            {"id": "move", "name": "Later move", "ordinal": 3,
+                "outputs": ["body#1"], "definition": {"kind": "operation",
+                    "value": {"kind": "move_body", "value": {}}}}
+        ]});
+        let ctx = Context::testing(&model);
+        let changes = later_changes(&base(1), &["body#1"], &ctx);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(name(changes[0]), Some("Later move"));
+        for definition in [json!({"op": "join"}), json!({"op": "cut"}), json!({})] {
+            assert!(!reads_only(&reader("extrude", definition), &["body#1"]));
+        }
+        for bodies in [
+            json!({"kind": "native"}),
+            json!({"kind": "resolved", "value": {"bodies": [null]}}),
+            json!({"kind": "resolved", "value": {"bodies": []}}),
+        ] {
+            assert!(!reads_only(
+                &reader("move_body", json!({"bodies": bodies})),
+                &["body#1"]
+            ));
         }
     }
 

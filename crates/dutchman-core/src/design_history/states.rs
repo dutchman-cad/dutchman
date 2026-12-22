@@ -776,6 +776,34 @@ impl<'a> StateIndex<'a> {
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)
     }
+    /// A decoded body at the exact input position of a feature. This establishes
+    /// its shape there; callers must prove it was unchanged at an earlier position.
+    pub fn captured_input_body(&self, feature: &str, body: &str) -> Option<StateBody> {
+        let place = self.outputs.places.get(feature)?;
+        let mut captures = self.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.of == Evaluated::State(place.before.clone())
+        });
+        let capture = captures.next()?;
+        if captures.next().is_some()
+            || capture.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        {
+            return None;
+        }
+        let (evaluation, held, records) = bodies(self, place.scope, &place.before)?;
+        let name = held.get(body)?.clone();
+        if records.faces(body).is_empty() {
+            return None;
+        }
+        Some(StateBody {
+            id: body.to_owned(),
+            name,
+            evaluation,
+            state_of: Some(body.to_owned()),
+        })
+    }
+
     /// Records of a stored evaluation, resolved once for this index.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
         let evaluation = self.evaluations.ids.get(id)?;
@@ -904,6 +932,28 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Complete retained output inventory, without substituting final geometry.
+    pub fn result_bodies(&self, feature: &str) -> Option<Vec<StateBody>> {
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, held, records) = bodies(self, place.scope, &place.after)?;
+        if held.is_empty()
+            || held.len() > 10_000
+            || held.keys().any(|id| records.faces(id).is_empty())
+        {
+            return None;
+        }
+        Some(
+            held.into_iter()
+                .map(|(id, name)| StateBody {
+                    state_of: Some(id.clone()),
+                    id,
+                    name,
+                    evaluation: evaluation.clone(),
+                })
+                .collect(),
+        )
+    }
+
     /// The bodies that exist right after `feature` and not right before it, final or not.
     /// Without a readable state before it, every body after it counts as new.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
@@ -982,6 +1032,82 @@ impl<'a> StateIndex<'a> {
     pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
+    /// Sample the model immediately after a feature, without crossing a body change.
+    pub(super) fn result_topology(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let exact = |position: &Position| -> Option<Option<&Evaluation>> {
+            let (kind, id) = position_key(position);
+            let candidates: Vec<_> = self
+                .evaluations
+                .states
+                .get(&(place.scope.definition.as_str(), kind, id))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|evaluation| evaluation.configuration == place.scope.active_configuration)
+                .collect();
+            match candidates.as_slice() {
+                [] => Some(None),
+                [evaluation] => Some(Some(*evaluation)),
+                _ => None,
+            }
+        };
+        let evaluation = match exact(&place.after)? {
+            Some(evaluation) => evaluation,
+            None => {
+                let mut later: Vec<_> = self
+                    .outputs
+                    .places
+                    .values()
+                    .filter(|later| {
+                        later.scope.definition == place.scope.definition
+                            && later.input_after.as_ref().map(FeatureId::as_str) == Some(feature)
+                    })
+                    .collect();
+                later.sort_by_key(|later| self.outputs.positions.get(&later.before));
+                let mut found = None;
+                for place in later {
+                    if let Some(evaluation) = exact(&place.before)? {
+                        found = Some(evaluation);
+                        break;
+                    }
+                }
+                found?
+            }
+        };
+        if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
+            return None;
+        }
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.is_empty()
+            || records.bodies.len() > SAMPLED_EDGES
+            || records.faces.len() > SAMPLED_EDGES
+            || state.name_count > SAMPLED_EDGES
+        {
+            return None;
+        }
+        let rank = self.outputs.positions.get(&place.after)?;
+        if records.bodies.iter().any(|body| {
+            self.outputs
+                .new_body_births
+                .get(body.id.as_str())
+                .is_some_and(|(scope, birth)| {
+                    scope == place.scope.definition.as_str() && birth > rank
+                })
+        }) {
+            return None;
+        }
+        let mut topology = state
+            .sampled_input
+            .get_or_init(|| sample_input(&state))
+            .clone()?;
+        let fields = topology.as_object_mut()?;
+        fields.insert("id".into(), json!(format!("design-result:{feature}")));
+        fields.insert("output_of".into(), json!(feature));
+        Some(topology)
+    }
+
     /// A pinned selection names an exact position, never a nearest-state fallback.
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
         let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
@@ -1440,9 +1566,21 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         ]));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    // Solid bodies whose surfaces are stated where the model has them.
+    let solids: Vec<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+        .filter(|body| {
+            body.transform
+                .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
+        })
+        .map(|body| body.id.as_str())
+        .collect();
     // `json!` copies what it is given, so the large rows are moved in.
     Some(object([
         ("bodies", json!(bodies)),
+        ("solid_bodies", json!(solids)),
         ("faces", json!(kept)),
         ("edges", json!(edges)),
         ("edge_geometry", Value::Array(sampled)),

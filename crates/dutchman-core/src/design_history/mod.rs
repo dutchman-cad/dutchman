@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod carrier;
 mod coil;
 pub(crate) mod configuration;
 mod datum;
@@ -53,6 +54,7 @@ mod reference;
 pub mod retention;
 mod shape_binder;
 mod sheet;
+mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;
@@ -488,8 +490,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
     }
     outputs_index.release_samples();
-    // Blends with neither a stored state of their scope nor one found elsewhere.
-    plan.unevaluated_blends = plan
+    // Features with neither a stored state of their scope nor one found elsewhere.
+    plan.unevaluated = plan
         .order
         .members
         .iter()
@@ -503,15 +505,44 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     let mut out = Rows::default();
-    plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        // An explicit tool result names this feature's result independently of the
-        // model checkpoint, which may contain unrelated or later sampled bodies.
-        let mut bodies = outputs_index.identity_results(id);
-        if bodies.is_empty() { bodies = outputs_index.made_by(id).into_iter().map(|body| body.id).collect(); }
-        if bodies.is_empty() { return None; }
-        Some(json!({"id":format!("design-result:{id}"),"output_of":id,
-            "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
-    }).collect();
+    plan.result_topologies = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| {
+            // Keep tool identities independent of the sampled model checkpoint.
+            let mut bodies = outputs_index.identity_results(id);
+            if bodies.is_empty() {
+                bodies = outputs_index
+                    .made_by(id)
+                    .into_iter()
+                    .map(|body| body.id)
+                    .collect();
+            }
+            if let Some(mut topology) = plan
+                .features
+                .get(id)
+                .filter(|feature| {
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("extrude")
+                })
+                .and_then(|_| outputs_index.result_topology(id))
+            {
+                topology.as_object_mut()?.insert(
+                    "members".into(),
+                    json!(bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()),
+                );
+                return Some(topology);
+            }
+            if bodies.is_empty() {
+                return None;
+            }
+            Some(json!({"id":format!("design-result:{id}"),"output_of":id,
+                "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
+        })
+        .collect();
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
@@ -719,7 +750,7 @@ struct Plan<'a> {
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
-    unevaluated_blends: BTreeSet<String>,
+    unevaluated: BTreeSet<String>,
     /// The number of solid bodies the finished design or part holds.
     final_solids: usize,
     /// The design is a part cut out of a larger one, whose other components it does not hold.
@@ -847,13 +878,39 @@ impl<'a> Plan<'a> {
             if sketch_features.contains_key(sketch) || !in_timeline.contains(owner) {
                 continue;
             }
-            // A stored body is a snapshot, not a recipe using its owned sketch.
-            // Keep that sketch for reference without inventing a timeline row.
+            // A stored body is not a recipe. A later sheet may nevertheless
+            // explicitly consume its owned sketch's own solved curves.
+            let sheet_consumes = features.values().any(|feature| {
+                feature
+                    .pointer("/definition/operation/value/kind/value/profile/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        picks.iter().any(|pick| {
+                            let target = pick.get("target").unwrap_or(&Value::Null);
+                            match kind(target) {
+                                Some("sketch") => payload(target).as_str() == Some(sketch),
+                                Some("sketch_region") => {
+                                    text(payload(target), "sketch") == Some(sketch)
+                                }
+                                Some("sketch_entity") => {
+                                    payload(target).as_str().is_some_and(|id| {
+                                        json::rows(design, "sketch_entities").any(|entity| {
+                                            text(entity, "id") == Some(id)
+                                                && text(entity, "sketch") == Some(sketch)
+                                        })
+                                    })
+                                }
+                                _ => false,
+                            }
+                        })
+                    })
+            });
             if features
                 .get(owner)
                 .and_then(|feature| feature.pointer("/definition/operation/kind"))
                 .and_then(Value::as_str)
                 == Some("stored")
+                && !sheet_consumes
             {
                 continue;
             }
@@ -876,7 +933,7 @@ impl<'a> Plan<'a> {
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
-            unevaluated_blends: BTreeSet::new(),
+            unevaluated: BTreeSet::new(),
             final_solids: 0,
             split_out: false,
             references: BTreeMap::new(),

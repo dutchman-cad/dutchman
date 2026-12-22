@@ -522,3 +522,55 @@ fn a_pinned_combine_operand_counts_one_body_once_and_a_seed_list_does_not() {
             .is_err()
     );
 }
+
+#[test]
+fn face_edits_accept_a_source_record_beside_a_proven_input_face() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane =
+        |z: i32| json!({"kind":"plane","origin":{"x":0,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["low","high"],"face_geometry":[
+            {"face":"low","surface":plane(0),"reversed":false},
+            {"face":"high","surface":plane(7),"reversed":false}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let delete = |picks: Value| {
+        let operation = json!({"kind":"delete_faces","value":{
+            "faces":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+            "heal":{"kind":"extend"},"native_options":{},"source_settings":{}}});
+        project(&operation, "consumer", &plan, &sketches, &binder).map(|(row, _)| row)
+    };
+    let record = json!({"codec":"synthetic","value":{"kind":"integers","value":[7]}});
+    let low = json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"low"}]});
+    for high in [
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "resolved":[{"kind":"face","value":"high"}]}),
+        json!({"target":{"kind":"feature_result","value":"test:design:feature#1"},
+            "native":record,"resolved":[{"kind":"face","value":"high"}]}),
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "witness":{"surface":plane(7)}}),
+    ] {
+        let row = delete(json!([low, high])).unwrap();
+        assert_eq!(row["kind"], "delete_face");
+        assert_eq!(
+            row["value"]["faces"]["value"]["faces"],
+            json!(["low", "high"])
+        );
+        assert_eq!(row["value"]["faces"]["value"]["state"], "input");
+    }
+    for unproven in [
+        json!({"target":{"kind":"native","value":{}},"native":record}),
+        json!({"target":{"kind":"native","value":{}},"native":record,
+            "resolved":[{"kind":"face","value":"later"}]}),
+        json!({"target":{"kind":"native","value":{}},"witness":{"surface":plane(3)}}),
+    ] {
+        let refused = delete(json!([low, unproven])).unwrap_err();
+        assert!(
+            refused.contains("neither a resolved input face"),
+            "{refused}"
+        );
+    }
+}

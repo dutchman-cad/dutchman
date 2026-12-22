@@ -48,10 +48,17 @@ pub(super) fn project(
         sketches,
         binder,
     )?;
-    Ok((
-        json!({"kind": "pattern", "value": {"seeds": seeds, "pattern": pattern}}),
-        dependencies,
-    ))
+    let mut value = json!({"seeds": seeds, "pattern": pattern});
+    if operation
+        .pointer("/seeds/method/kind")
+        .and_then(Value::as_str)
+        == Some("adjust")
+    {
+        if let Some(fields) = value.as_object_mut() {
+            fields.insert("compute".into(), json!("adjust"));
+        }
+    }
+    Ok((json!({"kind": "pattern", "value": value}), dependencies))
 }
 
 /// The seeds as the row states them, and the feature rows they read.
@@ -68,9 +75,7 @@ fn seeds(
                 .ok_or("its seed features are missing")?;
             match seeds.get("method").map(kind) {
                 None | Some(Some("identical")) => {}
-                Some(Some("adjust")) => {
-                    return Err("its instances are rebuilt against the model (an adjusting pattern), which is not projected yet".to_owned())
-                }
+                Some(Some("adjust")) => {}
                 Some(_) => return Err("its instance method is not projected yet".to_owned()),
             }
             let ids = feature_picks(selection, feature, plan)?;
@@ -184,7 +189,7 @@ pub(super) fn generated_seeds(
             std::borrow::Cow::Borrowed(pick)
         };
         let pick = pick.as_ref();
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick
@@ -1211,9 +1216,10 @@ mod tests {
         assert_eq!(value["seeds"][0]["value"], json!({"kind": "unresolved"}));
         let adjust = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "adjust", "value": {}}});
-        assert!(project_seeds(adjust, layout.clone())
-            .unwrap_err()
-            .contains("adjusting"));
+        assert_eq!(
+            project_seeds(adjust, layout.clone()).unwrap()["compute"],
+            "adjust"
+        );
         let identical = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "identical"}});
         assert!(project_seeds(identical, layout.clone()).is_ok());

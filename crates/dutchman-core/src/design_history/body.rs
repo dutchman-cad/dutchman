@@ -263,7 +263,7 @@ pub(super) fn project(
                 }
                 json!({"kind":"translate","direction":xyz(translation.map(|n| n / distance)),"distance":distance})
             };
-            json!({"kind":"move_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"motion":motion}})
+            json!({"kind":"move_face","value":{"faces":historical_or_carried(value.get("faces"), feature, plan)?,"motion":motion}})
         }
         "delete_faces" => {
             super::ops::refuse_stated(
@@ -276,7 +276,7 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
+            json!({"kind":"delete_face","value":{"faces":historical_or_carried(value.get("faces"), feature, plan)?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(
@@ -307,6 +307,26 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    // The source record of a pick is provenance. Its resolved face or its unique surface
+    // witness, both at the input state, identify the operand.
+    let recorded = |pick: &Value| {
+        pick.get("target").and_then(kind) == Some("native")
+            || ["witness", "native"]
+                .iter()
+                .any(|key| pick.get(*key).is_some_and(super::ops::stated))
+    };
+    if let Some(selection) = selection.filter(|selection| {
+        selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(recorded))
+    }) {
+        return super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+            .map_err(|_| {
+                "one of its face picks has neither a resolved input face nor a surface that only one input face has"
+                    .to_owned()
+            });
+    }
     let faces = named_with_resolved_native(
         selection,
         "face",
@@ -327,6 +347,21 @@ pub(super) fn historical(
     Ok(
         json!({"kind":"historical","value":{"state":state.get("id"),"faces":faces,"native":"design input faces"}}),
     )
+}
+/// The picked input faces, or, where the design stores no state at all, the planes the picks
+/// state for the writer to find the faces by.
+fn historical_or_carried(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
+    match selection
+        .filter(|_| plan.unevaluated.contains(feature))
+        .and_then(super::carrier::faces)
+    {
+        Some(faces) => faces,
+        None => historical(selection, feature, plan),
+    }
 }
 fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     let value = value.ok_or("its moved bodies are not given")?;
