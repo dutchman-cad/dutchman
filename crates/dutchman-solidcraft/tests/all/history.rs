@@ -33315,7 +33315,7 @@ fn solidcraft_builds_both_material_sides_of_an_open_l_cut() {
             .find(|f| f["name"] == "Open cut")
             .unwrap();
         cut["definition"]["operation"]["value"]["native_options"]["solidedge:open-profile-side"] =
-            json!(side);
+            json!({"kind":"text","value":{"kind":"literal","value":side}});
         let model = Model {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
             ..final_model
