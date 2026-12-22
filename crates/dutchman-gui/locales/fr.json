@@ -4634,5 +4634,65 @@
   "report_source.none": {
     "source": "No report is available; prepare this file’s report and retry.",
     "text": "Aucun rapport disponible ; préparez le rapport de ce fichier et réessayez."
+  },
+  "update_window.fixes_your_report": {
+    "source": "This update fixes a problem you reported ({id}).",
+    "text": "Cette mise à jour corrige un problème que vous avez signalé ({id})."
+  },
+  "update_check.rate_limited": {
+    "source": "GitHub is limiting requests right now. Try again in a few minutes.",
+    "text": "GitHub limite les requêtes pour le moment. Réessayez dans quelques minutes."
+  },
+  "update_check.unreachable": {
+    "source": "Could not reach GitHub. Check your internet connection and try again.",
+    "text": "Impossible de joindre GitHub. Vérifiez votre connexion Internet et réessayez."
+  },
+  "update_check.failed": {
+    "source": "Could not check for updates.",
+    "text": "Impossible de rechercher les mises à jour."
+  },
+  "header.update": {
+    "source": "Update",
+    "text": "Mettre à jour"
+  },
+  "header.update_to": {
+    "source": "Update to {version}",
+    "text": "Passer à la version {version}"
+  },
+  "header.settings_update_available": {
+    "source": "Settings, update available",
+    "text": "Paramètres, mise à jour disponible"
+  },
+  "update_state.cache_too_large": {
+    "source": "Update cache is too large. Remove it and try again.",
+    "text": "Le cache des mises à jour est trop volumineux. Supprimez-le et réessayez."
+  },
+  "update_state.cache_version": {
+    "source": "This update cache version is not supported yet.",
+    "text": "Cette version du cache des mises à jour n’est pas encore prise en charge."
+  },
+  "update_state.preferences_too_large": {
+    "source": "Update preferences are too large. Remove them and try again.",
+    "text": "Les préférences de mise à jour sont trop volumineuses. Supprimez-les et réessayez."
+  },
+  "update_state.preferences_version": {
+    "source": "This update preferences version is not supported yet.",
+    "text": "Cette version des préférences de mise à jour n’est pas encore prise en charge."
+  },
+  "update_state.preferences_unread": {
+    "source": "Update preferences could not be read.",
+    "text": "Impossible de lire les préférences de mise à jour."
+  },
+  "module_update.no_platform_update": {
+    "source": "no update for this platform",
+    "text": "aucune mise à jour pour cette plateforme"
+  },
+  "notice.sync_helper_missing": {
+    "source": "the installed helper could not be found",
+    "text": "le programme auxiliaire installé est introuvable"
+  },
+  "update_window.source_build": {
+    "source": "source build",
+    "text": "compilé depuis les sources"
   }
 }

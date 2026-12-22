@@ -78,7 +78,7 @@ impl Manifest {
         let a = self
             .assets
             .get(target)
-            .ok_or("no update for this platform")?;
+            .ok_or_else(|| say(Text::ModuleNoPlatformUpdate, &[]))?;
         let ext = if target.contains("windows") {
             "zip"
         } else {
@@ -228,7 +228,7 @@ fn install(m: &Manifest, folder: &Path) -> Result<(), String> {
     if !m.newer(current().as_ref().map_or("", Installed::version))? {
         return Err(say(Text::ModuleUpdateAlreadyUpToDate, &[]));
     }
-    let t = platform().ok_or("no update for this platform")?;
+    let t = platform().ok_or_else(|| say(Text::ModuleNoPlatformUpdate, &[]))?;
     install_checked(
         m,
         folder,

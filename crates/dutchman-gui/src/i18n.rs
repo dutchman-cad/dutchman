@@ -1381,6 +1381,21 @@ texts! {
     ReportSourceTooLarge => "report_source.too_large" [notice],
     ReportSizeNotice => "report_source.size_notice",
     ReportNoneAvailable => "report_source.none",
+    UpdateFixedNotice => "update_window.fixes_your_report" [id],
+    UpdateCheckLimited => "update_check.rate_limited",
+    UpdateCheckUnreachable => "update_check.unreachable",
+    UpdateCheckFailedGeneric => "update_check.failed",
+    UpdateHeader => "header.update",
+    UpdateHeaderTo => "header.update_to" [version],
+    UpdateSettingsAvailable => "header.settings_update_available",
+    UpdateCacheTooLarge => "update_state.cache_too_large",
+    UpdateCacheVersion => "update_state.cache_version",
+    UpdatePreferencesTooLarge => "update_state.preferences_too_large",
+    UpdatePreferencesVersion => "update_state.preferences_version",
+    UpdatePreferencesUnread => "update_state.preferences_unread",
+    ModuleNoPlatformUpdate => "module_update.no_platform_update",
+    AppSyncHelperMissing => "notice.sync_helper_missing",
+    UpdateSourceBuild => "update_window.source_build",
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -1901,21 +1916,32 @@ pub(crate) fn solidcraft_notice(report: &serde_json::Value) -> Option<String> {
         .map(|notice| solidcraft_notice_in(current_locale(), &notice))
 }
 
+/// The update window's note that the release fixes a problem this person reported.
+pub(crate) fn fixed_notice(ids: &[String], fixes: &[String]) -> Option<String> {
+    dutchman::report_send::fixed_notice(ids, fixes)
+        .map(|notice| whole_sentence(current_locale(), &[Text::UpdateFixedNotice], &notice))
+}
+
+/// `source` in `locale` when it is, whole, the English of one of `ids`; else `source`.
+fn whole_sentence(locale: Locale, ids: &[Text], source: &str) -> String {
+    ids.iter()
+        .find_map(|&id| match take_template(text(Locale::En, id), source) {
+            Some((values, "")) => Some(filled(locale, id, &values)),
+            _ => None,
+        })
+        .unwrap_or_else(|| source.to_owned())
+}
+
 fn solidcraft_notice_in(locale: Locale, source: &str) -> String {
-    [
+    let ids = [
         Text::NoticeSolidCraftUnread,
         Text::NoticeSolidCraftNewer,
         Text::NoticeSolidCraftTooOld,
         Text::NoticeSolidCraftLosesHistory,
         Text::NoticeSolidCraftOlderDefault,
         Text::NoticeSolidCraftOlderChosen,
-    ]
-    .into_iter()
-    .find_map(|id| match take_template(text(Locale::En, id), source) {
-        Some((values, "")) => Some(filled(locale, id, &values)),
-        _ => None,
-    })
-    .unwrap_or_else(|| source.to_owned())
+    ];
+    whole_sentence(locale, &ids, source)
 }
 
 pub(crate) fn result_text(source: &str) -> String {

@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,17 +101,17 @@ impl Preferences {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() > 65536 {
-            return Err("Update preferences are too large. Remove them and try again.".into());
+            return Err(super::say(Text::UpdatePreferencesTooLarge, &[]));
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if value.get("schema").and_then(|v| v.as_u64()) != Some(1) {
-            return Err("This update preferences version is not supported yet.".into());
+            return Err(super::say(Text::UpdatePreferencesVersion, &[]));
         }
         serde_json::from_value(
             value
                 .get("preferences")
                 .cloned()
-                .ok_or("Update preferences could not be read.")?,
+                .ok_or_else(|| super::say(Text::UpdatePreferencesUnread, &[]))?,
         )
         .map_err(|e| e.to_string())
     }

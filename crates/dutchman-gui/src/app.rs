@@ -52,8 +52,7 @@ fn activate_sync(
     search: Option<&std::ffi::OsStr>,
     spawn: impl FnOnce(&Path, &[&str]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let program =
-        sync_helper_program(app, search).ok_or("the installed helper could not be found")?;
+    let program = sync_helper_program(app, search).ok_or_else(|| tr(Text::AppSyncHelperMissing))?;
     spawn(&program, &["--background"])
 }
 
@@ -85,7 +84,7 @@ fn sync_add_command(program: &Path, source: &Path, output: &Path) -> std::proces
 fn launch_sync_adding(source: &Path, output: &Path) -> Result<(), String> {
     let app = std::env::current_exe().map_err(|e| e.to_string())?;
     let program = sync_helper_program(&app, std::env::var_os("PATH").as_deref())
-        .ok_or("the installed helper could not be found")?;
+        .ok_or_else(|| tr(Text::AppSyncHelperMissing))?;
     let mut command = sync_add_command(&program, source, output);
     dutchman_core::activity::launch(&mut command, "open Dutchman Sync").map_err(|e| e.to_string())
 }

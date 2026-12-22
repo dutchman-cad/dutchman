@@ -1157,5 +1157,20 @@
   "report_source.unread": "Could not read the source file: {reason}. Check that it is still available and retry.",
   "report_source.too_large": "Too large: {notice} Use the original file with the private-send card's DM/upload-link route.",
   "report_source.size_notice": "The bundle plus reserved metadata and upload overhead exceeds the 25 MiB send limit. Use the private-send card or send an anonymous summary.",
-  "report_source.none": "No report is available; prepare this file’s report and retry."
+  "report_source.none": "No report is available; prepare this file’s report and retry.",
+  "update_window.fixes_your_report": "This update fixes a problem you reported ({id}).",
+  "update_check.rate_limited": "GitHub is limiting requests right now. Try again in a few minutes.",
+  "update_check.unreachable": "Could not reach GitHub. Check your internet connection and try again.",
+  "update_check.failed": "Could not check for updates.",
+  "header.update": "Update",
+  "header.update_to": "Update to {version}",
+  "header.settings_update_available": "Settings, update available",
+  "update_state.cache_too_large": "Update cache is too large. Remove it and try again.",
+  "update_state.cache_version": "This update cache version is not supported yet.",
+  "update_state.preferences_too_large": "Update preferences are too large. Remove them and try again.",
+  "update_state.preferences_version": "This update preferences version is not supported yet.",
+  "update_state.preferences_unread": "Update preferences could not be read.",
+  "module_update.no_platform_update": "no update for this platform",
+  "notice.sync_helper_missing": "the installed helper could not be found",
+  "update_window.source_build": "source build"
 }

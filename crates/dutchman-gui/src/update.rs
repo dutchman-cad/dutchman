@@ -473,7 +473,7 @@ enum Click {
 fn failure_text(error: &str) -> String {
     let e = error.to_ascii_lowercase();
     if e.contains("429") || e.contains("403") || e.contains("rate limit") {
-        "GitHub is limiting requests right now. Try again in a few minutes.".into()
+        crate::i18n::current_text(crate::i18n::Text::UpdateCheckLimited).into()
     } else if [
         "dns",
         "connection",
@@ -487,9 +487,9 @@ fn failure_text(error: &str) -> String {
     .iter()
     .any(|word| e.contains(word))
     {
-        "Could not reach GitHub. Check your internet connection and try again.".into()
+        crate::i18n::current_text(crate::i18n::Text::UpdateCheckUnreachable).into()
     } else {
-        "Could not check for updates.".into()
+        crate::i18n::current_text(crate::i18n::Text::UpdateCheckFailedGeneric).into()
     }
 }
 
@@ -718,14 +718,18 @@ impl Updater {
     pub fn header(&mut self, ui: &mut egui::Ui, narrow: bool) {
         if self.offered(now()) {
             let label = if narrow {
-                "Update".into()
+                crate::i18n::current_text(crate::i18n::Text::UpdateHeader).into()
             } else {
-                format!(
-                    "Update to {}",
-                    self.release
-                        .as_ref()
-                        .map(|r| r.tag.trim_start_matches('v'))
-                        .unwrap_or("")
+                crate::i18n::format(
+                    crate::i18n::current_locale(),
+                    crate::i18n::Text::UpdateHeaderTo,
+                    &[(
+                        "version",
+                        self.release
+                            .as_ref()
+                            .map(|r| r.tag.trim_start_matches('v'))
+                            .unwrap_or(""),
+                    )],
                 )
             };
             if crate::theme::header_button(ui, label).clicked() {
@@ -750,7 +754,9 @@ impl Updater {
             painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
             painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
             settings.ctx.accesskit_node_builder(settings.id, |node| {
-                node.set_label("Settings, update available");
+                node.set_label(crate::i18n::current_text(
+                    crate::i18n::Text::UpdateSettingsAvailable,
+                ));
             });
         }
         if settings.clicked() {
@@ -953,7 +959,16 @@ impl Updater {
                             crate::i18n::Text::UpdatesDisabled,
                             &[
                                 ("version", dutchman::BUILD_VERSION),
-                                ("reason", self.off_reason),
+                                (
+                                    "reason",
+                                    if self.off_reason == "source build" {
+                                        crate::i18n::current_text(
+                                            crate::i18n::Text::UpdateSourceBuild,
+                                        )
+                                    } else {
+                                        self.off_reason
+                                    },
+                                ),
                             ],
                         ));
                     }
@@ -1074,10 +1089,9 @@ impl Updater {
                         Text::UpdateWindowAvailable,
                         &[("version", release.tag.trim_start_matches('v'))],
                     ));
-                    if let Some(notice) = dutchman::report_send::fixed_notice(
-                        &self.report_ids,
-                        &release.fixes_reports,
-                    ) {
+                    if let Some(notice) =
+                        crate::i18n::fixed_notice(&self.report_ids, &release.fixes_reports)
+                    {
                         ui.label(notice);
                     }
                     egui::ScrollArea::vertical()
@@ -1472,5 +1486,27 @@ fn notes_body<'a>(notes: &'a str, tag: &str) -> &'a str {
             ""
         }
         _ => trimmed,
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use crate::i18n::{self, Locale, Text};
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::failure_text("network"),
+            i18n::text(Locale::De, Text::UpdateCheckUnreachable)
+        );
+        let ids = ["abcd".to_owned()];
+        let fixes = [dutchman::report_send::hash(b"abcd")];
+        assert_eq!(
+            crate::i18n::fixed_notice(&ids, &fixes).as_deref(),
+            Some("Dieses Update behebt ein von dir gemeldetes Problem (ABCD).")
+        );
     }
 }

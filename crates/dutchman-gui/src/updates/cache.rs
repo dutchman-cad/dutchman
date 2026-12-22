@@ -80,11 +80,11 @@ impl Cache {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         if bytes.len() > 8 * 1024 * 1024 {
-            return Err("Update cache is too large. Remove it and try again.".into());
+            return Err(super::say(Text::UpdateCacheTooLarge, &[]));
         }
         let cache: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if cache.schema != 1 {
-            return Err("This update cache version is not supported yet.".into());
+            return Err(super::say(Text::UpdateCacheVersion, &[]));
         }
         Ok(cache)
     }
