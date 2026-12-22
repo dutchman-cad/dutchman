@@ -375,7 +375,7 @@ impl Flatten<'_> {
                 self.lose(
                     Severity::Dropped,
                     "openscad/projection",
-                    "projection is not converted: SolidCraft has no feature that flattens a solid to a profile, so it is left out",
+                    "projection is not supported yet: SolidCraft has no feature that flattens a solid to a profile, so it is left out",
                 );
                 None
             }
@@ -416,14 +416,14 @@ impl Flatten<'_> {
             self.lose(
                 Severity::Dropped,
                 "openscad/unsupported-dropped",
-                format!("{kind} is not converted ({reason}) and holds no solid to keep, so it is left out"),
+                format!("{kind} is not supported yet ({reason}) and holds no solid to keep, so it is left out"),
             );
             return None;
         }
         self.lose(
             Severity::Degraded,
             "openscad/unsupported-kept",
-            format!("{kind} is not converted ({reason}): the solids inside it are kept as they are, without {kind} applied"),
+            format!("{kind} is not supported yet ({reason}): the solids inside it are kept as they are, without {kind} applied"),
         );
         Some(union(kept))
     }
@@ -606,7 +606,7 @@ impl Flatten<'_> {
                 self.lose(
                     Severity::Dropped,
                     "openscad/polyhedron",
-                    "polyhedron is not converted: SolidCraft has no polyhedron feature and Dutchman does not build faceted solids, so it is left out. Export it from OpenSCAD as STL and open that in SolidCraft",
+                    "polyhedron is not supported yet: SolidCraft has no polyhedron feature and Dutchman does not build faceted solids, so it is left out. Export it from OpenSCAD as STL and open that in SolidCraft",
                 );
                 None
             }
@@ -704,14 +704,14 @@ impl Flatten<'_> {
                     self.lose(
                         Severity::Dropped,
                         "openscad/unsupported-dropped",
-                        format!("{kind} is not converted ({reason}) and holds no profile to keep, so it is left out"),
+                        format!("{kind} is not supported yet ({reason}) and holds no profile to keep, so it is left out"),
                     );
                     return None;
                 }
                 self.lose(
                     Severity::Degraded,
                     "openscad/unsupported-kept",
-                    format!("{kind} is not converted ({reason}): the profiles inside it are kept as they are, without {kind} applied"),
+                    format!("{kind} is not supported yet ({reason}): the profiles inside it are kept as they are, without {kind} applied"),
                 );
                 Some(T2::Op(BooleanOp::Union, kept))
             }

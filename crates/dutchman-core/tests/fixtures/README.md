@@ -748,3 +748,7 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+STEP length-unit tests in `dutchman-solidcraft/src/step.rs` generate a cube with
+cadmpeg and replace only its unit declaration with meters, inches, or a synthetic
+context-dependent unit. No external designs are used.
