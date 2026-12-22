@@ -250,3 +250,36 @@ fn explicit_sweep_targets_keep_source_order() {
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
 }
+
+#[test]
+fn a_sketch_curve_path_pick_may_carry_its_native_name_and_cache() {
+    let sketch = json!({"id":"test:model:sketch#s","owner":"sk"});
+    let sketches = BTreeMap::from([("test:model:sketch#s", &sketch)]);
+    let entity = json!({"id":"test:model:entity#c","sketch":"test:model:sketch#s"});
+    let entities = BTreeMap::from([("test:model:entity#c", &entity)]);
+    let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sw",
+        topologies: &[],
+    };
+    let target = json!({"kind":"sketch_entity","value":"test:model:entity#c"});
+    let with = |extra: Value| {
+        let mut pick = json!({"target":target});
+        pick.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        reader.read(
+            &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}),
+            "path",
+        )
+    };
+    let row =
+        with(json!({"native":{"kind":"name","value":"n"},"resolved":[target.clone()]})).unwrap();
+    assert_eq!(row["kind"], "sketch_curves");
+    assert_eq!(row["value"]["curves"], json!(["test:model:entity#c"]));
+    let why = with(json!({"context":{"kind":"occurrence","value":[]}})).unwrap_err();
+    assert!(why.contains("occurrence or orientation"), "{why}");
+}
