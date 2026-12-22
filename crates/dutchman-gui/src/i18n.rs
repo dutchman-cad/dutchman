@@ -1285,7 +1285,86 @@ texts! {
     UpdatePackageAdviceCommand => "update_package.advice_command",
     UpdatePackageAdvicePortable => "update_package.advice_portable",
     UpdatePackageAdviceManual => "update_package.advice_manual",
-
+    AppLinkWhileRunning => "notice.link_while_running",
+    AppAddedWhileRunning => "notice.added_while_running" [what],
+    AppFileCount => "notice.file_count" [count],
+    AppNoSupportedDesigns => "notice.no_supported_designs" [name],
+    AppNotSupportedDesign => "notice.not_supported_design" [name],
+    AppMoreNotSupported => "notice.more_not_supported" [name, count],
+    AppLastShownBy => "positions.last_shown_by" [program],
+    AppLastShown => "positions.last_shown",
+    AppPositionsSmart => "positions.smart",
+    AppPositionsFirstPlaced => "positions.first_placed",
+    AppFusionQueued => "notice.fusion_queued",
+    AppOldSnapshot => "notice.old_snapshot",
+    AppFetchingOnshape => "transfer.fetching",
+    AppDownloading => "transfer.downloading",
+    AppFetchingCallsOf => "transfer.calls_of" [sent, needed],
+    AppFetchingCalls => "transfer.calls" [sent],
+    AppDownloadingSize => "transfer.downloading_size" [done, total],
+    AppMegabytes => "transfer.megabytes" [value],
+    AppFetchCanceled => "notice.fetch_canceled",
+    AppTooManyLinks => "notice.too_many_links",
+    AppShortcutUnread => "notice.shortcut_unread",
+    AppCannotSave => "notice.cannot_save" [path, reason],
+    AppNoTempFolder => "notice.no_temp_folder",
+    AppCannotStartSync => "notice.cannot_start_sync" [reason],
+    AppSystemDefault => "notice.system_default",
+    AppReplaceFile => "result_file.replace" [path],
+    AppResultGone => "result_file.gone",
+    AppResultNoFile => "result_file.no_file",
+    AppResultNameTaken => "result_file.name_taken",
+    AppResultNotMoved => "result_file.not_moved" [reason],
+    AppBoardGone => "board_variant.gone",
+    AppBoardAddAgain => "board_variant.add_again",
+    AppPromptNoExecutable => "ai_prompt.no_executable" [reason],
+    AppPromptNoFolder => "ai_prompt.no_folder",
+    AppSolidCraftNotFoundShort => "header.solidcraft_not_found_short",
+    AppSolidCraftNotFound => "header.solidcraft_not_found",
+    AppLayer => "layers.layer",
+    AppLayerDefault => "layers.default_drawing",
+    AppLayerDrawAs => "layers.draw_as",
+    AppPartBodies => "board_models.part_bodies",
+    AppFromEachAssembly => "inventor.from_each_assembly",
+    AppUnchecked => "left.unchecked_why" [why],
+    AppReportOptions => "report_panel.options_label" [question],
+    AppSyncChecking => "sync_card.checking",
+    AppSyncAllMatch => "sync_card.all_match",
+    AppSyncChanged => "sync_card.changed" [changed],
+    AppSyncOthers => "sync_card.others" [others],
+    AppSyncBoth => "sync_card.both" [changed, others],
+    AppSyncInputMissing => "sync_card.input_missing",
+    AppSyncInputChanged => "sync_card.input_changed",
+    AppSyncCannotCheck => "sync_card.cannot_check",
+    AppStop => "actions.stop",
+    AppStopping => "actions.stopping",
+    AppStoppingNote => "actions.stopping_note",
+    AppWhySharing => "actions.sharing_statistics",
+    AppWhyUpdating => "actions.finish_updating",
+    AppReportSaved => "actions.report_saved" [folder],
+    CheckTotalOne => "check.total_one" [memory, time],
+    CheckTotal => "check.total" [count, memory, time],
+    CheckAvailable => "check.available" [count, memory],
+    CheckAvailableTotal => "check.available_total" [count, memory, time],
+    CheckHover => "check.hover",
+    CheckLarge => "check.large",
+    MissingPartsHelp => "result.missing_help",
+    FilterCadDesigns => "file_filter.cad_designs",
+    FilterDrawings => "file_filter.drawings",
+    FilterToolLibraries => "file_filter.tool_libraries",
+    FilterLog => "file_filter.log",
+    FilterInventor => "file_filter.inventor",
+    AppSyncHoverMissing => "sync_card.hover_missing" [path],
+    AppSyncHoverChanged => "sync_card.hover_changed" [path],
+    AppMarkAlt => "header.mark_alt",
+    NoticeSolidCraftUnread => "solidcraft_notice.unread" [version],
+    NoticeSolidCraftNewer => "solidcraft_notice.newer" [installed, low, high, target],
+    NoticeSolidCraftTooOld => "solidcraft_notice.too_old" [installed, low, high],
+    NoticeSolidCraftLosesHistory => "solidcraft_notice.loses_history" [target],
+    NoticeSolidCraftOlderDefault => "solidcraft_notice.older_default" [installed, target, found],
+    NoticeSolidCraftOlderChosen => "solidcraft_notice.older_chosen" [installed, target, found],
+    ReportFileIssue => "report_github.button",
+    ReportFileIssueHelp => "report_github.help",
     NoChineseFont => "language.no_chinese_font",
 }
 
@@ -1699,6 +1778,12 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         Text::EstimateRoughly,
         Text::CheckSummaryOne,
         Text::CheckSummary,
+        Text::CheckTotalOne,
+        Text::CheckTotal,
+        Text::CheckAvailableTotal,
+        Text::CheckAvailable,
+        Text::CheckHover,
+        Text::CheckLarge,
         Text::CheckUnknown,
         Text::CheckIncluded,
         Text::CheckFile,
@@ -1791,6 +1876,30 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         }
     }
     source.to_owned()
+}
+
+/// The report's SolidCraft version notice in the selected language. The report words it in
+/// English; its sentences are matched against the English catalog.
+pub(crate) fn solidcraft_notice(report: &serde_json::Value) -> Option<String> {
+    dutchman::json::solidcraft_notice(report)
+        .map(|notice| solidcraft_notice_in(current_locale(), &notice))
+}
+
+fn solidcraft_notice_in(locale: Locale, source: &str) -> String {
+    [
+        Text::NoticeSolidCraftUnread,
+        Text::NoticeSolidCraftNewer,
+        Text::NoticeSolidCraftTooOld,
+        Text::NoticeSolidCraftLosesHistory,
+        Text::NoticeSolidCraftOlderDefault,
+        Text::NoticeSolidCraftOlderChosen,
+    ]
+    .into_iter()
+    .find_map(|id| match take_template(text(Locale::En, id), source) {
+        Some((values, "")) => Some(filled(locale, id, &values)),
+        _ => None,
+    })
+    .unwrap_or_else(|| source.to_owned())
 }
 
 pub(crate) fn result_text(source: &str) -> String {
@@ -3281,5 +3390,37 @@ mod tests {
         // No English at all shows the id, never an empty label.
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
+    }
+}
+
+#[cfg(test)]
+mod solidcraft_notice_tests {
+    use super::{solidcraft_notice_in, text, Locale, Text};
+
+    #[test]
+    fn every_notice_of_the_report_is_translated() {
+        let english = "Found SolidCraft 0.90.0, newer than the supported range 0.60.0 through \
+                       0.80.x. Designs are written for 0.80 and open fine in 0.90.0. If a check \
+                       fails, install a newer Dutchman. You can also choose a solidcraft-cli in \
+                       that range.";
+        assert_eq!(solidcraft_notice_in(Locale::En, english), english);
+        assert!(solidcraft_notice_in(Locale::De, english)
+            .starts_with("SolidCraft 0.90.0 gefunden, neuer als der unterstützte Bereich"));
+        for target in [
+            Default::default(),
+            dutchman_solidcraft::SolidCraftVersion::from_minor(0, 65),
+        ] {
+            let notice = dutchman_solidcraft::target_version_notice(target, "solidcraft 0.58.0");
+            let notice = notice.unwrap_or_default();
+            assert_ne!(
+                solidcraft_notice_in(Locale::De, &notice),
+                notice,
+                "{notice}"
+            );
+        }
+        assert_eq!(
+            solidcraft_notice_in(Locale::De, text(Locale::En, Text::CheckKept)),
+            text(Locale::En, Text::CheckKept)
+        );
     }
 }

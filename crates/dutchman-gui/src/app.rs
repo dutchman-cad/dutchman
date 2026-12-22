@@ -1,5 +1,6 @@
 //! The window: designs in, an output folder, Convert, and what became of each file.
 
+use crate::i18n::Text;
 use dutchman_core::module::layer_role_label;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -179,6 +180,26 @@ fn status_line(path: &Path) -> Option<String> {
         .or_else(|| dutchman::tool_library::status(path))
 }
 
+/// A catalog text in the selected language.
+fn tr(id: Text) -> &'static str {
+    crate::i18n::current_text(id)
+}
+
+/// A catalog text in the selected language with its placeholders filled.
+fn fill(id: Text, values: &[(&str, &str)]) -> String {
+    crate::i18n::format(crate::i18n::current_locale(), id, values)
+}
+
+/// A size in megabytes with the language's decimal mark.
+fn megabytes(bytes: u64) -> String {
+    let value = crate::i18n::decimal(
+        crate::i18n::current_locale(),
+        bytes as f64 / 1_000_000.0,
+        1..=1,
+    );
+    fill(Text::AppMegabytes, &[("value", &value)])
+}
+
 /// The "last shown" Part positions choice, naming the program when every queued design comes from one.
 fn last_shown_label(inputs: &[PathBuf]) -> String {
     let mut families = inputs
@@ -187,10 +208,10 @@ fn last_shown_label(inputs: &[PathBuf]) -> String {
     if let Some(Some(first @ ("Fusion" | "Inventor" | "SolidWorks" | "FreeCAD"))) = families.next()
     {
         if families.all(|family| family == Some(first)) {
-            return format!("As {first} last showed them");
+            return fill(Text::AppLastShownBy, &[("program", first)]);
         }
     }
-    "As last shown in the original program".to_owned()
+    tr(Text::AppLastShown).to_owned()
 }
 
 impl Row {
@@ -401,8 +422,6 @@ const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
 pub const SYNC_GUIDE_URL: &str =
     "https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md";
 /// Shown when only links are dropped while a conversion runs: they start on their own after it.
-const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
-
 /// The note for files dropped while a conversion runs: they joined the list.
 fn dropped_while_running(dropped: &[PathBuf]) -> String {
     let what = match dropped {
@@ -410,9 +429,9 @@ fn dropped_while_running(dropped: &[PathBuf]) -> String {
             || one.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         ),
-        many => format!("{} files", many.len()),
+        many => fill(Text::AppFileCount, &[("count", &many.len().to_string())]),
     };
-    format!("Added {what}. Press Convert when this conversion finishes.")
+    fill(Text::AppAddedWhileRunning, &[("what", &what)])
 }
 
 /// Whether a dropped path can be converted: a file in a known format, a link shortcut or a
@@ -443,20 +462,11 @@ fn unsupported_drop_notice(skipped: &[PathBuf]) -> String {
         )
     };
     match skipped {
-        [one] if one.is_dir() => {
-            format!(
-                "{} has no supported designs, so it was not added.",
-                name(one)
-            )
-        }
-        [one] => format!(
-            "{} is not a supported design, so it was not added.",
-            name(one)
-        ),
-        [first, rest @ ..] => format!(
-            "{} and {} more are not supported designs, so they were not added.",
-            name(first),
-            rest.len()
+        [one] if one.is_dir() => fill(Text::AppNoSupportedDesigns, &[("name", &name(one))]),
+        [one] => fill(Text::AppNotSupportedDesign, &[("name", &name(one))]),
+        [first, rest @ ..] => fill(
+            Text::AppMoreNotSupported,
+            &[("name", &name(first)), ("count", &rest.len().to_string())],
         ),
         [] => String::new(),
     }
@@ -745,10 +755,6 @@ fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
     }
     saved
 }
-
-/// What a large estimate means, on hover.
-const LARGE_ESTIMATE: &str = "A large conversion: it can take a while and use much of this \
-     computer's memory. If it seems stuck, tell us in \"Is there a problem? Is something missing?\"";
 
 /// An estimate shown in the warning color: five minutes or more, or more than half the free
 /// memory (or 8 GB when the free memory is not known).
@@ -1220,10 +1226,7 @@ impl App {
         self.options.telemetry_fusion_inputs.push(dir.clone());
         self.add_inputs([dir]);
         if self.running() {
-            self.notice = Some(
-                "The folder exported from Fusion is queued. Press Convert when the current conversion ends."
-                    .into(),
-            );
+            self.notice = Some(tr(Text::AppFusionQueued).into());
         } else {
             self.start(ctx);
         }
@@ -1282,7 +1285,7 @@ impl App {
             Input::Files(paths) => self.add_inputs(paths),
             Input::Onshape(link) => self.queue_link(Source::Onshape(link), ctx),
             Input::Download(link) => self.queue_link(Source::Download(link), ctx),
-            Input::Other => self.notice = Some(crate::paste::CANNOT_OPEN.into()),
+            Input::Other => self.notice = Some(tr(Text::DownloadCannotOpen).into()),
         }
     }
 
@@ -1324,9 +1327,7 @@ impl App {
             self.queue_link(crate::paste::Source::Onshape(link), ctx);
         } else {
             self.onshape.open = true;
-            self.notice = Some(
-                "Paste the original Onshape link to fetch this older snapshot again.".to_owned(),
-            );
+            self.notice = Some(tr(Text::AppOldSnapshot).to_owned());
         }
     }
 
@@ -1366,10 +1367,12 @@ impl App {
                     .unwrap_or_default();
                 (
                     format!("{element}.onshape-bundle"),
-                    "Fetching from Onshape…".to_owned(),
+                    tr(Text::AppFetchingOnshape).to_owned(),
                 )
             }
-            crate::paste::Source::Download(link) => (link.name.clone(), "Downloading…".to_owned()),
+            crate::paste::Source::Download(link) => {
+                (link.name.clone(), tr(Text::AppDownloading).to_owned())
+            }
         };
         self.onshape_note = None;
         self.intake.progress = None;
@@ -1449,10 +1452,11 @@ impl App {
                 }
                 Message::Calls(sent, needed) => {
                     self.set_transfer_caption(match needed {
-                        Some(needed) if needed >= sent => {
-                            format!("Fetching from Onshape: {sent} of about {needed} API calls…")
-                        }
-                        _ => format!("Fetching from Onshape: {sent} API calls…"),
+                        Some(needed) if needed >= sent => fill(
+                            Text::AppFetchingCallsOf,
+                            &[("sent", &sent.to_string()), ("needed", &needed.to_string())],
+                        ),
+                        _ => fill(Text::AppFetchingCalls, &[("sent", &sent.to_string())]),
                     });
                 }
                 Message::Named(title) => {
@@ -1465,11 +1469,16 @@ impl App {
                     self.intake.progress = Some((bytes, size));
                     let total = size.map_or_else(
                         || crate::i18n::current_text(crate::i18n::Text::SizeUnknown).into(),
-                        |size| format!("{:.1} MB", size as f64 / 1_000_000.0),
+                        megabytes,
                     );
-                    self.set_transfer_caption(format!(
-                        "Downloading: {:.1} MB of {total}",
-                        bytes as f64 / 1_000_000.0
+                    let done = crate::i18n::decimal(
+                        crate::i18n::current_locale(),
+                        bytes as f64 / 1_000_000.0,
+                        1..=1,
+                    );
+                    self.set_transfer_caption(fill(
+                        Text::AppDownloadingSize,
+                        &[("done", &done), ("total", &total)],
                     ));
                 }
                 Message::NeedsApproval(link, calls) => {
@@ -1609,8 +1618,7 @@ impl App {
         if cancel {
             self.intake.approval = None;
             if !approval.resume {
-                self.notice =
-                    Some("Fetch canceled. No more Onshape API calls were used.".to_owned());
+                self.notice = Some(tr(Text::AppFetchCanceled).to_owned());
             }
         }
         if go {
@@ -1639,7 +1647,7 @@ impl App {
             .show(ctx, |ui| {
                 let size = size.map_or_else(
                     || crate::i18n::current_text(crate::i18n::Text::SizeUnknown).to_owned(),
-                    |size| format!("{:.1} MB", size as f64 / 1_000_000.0),
+                    megabytes,
                 );
                 ui.label(crate::i18n::format(
                     crate::i18n::current_locale(),
@@ -1696,7 +1704,7 @@ impl App {
                 continue;
             }
             if self.pending_links.len() >= 16 {
-                self.notice = Some("Add at most 16 share links at a time.".into());
+                self.notice = Some(tr(Text::AppTooManyLinks).into());
                 break;
             }
             if !self.pending_links.iter().any(|old| old == link) {
@@ -2478,7 +2486,9 @@ impl App {
                 format!("{subject} {memory} of memory at peak and {time} in total to convert.")
             }
         };
-        let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
+        // check_text below translates the finished sentences.
+        let english = crate::i18n::Locale::En; // English on purpose
+        let mut hover = crate::i18n::text(english, Text::CheckHover).to_owned();
         for sentence in sentences {
             hover.push('\n');
             hover.push_str(&sentence);
@@ -2486,7 +2496,8 @@ impl App {
         let large = large_estimate(&total, self.available);
         if large {
             hover.push('\n');
-            hover.push_str(LARGE_ESTIMATE);
+            // Translated with the rest of the hover, by check_text below.
+            hover.push_str(crate::i18n::text(english, Text::CheckLarge));
         }
         Some((
             crate::i18n::check_text(&text),
@@ -2552,7 +2563,10 @@ impl App {
                         dutchman_core::activity::text()
                     );
                     if let Err(err) = std::fs::write(&first, text) {
-                        self.notice = Some(format!("Cannot save {}: {err}", display(&first)));
+                        self.notice = Some(fill(
+                            Text::AppCannotSave,
+                            &[("path", &display(&first)), ("reason", &err.to_string())],
+                        ));
                     }
                 }
             }
@@ -2715,7 +2729,7 @@ impl App {
                         }
                         continue;
                     }
-                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                    if let Some(notice) = crate::i18n::solidcraft_notice(&report) {
                         self.notice = Some(notice);
                     }
                     self.ai_prompts.remove(&(self.offset + index));
@@ -2850,7 +2864,7 @@ impl App {
         if self.running() && !dropped.is_empty() {
             self.note = Some(dropped_while_running(&dropped));
         } else if self.running() && !links.is_empty() {
-            self.note = Some(LINK_DROPPED_WHILE_RUNNING.into());
+            self.note = Some(tr(Text::AppLinkWhileRunning).into());
         }
         self.add_inputs(dropped);
         if !links.is_empty() {
@@ -2881,10 +2895,7 @@ impl App {
                         path
                     }
                     Err(_) => {
-                        self.notice = Some(
-                            "Cannot create a temporary download folder. Check free disk space."
-                                .into(),
-                        );
+                        self.notice = Some(tr(Text::AppNoTempFolder).into());
                         return;
                     }
                 },
@@ -3133,7 +3144,10 @@ impl App {
                             let heading = ui.label(RichText::new(question).heading().color(p.ink));
                             heading.ctx.accesskit_node_builder(heading.id, |node| {
                                 node.set_role(egui::accesskit::Role::Heading);
-                                node.set_label(format!("Report options: {question}"));
+                                node.set_label(fill(
+                                    Text::AppReportOptions,
+                                    &[("question", question)],
+                                ));
                             });
                         }
                         let label = if self.report_index(&view).is_some() {
@@ -3400,7 +3414,7 @@ impl App {
                 }
                 let mark = ui.add(egui::Image::new(mark).fit_to_exact_size(egui::vec2(40.0, 40.0)));
                 mark.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "Dutchman mark")
+                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, tr(Text::AppMarkAlt))
                 });
             });
             ui.add_space(theme::SPACE_2);
@@ -3480,7 +3494,7 @@ impl App {
             &p,
             crate::i18n::current_text(crate::i18n::Text::SendToAppReport),
         )
-        .on_hover_text(report_panel::QUESTION)
+        .on_hover_text(tr(Text::ReportPanelQuestion))
         .clicked()
         {
             self.reveal_report = true;
@@ -3583,10 +3597,10 @@ impl App {
                 "SolidCraft {}",
                 dutchman_solidcraft::solidcraft_minor(version).unwrap_or_default()
             ),
-            (None, true) => "not found".into(),
-            (None, false) => "SolidCraft not found".into(),
+            (None, true) => tr(Text::AppSolidCraftNotFoundShort).into(),
+            (None, false) => tr(Text::AppSolidCraftNotFound).into(),
         };
-        let notice = dutchman::json::solidcraft_notice(&report);
+        let notice = crate::i18n::solidcraft_notice(&report);
         if theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color)))
             .on_hover_text(notice.unwrap_or_else(|| {
                 crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
@@ -3608,8 +3622,11 @@ impl App {
         let row = self
             .rows
             .get_mut(index)
-            .ok_or("The result is no longer available.")?;
-        let source = row.output.as_ref().ok_or("The result has no saved file.")?;
+            .ok_or_else(|| tr(Text::AppResultGone))?;
+        let source = row
+            .output
+            .as_ref()
+            .ok_or_else(|| tr(Text::AppResultNoFile))?;
         move_result_file(source, &target, replace)?;
         row.output = Some(target.clone());
         if let Some(job) = row.job.as_mut() {
@@ -3799,7 +3816,7 @@ impl App {
             .default_width(480.0)
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
-                if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                if let Some(notice) = crate::i18n::solidcraft_notice(&report) {
                     ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
@@ -4348,9 +4365,11 @@ impl App {
     fn advanced_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let last_shown = last_shown_label(&self.inputs);
         let label = |mode| match mode {
-            dutchman_core::PartPositions::Smart => "Smart".to_owned(),
+            dutchman_core::PartPositions::Smart => tr(Text::AppPositionsSmart).to_owned(),
             dutchman_core::PartPositions::LastShown => last_shown.clone(),
-            dutchman_core::PartPositions::FirstPlaced => "As first placed".to_owned(),
+            dutchman_core::PartPositions::FirstPlaced => {
+                tr(Text::AppPositionsFirstPlaced).to_owned()
+            }
         };
         let name = ui.label(crate::i18n::current_text(crate::i18n::Text::PartPositions));
         egui::ComboBox::from_id_salt("part-positions")
@@ -4591,8 +4610,12 @@ impl App {
                                 // A long file name keeps a clear gap before the next column.
                                 .spacing(egui::vec2(20.0, ui.spacing().item_spacing.y))
                                 .show(ui, |ui| {
-                                    for header in ["Layer", "Default drawing", "Draw as"] {
-                                        ui.label(header);
+                                    for header in [
+                                        Text::AppLayer,
+                                        Text::AppLayerDefault,
+                                        Text::AppLayerDrawAs,
+                                    ] {
+                                        ui.label(tr(header));
                                     }
                                     ui.end_row();
                                     for row in rows {
@@ -4757,7 +4780,7 @@ impl App {
         }
         let bodies_text = ui.fonts_mut(|fonts| {
             fonts.layout(
-                "Part bodies".to_owned(),
+                tr(Text::AppPartBodies).to_owned(),
                 egui::TextStyle::Body.resolve(ui.style()),
                 ui.visuals().text_color(),
                 LABEL_COLUMN - ui.spacing().indent,
@@ -4833,7 +4856,7 @@ impl App {
             ui.horizontal(|ui| {
                 let project = match &chosen {
                     Some(dir) => display(dir),
-                    None => "found from each assembly".to_owned(),
+                    None => tr(Text::AppFromEachAssembly).to_owned(),
                 };
                 let room = (ui.available_width() - 150.0).max(80.0);
                 ui.scope(|ui| {
@@ -4970,7 +4993,7 @@ impl App {
                 ),
                 Err(dutchman_solidcraft::NoCli::Blocked(why)) => why.clone(),
                 Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
-                    format!("History is written unchecked: {why}.")
+                    fill(Text::AppUnchecked, &[("why", why)])
                 }
                 Err(dutchman_solidcraft::NoCli::NotFound(_)) => crate::i18n::format(
                     crate::i18n::current_locale(),
@@ -5285,11 +5308,17 @@ impl App {
         let mut keep = self.sync.keep;
         card(ui, &p, |ui| {
             let summary = match (changed, others) {
-                _ if self.sync.checking => "Checking…".to_owned(),
-                (0, 0) => "Every design here matches its source.".to_owned(),
-                (changed, 0) => format!("{changed} to convert again."),
-                (0, others) => format!("{others} to look at."),
-                (changed, others) => format!("{changed} to convert again, {others} to look at."),
+                _ if self.sync.checking => tr(Text::AppSyncChecking).to_owned(),
+                (0, 0) => tr(Text::AppSyncAllMatch).to_owned(),
+                (changed, 0) => fill(Text::AppSyncChanged, &[("changed", &changed.to_string())]),
+                (0, others) => fill(Text::AppSyncOthers, &[("others", &others.to_string())]),
+                (changed, others) => fill(
+                    Text::AppSyncBoth,
+                    &[
+                        ("changed", &changed.to_string()),
+                        ("others", &others.to_string()),
+                    ],
+                ),
             };
             theme::control_row(ui, |ui| {
                 egui::Sides::new().shrink_left().truncate().show(
@@ -5344,22 +5373,30 @@ impl App {
                     .show(ui, |ui| {
                         for entry in listed {
                             let (word, colour) = match &entry.status {
-                                Standing::Onshape => (dutchman::sync::ONSHAPE_STATUS, p.tide),
+                                Standing::Onshape => (tr(Text::SyncWindowStatusOnshape), p.tide),
                                 Standing::Changed => (
                                     match &entry.input_change {
-                                        Some(change) if change.missing => "Input file missing",
-                                        Some(_) => "Input file changed",
-                                        None => "Source changed",
+                                        Some(change) if change.missing => {
+                                            tr(Text::AppSyncInputMissing)
+                                        }
+                                        Some(_) => tr(Text::AppSyncInputChanged),
+                                        None => tr(Text::SyncWindowStatusChanged),
                                     },
                                     p.lantern_text,
                                 ),
-                                Standing::Missing => ("Source missing", p.danger),
-                                _ => ("Cannot check", p.danger),
+                                Standing::Missing => (tr(Text::SyncWindowStatusMissing), p.danger),
+                                _ => (tr(Text::AppSyncCannotCheck), p.danger),
                             };
                             let hover = match &entry.status {
                                 Standing::Unreadable(why) => why.clone(),
                                 _ => match &entry.input_change {
                                     Some(change) => {
+                                        let id = if change.missing {
+                                            Text::AppSyncHoverMissing
+                                        } else {
+                                            Text::AppSyncHoverChanged
+                                        };
+                                        let change = fill(id, &[("path", &change.path)]);
                                         format!("{change} ({})", display(&entry.source))
                                     }
                                     None => display(&entry.source),
@@ -5455,7 +5492,7 @@ impl App {
         if keep {
             let result = (self.sync_launch)();
             if let Err(message) = result {
-                self.notice = Some(format!("Cannot start Dutchman Sync: {message}"));
+                self.notice = Some(fill(Text::AppCannotStartSync, &[("reason", &message)]));
             }
         }
     }
@@ -5468,9 +5505,9 @@ impl App {
                 let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
                 let stopping = self.diagnostic_stopped || (fetching && fetch_stopping);
                 let label = if stopping {
-                    report_panel::STOPPING_BUTTON
+                    tr(Text::AppStopping)
                 } else {
-                    "Stop"
+                    tr(Text::AppStop)
                 };
                 if ui
                     .add_enabled(
@@ -5509,9 +5546,9 @@ impl App {
                 }
                 if !ready {
                     let why = if self.updater.telemetry_uploading() {
-                        "Sharing usage statistics; this takes a moment."
+                        tr(Text::AppWhySharing)
                     } else if self.updater.blocks_conversions() {
-                        "Finish updating before starting another conversion."
+                        tr(Text::AppWhyUpdating)
                     } else if self.inputs.is_empty() {
                         crate::i18n::current_text(crate::i18n::Text::LeftLabel31)
                     } else {
@@ -5521,7 +5558,7 @@ impl App {
                 }
             }
             if let Some(folder) = &self.batch_report_saved {
-                let saved = format!("Report saved to {}/", file_name(folder));
+                let saved = fill(Text::AppReportSaved, &[("folder", &file_name(folder))]);
                 let status = match summary.filter(|_| !self.rows.is_empty()) {
                     Some(summary) => format!("{} · {saved}", crate::i18n::left_summary(summary)),
                     None => saved,
@@ -5572,7 +5609,7 @@ impl App {
         });
         self.format_expectation_ui(ui);
         if self.running() && self.diagnostic_stopped {
-            ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
+            ui.label(RichText::new(tr(Text::AppStoppingNote)).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
             if let Some(line) = running_file_line(&self.rows) {
                 ui.label(crate::i18n::check_text(&line));
@@ -5950,12 +5987,12 @@ impl App {
                 }
                 let job_index = index
                     .checked_sub(self.offset)
-                    .ok_or("The board is no longer available.")?;
+                    .ok_or_else(|| tr(Text::AppBoardGone))?;
                 let mut job = self
                     .rows
                     .get(index)
                     .and_then(|row| row.job.clone())
-                    .ok_or("Add the board again to convert a variant.")?;
+                    .ok_or_else(|| tr(Text::AppBoardAddAgain))?;
                 job.search.board_variant = Some(name.clone());
                 let job = self.retry_job(job);
                 let mut options = self.options.clone();
@@ -5974,9 +6011,7 @@ impl App {
                 let chosen = self.options.solidcraft.clone();
                 let how = platform::open_in_solidcraft(&path, chosen.as_deref())?;
                 if how == platform::Opened::SystemDefault {
-                    self.notice = Some(
-                        "No SolidCraft is chosen, so the design opened with the system's default app for it, which may be another SolidCraft release. Choose a solidcraft-cli in the SolidCraft version window to open it in that release.".into(),
-                    );
+                    self.notice = Some(tr(Text::AppSystemDefault).into());
                 }
                 Ok(())
             }
@@ -5988,7 +6023,7 @@ impl App {
                     .set_title(crate::i18n::current_text(
                         crate::i18n::Text::ReplaceTheOriginal,
                     ))
-                    .set_description(format!("Replace {}?", display(&original)))
+                    .set_description(fill(Text::AppReplaceFile, &[("path", &display(&original))]))
                     .set_buttons(rfd::MessageButtons::OkCancel)
                     .show();
                 if confirmed == rfd::MessageDialogResult::Ok {
@@ -6362,8 +6397,8 @@ impl App {
                         .color(p.tide),
                 );
                 if ui
-                    .button(present::REPORT_BUTTON)
-                    .on_hover_text(present::REPORT_HELP)
+                    .button(tr(Text::ReportFileIssue))
+                    .on_hover_text(tr(Text::ReportFileIssueHelp))
                     .clicked()
                 {
                     action = Some(Action::Report(selected.filter(|_| report.is_some())));
@@ -7177,14 +7212,11 @@ fn ai_prompt(
     let input = std::path::absolute(input).map_err(|err| err.to_string())?;
     let output = std::path::absolute(output).map_err(|err| err.to_string())?;
     let report = dutchman::saved_report::path(&output, converted);
-    let executable = std::env::current_exe().map_err(|err| {
-        format!(
-            "Could not locate dutchman beside the app: {err}. Check where Dutchman is installed."
-        )
-    })?;
+    let executable = std::env::current_exe()
+        .map_err(|err| fill(Text::AppPromptNoExecutable, &[("reason", &err.to_string())]))?;
     let app_folder = executable
         .parent()
-        .ok_or("Could not locate the app's folder. Check where Dutchman is installed.")?;
+        .ok_or_else(|| tr(Text::AppPromptNoFolder))?;
     // A macOS app bundle keeps its guidance in Resources.
     let agents = [
         app_folder.join("AGENTS.md"),
@@ -7520,7 +7552,11 @@ fn history_info(report: Option<&Value>) -> Vec<&str> {
 /// The missing-part summary and recovery instructions.
 fn missing_ui(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(text).color(p.danger));
-    ui.label(RichText::new(present::MISSING_HELP).small().color(p.tide));
+    ui.label(
+        RichText::new(tr(Text::MissingPartsHelp))
+            .small()
+            .color(p.tide),
+    );
 }
 
 /// One loss: its level word, colored, then its subject and message.
@@ -10551,10 +10587,10 @@ fn move_result_file(source: &Path, target: &Path, replace: bool) -> Result<(), S
         return Ok(());
     }
     if !replace && target.exists() {
-        return Err("That name already exists. Choose another name.".into());
+        return Err(tr(Text::AppResultNameTaken).into());
     }
     std::fs::rename(source, target)
-        .map_err(|e| format!("Could not move the converted file: {e}. Choose another location."))
+        .map_err(|e| fill(Text::AppResultNotMoved, &[("reason", &e.to_string())]))
 }
 
 #[cfg(test)]
@@ -10904,5 +10940,41 @@ mod invitation_tests {
             .collect();
         assert!(!shown.contains("( ") && !shown.contains(" )"));
         assert!(shown.contains(&format!("({})", json::DISCORD_URL)));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn starts_in_german() {
+        if !crate::language_test::in_german(module_path!()) {
+            return;
+        }
+        assert_eq!(
+            super::dropped_while_running(&[PathBuf::from("a.f3d"), PathBuf::from("b.f3d")]),
+            "2 Dateien hinzugefügt. Klicke auf Konvertieren, wenn diese Konvertierung fertig ist."
+        );
+        assert_eq!(
+            super::unsupported_drop_notice(&[PathBuf::from("notes.txt")]),
+            "notes.txt ist keine unterstützte Konstruktion und wurde nicht hinzugefügt."
+        );
+        assert_eq!(
+            super::last_shown_label(&[PathBuf::from("a.f3d")]),
+            "Wie Fusion sie zuletzt angezeigt hat"
+        );
+        assert_eq!(super::megabytes(1_500_000), "1,5 MB");
+        assert_eq!(
+            super::move_result_file(&PathBuf::from("a"), &PathBuf::from("."), false),
+            Err("Dieser Name ist bereits vorhanden. Wähle einen anderen Namen.".to_owned())
+        );
+        assert_eq!(
+            crate::i18n::check_text(
+                "3 designs need 2 GB of memory at peak and under 3 min in total to convert."
+            ),
+            "3 Konstruktionen benötigen 2 GB Arbeitsspeicher in der Spitze und unter 3 min \
+             insgesamt für die Konvertierung."
+        );
     }
 }

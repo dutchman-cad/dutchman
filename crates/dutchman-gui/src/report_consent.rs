@@ -291,8 +291,8 @@ impl Consent {
             card.status = t(Text::ReportPanelUpdatesCopied).into();
         }
         if ui
-            .button(dutchman::present::REPORT_BUTTON)
-            .on_hover_text(dutchman::present::REPORT_HELP)
+            .button(t(Text::ReportFileIssue))
+            .on_hover_text(t(Text::ReportFileIssueHelp))
             .clicked()
         {
             private = Some(Action::Github(card.row));

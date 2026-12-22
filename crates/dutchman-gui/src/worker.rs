@@ -461,9 +461,18 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
             match kind {
                 Pick::Files => dialog
                     .set_title(crate::i18n::current_text(crate::i18n::Text::AddDesigns))
-                    .add_filter("CAD designs", &crate::file_filters::cad_designs())
-                    .add_filter("Drawings", &crate::file_filters::drawings())
-                    .add_filter("Fusion tool libraries", &["tools", "json"])
+                    .add_filter(
+                        crate::i18n::current_text(crate::i18n::Text::FilterCadDesigns),
+                        &crate::file_filters::cad_designs(),
+                    )
+                    .add_filter(
+                        crate::i18n::current_text(crate::i18n::Text::FilterDrawings),
+                        &crate::file_filters::drawings(),
+                    )
+                    .add_filter(
+                        crate::i18n::current_text(crate::i18n::Text::FilterToolLibraries),
+                        &["tools", "json"],
+                    )
                     .pick_files()
                     .await
                     .unwrap_or_default(),
@@ -509,7 +518,10 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                         crate::i18n::Text::ConversionSaveTheFullLog,
                     ))
                     .set_file_name("dutchman.log")
-                    .add_filter("Log", &["log", "txt"])
+                    .add_filter(
+                        crate::i18n::current_text(crate::i18n::Text::FilterLog),
+                        &["log", "txt"],
+                    )
                     .save_file()
                     .await
                     .into_iter()
@@ -527,7 +539,7 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                         crate::i18n::Text::FindAMissingPartFile,
                     ))
                     .add_filter(
-                        "Inventor parts and assemblies",
+                        crate::i18n::current_text(crate::i18n::Text::FilterInventor),
                         &crate::file_filters::extensions([
                             dutchman_core::Format::InventorPart,
                             dutchman_core::Format::InventorAssembly,
@@ -579,16 +591,15 @@ fn share_link(input: &str) -> Result<String, String> {
         return Ok(input.to_owned());
     }
     use std::io::Read;
-    const MESSAGE: &str =
-        "Cannot read this link shortcut. Copy its public share link and paste it into Dutchman.";
+    let message = crate::i18n::current_text(crate::i18n::Text::AppShortcutUnread);
     let mut text = String::new();
     std::fs::File::open(path)
-        .map_err(|_| MESSAGE.to_owned())?
+        .map_err(|_| message.to_owned())?
         .take(8193)
         .read_to_string(&mut text)
-        .map_err(|_| MESSAGE.to_owned())?;
+        .map_err(|_| message.to_owned())?;
     if text.len() > 8192 {
-        return Err(MESSAGE.into());
+        return Err(message.into());
     }
     let link = if batch::extension_of(path) == "url" {
         text.trim_start_matches('\u{feff}')
@@ -602,7 +613,7 @@ fn share_link(input: &str) -> Result<String, String> {
         // Standard .webloc files name Apple's external DTD. It is never fetched, and
         // custom entity declarations are refused before parsing the bounded XML.
         if text.contains("<!ENTITY") {
-            return Err(MESSAGE.into());
+            return Err(message.into());
         }
         roxmltree::Document::parse_with_options(
             &text,
@@ -625,7 +636,7 @@ fn share_link(input: &str) -> Result<String, String> {
         })
     };
     link.filter(|url| dutchman::share_links::is_url(url))
-        .ok_or_else(|| MESSAGE.to_owned())
+        .ok_or_else(|| message.to_owned())
 }
 
 /// Resolves links without blocking the window. The result owns every temporary file.

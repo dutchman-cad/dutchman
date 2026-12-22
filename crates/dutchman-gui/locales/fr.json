@@ -4250,5 +4250,325 @@
   "update_package.advice_manual": {
     "source": "Use the manual download link to get the new version.",
     "text": "Utilisez le lien de téléchargement manuel pour obtenir la nouvelle version."
+  },
+  "notice.link_while_running": {
+    "source": "The link starts when this conversion finishes.",
+    "text": "Le lien démarrera à la fin de cette conversion."
+  },
+  "notice.added_while_running": {
+    "source": "Added {what}. Press Convert when this conversion finishes.",
+    "text": "Ajout de {what}. Cliquez sur Convertir à la fin de cette conversion."
+  },
+  "notice.file_count": {
+    "source": "{count} files",
+    "text": "{count} fichiers"
+  },
+  "notice.no_supported_designs": {
+    "source": "{name} has no supported designs, so it was not added.",
+    "text": "{name} ne contient aucune conception prise en charge et n’a pas été ajouté."
+  },
+  "notice.not_supported_design": {
+    "source": "{name} is not a supported design, so it was not added.",
+    "text": "{name} n’est pas une conception prise en charge et n’a pas été ajouté."
+  },
+  "notice.more_not_supported": {
+    "source": "{name} and {count} more are not supported designs, so they were not added.",
+    "text": "{name} et {count} autres ne sont pas des conceptions prises en charge et n’ont pas été ajoutés."
+  },
+  "positions.last_shown_by": {
+    "source": "As {program} last showed them",
+    "text": "Comme {program} les a affichées en dernier"
+  },
+  "positions.last_shown": {
+    "source": "As last shown in the original program",
+    "text": "Comme affichées en dernier dans le programme d’origine"
+  },
+  "positions.smart": {
+    "source": "Smart",
+    "text": "Intelligent"
+  },
+  "positions.first_placed": {
+    "source": "As first placed",
+    "text": "Comme placées à l’origine"
+  },
+  "notice.fusion_queued": {
+    "source": "The folder exported from Fusion is queued. Press Convert when the current conversion ends.",
+    "text": "Le dossier exporté depuis Fusion est en attente. Cliquez sur Convertir à la fin de la conversion en cours."
+  },
+  "notice.old_snapshot": {
+    "source": "Paste the original Onshape link to fetch this older snapshot again.",
+    "text": "Collez le lien Onshape d’origine pour récupérer de nouveau cet ancien instantané."
+  },
+  "transfer.fetching": {
+    "source": "Fetching from Onshape…",
+    "text": "Récupération depuis Onshape…"
+  },
+  "transfer.downloading": {
+    "source": "Downloading…",
+    "text": "Téléchargement…"
+  },
+  "transfer.calls_of": {
+    "source": "Fetching from Onshape: {sent} of about {needed} API calls…",
+    "text": "Récupération depuis Onshape : {sent} appels API sur environ {needed}…"
+  },
+  "transfer.calls": {
+    "source": "Fetching from Onshape: {sent} API calls…",
+    "text": "Récupération depuis Onshape : {sent} appels API…"
+  },
+  "transfer.downloading_size": {
+    "source": "Downloading: {done} MB of {total}",
+    "text": "Téléchargement : {done} Mo sur {total}"
+  },
+  "transfer.megabytes": {
+    "source": "{value} MB",
+    "text": "{value} Mo"
+  },
+  "notice.fetch_canceled": {
+    "source": "Fetch canceled. No more Onshape API calls were used.",
+    "text": "Récupération annulée. Aucun autre appel API Onshape n’a été utilisé."
+  },
+  "notice.too_many_links": {
+    "source": "Add at most 16 share links at a time.",
+    "text": "Ajoutez au maximum 16 liens de partage à la fois."
+  },
+  "notice.shortcut_unread": {
+    "source": "Cannot read this link shortcut. Copy its public share link and paste it into Dutchman.",
+    "text": "Impossible de lire ce raccourci. Copiez son lien de partage public et collez-le dans Dutchman."
+  },
+  "notice.cannot_save": {
+    "source": "Cannot save {path}: {reason}",
+    "text": "Impossible d’enregistrer {path} : {reason}"
+  },
+  "notice.no_temp_folder": {
+    "source": "Cannot create a temporary download folder. Check free disk space.",
+    "text": "Impossible de créer un dossier de téléchargement temporaire. Vérifiez l’espace disque libre."
+  },
+  "notice.cannot_start_sync": {
+    "source": "Cannot start Dutchman Sync: {reason}",
+    "text": "Impossible de démarrer Dutchman Sync : {reason}"
+  },
+  "notice.system_default": {
+    "source": "No SolidCraft is chosen, so the design opened with the system's default app for it, which may be another SolidCraft release. Choose a solidcraft-cli in the SolidCraft version window to open it in that release.",
+    "text": "Aucun SolidCraft n’est choisi : la conception s’est ouverte avec l’application par défaut du système, qui peut être une autre version de SolidCraft. Choisissez un solidcraft-cli dans la fenêtre de version de SolidCraft pour l’ouvrir dans cette version."
+  },
+  "result_file.replace": {
+    "source": "Replace {path}?",
+    "text": "Remplacer {path} ?"
+  },
+  "result_file.gone": {
+    "source": "The result is no longer available.",
+    "text": "Le résultat n’est plus disponible."
+  },
+  "result_file.no_file": {
+    "source": "The result has no saved file.",
+    "text": "Le résultat n’a pas de fichier enregistré."
+  },
+  "result_file.name_taken": {
+    "source": "That name already exists. Choose another name.",
+    "text": "Ce nom existe déjà. Choisissez-en un autre."
+  },
+  "result_file.not_moved": {
+    "source": "Could not move the converted file: {reason}. Choose another location.",
+    "text": "Impossible de déplacer le fichier converti : {reason}. Choisissez un autre emplacement."
+  },
+  "board_variant.gone": {
+    "source": "The board is no longer available.",
+    "text": "Le circuit imprimé n’est plus disponible."
+  },
+  "board_variant.add_again": {
+    "source": "Add the board again to convert a variant.",
+    "text": "Ajoutez de nouveau le circuit imprimé pour convertir une variante."
+  },
+  "ai_prompt.no_executable": {
+    "source": "Could not locate dutchman beside the app: {reason}. Check where Dutchman is installed.",
+    "text": "Impossible de trouver dutchman à côté de l’application : {reason}. Vérifiez où Dutchman est installé."
+  },
+  "ai_prompt.no_folder": {
+    "source": "Could not locate the app's folder. Check where Dutchman is installed.",
+    "text": "Impossible de trouver le dossier de l’application. Vérifiez où Dutchman est installé."
+  },
+  "header.solidcraft_not_found_short": {
+    "source": "not found",
+    "text": "introuvable"
+  },
+  "header.solidcraft_not_found": {
+    "source": "SolidCraft not found",
+    "text": "SolidCraft introuvable"
+  },
+  "layers.layer": {
+    "source": "Layer",
+    "text": "Couche"
+  },
+  "layers.default_drawing": {
+    "source": "Default drawing",
+    "text": "Dessin par défaut"
+  },
+  "layers.draw_as": {
+    "source": "Draw as",
+    "text": "Dessiner comme"
+  },
+  "board_models.part_bodies": {
+    "source": "Part bodies",
+    "text": "Corps des composants"
+  },
+  "inventor.from_each_assembly": {
+    "source": "found from each assembly",
+    "text": "trouvé à partir de chaque assemblage"
+  },
+  "left.unchecked_why": {
+    "source": "History is written unchecked: {why}.",
+    "text": "L’historique est écrit sans vérification : {why}."
+  },
+  "report_panel.options_label": {
+    "source": "Report options: {question}",
+    "text": "Options de signalement : {question}"
+  },
+  "sync_card.checking": {
+    "source": "Checking…",
+    "text": "Vérification…"
+  },
+  "sync_card.all_match": {
+    "source": "Every design here matches its source.",
+    "text": "Toutes les conceptions ici correspondent à leur source."
+  },
+  "sync_card.changed": {
+    "source": "{changed} to convert again.",
+    "text": "{changed} à reconvertir."
+  },
+  "sync_card.others": {
+    "source": "{others} to look at.",
+    "text": "{others} à examiner."
+  },
+  "sync_card.both": {
+    "source": "{changed} to convert again, {others} to look at.",
+    "text": "{changed} à reconvertir, {others} à examiner."
+  },
+  "sync_card.input_missing": {
+    "source": "Input file missing",
+    "text": "Fichier d’entrée manquant"
+  },
+  "sync_card.input_changed": {
+    "source": "Input file changed",
+    "text": "Fichier d’entrée modifié"
+  },
+  "sync_card.cannot_check": {
+    "source": "Cannot check",
+    "text": "Vérification impossible"
+  },
+  "actions.stop": {
+    "source": "Stop",
+    "text": "Arrêter"
+  },
+  "actions.stopping": {
+    "source": "Stopping…",
+    "text": "Arrêt…"
+  },
+  "actions.stopping_note": {
+    "source": "Stopping the converter and its children. No other file starts.",
+    "text": "Arrêt du convertisseur et de ses processus. Aucun autre fichier ne démarre."
+  },
+  "actions.sharing_statistics": {
+    "source": "Sharing usage statistics; this takes a moment.",
+    "text": "Envoi des statistiques d’utilisation ; cela prend un instant."
+  },
+  "actions.finish_updating": {
+    "source": "Finish updating before starting another conversion.",
+    "text": "Terminez la mise à jour avant de lancer une autre conversion."
+  },
+  "actions.report_saved": {
+    "source": "Report saved to {folder}/",
+    "text": "Rapport enregistré dans {folder}/"
+  },
+  "check.total_one": {
+    "source": "1 design needs {memory} of memory at peak and {time} in total to convert.",
+    "text": "1 conception nécessite {memory} de mémoire au maximum et {time} au total pour la conversion."
+  },
+  "check.total": {
+    "source": "{count} designs need {memory} of memory at peak and {time} in total to convert.",
+    "text": "{count} conceptions nécessitent {memory} de mémoire au maximum et {time} au total pour la conversion."
+  },
+  "check.available": {
+    "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak.",
+    "text": "Pour les {count} conceptions estimées, la conversion nécessite {memory} de mémoire au maximum."
+  },
+  "check.available_total": {
+    "source": "For {count} designs with available estimates, conversion needs {memory} of memory at peak and {time} in total to convert.",
+    "text": "Pour les {count} conceptions estimées, la conversion nécessite {memory} de mémoire au maximum et {time} au total."
+  },
+  "check.hover": {
+    "source": "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.",
+    "text": "La mémoire est la plus haute estimation par fichier ; la durée totale est la somme des estimations par fichier. Les fichiers sans estimation sont exclus."
+  },
+  "check.large": {
+    "source": "A large conversion: it can take a while and use much of this computer's memory. If it seems stuck, tell us in \"Is there a problem? Is something missing?\"",
+    "text": "Une conversion volumineuse : elle peut prendre du temps et utiliser une grande partie de la mémoire de cet ordinateur. Si elle semble bloquée, dites-le-nous dans « Un problème ? Quelque chose manque ? »."
+  },
+  "result.missing_help": {
+    "source": "Choose the folder that holds them, or one of them, to convert this file again searching there too.",
+    "text": "Choisissez le dossier qui les contient, ou l’un d’eux, pour reconvertir ce fichier en y cherchant aussi."
+  },
+  "file_filter.cad_designs": {
+    "source": "CAD designs",
+    "text": "Conceptions CAO"
+  },
+  "file_filter.drawings": {
+    "source": "Drawings",
+    "text": "Mises en plan"
+  },
+  "file_filter.tool_libraries": {
+    "source": "Fusion tool libraries",
+    "text": "Bibliothèques d’outils Fusion"
+  },
+  "file_filter.log": {
+    "source": "Log",
+    "text": "Journal"
+  },
+  "file_filter.inventor": {
+    "source": "Inventor parts and assemblies",
+    "text": "Pièces et assemblages Inventor"
+  },
+  "sync_card.hover_missing": {
+    "source": "input file {path} is missing",
+    "text": "le fichier d’entrée {path} est manquant"
+  },
+  "sync_card.hover_changed": {
+    "source": "input file {path} changed",
+    "text": "le fichier d’entrée {path} a changé"
+  },
+  "header.mark_alt": {
+    "source": "Dutchman mark",
+    "text": "Logo Dutchman"
+  },
+  "solidcraft_notice.unread": {
+    "source": "Couldn't read your SolidCraft version; wrote for {version} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.",
+    "text": "Impossible de lire votre version de SolidCraft ; l’écriture a visé la version {version} pour que le résultat s’ouvre dans tout SolidCraft pris en charge ; une partie de l’historique peut être conservée sous forme de formes. Relancez pour obtenir le résultat complet."
+  },
+  "solidcraft_notice.newer": {
+    "source": "Found SolidCraft {installed}, newer than the supported range {low} through {high}.x. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.",
+    "text": "SolidCraft {installed} trouvé, plus récent que la plage prise en charge, de {low} à {high}.x. Les conceptions sont écrites pour {target} et s’ouvrent sans problème dans {installed}. Si une vérification échoue, installez un Dutchman plus récent. Vous pouvez aussi choisir un solidcraft-cli de cette plage."
+  },
+  "solidcraft_notice.too_old": {
+    "source": "Found SolidCraft {installed}, older than the supported range {low} through {high}.x. Install SolidCraft in that range and choose its solidcraft-cli.",
+    "text": "SolidCraft {installed} trouvé, plus ancien que la plage prise en charge, de {low} à {high}.x. Installez un SolidCraft de cette plage et choisissez son solidcraft-cli."
+  },
+  "solidcraft_notice.loses_history": {
+    "source": "Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.",
+    "text": "Les conceptions sont écrites pour SolidCraft {target}, la version que vous avez. Un SolidCraft plus récent conserve davantage de leur historique."
+  },
+  "solidcraft_notice.older_default": {
+    "source": "SolidCraft {installed} is older than {target}, which Dutchman writes for by default; update SolidCraft, or choose a target no newer than {found} to write for it.",
+    "text": "SolidCraft {installed} est plus ancien que {target}, la version visée par défaut par Dutchman ; mettez SolidCraft à jour, ou choisissez une cible qui n’est pas plus récente que {found} pour écrire pour elle."
+  },
+  "solidcraft_notice.older_chosen": {
+    "source": "SolidCraft {installed} is older than {target}, which Dutchman is writing for; update SolidCraft, or choose a target no newer than {found} to write for it.",
+    "text": "SolidCraft {installed} est plus ancien que {target}, la version visée par Dutchman ; mettez SolidCraft à jour, ou choisissez une cible qui n’est pas plus récente que {found} pour écrire pour elle."
+  },
+  "report_github.button": {
+    "source": "File a GitHub issue ↗",
+    "text": "Créer un ticket GitHub ↗"
+  },
+  "report_github.help": {
+    "source": "Opens a prefilled GitHub issue under your GitHub username.",
+    "text": "Ouvre un ticket GitHub prérempli sous votre nom d’utilisateur GitHub."
   }
 }
