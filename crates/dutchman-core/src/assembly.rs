@@ -4342,6 +4342,11 @@ fn slice(
         HistoryOwner::Definition(id) => Some(id).filter(|id| !root_definitions.contains(id)),
         HistoryOwner::Root | HistoryOwner::Unknown => None,
     };
+    // The component whose coordinates this part's bodies and features are in.
+    let frame_of = match owner {
+        HistoryOwner::Definition(id) => HistoryOwner::Definition(stored_frame_component(wire, id)),
+        owner => owner,
+    };
     // A Fusion root component folded into an embedded part has a file container beside it
     // (see `products::file_containers`). cadmpeg leaves the history of the document root
     // unowned. That history has exactly one owner: the folded root's slice when that slice
@@ -4376,7 +4381,7 @@ fn slice(
         }
         HistoryOwner::Unknown => false,
     };
-    let here_world = match owner {
+    let here_world = match frame_of {
         HistoryOwner::Definition(id) if root_definitions.contains(id) => Some(IDENTITY),
         HistoryOwner::Definition(id) => single_world(
             wire.get("occurrences")
@@ -4578,11 +4583,19 @@ fn slice(
             let [there] = owners.as_slice() else {
                 continue;
             };
-            let Some(there) = single_world(
-                occurrences,
-                there.as_deref().filter(|id| !root_definitions.contains(id)),
-            ) else {
-                continue;
+            let there = there.as_deref();
+            // The part's own component: one frame, wherever and however often it is placed.
+            let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
+            let there = if same {
+                None
+            } else {
+                match single_world(
+                    occurrences,
+                    there.filter(|id| !root_definitions.contains(id)),
+                ) {
+                    Some(there) => Some(there),
+                    None => continue,
+                }
             };
             let resolved = rows
                 .get(sketch)
@@ -4595,12 +4608,13 @@ fn slice(
             if !movable {
                 continue;
             }
-            let movement = match here {
-                Some(here) => Some(compose(&inverse(&here), &there)),
-                None => sketch_instance::choose(
+            let movement = match (here, there) {
+                (_, None) => Some(IDENTITY),
+                (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
+                (None, Some(there)) => sketch_instance::choose(
                     slices,
                     bodies,
-                    owner,
+                    frame_of,
                     occurrences,
                     &there,
                     resolved.as_ref().map(|row| row.as_ref()),
@@ -4723,6 +4737,27 @@ pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
         Value::Object(fields) => fields.values().for_each(|v| strings(v, out)),
         _ => {}
     }
+}
+
+/// The component whose coordinates `definition`'s bodies are in: itself, but for the part cadmpeg
+/// makes of a Fusion component's bodies whose owner it could not settle. Those bodies, and the
+/// features that build them, stay in that component's coordinates; the part's own placement, at
+/// the origin, is an assumption.
+fn stored_frame_component<'a>(
+    wire: &serde_json::Map<String, Value>,
+    definition: &'a str,
+) -> &'a str {
+    definition
+        .strip_suffix("/stored-frame")
+        .filter(|component| component.starts_with("f3d:"))
+        .filter(|component| {
+            wire.get("product_definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some(component))
+        })
+        .unwrap_or(definition)
 }
 
 /// Where the one instance of component `definition` sits in the world, when the design has
@@ -6309,6 +6344,34 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         assert!(!feature_ids(block).contains(&builder));
+    }
+
+    #[test]
+    fn a_part_of_unsettled_bodies_keeps_its_own_components_sketch_in_place() {
+        // cadmpeg places such a part at the origin, wherever and however often its component is.
+        for extra in [0, 1] {
+            let (model, builder) = with_layout_sketch(extra);
+            let before = crate::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"][0]
+                ["placement"]["frame"]
+                .clone();
+            let wire = serde_json::to_string(&model.ir)
+                .unwrap()
+                .replace("component#block", "component#layout/stored-frame");
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire).unwrap(),
+                ..model
+            };
+            let assembly = local_assembly(&model).unwrap().unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            assert!(feature_ids(part).contains(&builder), "{extra}");
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let after = &wire["model"]["sketches"][0]["placement"]["frame"];
+            assert_eq!(*after, before, "{extra}");
+        }
     }
 
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
