@@ -9,11 +9,14 @@ use crate::work::Budget;
 use std::time::Duration;
 
 use super::{describe, map_feature, profile, stored_body_centers, Context, History, Mapped};
-use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severity};
+use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Model, Report, Severity};
 use serde_json::{json, Value};
 
 #[path = "infer_line_rings.rs"]
 pub(super) mod line_rings;
+#[path = "infer_split.rs"]
+mod split;
+pub(super) use split::REFUSAL as SPLIT_OPTIONS;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +47,12 @@ pub(crate) struct Measure {
 pub(crate) trait Host {
     /// Complete final-body measurements and a surface comparison for every body.
     fn extent_fit(&mut self, _prefix: &History, _budget: Duration) -> Fit {
+        Fit::Unknown
+    }
+
+    /// Compare every replayed body's count, box, center, volume, and area with `recorded`, the
+    /// bodies the source holds at the same point. Only a measured shape is `Differs`.
+    fn recorded_fit(&mut self, _prefix: &History, _recorded: &Model) -> Fit {
         Fit::Unknown
     }
 
@@ -122,6 +131,34 @@ pub(super) fn map(
         Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
     ) {
         return None;
+    }
+    if super::operation_kind(feature) == Some("shell")
+        && super::operation(feature)
+            .get("direction_unstated")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Some(shell_direction(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+        ));
+    }
+    if split::has_unread_options(feature) {
+        let recorded = split::recorded(feature, ctx, final_state);
+        return Some(split::map(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            recorded.as_ref(),
+            check,
+        ));
     }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
@@ -319,6 +356,69 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// Both readings must be measured: an unavailable second reading cannot prove uniqueness.
+fn shell_direction(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Result<Mapped, String> {
+    const UNRESOLVED: &str = "its shell direction is not resolved";
+    if ctx.target_version < crate::SolidCraftVersion::V0_58_3 {
+        return Err(UNRESOLVED.to_owned());
+    }
+    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
+    if let Some(bodies) = stored.as_mut() {
+        super::stored_body_faces(feature, ctx, bodies);
+    }
+    let work = Budget::new(MAX_CANDIDATES, "shell direction inference");
+    let mut winner = None;
+    let mut matches = 0usize;
+    for outward in [false, true] {
+        work.charge().map_err(|_| UNRESOLVED.to_owned())?;
+        let mut candidate = feature.clone();
+        let mut definition = super::operation(feature).clone();
+        let fields = definition.as_object_mut().ok_or(UNRESOLVED)?;
+        fields.insert("outward".to_owned(), json!(outward));
+        fields.remove("direction_unstated");
+        *candidate.get_mut("definition").ok_or(UNRESOLVED)? =
+            json!({"kind": "operation", "value": {"kind": "shell", "value": definition}});
+        let trial =
+            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or(UNRESOLVED)?;
+        match check.fit_bounded(
+            &trial.prefix,
+            stored.as_deref(),
+            final_state,
+            MEASURE_BUDGET,
+        ) {
+            Fit::Matches(measure) => {
+                matches += 1;
+                winner = Some((trial, measure));
+            }
+            Fit::Differs(_) => {}
+            Fit::Unknown | Fit::Exhausted(_) => return Err(UNRESOLVED.to_owned()),
+        }
+    }
+    if matches != 1 {
+        return Err(UNRESOLVED.to_owned());
+    }
+    let (trial, measure) = winner.ok_or(UNRESOLVED)?;
+    let mapped = trial.admit(ctx, history, report, measure, 2, 1);
+    if let Some(inferred) = ctx.inferred.as_mut() {
+        inferred.selection = InferredSelection::ShellDirection;
+    }
+    report.push_coded(
+        Severity::Degraded,
+        describe(feature),
+        "history/shell-direction-inferred",
+        "its direction is not stated in the file; Dutchman used the one that gives the original shape",
+    );
+    Ok(mapped)
 }
 
 fn circular_start(
