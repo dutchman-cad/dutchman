@@ -52,6 +52,10 @@ fall back with a named reason.
 
 ## Parts (`.sldprt`)
 
+If a part ends early or its storage header cannot be read, Dutchman says the file
+looks incomplete. Open the original in SolidWorks, save it again, and convert the
+saved copy. The reader detail comes from cadmpeg and is kept for diagnosis.
+
 A solid region with closed internal voids goes through the STEP fallback as one solid with
 its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
 region is refused with a named solid/void relationship reason, because separate shell imports
@@ -88,6 +92,7 @@ Stored base features name only regions that STEP can emit: a region with no shel
 contributes no shape and consumes no appearance target. Empty exterior or void regions
 therefore do not discard the editable history. Other shape-count mismatches leave the explicit appearance targets unbound while
 keeping the base geometry and history; colors must never shift onto different bodies.
+A color whose owner the file leaves unnamed is left out and reported; the design still converts.
 
 Offset datum planes retain their resolved reference frame and signed distance for later
 plane consumers. A missing support does not block history when every consumer is a sketch
@@ -113,6 +118,11 @@ Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts,
 NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
 with the same body count as its own STEP copy where the corpus has one, and the same volume and
 bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+
+SolidWorks Weld Folder, Weld Sub Folder, and Detail Folder rows are folders marked
+`not_needed`. Weld Bead rows remain blocked with their own reason, but do not stop later
+features: display-only weld beads change no body state. These rules use the stated feature
+kind, never the editable name; other blockers still stop body-building history.
 
 ## What still stops history
 
@@ -177,6 +187,12 @@ up to three distinct part file names it looked for, followed by `...` when more 
 Repeated placements of one missing file use one name in that summary. "Beside the assembly"
 also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
+
+Missing external part diagnostics name each referenced file and the assembly folder searched,
+along with the project search locations. Copy the parts beside the assembly with their
+referenced names, or zip the project with its parts and convert the ZIP. Available parts
+still convert when other references are missing.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores
@@ -401,3 +417,20 @@ input body, when body names do not match the targets, or when the region is too 
 for a measured input body. A region that is too small is rebuilt from the measured
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
+
+When model checks fail after the existing retries, we convert the remaining bodies
+only when each error is attributed to a body and the retained model passes the
+checks again. We name each omitted body in a dropped `body.check-failed` loss
+and mark the result partial. Unattributed failures and failures affecting every
+body still stop conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.
+
+Extrudes that start at an offset measure it along the stated direction, also when the design
+reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
+direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.

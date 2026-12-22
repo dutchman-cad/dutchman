@@ -15,6 +15,8 @@ pub(super) const OUTSIDE_RESULT: &str = "_outside_result";
 pub(crate) const OUTSIDE_BOUNDS: &str = "_outside_bounds";
 /// The names of the bodies an outside cut states it changes.
 pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
+/// The profile pick of an outside cut's region sketch, taken off the sketch by the cut.
+const OUTSIDE_PROFILES: &str = "_outside_profiles";
 
 pub(super) const SHAPE_RESULT: &str = "_shape_result";
 
@@ -81,7 +83,7 @@ pub(crate) fn map(
     } else if face_profile {
         // The sketch of the face's boundary runs along the face's outward normal; mapping
         // assumes that side and the replay corrects it, so nothing here may depend on the
-        // side beyond travelling along or against the profile normal.
+        // side beyond traveling along or against the profile normal.
         if !matches!(
             definition
                 .pointer("/direction/kind")
@@ -148,13 +150,21 @@ pub(crate) fn map(
         let (region, proof) = outside_region(feature, &sketch_id, &profiles, ctx)?;
         sketch_feature = region;
         outside_proof = proof;
-        outside_bounds = ctx
+        let fields = ctx
             .extra
             .iter_mut()
             .find(|row| row.get("id").and_then(Value::as_u64) == Some(region))
-            .and_then(Value::as_object_mut)
-            .and_then(|fields| fields.remove(OUTSIDE_BOUNDS));
-        profiles = json!({"type":"all"});
+            .and_then(Value::as_object_mut);
+        let (bounds, selection) = match fields {
+            Some(fields) => (
+                fields.remove(OUTSIDE_BOUNDS),
+                fields.remove(OUTSIDE_PROFILES),
+            ),
+            None => (None, None),
+        };
+        outside_bounds = bounds;
+        // `all` would take the profile's own islands too; the nesting keeps them.
+        profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
     }
     let forward = forward(definition.get("direction"), sketch.normal)?;
     if split_extent(definition, forward)
@@ -389,12 +399,9 @@ pub(crate) fn map(
                 |reason| {
                     let (point, normal) =
                         super::faces::start_plane(ctx, feature, start.get("face"))
-                            .map_err(|_| reason)?;
+                            .map_err(|_| reason.clone())?;
                     if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
-                        return Err(
-                            "a start face plane not parallel to the sketch is not supported yet"
-                                .to_owned(),
-                        );
+                        return Err(reason);
                     }
                     Ok((point, false))
                 },
@@ -1232,8 +1239,8 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
 /// Captured historical identity/name bindings take precedence over final output names.
 /// Without final outputs, a sole generated result can instead be named by its producer.
 ///
-/// Each named body's colour is recorded in `ctx.looks` under its name, so the replayed body
-/// keeps the colour the source gave it.
+/// Each named body's color is recorded in `ctx.looks` under its name, so the replayed body
+/// keeps the color the source gave it.
 pub(super) fn body_names(
     feature: &Value,
     ctx: &mut Context,
@@ -1336,7 +1343,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// A CADIR colour (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
+/// A CADIR color (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.
 pub(super) fn look(color: &Value) -> Option<Value> {
     let channel = |key: &str| number(color.get(key)).filter(|c| (0.0..=1.0).contains(c));
     let rgb = [channel("r")?, channel("g")?, channel("b")?].map(|c| (c * 255.0).round() as u8);
@@ -1453,7 +1460,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_become_looks() {
+    fn colors_become_looks() {
         assert_eq!(
             look(&json!({"r": 1.0, "g": 0.5, "b": 0.0, "a": 0.25})),
             Some(json!({"name": "#ff8000", "color": [255, 128, 0], "opacity": 0.25}))
@@ -1621,12 +1628,14 @@ fn enclose_outside(
         }
     }
     let id = ctx.id();
+    let source = ctx.row("sketches", sketch_id).cloned();
     let copy = enclosed_sketch(
         id,
         (sketch.origin, sketch.x_dir, sketch.y_dir),
         entities,
         points,
         margin,
+        source.as_ref(),
     )?;
     ctx.extra.push(copy);
     Ok(id)
@@ -1638,6 +1647,7 @@ fn enclosed_sketch(
     mut entities: Vec<Value>,
     points: Vec<[f64; 3]>,
     margin: f64,
+    source: Option<&Value>,
 ) -> Result<Value, String> {
     let refused =
         "an outside cut has no finite bounds inside SolidCraft size limits; not supported yet";
@@ -1701,8 +1711,14 @@ fn enclosed_sketch(
     {
         return Err(refused.to_owned());
     }
-    let (mut copy, _) = super::sketch::synthesized(id, "Outside cut region", frame, &entities)?;
+    let (mut copy, mapped) =
+        super::sketch::synthesized(id, "Outside cut region", frame, &entities)?;
+    let selection =
+        source.and_then(|row| super::profile::outside_selection(row, &entities, &mapped));
     if let Some(fields) = copy.as_object_mut() {
+        if let Some(selection) = selection {
+            fields.insert(OUTSIDE_PROFILES.to_owned(), selection);
+        }
         fields.insert(
             OUTSIDE_BOUNDS.to_owned(),
             json!({
@@ -1872,7 +1888,7 @@ pub(crate) fn rebuild_outside(
             }
         }
     }
-    let mut copy = enclosed_sketch(sketch, frame, entities, points, margin)?;
+    let mut copy = enclosed_sketch(sketch, frame, entities, points, margin, None)?;
     let bounds = copy
         .as_object_mut()
         .and_then(|fields| fields.remove(OUTSIDE_BOUNDS))
@@ -1908,8 +1924,15 @@ mod measured_outside_tests {
         let entities = vec![
             json!({"id":"island", "geometry":{"kind":"circle", "center":{"u":0.0,"v":0.0},"radius":1.0}}),
         ];
-        let mut original =
-            enclosed_sketch(1, frame, entities.clone(), vec![[-2.0; 3], [2.0; 3]], 0.01).unwrap();
+        let mut original = enclosed_sketch(
+            1,
+            frame,
+            entities.clone(),
+            vec![[-2.0; 3], [2.0; 3]],
+            0.01,
+            None,
+        )
+        .unwrap();
         original["name"] = json!("Outside cut region 2");
         let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:original[OUTSIDE_BOUNDS]});
         let mut history = super::super::History {

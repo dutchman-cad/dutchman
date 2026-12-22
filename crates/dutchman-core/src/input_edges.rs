@@ -1088,7 +1088,12 @@ mod curved_tests {
         let first = square_sketch(1, 1);
         let mut second = square_sketch(2, 2);
         // State the dependency in the design frame: model rows are only a view.
-        second.0["plane"]["after"] = json!(["test:design:feature#1"]);
+        second.0["plane"]["inputs"] = json!([{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "native",
+                    "value": {"within": {"kind": "feature", "value": "test:design:feature#1"}}}}]}}}
+        }]);
         let mut ir = design_only(
             vec![
                 feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
@@ -1131,7 +1136,7 @@ mod curved_tests {
             .push(baseline["evaluations"][0].clone());
         assert!(resolved_blend_state(&ir, &design, "test:design:feature#2").is_none());
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["design"]["sketches"][1]["plane"]["after"] = json!([]);
+        wire["design"]["sketches"][1]["plane"]["inputs"] = json!([]);
         ir = crate::ir_wire::from_value(wire).unwrap();
         assert!(resolved_blend_state(&ir, &baseline, "test:design:feature#2").is_none());
     }

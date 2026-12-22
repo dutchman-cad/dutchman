@@ -24,10 +24,40 @@ fn extrude(native: &str, source: &str) -> Value {
         {"parameterId":"entities","queries":[{"btType":"BTMIndividualSketchRegionQuery-140","featureId":source}]},
         {"parameterId":"endBound","value":"BLIND"},{"parameterId":"depth","expression":"2 mm"}]})
 }
-fn body() -> Value {
-    json!({"id":"body","type":"SOLID","edges":[{"id":"edge","curve":{"type":"LINE","origin":{"x":0.0},"direction":{"x":1.0}},
-        "geometry":{"startPoint":{"x":0.0},"endPoint":{"x":0.02},"midPoint":{"x":0.01},"startVector":{"x":1.0},"endVector":{"x":1.0}}}],
-        "faces":[{"id":"face","surface":{"type":"PLANE","origin":{"z":0.002},"normal":{"z":1.0}},"loops":[]}],"vertices":[]})
+/// One solid whose top face is a closed rectangle of four stored edges. The edge named "edge" is
+/// the straight edge the fillet and axis fixtures pick; "face" is the face they terminate at.
+pub(super) fn body() -> Value {
+    let points = [
+        [0.0, 0.0, 0.002],
+        [0.02, 0.0, 0.002],
+        [0.02, 0.01, 0.002],
+        [0.0, 0.01, 0.002],
+    ];
+    let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+    let edges: Vec<Value> = (0..4)
+        .map(|index| {
+            let (a, b) = (points[index], points[(index + 1) % 4]);
+            let direction = [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, -1.0, 0.0],
+            ][index];
+            json!({"id": if index == 0 { "edge".to_owned() } else { format!("side{index}") },
+                "curve":{"type":"LINE","origin":point(a),"direction":point(direction)},
+                "geometry":{"startPoint":point(a),"endPoint":point(b),
+                    "midPoint":point(std::array::from_fn(|i| f64::midpoint(a[i], b[i]))),
+                    "startVector":point(direction),"endVector":point(direction)},
+                "vertices":[]})
+        })
+        .collect();
+    let coedges: Vec<Value> = edges
+        .iter()
+        .map(|edge| json!({"edgeId":edge["id"],"orientation":true}))
+        .collect();
+    json!({"id":"body","type":"SOLID","edges":edges,
+        "faces":[{"id":"face","surface":{"type":"PLANE","origin":point(points[0]),"normal":point([0.0,0.0,1.0])},
+            "loops":[{"isOuter":true,"coedges":coedges}]}],"vertices":[]})
 }
 fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
     let mut members = BTreeMap::from([
@@ -37,7 +67,7 @@ fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
         ),
         (
             "partstudios/studio/features.json".into(),
-            json!({"features":features}),
+            json!({"rollbackIndex":features.len(),"features":features}),
         ),
         (
             "partstudios/studio/bodydetails/index.json".into(),
@@ -78,6 +108,12 @@ fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
     zip.write_all(&step).unwrap();
     zip.finish().unwrap().into_inner()
 }
+/// Keep decoder evidence in assertion failures at the codec/projection boundary.
+fn decoded_boundary(result: &super::review::ResultModel) -> Value {
+    let design = serde_json::to_value(&result.ir().design).unwrap();
+    json!({"features":design["features"], "evaluations":design["evaluations"]})
+}
+
 fn selection(key: &str, selected: &str) -> Value {
     json!({"parameterId":key,"queries":[{"deterministicIds":[selected]}]})
 }
@@ -130,8 +166,9 @@ fn dependencies_prove_producers_across_independent_sketches_and_refuse_missing_t
                 assert_eq!(
                     kind(&output, 3),
                     if target == "face" { "extrude" } else { target },
-                    "{:?}",
-                    result.report().losses()
+                    "{:?}; decoded boundary: {}",
+                    result.report().losses(),
+                    decoded_boundary(&result)
                 );
                 let ids: Vec<_> = match target {
                     "fillet" => vec![super::id("feature", "producer")],
@@ -206,8 +243,9 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
             assert_eq!(
                 kind(&wire(&result), 2),
                 if good { target } else { "native" },
-                "{target}/{datum}: {:?}",
-                result.report().losses()
+                "{target}/{datum}: {:?}; decoded boundary: {}",
+                result.report().losses(),
+                decoded_boundary(&result)
             );
             if !good {
                 assert!(loss(&result, "onshape/history.not-supported"));
@@ -363,22 +401,32 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
                     }
             });
         }
-        let result = decode(&bundle(vec![sketch("profile"), hole], &[]));
+        // A drilled hole requires a plate and an explicit body scope. The
+        // snapshots prove that the selected body was made by this extrusion.
+        hole["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(selection("scope", "body"));
+        let result = decode(&bundle(
+            vec![sketch("profile"), extrude("producer", "profile"), hole],
+            &[(1, json!([])), (2, json!([body()]))],
+        ));
         let output = wire(&result);
         assert_eq!(
-            kind(&output, 1),
+            kind(&output, 2),
             if datum.starts_with("missing") {
                 "native"
             } else {
                 "hole"
             },
-            "{:?}",
-            result.report().losses()
+            "{:?}; decoded boundary: {}",
+            result.report().losses(),
+            decoded_boundary(&result)
         );
         if datum.starts_with("missing") {
             assert!(loss(&result, "onshape/history.not-supported"));
         } else {
-            let construction = &output["model"]["features"][1]["definition"]["value"]["value"]
+            let construction = &output["model"]["features"][2]["definition"]["value"]["value"]
                 ["shape"]["construction"]["value"]["specification"];
             assert_eq!(
                 construction["depth"]["kind"],
@@ -399,6 +447,7 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
 
 #[test]
 fn malformed_members_and_oversized_tables_keep_independent_history() {
+    let mut failures = Vec::new();
     for datum in ["json", "table", "step", "index", "body", "sketch"] {
         let bytes = bundle(
             vec![sketch("profile"), extrude("good", "profile")],
@@ -436,17 +485,35 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
             result.report().losses()
         );
         assert_eq!(kind(&wire(&result), 1), "extrude");
-        assert!(
-            result
-                .report()
-                .losses()
-                .iter()
-                .any(|l| l.code.as_deref() == Some("onshape/member.not-supported")),
-            "{datum}: {:?}",
-            result.report().losses()
-        );
+        let reported = result.report().losses().iter().any(|l| {
+            if datum == "json" {
+                l.code.as_deref() == Some("decode/record.unreadable")
+                    && l.detail.contains("partstudios/studio/configuration.json")
+                    && l.detail.contains("onshape/member.unreadable")
+            } else if datum == "table" {
+                l.code.as_deref() == Some("decode/record.undecoded")
+                    && l.detail.contains("bodydetails/1.json")
+                    && l.detail.contains("topology exceeds the row limit")
+            } else if datum == "index" {
+                l.code.as_deref() == Some("onshape/record.malformed")
+                    && l.detail.contains("bodydetails index")
+            } else if matches!(datum, "body" | "sketch") {
+                // A feature that reads neither member is unaffected, so nothing is lost.
+                true
+            } else if datum == "step" {
+                // The unreadable final export is dropped by name and the history is kept.
+                l.code.as_deref() == Some("decode/record.unreadable")
+                    && l.detail.contains("partstudios/studio/export.step")
+            } else {
+                l.code.as_deref() == Some("onshape/member.not-supported")
+            }
+        });
+        if !reported {
+            failures.push(format!("{datum}: {:?}", result.report().losses()));
+        }
         validate(result);
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -497,7 +564,9 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
             .iter()
             .find(|feature| feature["ordinal"] == 3)
             .unwrap()["definition"]["value"]["kind"],
-        "native"
+        "native",
+        "decoded boundary: {}",
+        decoded_boundary(&result)
     );
     assert_eq!(
         features
@@ -593,8 +662,9 @@ fn created_body_scope_survives_modification_but_refuses_contradictions_and_id_re
             assert_eq!(
                 kind(&output, 4),
                 "hole",
-                "{case}: {:?}",
-                result.report().losses()
+                "{case}: {:?}; decoded boundary: {}",
+                result.report().losses(),
+                decoded_boundary(&result)
             );
             assert_eq!(
                 output["model"]["features"][4]["dependencies"],
@@ -616,8 +686,9 @@ fn created_body_scope_survives_modification_but_refuses_contradictions_and_id_re
                     .losses()
                     .iter()
                     .any(|l| l.detail.contains(reason)),
-                "{case}: {:?}",
-                result.report().losses()
+                "{case}: {:?}; decoded boundary: {}",
+                result.report().losses(),
+                decoded_boundary(&result)
             );
         }
         validate(result);

@@ -29,6 +29,10 @@ tempfile.workspace = true
 zip.workspace = true
 
 [features]
+# Scoped disk-full injection for cross-crate regression tests only.
+write-failure-tests = []
+# Expose the legacy reader for design-layer comparison tests; never enabled by normal builds.
+design-port-tests = ["onshape"]
 # Every input format but FreeCAD. A build may name only the formats it reads (as a
 # sandboxed importer does), so it links only those cadmpeg codecs.
 default = ["formats", "source-reader"]

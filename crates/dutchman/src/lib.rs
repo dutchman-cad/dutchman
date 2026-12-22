@@ -8,6 +8,7 @@
 /// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
 pub use dutchman_launcher::BUILD_VERSION;
 
+pub mod addins;
 pub mod anon;
 pub mod batch;
 pub mod batch_report;
@@ -28,6 +29,7 @@ pub mod json;
 pub mod link;
 pub mod mark;
 pub mod mcp;
+pub mod numeric_options;
 pub mod onshape;
 pub mod preflight;
 pub mod present;
@@ -191,8 +193,8 @@ pub struct ConvertOptions {
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     #[arg(verbatim_doc_comment)]
     pub part_positions: dutchman_core::PartPositions,
-    /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by free memory.
-    #[arg(long, value_name = "N", default_value_t = 0)]
+    /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by available CPU cores and free memory.
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::threads, long, value_name = "N", default_value_t = 0)]
     #[arg(verbatim_doc_comment)]
     pub threads: usize,
     /// Append an anonymous live diagnostic log, including progress while a conversion runs.
@@ -271,7 +273,7 @@ pub struct ConvertOptions {
     #[arg(verbatim_doc_comment)]
     pub verify: bool,
     /// Seconds FreeCAD may run before it is killed.
-    #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::freecad_timeout, long, value_name = "SECONDS", default_value_t = 300)]
     #[arg(verbatim_doc_comment)]
     pub freecad_timeout: u64,
     /// Replace an existing output file. Without it a conversion never replaces a file: when the
@@ -284,7 +286,7 @@ pub struct ConvertOptions {
     #[arg(verbatim_doc_comment)]
     pub no_clobber: bool,
     /// Seconds each SolidCraft check may run before the history is written unverified.
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::verify_timeout, long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
     #[arg(verbatim_doc_comment)]
     pub verify_timeout: u64,
     /// Rotate the design so its +Y axis becomes SolidCraft's +Z axis, whatever its source says.
@@ -863,6 +865,17 @@ pub fn write_file(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<P
     dutchman_core::safe_output::write_new(path, bytes, replace)
 }
 
+/// Refuse a destination that names the source, including aliases through symlinks.
+pub fn check_output_is_not_input(input: &Path, output: &Path) -> Result<(), String> {
+    if dutchman_core::safe_output::same_file(input, output) {
+        return Err(format!(
+            "output {} is the input file; the input will not be overwritten; choose another output path",
+            output.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Convert with the shared memory policy, prepared writer, and estimate/choice report fields.
 pub fn convert_options_with_progress(
     input: &Path,
@@ -877,6 +890,20 @@ pub fn convert_options_with_progress(
     })
 }
 
+/// Describe a dangling input link without replacing the user's spelling of its path.
+pub(crate) fn missing_link(input: &Path) -> Option<String> {
+    let target = std::fs::read_link(input).ok()?;
+    let error = std::fs::metadata(input).err()?;
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    Some(format!(
+        "symbolic link {} points to missing target {}; restore the target or choose another input",
+        input.display(),
+        target.display()
+    ))
+}
+
 pub(crate) fn convert_options_with_observer(
     input: &Path,
     output: &Path,
@@ -886,6 +913,12 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if let Err(message) = check_output_is_not_input(input, output) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
+    if let Some(message) = missing_link(input) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
@@ -946,7 +979,24 @@ fn convert_prepared(
         .and_then(|report| report.refused_command().cloned());
     let mut report = match converted {
         Ok(report) => convert_success(input, output, &report),
-        Err(err) => json::error(json::CONVERT, json::input(input), &err),
+        Err(err) => {
+            let missing_folder = output.parent().filter(|parent| {
+                !parent.as_os_str().is_empty()
+                    && matches!(parent.try_exists(), Ok(false))
+                    && matches!(&err, dutchman_core::Error::Io { path, source }
+                        if path == output && source.kind() == std::io::ErrorKind::NotFound)
+            });
+            let mut report = json::error(json::CONVERT, json::input(input), &err);
+            if let Some(folder) = missing_folder {
+                if let Some(message) = report.pointer_mut("/error/message") {
+                    *message = Value::String(format!(
+                        "output folder {} does not exist; Dutchman does not create it. Create the folder and try again.",
+                        folder.display()
+                    ));
+                }
+            }
+            report
+        }
     };
     if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
         write_replay_script(output, replace, refused, &mut report);

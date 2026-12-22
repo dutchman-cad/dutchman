@@ -106,6 +106,19 @@ pub(super) fn decode(bytes: &[u8]) -> ResultModel {
     ResultModel { model, report }
 }
 
+// Admission checks for typed operations exercise the codec boundary directly:
+// the established public fallback deliberately refuses thin-wall conversion.
+pub(super) fn decode_codec(bytes: &[u8]) -> ResultModel {
+    let mut report = crate::Report::default();
+    let model = crate::read_onshape_codec(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut report,
+    )
+    .unwrap();
+    ResultModel { model, report }
+}
+
 pub(super) fn wire(result: &ResultModel) -> Value {
     let mut wire = crate::ir_wire::to_value(result.ir()).unwrap();
     wire["model"]["features"]
@@ -540,6 +553,27 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                         .remove("modeled");
                 }
                 _ => panic!("unknown synthetic case"),
+            }
+        });
+        // Each rollback response states the plate present before drilling.
+        // Final STEP geometry alone cannot witness a hole's historical input.
+        let bytes = members(&bytes, |members| {
+            members.insert(
+                "partstudios/studio/bodydetails/index.json".into(),
+                serde_json::to_vec(&json!([0, 1, 2, 3, 4, 5])).unwrap(),
+            );
+            for index in 0..=5 {
+                let bodies = if index < 2 {
+                    json!([])
+                } else {
+                    let mut body = super::rereview::body();
+                    body["faces"][0]["surface"]["origin"]["z"] = json!(-0.01);
+                    json!([body])
+                };
+                members.insert(
+                    format!("partstudios/studio/bodydetails/{index}.json"),
+                    serde_json::to_vec(&json!({"bodies":bodies})).unwrap(),
+                );
             }
         });
         let result = decode(&bytes);

@@ -23,9 +23,14 @@ use crate::share_scratch;
     about,
     verbatim_doc_comment,
     allow_external_subcommands = true,
+    term_width = 100,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
 )]
 struct Cli {
+    /// Append process, file, and network activity to this file.
+    #[arg(long, global = true)]
+    #[arg(verbatim_doc_comment)]
+    activity_log: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
     /// Print each loss note in full (the text reports cut them to their first sentence).
@@ -33,7 +38,7 @@ struct Cli {
     #[arg(verbatim_doc_comment)]
     verbose: bool,
     /// Hide conversion progress and the volunteer invitation after conversion results.
-    #[arg(long, global = true)]
+    #[arg(short = 'q', long, global = true)]
     #[arg(verbatim_doc_comment)]
     quiet: bool,
     /// Never prompt to switch presets; refuse a conversion that exceeds free memory.
@@ -99,6 +104,18 @@ enum Command {
         /// The design file, folder, or project ZIP to scan.
         #[arg(verbatim_doc_comment)]
         input: PathBuf,
+        /// Source-read and per-decode resource ceiling, in bytes.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        #[arg(verbatim_doc_comment)]
+        byte_limit: u64,
+        /// Cooperative work deadline, in milliseconds.
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::preflight_time_limit, long, default_value_t = 750)]
+        #[arg(verbatim_doc_comment)]
+        time_limit: u64,
+        /// Maximum observed feature count.
+        #[arg(long, default_value_t = 10_000)]
+        #[arg(verbatim_doc_comment)]
+        feature_limit: usize,
         /// Print one machine-readable result on stdout.
         #[arg(long)]
         #[arg(verbatim_doc_comment)]
@@ -153,15 +170,15 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// Maximum concurrent designs, capped by available CPUs.
-        #[arg(long)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long)]
         #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Total converter memory budget in MiB, shared across jobs.
-        #[arg(long, default_value_t = 8192)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_mb, long, default_value_t = 8192)]
         #[arg(verbatim_doc_comment)]
         memory_mb: u64,
         /// Longest one part may take.
-        #[arg(long, value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// Matching STEP for a project with one design; otherwise discovered beside each file.
@@ -179,9 +196,10 @@ enum Command {
         #[command(flatten)]
         options: ConvertOptions,
     },
-    /// Look into a conversion that went wrong, for the user's AI: reads the report saved beside
-    /// the design (or converts once), narrows a failure, writes one shareable summary.md and
-    /// asks once whether to send it to the Dutchman team.
+    /// Investigate a conversion problem and prepare a shareable summary.
+    ///
+    /// Read the report beside the design (or convert once), narrow the failure for your AI,
+    /// and write summary.md. Ask once whether to send it to the Dutchman team.
     #[command(verbatim_doc_comment)]
     Investigate {
         /// The design file the conversion was made from.
@@ -205,7 +223,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         fresh: bool,
         /// The longest narrowing a failed conversion may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Don't download the newest nightly and candidate builds to compare with.
@@ -213,7 +231,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         no_compare: bool,
         /// The longest one newer build may take to convert the design (default 30m).
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         compare_time_limit: Option<std::time::Duration>,
         /// Print one machine-readable result on stdout instead of the summary.
@@ -243,8 +261,9 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         json: bool,
     },
-    /// Find which parts of a large design fail, run slowly or take the memory, on this machine,
-    /// and write a ranked report that names parts by number only; nothing leaves the machine.
+    /// Find parts that fail, run slowly, or use the most memory.
+    ///
+    /// Write a ranked local report with part numbers only. Nothing leaves this machine.
     #[command(verbatim_doc_comment)]
     Diagnose {
         /// Matching STEP export; a same-name export beside the file is found automatically.
@@ -280,7 +299,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         make_report: Option<PathBuf>,
         /// With --narrow or --same-failure: the longest isolating or bisecting may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Fresh folder to write `diagnose/report.json`, `report.txt` and `local-key.json` in
@@ -289,12 +308,12 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// The longest one part may take: seconds, or a number with s, m or h.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// The most memory, in gigabytes, the converter may hold while it works on one part
         /// (default: four fifths of what is free).
-        #[arg(long, value_name = "GB")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_limit, long, value_name = "GB")]
         #[arg(verbatim_doc_comment)]
         memory_limit: Option<f64>,
         /// The project folder an assembly's part files are searched in when they are not at
@@ -318,6 +337,9 @@ enum Command {
     /// Convert designs again when their source files change, using the link records beside them.
     #[command(verbatim_doc_comment)]
     Sync(dutchman::sync::Command),
+    /// Install the export add-ins that run inside Fusion and Inventor.
+    #[command(verbatim_doc_comment)]
+    Addin(dutchman::addins::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -409,16 +431,16 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out_dir: Option<PathBuf>,
         /// How many files to convert at once (default: the machine's cores, at most 8).
-        #[arg(long, value_name = "N")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long, value_name = "N")]
         #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Seconds one file may take before it is stopped and reported as failed.
-        #[arg(long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::timeout, long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
         #[arg(verbatim_doc_comment)]
         timeout: u64,
         /// Megabytes of memory one file may hold before it is stopped and reported as failed
         /// (0: no limit).
-        #[arg(long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_memory, long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
         #[arg(verbatim_doc_comment)]
         max_memory: u64,
         /// Record each file's result in FILE as it finishes; files already recorded there,
@@ -483,8 +505,9 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         board: Option<String>,
     },
-    /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
-    /// each feature, without converting or writing anything.
+    /// List bodies, features, parameters, and what can convert.
+    ///
+    /// Read the native CAD file without converting or writing anything.
     #[command(verbatim_doc_comment)]
     Contents {
         /// The native design file to read.
@@ -642,12 +665,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     let cli_args = args.clone();
     solidcraft_version_alias(&mut args);
     json_after_command(&mut args);
-    if let Some((index, arg)) = args
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
-    {
+    if let Some((index, arg)) = args.iter().enumerate().skip(1).find(|(_, arg)| {
+        *arg != "--verbose" && *arg != "--quiet" && *arg != "-q" && *arg != "--yes"
+    }) {
         let name = arg.to_str().unwrap_or("");
         let builtin = Cli::command()
             .get_subcommands()
@@ -702,6 +722,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         Ok(cli) => cli,
         Err(err) => err.exit(),
     };
+    if let Some(path) = cli.activity_log.clone() {
+        dutchman_core::activity::set_default(path);
+    }
     let verbose = cli.verbose;
     let quiet = cli.quiet;
     let yes = cli.yes;
@@ -780,7 +803,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
-                println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
+                println!(
+                    "Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv."
+                );
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -790,10 +815,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         },
         Command::Preflight {
             input,
+            byte_limit,
+            time_limit,
+            feature_limit,
             json: as_json,
         } => {
-            let forecast =
-                dutchman::preflight::preflight(&input, dutchman_core::preflight::Budget::default());
+            let forecast = dutchman::preflight::preflight(
+                &input,
+                dutchman_core::preflight::Budget {
+                    max_bytes: byte_limit,
+                    max_time: std::time::Duration::from_millis(time_limit),
+                    max_features: feature_limit,
+                },
+            );
             let scan = &forecast.scan;
             if as_json {
                 println!("{}", json::preflight(&forecast));
@@ -965,6 +999,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             json: as_json,
             options,
         } => {
+            if !quiet && !as_json {
+                let verification = options
+                    .solidcraft
+                    .as_ref()
+                    .map_or(dutchman_solidcraft::Verification::Auto, |path| {
+                        dutchman_solidcraft::Verification::With(path.clone())
+                    });
+                if let Ok(cli) = dutchman_solidcraft::find_cli(&verification) {
+                    if let Some(id) = dutchman_solidcraft::flatpak_app_of(&cli) {
+                        eprintln!("dutchman: SolidCraft Flatpak ({id})");
+                    }
+                }
+            }
             let out = out.unwrap_or_else(|| dutchman::doctor::default_output(&input));
             let mut settings = dutchman::doctor::Settings {
                 jobs,
@@ -1146,6 +1193,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Addin(command) => match dutchman::addins::run(&command) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Command::Sync(command) => match dutchman::sync::run(&command) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,
@@ -1237,6 +1292,16 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             } else {
                 input.clone()
             };
+            if let Some(output) = explicit.as_ref() {
+                if let Err(message) = dutchman::check_output_is_not_input(&input, output) {
+                    if json {
+                        print_json(&json::failure(json::CONVERT, json::input(&input), &message));
+                    } else {
+                        eprintln!("dutchman: {message}");
+                    }
+                    return ExitCode::from(2);
+                }
+            }
             options.replace |= force;
             options.part = part.map(|number| dutchman_core::PartSelection {
                 number,
@@ -1261,11 +1326,20 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
+            if input.is_dir() {
+                eprintln!(
+                    "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
+                    input.display()
+                );
+            }
             if input.is_dir()
                 || (batch::extension_of(&input) == "zip"
                     && !dutchman_core::module::zip_is_board(&input))
             {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
+                if let Err(code) = check_output_folder(&out_dir, batch::SCHEMA, &input, json) {
+                    return code;
+                }
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
                     Err(err) => {
@@ -1318,7 +1392,6 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 }
                 return exit(&report);
             }
-            let derived = explicit.is_none();
             if options.to == dutchman::OutputFormat::Dxf {
                 let output = explicit.unwrap_or_else(|| {
                     default_input
@@ -1327,6 +1400,16 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         .unwrap_or(Path::new("."))
                         .to_path_buf()
                 });
+                // DXF accepts either a folder or a file; probe the containing
+                // folder for file outputs, including an existing selected page.
+                let folder = if output.is_dir() {
+                    output.as_path()
+                } else {
+                    output.parent().unwrap_or(Path::new("."))
+                };
+                if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
+                    return code;
+                }
                 let report = dutchman::dxf::convert_with_diagnostics(
                     &input,
                     &output,
@@ -1381,22 +1464,26 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         options.output_extension()
                     })
             });
+            let folder = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
+                return code;
+            }
             let requested = output.clone();
-            if derived
-                && (input == output
-                    || std::fs::canonicalize(&input)
-                        .ok()
-                        .zip(std::fs::canonicalize(&output).ok())
-                        .is_some_and(|(input, output)| input == output))
-            {
-                eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
+            if let Err(message) = dutchman::check_output_is_not_input(&input, &output) {
+                eprintln!("dutchman: {message}");
                 return ExitCode::from(2);
             }
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
             if !json && output != requested {
                 eprintln!(
-                    "dutchman: {}",
-                    dutchman::mark::numbered_note(&requested, &output)
+                    "dutchman: {}. {} was left untouched; to replace it, run again with --force, or write elsewhere with -o PATH",
+                    dutchman::mark::numbered_note(&requested, &output),
+                    requested
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                 );
             }
             if !json {
@@ -1439,12 +1526,21 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             log,
             json,
         } => {
+            let _resume = share_scratch::BatchResume::new(journal.as_deref());
             let out_dir = out_dir.unwrap_or_else(|| {
                 inputs
                     .first()
                     .map(|input| batch::default_output(input))
                     .unwrap_or_else(|| PathBuf::from("SolidCraft"))
             });
+            if let Err(code) = check_output_folder(
+                &out_dir,
+                batch::SCHEMA,
+                inputs.first().map_or(Path::new("."), PathBuf::as_path),
+                json,
+            ) {
+                return code;
+            }
             warn_missing_inputs(&inputs);
             let preview = batch::plan(&inputs, &out_dir);
             if !json && !quiet {
@@ -1537,7 +1633,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             match written {
                 Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
                 Ok(_) => {}
-                Err(err) => eprintln!("dutchman: cannot write {}: {err}", log.display()),
+                Err(err) => log_failure(&log, &err),
             }
             if let Some(request) = anon {
                 let written =
@@ -1586,7 +1682,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// Recognise files, folders and known CAD suffixes for the conversion shorthand.
+/// Recognize files, folders and known CAD suffixes for the conversion shorthand.
 fn is_input(path: &Path) -> bool {
     path.is_file() || path.is_dir() || Format::from_path(path).is_some()
 }
@@ -1770,6 +1866,11 @@ fn diagnose(
     };
     let show = !as_json && !quiet;
     let on_event = move |event: Event| {
+        // A failed read is an error, not progress: --quiet keeps it on stderr.
+        if matches!(event, Event::ReadFailed { .. }) && !as_json {
+            eprintln!("dutchman: the design could not be read");
+            return;
+        }
         if !show {
             return;
         }
@@ -1780,9 +1881,7 @@ fn diagnose(
                 if parts == 1 { "" } else { "s" },
                 dutchman_core::elapsed(ms / 1000)
             ),
-            Event::ReadFailed { .. } => {
-                eprintln!("dutchman: the design could not be read")
-            }
+            Event::ReadFailed { .. } => {}
             Event::Part {
                 done,
                 total,
@@ -1854,13 +1953,16 @@ fn memory_cli(input: &Path, options: &ConvertOptions, as_json: bool, quiet: bool
     match check {
         MemoryCheck::Ok(estimate) => {
             if let Some(estimate) = estimate {
-                println!("Estimate: {}", choices::estimate_text_with_bands(estimate));
+                println!(
+                    "Estimate: {}",
+                    choices::conversion_estimate_text(input, options, estimate)
+                );
             }
         }
         MemoryCheck::TooBig { conversion, .. } => {
             println!(
                 "Estimate: {}",
-                choices::estimate_text_with_bands(conversion)
+                choices::conversion_estimate_text(input, options, conversion)
             );
             if let Some(message) = check.warning() {
                 eprintln!("dutchman: {message}");
@@ -1983,6 +2085,58 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn log_failure(path: &Path, error: &std::io::Error) {
+    eprintln!("dutchman: cannot write {}: {error}", path.display());
+}
+
+// Probe the nearest existing ancestor without creating the requested folder. Checking
+// permissions as well also respects a read-only folder when running with elevated rights.
+fn check_output_folder(
+    folder: &Path,
+    schema: &str,
+    input: &Path,
+    as_json: bool,
+) -> Result<(), ExitCode> {
+    let result = (|| -> std::io::Result<()> {
+        let mut existing = folder;
+        loop {
+            if existing.as_os_str().is_empty() {
+                existing = Path::new(".");
+            }
+            match std::fs::metadata(existing) {
+                Ok(_metadata) => {
+                    #[cfg(unix)]
+                    if _metadata.permissions().readonly() {
+                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    let probe = tempfile::Builder::new()
+                        .prefix(".dutchman-write-check-")
+                        .tempfile_in(existing)?;
+                    probe.close()?;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    existing = existing.parent().unwrap_or(Path::new("."));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    if let Err(error) = result {
+        let message = format!(
+            "cannot write to output folder {}: {error}; choose a writable output folder or enable write access to this folder or volume",
+            folder.display()
+        );
+        if as_json {
+            print_json(&json::failure(schema, json::input(input), &message));
+        } else {
+            eprintln!("dutchman: {message}");
+        }
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
 fn convert(
     input: &Path,
     output: &Path,
@@ -2014,7 +2168,7 @@ fn convert(
             share_scratch::exit(2);
         });
     }
-    let report = dutchman::convert_options_with_progress(
+    let mut report = dutchman::convert_options_with_progress(
         input,
         output,
         options,
@@ -2023,10 +2177,22 @@ fn convert(
         &|event| progress.report(input, event),
     );
     progress.finish();
+    // Clarify the existing filename errors without introducing stream conversion.
+    let kind = report.pointer("/error/kind").and_then(Value::as_str);
+    let message = if output == Path::new("-") && kind == Some("wrong_output_extension") {
+        Some("Writing a design to stdout with '-' is not supported yet. Choose an output file such as design.sc instead.")
+    } else if input == Path::new("-") && kind == Some("unknown_format") {
+        Some("Reading a design from stdin with '-' is not supported yet. Save it to a file with its original extension and pass that path instead.")
+    } else {
+        None
+    };
+    if let (Some(message), Some(field)) = (message, report.pointer_mut("/error/message")) {
+        *field = Value::String(message.to_owned());
+    }
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
-            eprintln!("dutchman: cannot write {}: {err}", log.display());
+            log_failure(log, &err);
         }
     }
     if let Some(request) = anon {
@@ -2083,7 +2249,7 @@ fn convert(
             eprintln!("Developer details ({developer_count})");
         }
     }
-    if !as_json && !quiet {
+    if !as_json && !quiet && message.is_none() {
         if let Some(pitch) = json::fixtures_pitch([&report]) {
             println!("{pitch}");
         }
@@ -2108,7 +2274,17 @@ fn inspect(
             if as_json {
                 print_json(&json::error(json::INSPECT, json::input(input), &err));
             } else {
-                eprintln!("dutchman: {err}");
+                match &err {
+                    dutchman_core::Error::NotSupportedYet { format } => eprintln!(
+                        "dutchman: {}: not supported yet. {err} See `dutchman formats` or docs/formats.md for supported formats.",
+                        format.name()
+                    ),
+                    dutchman_core::Error::UnknownFormat { .. } => eprintln!(
+                        "dutchman: {}: this file type is not supported yet. See `dutchman formats` or docs/formats.md for supported formats.",
+                        input.display()
+                    ),
+                    _ => eprintln!("dutchman: {err}"),
+                }
             }
             return ExitCode::FAILURE;
         }
@@ -2265,6 +2441,9 @@ fn memory_refusal(report: &Value) -> bool {
 
 /// Puts a folder run's activity log, when it is recorded, next to its `dutchman.log`.
 fn activity_next_to(log: Option<&std::path::Path>, out_dir: &std::path::Path) {
+    if std::env::var(dutchman_core::activity::FLAG).as_deref() != Ok("1") {
+        return;
+    }
     let folder = log.map_or(out_dir, |log| {
         log.parent().unwrap_or(std::path::Path::new(""))
     });
@@ -2358,7 +2537,9 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2375,7 +2556,9 @@ fn onshape_logout() -> ExitCode {
         Ok(()) => {
             println!("Saved Onshape keys removed.");
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2428,6 +2611,149 @@ mod output_tests {
     use super::*;
 
     #[test]
+    fn disk_full_during_convert_and_convert_all_design_writes() {
+        use dutchman_core::safe_output::with_write_failure;
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let writer = dutchman_solidcraft::SolidCraftWriter::default();
+        for batch in [false, true] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join("design.sc");
+                if existing {
+                    std::fs::write(&output, b"previous design").unwrap();
+                }
+                let report = with_write_failure(&output, 17, || {
+                    if batch {
+                        dutchman::batch::convert_job(
+                            &dutchman::batch::Job {
+                                checked_output: None,
+                                project_files: None,
+                                fallback: None,
+                                input: input.clone(),
+                                output: output.clone(),
+                                planned_output: None,
+                                replace: existing,
+                                requested: None,
+                                search: dutchman::PartSearch::default(),
+                            },
+                            &writer,
+                        )
+                    } else {
+                        dutchman::convert(
+                            &input,
+                            &output,
+                            &writer,
+                            existing,
+                            &dutchman::PartSearch::default(),
+                        )
+                    }
+                });
+                let message = report
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap();
+                assert!(message.contains("is full; free up space"), "{report}");
+                assert!(message.contains(&*output.to_string_lossy()), "{report}");
+                assert_eq!(exit(&report), ExitCode::FAILURE);
+                if batch {
+                    assert_eq!(
+                        exit(&serde_json::json!({"ok": false, "results": [report]})),
+                        ExitCode::FAILURE
+                    );
+                }
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous design");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_and_convert_all_report_writes() {
+        for name in ["convert.log", dutchman::batch::LOG_NAME] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join(name);
+                if existing {
+                    std::fs::write(&output, b"previous report").unwrap();
+                }
+                let error = dutchman_core::safe_output::with_write_failure(&output, 7, || {
+                    dutchman::write_file(&output, b"a complete conversion report", existing)
+                })
+                .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                assert!(error.to_string().contains("disk is full"));
+                assert!(error.to_string().contains(&*output.to_string_lossy()));
+                log_failure(&output, &error);
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous report");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_log_preserves_conversion_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let output = dir.path().join("design.sc");
+        let log = dir.path().join("convert.log");
+        let options = ConvertOptions {
+            no_memory_check: true,
+            no_verify: true,
+            no_link_record: true,
+            ..ConvertOptions::default()
+        };
+        let baseline = convert(
+            &input,
+            &dir.path().join("baseline.sc"),
+            &options,
+            false,
+            None,
+            None,
+            Output {
+                json: false,
+                verbose: false,
+                quiet: true,
+            },
+        );
+        let code = dutchman_core::safe_output::with_write_failure(&log, 7, || {
+            convert(
+                &input,
+                &output,
+                &options,
+                false,
+                Some(&log),
+                None,
+                Output {
+                    json: false,
+                    verbose: false,
+                    quiet: true,
+                },
+            )
+        });
+        assert_eq!(baseline, ExitCode::SUCCESS);
+        assert_eq!(code, baseline);
+        assert!(output.exists());
+        assert!(!log.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn memory_limit_rejects_unrepresentable_gigabytes() {
         for gb in [0.0, -1.0, 1e-12, f64::MAX, f64::INFINITY, f64::NAN] {
             let error = diagnose_settings(None, Some(gb), ConvertOptions::default())
@@ -2440,6 +2766,71 @@ mod output_tests {
         // A ceiling above installed RAM does not reserve or allocate that memory.
         let settings = diagnose_settings(None, Some(1e10), ConvertOptions::default()).unwrap();
         assert_eq!(settings.memory_limit, Some(10_000_000_000_000_000_000));
+    }
+
+    #[test]
+    fn subcommand_help_preserves_option_descriptions() {
+        fn normalized(text: &str) -> String {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn check(command: &mut clap::Command) {
+            for long in [false, true] {
+                let help = if long {
+                    command.render_long_help()
+                } else {
+                    command.render_help()
+                }
+                .to_string();
+                let help = normalized(&help);
+                for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                    let description = if long {
+                        arg.get_long_help().or_else(|| arg.get_help())
+                    } else {
+                        arg.get_help()
+                    };
+                    if let Some(description) = description {
+                        let description = normalized(&description.to_string());
+                        assert!(
+                            help.contains(&description),
+                            "{}: description for {} was cut off: {description}\n{help}",
+                            command.get_name(),
+                            arg.get_id(),
+                        );
+                    }
+                }
+            }
+            for subcommand in command.get_subcommands_mut() {
+                // Pilot prints its own, separately versioned help.
+                if subcommand.get_name() != "pilot" {
+                    check(subcommand);
+                }
+            }
+        }
+
+        let mut command = Cli::command();
+        command.build();
+        check(&mut command);
+    }
+
+    #[test]
+    fn thread_boundaries_parse_on_all_conversion_commands() {
+        let huge = usize::MAX.to_string();
+        let overflow = format!("{huge}0");
+        for command in ["convert", "convert-all", "watch"] {
+            let base = match command {
+                "convert" => vec!["dutchman", command, "in.f3d", "out.sc"],
+                _ => vec!["dutchman", command, "input", "--out-dir", "output"],
+            };
+            for value in ["0", "1", huge.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_ok(), "{command}: {value}");
+            }
+            for value in ["many", "1.5", "-1", overflow.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_err(), "{command}: {value}");
+            }
+        }
     }
 
     #[test]
@@ -2553,6 +2944,7 @@ mod output_tests {
             for version in [
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
+                "0.66.0", "0.67.0", "0.68.0", "0.69.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3088,6 +3480,220 @@ mod command_line_docs_tests {
             flags("`--out-dir` --out --removed=FILE [-o FILE] -V -- -1"),
             BTreeSet::from_iter(["--out-dir", "--out", "--removed", "-o", "-V"].map(str::to_owned))
         );
+    }
+}
+
+#[cfg(test)]
+mod activity_option_tests {
+    use super::*;
+
+    #[test]
+    fn activity_log_selects_a_file() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "synthetic.step",
+            "--activity-log",
+            "run-activity.log",
+        ])
+        .unwrap();
+        assert_eq!(cli.activity_log, Some(PathBuf::from("run-activity.log")));
+    }
+}
+
+#[cfg(test)]
+mod partial_body_exit_tests {
+    #[test]
+    fn omitted_bodies_return_exit_code_three() {
+        for code in ["body.check-failed", "body.voids-not-closed"] {
+            let mut report = dutchman_core::Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Dropped,
+                "body Synthetic in part Synthetic",
+                code,
+                "left out; not supported yet",
+            );
+            report.set_outcome(dutchman_core::Outcome {
+                mode: dutchman_core::Mode::Import,
+                check: dutchman_core::Check::Verified,
+                features: vec![],
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(dutchman_core::Check::Partial(_))
+            ));
+            assert_partial(&report, "1 solid is left out; the report names it.");
+        }
+    }
+
+    /// The report a person gets: not `ok`, partial, with a reason, and exit code 3.
+    fn assert_partial(report: &dutchman_core::Report, message: &str) {
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), report);
+        let mut json = serde_json::Value::Object(fields);
+        crate::json::ensure_reason(&mut json);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["verification"]["status"], "partial");
+        assert_eq!(json["verification"]["reason"], message);
+        assert_eq!(json["missing_geometry"]["message"], message);
+        assert_eq!(json["reason"]["code"], "missing_geometry");
+        assert!(json.get("error").is_none());
+        assert!(crate::present::incomplete(&json));
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+    }
+
+    #[test]
+    fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
+        let part = dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            ..dutchman_core::MissingGeometry::default()
+        };
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            faces_missing: 5,
+            open_solids: 1,
+            ..part.clone()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // SolidCraft opens it whole after all.
+        report.record_missing_geometry(part);
+        let fields = crate::json::success("dutchman.convert/1", serde_json::json!({}), &report);
+        let json = serde_json::Value::Object(fields);
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["verification"]["status"], "verified");
+        assert!(json.get("missing_geometry").is_none());
+        assert_eq!(super::exit(&json), std::process::ExitCode::from(0));
+    }
+}
+
+#[cfg(test)]
+mod numeric_range_tests {
+    use super::*;
+
+    #[test]
+    fn onshape_resource_limits_accept_large_values_and_their_boundaries() {
+        for (option, accepted, rejected) in [
+            ("--min-interval", ["0", "601", "31536000"], "31536001"),
+            ("--max-calls", ["0", "1000001", "4294967295"], "4294967296"),
+        ] {
+            for value in accepted {
+                let cli = Cli::try_parse_from([
+                    "dutchman",
+                    "onshape",
+                    "fetch",
+                    "synthetic",
+                    option,
+                    value,
+                ])
+                .unwrap();
+                if let Command::Onshape {
+                    command: OnshapeCommand::Fetch(options),
+                } = cli.command
+                {
+                    // Prove the fetch-time validator accepts the CLI's full range too.
+                    assert!(crate::onshape::parse_min_interval(options.min_interval).is_ok());
+                } else {
+                    panic!("expected Onshape fetch options");
+                }
+            }
+            let error = Cli::try_parse_from([
+                "dutchman",
+                "onshape",
+                "fetch",
+                "synthetic",
+                option,
+                rejected,
+            ])
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(error.contains(option), "{error}");
+            assert!(error.contains("range"), "{error}");
+        }
+    }
+
+    #[test]
+    fn numeric_cli_options_enforce_ranges_and_accept_defaults() {
+        // Parses one value through the option's own declaration, as the command line does.
+        fn parse(arg: &clap::Arg, long: &str, value: &str) -> Result<(), String> {
+            clap::Command::new("check")
+                .arg(arg.clone())
+                .try_get_matches_from(["check".to_owned(), format!("--{long}={value}")])
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
+        fn check(command: clap::Command, mut path: Vec<String>) {
+            path.push(command.get_name().to_owned());
+            for arg in command.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                if !matches!(
+                    long,
+                    "jobs"
+                        | "threads"
+                        | "memory-mb"
+                        | "max-memory"
+                        | "memory-limit"
+                        | "timeout"
+                        | "freecad-timeout"
+                        | "verify-timeout"
+                        | "interval"
+                        | "settle"
+                        | "max-calls"
+                        | "min-interval"
+                        | "max-upload"
+                        | "max-data"
+                        | "min-free"
+                        | "max-unzipped"
+                        | "keep"
+                        | "uploads"
+                        | "runs"
+                        | "time-limit"
+                        | "step-time-limit"
+                        | "compare-time-limit"
+                ) {
+                    continue;
+                }
+                // A zero preflight time limit stops the scan at its first check.
+                let zero_allowed = matches!(
+                    long,
+                    "threads" | "max-memory" | "settle" | "min-interval" | "max-calls"
+                ) || (long == "time-limit"
+                    && path.last().map(String::as_str) == Some("preflight"));
+                let mut values = vec!["-1", "NaN", "9999999999999999999999999999999999999999"];
+                if !zero_allowed {
+                    values.push("0");
+                }
+                for value in values {
+                    let error = parse(arg, long, value).unwrap_err();
+                    assert!(error.contains(long), "{path:?} {long}: {error}");
+                    assert!(error.contains("range"), "{path:?} {long}: {error}");
+                }
+                for default in arg.get_default_values() {
+                    let default = default.to_str().unwrap();
+                    assert!(parse(arg, long, default).is_ok(), "{long}");
+                }
+                if zero_allowed {
+                    assert!(parse(arg, long, "0").is_ok(), "{long}");
+                }
+            }
+            for subcommand in command.get_subcommands() {
+                check(subcommand.clone(), path.clone());
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        check(command, Vec::new());
     }
 }
 

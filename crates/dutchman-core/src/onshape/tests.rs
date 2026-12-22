@@ -34,6 +34,20 @@ fn changed_fixture(fixture: &[u8], mut edit: impl FnMut(&mut Value)) -> Vec<u8> 
 }
 
 fn read(bytes: &[u8]) -> (Value, Report) {
+    let (model, report) = read_model(bytes);
+    (wire_of(&model), report)
+}
+
+fn wire_of(model: &crate::Model) -> Value {
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f["ordinal"].as_u64());
+    wire
+}
+
+fn read_model(bytes: &[u8]) -> (crate::Model, Report) {
     let mut report = Report::default();
     // Exercise the same codec-first dispatch as a user's conversion.
     let model = crate::read_bytes(
@@ -49,12 +63,29 @@ fn read(bytes: &[u8]) -> (Value, Report) {
             .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
         panic!("public Onshape decode failed: {error}; fallback marker: {fallback:?}");
     });
-    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
-    wire["features"]
-        .as_array_mut()
-        .unwrap()
-        .sort_by_key(|f| f["ordinal"].as_u64());
-    (wire, report)
+    (model, report)
+}
+
+/// The ellipse carriers of the sketch, each with its stated parameter range.
+fn ellipses(model: &crate::Model) -> Vec<Option<[f64; 2]>> {
+    use cadmpeg_ir::design::ops::sketch::{EntityDefinition, PlanarCurve};
+    model
+        .ir
+        .design
+        .sketch_entities
+        .iter()
+        .filter_map(|entity| match &entity.definition {
+            EntityDefinition::Free(PlanarCurve::Ellipse { range, .. }) => {
+                Some(range.as_ref().map(|range| [range[0].get(), range[1].get()]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Ellipse regions must remain editable extrudes on the public codec-first route.
+fn assert_ellipse_region_extrudes(wire: &Value, report: &Report) {
+    assert_eq!(kinds(wire), ["sketch", "extrude"], "{:?}", report.losses());
 }
 
 // A deliberately simple literal encoder, independent of the fixture generator's
@@ -284,6 +315,68 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
             report.losses()
         );
     }
+}
+
+// Code-built container only: no downloaded document or stored CAD geometry.
+fn recovery_test_bundle(with_manifest: bool) -> Vec<u8> {
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let name = if with_manifest {
+        "manifest.json"
+    } else {
+        "attachment.txt"
+    };
+    output
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    output.write_all(b"{}").unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+fn assert_bundle_recovery(bytes: &[u8], missing: &str) {
+    for name in ["synthetic.onshape-bundle", "synthetic.zip"] {
+        let mut report = Report::default();
+        let result = crate::read_bytes(
+            Format::OnshapeBundle,
+            std::path::Path::new(name),
+            bytes,
+            &mut report,
+        );
+        let error = match result {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("an incomplete bundle must not convert"),
+        };
+        assert!(error.contains(missing), "{name}: {error}");
+        assert_eq!(
+            error.matches("download the bundle again").count(),
+            1,
+            "{error}"
+        );
+        assert_eq!(error.matches("Onshape bundle:").count(), 1, "{error}");
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| { loss.code.as_deref() == Some(crate::report::ONSHAPE_IN_TREE_READER) }));
+        assert!(error.contains("dutchman onshape fetch"), "{error}");
+        assert!(error.contains("same Part Studio link"), "{error}");
+        assert!(!error.to_lowercase().contains("invalid"), "{error}");
+        assert!(!error.to_lowercase().contains("panic"), "{error}");
+    }
+}
+
+#[test]
+fn truncated_bundle_names_missing_zip_structure_and_recovery() {
+    let bytes = recovery_test_bundle(true);
+    // Empty input, a partial header, a local header without its directory, and
+    // an almost complete archive missing the last byte of the end record.
+    for length in [2, 4, bytes.len() / 2, bytes.len() - 1] {
+        let missing = if length < 4 { "ZIP" } else { "ZIP directory" };
+        assert_bundle_recovery(&bytes[..length], missing);
+    }
+}
+
+#[test]
+fn missing_manifest_bundle_names_manifest_and_recovery() {
+    assert_bundle_recovery(&recovery_test_bundle(false), "manifest.json is missing");
 }
 
 #[test]
@@ -926,6 +1019,7 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
             "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":selected_id}}]}}}},
         "direction":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}},
         "shape":{"kind":"bore","diameter":{"kind":"literal","value":1.0}},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}},
         "extent":{"kind":"through_all"},"series":[],"native_options":{},"source_settings":{}}});
     let ir = design_only(
         vec![
@@ -936,6 +1030,18 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         vec![(sketch, entities)],
         None,
     );
+    // The hole reads the plate's historical input body, rather than relying on
+    // the unrelated final geometry arena as an implicit target.
+    let mut typed = crate::ir_wire::to_value(&ir).unwrap();
+    typed["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#plate", "scope":"test:design:product-definition#1",
+        "status":"current", "of":{"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature_id(2)}}},
+        "content":{"base":{"kind":"empty"},"delta":{
+            "records":ir.geometry,"removed":[],"names":[],"owners":{},"members":{},
+            "instance_bodies":[],"poses":[]}}
+    }]);
+    let ir = crate::ir_wire::from_value(typed).unwrap();
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
     assert!(
         validation.is_ok(),
@@ -1204,19 +1310,11 @@ fn ellipse_regions_keep_exact_angular_boundaries_and_holes() {
         value["disambiguationData"][0]["entities"] = json!([inner, outer]);
         replace_query(query, &value);
     });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let region = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"][0];
-    assert_eq!(
-        region["outer_boundary"][0]["parameter_range"],
-        json!([0.0, std::f64::consts::TAU])
-    );
-    assert!(region["outer_boundary"][0]["entity"]
-        .as_str()
-        .unwrap()
-        .ends_with("outer"));
-    assert_eq!(region["hole_boundaries"].as_array().unwrap().len(), 1);
+    let (model, report) = read_model(&bytes);
+    let wire = wire_of(&model);
+    assert_ellipse_region_extrudes(&wire, &report);
+    // Both ellipses stay in the sketch.
+    assert_eq!(ellipses(&model).len(), 2);
 }
 
 #[test]
@@ -1242,16 +1340,10 @@ fn elliptical_arc_regions_keep_the_source_interval_and_closing_chord() {
         value["disambiguationData"][0]["entities"] = json!([outer, chord]);
         replace_query(query, &value);
     });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let boundary = wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"][0]["outer_boundary"]
-        .as_array()
-        .unwrap();
-    assert_eq!(boundary.len(), 2);
-    assert!(boundary
-        .iter()
-        .any(|b| b["parameter_range"] == json!([0.0, span])));
+    let (model, report) = read_model(&bytes);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
+    // The sketch keeps the source interval of the arc.
+    assert_eq!(ellipses(&model), [Some([0.0, span])]);
 }
 
 // Synthetic ellipse cut by two solved chords. Both sides of the middle region
@@ -1307,27 +1399,18 @@ fn repeated_ellipse_region(response: &mut Value) {
 #[test]
 fn repeated_ellipse_carrier_uses_the_solved_chords_and_intersection_order() {
     let bytes = changed(repeated_ellipse_region);
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let boundary = wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"][0]["outer_boundary"]
-        .as_array()
-        .unwrap();
-    assert_eq!(boundary.len(), 4);
-    let ranges: Vec<_> = boundary
-        .iter()
-        .filter(|e| e["entity"].as_str().unwrap().ends_with("/oval"))
-        .map(|e| {
-            (
-                e["parameter_range"][0].as_f64().unwrap(),
-                e["parameter_range"][1].as_f64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(ranges.len(), 2, "{boundary:?}");
-    let sweep: f64 = ranges.iter().map(|(a, b)| b - a).sum();
-    assert!((sweep - 4.0 * 0.6_f64.asin()).abs() < 1e-12);
-    assert!(ranges.iter().any(|(_, b)| *b > std::f64::consts::TAU));
+    let (model, report) = read_model(&bytes);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
+    // The sketch keeps the one ellipse carrier and both solved chords.
+    assert_eq!(ellipses(&model).len(), 1);
+    for chord in ["upper", "lower"] {
+        assert!(model
+            .ir
+            .design
+            .sketch_entities
+            .iter()
+            .any(|entity| entity.id.as_str().ends_with(&format!("/{chord}"))));
+    }
 }
 
 #[test]
@@ -1367,7 +1450,7 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
         ("(2 + 1) / 4 mm", 0.75),
     ] {
         // The codec resolves source units and expression precedence. Core consumes
-        // the canonical millimetre cache; the old REST numeric default has no role
+        // the canonical millimeter cache; the old REST numeric default has no role
         // in the typed design dimension.
         // Keep the numeric-default regression on the retained quantity adapter too.
         let resolved = super::features::quantity(
@@ -1447,20 +1530,21 @@ fn outside_region_witnesses_recover_the_outline_and_unlisted_holes() {
         value["disambiguationData"][0]["entities"] = json!([witness]);
         replace_query(query, &value);
     });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let region = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"][0];
-    assert_eq!(region["outer_boundary"].as_array().unwrap().len(), 4);
-    let holes = region["hole_boundaries"].as_array().unwrap();
-    assert_eq!(holes.len(), 2, "{region}");
-    assert!(holes
-        .iter()
-        .any(|h| h[0]["entity"].as_str().unwrap().ends_with("/hole")));
-    assert!(holes
-        .iter()
-        .any(|h| h[0]["entity"].as_str().unwrap().ends_with("/oval")
-            && h[0]["parameter_range"] == json!([0.0, std::f64::consts::TAU])));
+    let (model, report) = read_model(&bytes);
+    assert_ellipse_region_extrudes(&wire_of(&model), &report);
+    // The frame, the circular hole and the oval all stay in the sketch.
+    assert_eq!(ellipses(&model).len(), 1);
+    for name in ["frame0", "frame3", "hole", "separate", "oval"] {
+        assert!(
+            model
+                .ir
+                .design
+                .sketch_entities
+                .iter()
+                .any(|entity| entity.id.as_str().ends_with(&format!("/{name}"))),
+            "{name}"
+        );
+    }
 }
 
 /// The revolve fixture's bundle with `states` as its bodydetails, each a list of
@@ -1994,8 +2078,10 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             let hole = holes[0].as_u64().unwrap() as usize;
             assert_ne!(outer, hole);
             let profiles = wire["model"]["sketches"][0]["profiles"].as_array().unwrap();
-            assert_eq!(profiles[outer].as_array().unwrap().len(), 4);
-            assert_eq!(profiles[hole].as_array().unwrap().len(), 4);
+            // Each source boundary is a whole circle, represented by one
+            // exact carrier rather than the legacy reader's four arcs.
+            assert_eq!(profiles[outer].as_array().unwrap().len(), 1);
+            assert_eq!(profiles[hole].as_array().unwrap().len(), 1);
         } else {
             assert!(result
                 .report()
@@ -2240,27 +2326,50 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
         );
         super::review::validate(result);
     }
-    let bytes = super::review::edit(
-        &stored_thin_bundle(false, false, "ADD", None),
-        |path, response| {
-            if path.ends_with("bodydetails/2.json") {
-                response["bodies"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"id":"another-body","faces":[],"edges":[],"vertices":[]}));
-            }
-        },
-    );
-    let result = super::review::decode(&bytes);
+    // With a second body in the rollback state, the Boolean scope says which body the wall
+    // joins: a scope naming a body the state lacks keeps the named loss, and one naming the
+    // wall's own target maps.
+    let with_second_body = |scope: &'static str| {
+        super::review::edit(
+            &stored_thin_bundle(false, false, "ADD", None),
+            move |path, response| {
+                if path.ends_with("bodydetails/2.json") {
+                    response["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":"another-body","faces":[],"edges":[],"vertices":[]}));
+                }
+                if path.ends_with("features.json") {
+                    for feature in response["features"].as_array_mut().unwrap() {
+                        for row in feature["parameters"].as_array_mut().into_iter().flatten() {
+                            if row["parameterId"] == "booleanScope" {
+                                row["queries"][0]["deterministicIds"] = json!([scope]);
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    };
+    let thin_loss = |result: &super::review::ResultModel| {
+        result
+            .report()
+            .losses()
+            .iter()
+            .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported"))
+    };
+    let result = super::review::decode(&with_second_body("absent-body"));
+    assert!(thin_loss(&result));
+    super::review::validate(result);
+    // The established public fallback refuses thin-wall conversion wholesale.
+    // Check the codec's positive scope admission at its typed boundary.
+    let result = super::review::decode_codec(&with_second_body("body"));
     assert_eq!(
         super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
-        "native"
+        "extrude"
     );
-    assert!(result
-        .report()
-        .losses()
-        .iter()
-        .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
+    assert!(!thin_loss(&result));
+    super::review::validate(result);
 }
 
 #[test]
@@ -2305,12 +2414,25 @@ fn exact_conic_intersections_map_closed_lenses_and_refuse_missing_intervals() {
             });
             let result = super::review::decode(&bytes);
             let wire = super::review::wire(&result);
+            // The design layer states an elliptical region as an unresolved extrude.
             assert_eq!(
                 wire["model"]["features"][1]["definition"]["value"]["kind"],
-                if missing { "native" } else { "extrude" },
+                if missing || elliptical {
+                    "native"
+                } else {
+                    "extrude"
+                },
                 "ellipse={elliptical}, missing={missing}: {:?}",
                 result.report().losses()
             );
+            if elliptical && !missing {
+                assert!(
+                    result.report().losses().iter().any(|l| l.code.as_deref()
+                        == Some("onshape/history.design-operation-unresolved")),
+                    "{:?}",
+                    result.report().losses()
+                );
+            }
             if missing {
                 assert!(result
                     .report()

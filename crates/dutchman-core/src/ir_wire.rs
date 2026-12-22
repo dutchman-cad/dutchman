@@ -110,7 +110,24 @@ fn onshape_history(document: &mut Value) {
     };
     for name in HISTORY_ARENAS {
         if let Some(rows) = namespace.get(name) {
-            model.insert(name.to_owned(), rows.clone());
+            let mut rows = rows.clone();
+            for row in rows.as_array_mut().into_iter().flatten() {
+                if let Some(fields) = row.as_object_mut() {
+                    if let Some(id) = fields.remove("dutchman_history_id") {
+                        fields.insert("id".into(), id);
+                    }
+                }
+            }
+            // Storage identities have a suffix; their ordering need not match the
+            // logical IDs (a whole curve must still precede its named arcs).
+            if let Some(rows) = rows.as_array_mut() {
+                rows.sort_by(|a, b| {
+                    a.get("id")
+                        .and_then(Value::as_str)
+                        .cmp(&b.get("id").and_then(Value::as_str))
+                });
+            }
+            model.insert(name.to_owned(), rows);
         }
     }
 }
@@ -126,8 +143,8 @@ pub(crate) const HISTORY_ARENAS: [&str; 7] = [
     "feature_result_topologies",
 ];
 
-/// The joint rows the assembly mappers read, from each scope the design layer states completely.
-/// A scope it cannot state completely contributes none.
+/// The joint rows the assembly mappers read, from each scope of the design layer. A joint that
+/// can't be read is a row that says why, so the report names every joint that isn't written.
 fn design_joints(document: &Value) -> Vec<Value> {
     let scopes: Vec<String> = document
         .pointer("/design/scopes")
@@ -140,16 +157,24 @@ fn design_joints(document: &Value) -> Vec<Value> {
     if scopes.is_empty() {
         return Vec::new();
     }
+    // Each definition is read once: a reading already covers all of its scopes.
+    let mut read_already = std::collections::BTreeSet::new();
+    use crate::ir_read::Fallback;
     let view = crate::ir_read::ReadView::from_document(document.clone());
     scopes
         .iter()
+        .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
             let read = crate::joints::read_for_export(&view, definition);
-            if read.source == crate::ir_read::Source::Design {
-                read.rows
-            } else {
-                Vec::new()
-            }
+            let reason = match read.fallback {
+                None => return read.rows,
+                Some(Fallback::MissingScope | Fallback::EmptyDesign) => return Vec::new(),
+                Some(Fallback::AmbiguousScope) => {
+                    "the design states this component's steps more than once".to_owned()
+                }
+                Some(Fallback::Incomplete(reason)) => reason,
+            };
+            crate::joints::unread(document, definition, &reason)
         })
         .collect()
 }
@@ -303,13 +328,18 @@ mod tests {
     #[test]
     fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {
         let mut document = serde_json::json!({
-            "model": {"features": [{"id": "step-snapshot"}], "sketches": []},
+            "model": {"features": [{"id": "step-snapshot"}], "sketches": [], "feature_input_topologies": [{"id":"projected-input"}]},
             "native": {"onshape": {
                 "features": [{"id": "studio-sketch", "ordinal": 0}],
-                "sketches": [{"id": "studio-profile"}]
+                "sketches": [{"id": "studio-profile"}],
+                "feature_input_topologies": []
             }}
         });
         onshape_history(&mut document);
+        assert_eq!(
+            document["model"]["feature_input_topologies"],
+            serde_json::json!([])
+        );
         assert_eq!(
             document["model"]["features"],
             document["native"]["onshape"]["features"]
@@ -318,6 +348,20 @@ mod tests {
             document["model"]["sketches"],
             document["native"]["onshape"]["sketches"]
         );
+    }
+
+    #[test]
+    fn native_storage_order_does_not_reorder_logical_history() {
+        for arena in HISTORY_ARENAS {
+            let mut document = serde_json::json!({"model": {}, "native":{"onshape":{}}});
+            document["native"]["onshape"][arena] = serde_json::json!([
+                {"id":"curve-arc-native-history", "dutchman_history_id":"curve-arc"},
+                {"id":"curve-native-history", "dutchman_history_id":"curve"}
+            ]);
+            onshape_history(&mut document);
+            assert_eq!(document["model"][arena][0]["id"], "curve");
+            assert_eq!(document["model"][arena][1]["id"], "curve-arc");
+        }
     }
 
     #[test]

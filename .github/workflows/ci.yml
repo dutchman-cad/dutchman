@@ -42,7 +42,8 @@ jobs:
   # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
   # flyer-light runners when the repository variable FLYER_LIGHT is 1, so they never wait in
   # GitHub's hosted queue; forks and bots always use GitHub's. Unset FLYER_LIGHT to send them
-  # back to GitHub.
+  # back to GitHub. fmt also uses flyer-light then, when it runs on our runners at all; without
+  # FLYER_LIGHT it goes back to flyer.
   # The daily run checks main against outside changes (runner images, SolidCraft releases).
   # When a push to main started a run for this same commit within the last day, that run
   # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
@@ -92,12 +93,13 @@ jobs:
       clippy_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'clippy') }}
       test_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'test') }}
       roundtrip_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'solidcraft-roundtrip') }}
+      wasm_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'wasm') }}
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
       pin: ${{ steps.diff.outputs.pin }}
       placements: ${{ steps.diff.outputs.placements }}
-      # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.88 build too,
+      # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.89 build too,
       # so a dependency that moves past the minimum Rust version is caught before it merges.
       lockfile: ${{ steps.diff.outputs.lockfile }}
       # A pull request that touches the plugin, its packaging or the cadmpeg pin also builds the
@@ -194,7 +196,7 @@ jobs:
           else
             echo "lockfile=false" >> "$GITHUB_OUTPUT"
           fi
-          if git diff --name-only "$BASE" HEAD | grep -qE '^(crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
+          if git diff --name-only "$BASE" HEAD | grep -qE '^(Cargo\.toml$|crates/dutchman-plugin(-measure)?/|scripts/(build-shipping-plugin|package-plugin)\.sh$|\.cargo/config\.toml$)' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
@@ -306,6 +308,8 @@ jobs:
       - name: Graphics for the window tests
         if: runner.environment == 'github-hosted'
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libegl1 > /dev/null
       - name: Capture GUI screenshots
@@ -334,7 +338,9 @@ jobs:
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fmt_passed != 'true'
-    runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
+    # fmt builds nothing, so it fits the small flyer-light runners and leaves flyer to builds.
+    # The light pair takes it whether or not a heavy place was handed out (a hosted slot is the last resort); a repo without it uses a heavy place, else GitHub's.
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the
@@ -351,7 +357,7 @@ jobs:
   release-notes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       # A partial checkout left in a reused clone survives actions/checkout: it clears the
       # setting only in a per-worktree file it then ignores, so most files stay missing.
@@ -366,7 +372,30 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           python-version: '3.x'
-      - run: python3 -m unittest discover -s scripts/tests -v
+      # No network inside, so a test that needs one fails here.
+      - name: Audit script tests offline with bounded waits
+        if: runner.environment == 'github-hosted'
+        run: sudo unshare --net -- bash scripts/test-scripts-offline.sh
+      # Our own runners give jobs no root; a user namespace cuts the network off there.
+      - name: Audit script tests offline with bounded waits (our runners)
+        if: runner.environment != 'github-hosted'
+        run: |
+          if unshare --user --map-current-user --net true 2>/dev/null; then
+            unshare --user --map-current-user --net -- bash scripts/test-scripts-offline.sh
+          else
+            echo "::notice::This runner cannot cut a job off the network; the tests run with bounded waits only."
+            bash scripts/test-scripts-offline.sh
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline
+          path: .lane/script-tests/*.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline-results
+          path: .lane/script-tests/results.txt
       - name: Check SolidCraft version gates
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -450,7 +479,9 @@ jobs:
   # dutchman-solidcraft turns on every input format plus FreeCAD, so the codecs are checked too.
   wasm:
     needs: changes
-    if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
+    # The merge queue checks the wasm builds too, so a change that only breaks them (an import
+    # used only by native code) stops before main.
+    if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || github.event_name == 'merge_group') && needs.changes.outputs.wasm_passed != 'true'
     # 'flyer-wasm' runners (provisioned with both wasm targets) when the picker finds a free flyer slot,
     # GitHub-hosted otherwise. A job never installs targets on a shared box, and rust-cache stays off
     # there (its cleanup of a runner's cargo bin directory once removed the shared rustup).
@@ -557,8 +588,8 @@ jobs:
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           export VERSION
-          # CI's workflow-wide RUSTFLAGS would replace the wasm size settings in .cargo/config.toml
-          # (opt-level z, fat LTO, stripped symbols); build exactly as release.yml does.
+          # Keep the target memory and stack flags from .cargo/config.toml;
+          # build with the shipping plugin profile, exactly as release.yml does.
           env -u RUSTFLAGS bash scripts/build-shipping-plugin.sh
       # Packaging leaves the component in place even when it exceeds its budget.
       - name: Report shipping component size
@@ -623,18 +654,13 @@ jobs:
       - run: wasm-tools --version
         if: runner.environment == 'self-hosted'
       - name: Build and package the plugin
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
-          cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
-          # The byte budget is for the release build; this one skips LTO.
-          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out
+          env -u RUSTFLAGS cargo build --profile plugin --locked --target wasm32-unknown-unknown -p dutchman-plugin
+          bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/plugin/dutchman_plugin.wasm" plugin-out
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm
-        run: cargo test --release --locked -p dutchman-plugin --features host-tests --test component fusion_designs_do_not_trap -- --nocapture
+        run: cargo test --release --locked -p dutchman-plugin --features host-tests --test all component::fusion_designs_do_not_trap -- --nocapture
 
   test:
     needs: changes
@@ -783,6 +809,8 @@ jobs:
     steps:
       - name: Install LLD
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
@@ -882,6 +910,8 @@ jobs:
           fi
       - name: Install LLD
         run: |
+          # The runner image's Microsoft package source can fail to update (403, unsigned); nothing here needs it.
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lld
       - uses: actions/checkout@v7
@@ -987,8 +1017,8 @@ jobs:
         with:
           shared-key: test-ubuntu-latest-debug
           save-if: false
-      - run: cargo test --locked -p dutchman --test readme
-      - run: cargo test --locked -p dutchman --test cli formats_markdown_matches_the_formats_page
+      - run: "cargo test --locked -p dutchman --test all readme::"
+      - run: cargo test --locked -p dutchman --test all cli::formats_markdown_matches_the_formats_page
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
   # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
@@ -1125,7 +1155,7 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # 'flyer-wasm' runners carry 1.88 beside their default stable; the job selects it with
+    # 'flyer-wasm' runners carry 1.89 beside their default stable; the job selects it with
     # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'msrv') && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
@@ -1151,14 +1181,14 @@ jobs:
         if: runner.environment != 'github-hosted'
         run: if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.89
         if: runner.environment == 'github-hosted'
-      - name: Use the runner's 1.88 toolchain
+      - name: Use the runner's 1.89 toolchain
         if: runner.environment == 'self-hosted'
         run: |
-          echo "RUSTUP_TOOLCHAIN=1.88" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=1.89" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
-          RUSTUP_TOOLCHAIN=1.88 bash scripts/ci-runner-toolchain.sh
+          RUSTUP_TOOLCHAIN=1.89 bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
@@ -1257,7 +1287,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.65); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.69); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -1283,7 +1313,9 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing --test drawing_rotation
+          for module in history assembly topological_edges drawing drawing_rotation; do
+            cargo test --locked -p dutchman-solidcraft --test all "${module}::"
+          done
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:
@@ -1321,6 +1353,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     needs: changes
     if: needs.changes.outputs.pin == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     uses: ./.github/workflows/pin-corpus.yml
@@ -1354,7 +1387,7 @@ jobs:
               "changes": True, "release-notes": True,
               "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
-              "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
+              "wasm": native or (code and event == "merge_group"), "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": code,
               "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
               "placements": full or outputs.get("placements") == "true",
