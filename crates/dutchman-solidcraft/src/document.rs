@@ -808,6 +808,7 @@ mod history_tests {
         History {
             split_names: Vec::new(),
             sketch_sources: Default::default(),
+            frames: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],

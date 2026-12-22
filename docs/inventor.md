@@ -273,6 +273,29 @@ It checks section order and two-section interpolation and provides exportable
 SolidCraft controls; it does not establish native end continuity or reproduce
 the reported Inventor volume discrepancy.
 
+**Lofts from a polygon to a circle.** Inventor matches a fraction of each polygon side to the
+same fraction of the circle's angle. SolidCraft has no setting for this and matches a true circle
+differently, so its loft between the same two sections has a slightly different volume: smaller
+for a square, for example.
+
+- The loft keeps the circle, and a note says its volume can differ slightly, while the check against
+  the original passes or cannot run.
+- When that check finds a different volume, so that the loft would come in as imported geometry,
+  Dutchman tries the circle section as a periodic spline, in its own sketch, through at least 32
+  equally spaced points with one at every corner's angle. It is kept only when the check then
+  passes. The circle sketch stays, but the loft no longer follows its diameter dimension; change
+  the spline sketch too.
+
+This applies to a solid loft with two sections and no rails, from a regular polygon to a circle
+centered on it in a parallel plane. Other polygons, such as a rectangle that is not a square,
+and circles off the center keep the circle without a note: which circle points Inventor matches
+their corners to is not established. Targets older than SolidCraft 0.60 keep the circle.
+
+The second try runs only when the whole history is rebuilt. A design with a later step that is
+not supported keeps the circle. A design's lofts of this kind are changed together. The second try
+has one time limit for all its work, as long as the limit for one evaluation. If it does not finish
+in that time, the circle stays and the report says so.
+
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
 
