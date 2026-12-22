@@ -3054,6 +3054,13 @@ records a typed option ignored because it has no effect on geometry: an
 extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
 
+When a hole's target body isn't stated and the source stores no bodies for that point in the
+history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an
+`Info` note with code `design-history/target-body-inferred` and the hole's name in `subject`.
+The schema is unchanged. The hole stops with a reason when the earlier steps leave several
+bodies, when one of them doesn't say whether it is active, or when another component builds a
+body.
+
 The `design-history/native-options-unread` diagnostic also reports unread native option
 maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
 Those rebuilt features require a successful geometry comparison with the original;

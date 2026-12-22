@@ -643,6 +643,110 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// Why a target stays unread in a design that can hold bodies of other components.
+pub(super) const OTHER_COMPONENTS: &str =
+    "its target body isn't stated in the file, and a body of another component could be the target";
+
+/// Whether all steps that can build a body belong to one component. A sketch or datum
+/// of another component builds none, so it does not hide whose the saved bodies are.
+pub(super) fn one_component_builds(plan: &Plan) -> bool {
+    let mut builders = plan.owners.iter().filter(|(id, _)| {
+        !matches!(
+            step_operation(id, plan).and_then(kind),
+            Some("sketch" | "datum")
+        )
+    });
+    let first = builders.next().map(|(_, owner)| owner);
+    builders.all(|(_, owner)| Some(owner) == first)
+}
+
+/// Whether a body of another component can exist beside the feature's own. The component that
+/// owns a step does not say whose body the step changes, so such a body can be its target.
+pub(super) fn other_components_may_build(plan: &Plan) -> bool {
+    plan.split_out || !one_component_builds(plan)
+}
+
+/// Whether the timeline alone proves one body before a feature whose source stores no input
+/// state. A stored state always decides over the timeline.
+pub(super) fn sole_body_without_state(feature: &str, plan: &Plan) -> bool {
+    let Some(position) = plan.positions.get(feature) else {
+        return false;
+    };
+    if other_components_may_build(plan)
+        || plan
+            .input_topologies
+            .iter()
+            .any(|state| text(state, "input_of") == Some(feature))
+    {
+        return false;
+    }
+    let Some(before) = stated_bodies(plan, Some(*position)) else {
+        return false;
+    };
+    if before.count != 1 {
+        return false;
+    }
+    // The saved bodies only contradict or confirm the timeline. They never say how many
+    // bodies an earlier step met.
+    match (plan.final_body_count, stated_bodies(plan, None)) {
+        (Some(saved), Some(all)) if saved > all.count => false,
+        (Some(1), _) | (Some(_), Some(_)) => true,
+        _ => !before.may_split,
+    }
+}
+
+/// The bodies that the steps of a timeline state.
+struct StatedBodies {
+    count: usize,
+    /// A join, cut, or hole can leave its one body in separate pieces.
+    may_split: bool,
+}
+
+/// The bodies that the steps before `end`, or all steps, state. `None` where a step's effect on
+/// the bodies is not known, or the source doesn't say whether the step is active.
+fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
+    let mut steps: Vec<_> = plan
+        .positions
+        .iter()
+        .filter(|(_, position)| end.is_none_or(|end| **position < end))
+        .collect();
+    steps.sort_by_key(|(_, position)| **position);
+    let mut bodies = StatedBodies {
+        count: 0,
+        may_split: false,
+    };
+    for (id, _) in steps {
+        let operation = step_operation(id, plan)?;
+        // Sketches and datums cannot add a body, suppressed or not.
+        if matches!(kind(operation), Some("sketch" | "datum")) {
+            continue;
+        }
+        if super::suppressed(plan.features.get(id)?).ok()?? {
+            continue;
+        }
+        match kind(operation)? {
+            "extrude" | "revolve" if operation.pointer("/value/profile").is_some() => {
+                let boolean = operation.pointer("/value/output/boolean")?;
+                match (kind(boolean)?, boolean.get("op").and_then(kind)) {
+                    ("new_body", _) => bodies.count = bodies.count.checked_add(1)?,
+                    ("apply", Some("join" | "cut" | "intersect")) if bodies.count == 1 => {
+                        bodies.may_split = true;
+                    }
+                    _ => return None,
+                }
+            }
+            "fillet" | "chamfer" if bodies.count == 1 => {}
+            "hole" if bodies.count == 1 => bodies.may_split = true,
+            _ => return None,
+        }
+    }
+    Some(bodies)
+}
+
+fn step_operation<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
+    plan.features.get(id)?.pointer("/definition/operation")
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -3568,5 +3672,83 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+}
+
+#[cfg(test)]
+mod timeline_body_tests {
+    use super::*;
+
+    fn step(operation: Value) -> Value {
+        json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":operation}})
+    }
+
+    fn extrude(boolean: Value) -> Value {
+        step(json!({"kind":"extrude","value":{"profile":{},"output":{"boolean":boolean}}}))
+    }
+
+    /// A plan of `earlier` steps and a hole after them, in one component.
+    fn plan(earlier: Vec<Value>) -> Plan {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+        let hole = step(json!({"kind":"hole","value":{}}));
+        let rows = earlier.into_iter().enumerate();
+        for (at, (id, row)) in rows
+            .map(|(at, row)| (format!("step{at}"), row))
+            .chain([("hole".to_owned(), hole)])
+            .enumerate()
+        {
+            plan.positions.insert(id.clone(), at);
+            plan.owners.insert(id.clone(), None);
+            plan.features.insert(id, row);
+        }
+        plan
+    }
+
+    fn block() -> Value {
+        extrude(json!({"kind":"new_body"}))
+    }
+
+    #[test]
+    fn a_stored_state_and_the_saved_bodies_decide_over_the_timeline() {
+        let mut one = plan(vec![block()]);
+        assert!(sole_body_without_state("hole", &one));
+        one.final_body_count = Some(2);
+        assert!(!sole_body_without_state("hole", &one));
+        one.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &one));
+        one.input_topologies = vec![json!({"input_of":"hole","bodies":["a","b"]})];
+        assert!(!sole_body_without_state("hole", &one));
+        assert!(!sole_body_without_state("hole", &plan(Vec::new())));
+        assert!(!sole_body_without_state(
+            "hole",
+            &plan(vec![block(), block()])
+        ));
+    }
+
+    #[test]
+    fn a_cut_that_may_split_the_body_needs_the_saved_count() {
+        let cut = extrude(json!({"kind":"apply","op":{"kind":"cut"}}));
+        let mut design = plan(vec![block(), cut]);
+        assert!(!sole_body_without_state("hole", &design));
+        design.final_body_count = Some(1);
+        assert!(sole_body_without_state("hole", &design));
+        design.final_body_count = Some(2);
+        assert!(!sole_body_without_state("hole", &design));
+        let round = step(json!({"kind":"fillet"}));
+        assert!(sole_body_without_state("hole", &plan(vec![block(), round])));
+    }
+
+    #[test]
+    fn an_unknown_step_or_a_part_cut_out_of_a_design_proves_nothing() {
+        let unknown = step(json!({"kind":"native"}));
+        assert!(!sole_body_without_state(
+            "hole",
+            &plan(vec![block(), unknown])
+        ));
+        let mut part = plan(vec![block()]);
+        part.split_out = true;
+        assert!(!sole_body_without_state("hole", &part));
     }
 }
