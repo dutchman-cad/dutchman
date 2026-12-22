@@ -1869,6 +1869,58 @@ fn map_checked_until(
             );
         }
     }
+    // A sole captured mirror result already has an identity, so it does not
+    // enter the missing-identity trial above. Its consumed tool still receives
+    // the same complete source check before we report it as confirmed.
+    if target_version >= crate::SolidCraftVersion::V0_60_0
+        && result.as_ref().is_ok_and(|history| {
+            history.stop.is_none()
+                && history.features.iter().any(|combine| {
+                    combine.get("type").and_then(Value::as_str) == Some("combine")
+                        && combine.get("keep_tools").and_then(Value::as_bool) == Some(false)
+                        && combine
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .is_some_and(|tools| {
+                                history.features.iter().any(|mirror| {
+                                    mirror.get("type").and_then(Value::as_str) == Some("mirror")
+                                        && mirror
+                                            .get("body_names")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|names| {
+                                                !names.is_empty()
+                                                    && names.iter().all(|name| tools.contains(name))
+                                            })
+                                })
+                            })
+                })
+                && matches!(
+                    check.fit(history, None, true, false),
+                    infer::Fit::Matches(_)
+                )
+        })
+        && !notes
+            .losses()
+            .iter()
+            .any(|loss| loss.detail == "The source body check confirmed the consumed tool bodies")
+    {
+        notes.push(
+            Severity::Info,
+            "history",
+            "The source body check confirmed the consumed tool bodies",
+        );
+    }
+    // Older engines ignore explicit import body names. Keeping a linked-root
+    // prefix beside that import would lose the namespace separating its bodies.
+    if target_version < crate::SolidCraftVersion::V0_60_0
+        && result.as_ref().is_ok_and(|history| {
+            history.stop.as_deref().is_some_and(|reason| {
+                reason.contains("multiple modeling timelines") || reason.contains("cross-root")
+            })
+        })
+    {
+        result = Err("partial history with independent roots needs SolidCraft 0.60 or newer to preserve imported body names; the original geometry is retained".to_owned());
+    }
     report.append(notes);
     let mut mapping = Mapping {
         notes: Report::default(),

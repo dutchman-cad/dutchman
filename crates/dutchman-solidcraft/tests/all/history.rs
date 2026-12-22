@@ -5261,7 +5261,6 @@ fn solidcraft_replays_curved_hole_entries_after_a_vertical_fillet_or_through_hol
 }
 
 #[test]
-#[ignore = "0.7-blocker #1939: a later hole on a curved face stops history"]
 fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = curved_hole_cli() else { return };
@@ -5309,7 +5308,13 @@ fn solidcraft_replays_a_later_curved_hole_after_signing_a_bottom_entry_axis() {
     for face in state["face_geometry"].as_array_mut().unwrap() {
         face["surface"]["origin"]["z"] = json!(10.0);
     }
-    let mut rim = state["edge_geometry"][4].clone();
+    let mut rim = state["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["edge"] == "test:curved-hole:edge#4")
+        .unwrap()
+        .clone();
     rim["edge"] = json!("test:curved-hole:edge#5");
     for key in ["start", "interior", "end"] {
         rim[key]["x"] = json!(rim[key]["x"].as_f64().unwrap() + 4.0);
@@ -20702,6 +20707,18 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
     let writer = SolidCraftWriter::new();
     let (document, report) = convert(&model, &writer);
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if target < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        let (bytes, report) = written_with(&model, &writer.target_version(Some(target)));
+        assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+        assert!(history_line(&report).contains("preserve imported body names"));
+        if let Some(cli) = solidcraft() {
+            let mut measured = volumes(&cli, &bytes);
+            measured.sort_by(f64::total_cmp);
+            assert_eq!(measured, vec![3000.0, 6000.0]);
+        }
+        return;
+    }
     assert_eq!(
         report.outcome().unwrap().mode,
         Mode::PartialHistory,
@@ -26369,11 +26386,26 @@ fn scoped_extrudes_keep_the_previous_mapping_without_source_proof() {
     }
 }
 
+// These recipes explicitly request scoped selections written for 0.60. The
+// byte-preservation tests above cover older targets; replay needs a matching CLI.
+fn scoped_bodies_cli() -> Option<PathBuf> {
+    let cli = solidcraft()?;
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))?;
+    let version: dutchman_solidcraft::SolidCraftVersion =
+        version.split_whitespace().last()?.parse().ok()?;
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: scoped body replay needs SolidCraft 0.60 or newer");
+        return None;
+    }
+    Some(cli)
+}
+
 #[test]
-#[ignore = "0.7-blocker #1937: a cut limited to several bodies fails its replay check"]
 fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = solidcraft() else { return };
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
     let mut model = scoped_extrude("cut");
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     for arena in [
@@ -26412,7 +26444,7 @@ fn scoped_extrude_cuts_can_select_several_bodies_and_leave_another_whole() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.44.0".parse().unwrap())),
+            .target_version(Some("0.60.0".parse().unwrap())),
     );
     let scoped = document["features"]
         .as_array()
@@ -26463,10 +26495,11 @@ fn scoped_extrudes_reject_targets_that_disagree_with_the_source() {
 }
 
 #[test]
-#[ignore = "0.7-blocker #1936: a Boolean that consumes a mirrored body stops history"]
 fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = solidcraft() else { return };
+    let Some(cli) = scoped_bodies_cli() else {
+        return;
+    };
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Independently construct the saved result: a box from -10 to +10 along X.
@@ -26525,7 +26558,7 @@ fn body_mirror_outputs_name_consumed_generated_boolean_tools() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.44.0".parse().unwrap())),
+            .target_version(Some("0.60.0".parse().unwrap())),
     );
     let features = document["features"].as_array().unwrap();
     let mirror = features
