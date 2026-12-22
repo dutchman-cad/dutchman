@@ -1,3 +1,3 @@
 ### History
 
-- Rebuild holes on saved cylindrical faces when an earlier cylinder or circular extrusion proves the entry wall.
+- Rebuild holes on saved cylindrical faces when the solid step just before is a cylinder or a circular extrusion that proves the entry wall.

@@ -1147,11 +1147,16 @@ fn extruded_round(
             .and_then(Value::as_str)
             != Some("blind")
         || number(op.pointer("/extent/side/draft")).is_some_and(|a| a != 0.0)
+        || op.get("solid").and_then(Value::as_bool) == Some(false)
         || op
             .get("start")
             .is_some_and(|s| s.get("kind").and_then(Value::as_str) != Some("profile_plane"))
     {
         return Err("extrusion_form");
+    }
+    // A typed thin extrusion is written from its own record, not from this row.
+    if !matches!(super::thin::map(previous, ctx), Ok(None)) {
+        return Err("extrusion_thin_wall");
     }
     let length =
         number(op.pointer("/extent/side/termination/length")).ok_or("extrusion_length_missing")?;
@@ -1165,9 +1170,6 @@ fn extruded_round(
     };
     let (id, selection) = super::profile::profile(op.get("profile"), ctx)
         .map_err(|_| "extrusion_profile_unresolved")?;
-    if selection.get("type").and_then(Value::as_str) != Some("all") {
-        return Err("profile_selection_all");
-    }
     let sketch = ctx.sketches.get(&id).ok_or("mapped_sketch_missing")?;
     let profiles = ctx
         .row("sketches", &id)
@@ -1187,6 +1189,14 @@ fn extruded_round(
     let curve = sketch.curve(entity).ok_or("mapped_circle_missing")?;
     if curve.kind != "circle" || dot(sketch.normal, axis).abs() < 1.0 - 1e-9 {
         return Err("circle_and_parallel_axis");
+    }
+    let whole = match selection.get("type").and_then(Value::as_str) {
+        Some("all") => true,
+        Some("curves") => selection.get("loops") == Some(&json!([curve.ids()])),
+        _ => false,
+    };
+    if !whole {
+        return Err("profile_selection_whole_circle");
     }
     let source = ctx
         .row("sketch_entities", entity)
@@ -1218,6 +1228,18 @@ fn extruded_round(
         low: low.min(end),
         high: low.max(end),
     })
+}
+
+/// Whether a timeline row neither makes nor changes a body.
+fn leaves_bodies(row: &Value) -> bool {
+    row.get("suppressed").and_then(Value::as_bool) == Some(true)
+        || super::unchanged_geometry(row)
+        || super::operation_kind(row).is_some_and(|kind| {
+            matches!(
+                kind,
+                "sketch" | "spatial_sketch" | "tree_node" | "reference_image"
+            ) || kind.starts_with("datum_")
+        })
 }
 
 /// A saved cylinder is usable only when the last mapped builder proves its carrier
@@ -1280,7 +1302,7 @@ fn saved_round_checked(
         .arena("features")
         .iter()
         .filter(|row| {
-            super::operation_kind(row) != Some("sketch")
+            !leaves_bodies(row)
                 && row
                     .get("ordinal")
                     .and_then(Value::as_u64)
@@ -2127,6 +2149,12 @@ mod tests {
         assert_eq!(position, [4.0, 0.0, 6.0]);
         let diagonal = 1.0 / 2.0_f64.sqrt();
         assert_eq!(direction, [-diagonal, 0.0, diagonal]);
+        let mut unsigned = definition.clone();
+        unsigned["placements"] = json!([{"kind":"axis", "origin":{"x":9,"y":0,"z":6},
+            "axis":{"x":1,"y":0,"z":0}}]);
+        let (position, direction, _) = placement(&feature, &unsigned, &mut ctx).unwrap();
+        assert_eq!(position, [4.0, 0.0, 6.0]);
+        assert_eq!(direction, [-1.0, 0.0, 0.0]);
         let mut outside = definition.clone();
         outside["placements"][0]["position"]["z"] = json!(13);
         assert!(placement(&feature, &outside, &mut ctx).is_err());
@@ -2192,6 +2220,54 @@ mod tests {
                 placement(&feature, &definition, &mut ctx).is_err(),
                 "{path}"
             );
+        }
+        // A region pick of the whole circle is the same filled wall.
+        let mut picked = model.clone();
+        picked["features"][0]["definition"]["value"]["value"]["profile"] =
+            json!({"kind":"sketch_profiles", "value":{"sketch":"s", "profiles":[0]}});
+        picked["sketch_entities"][0]["geometry"]["center"] = json!({"u":3, "v":4});
+        {
+            let mut ctx = Context::testing(&picked);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert!(saved_round_checked(&feature, &definition["face"], &ctx).is_ok());
+        }
+        // A sheet or a thin wall is not the filled circle this proof describes.
+        let mut sheet = model.clone();
+        sheet["features"][0]["definition"]["value"]["value"]["solid"] = json!(false);
+        {
+            let mut ctx = Context::testing(&sheet);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert_eq!(
+                saved_round_checked(&feature, &definition["face"], &ctx).err(),
+                Some("extrusion_form")
+            );
+        }
+        {
+            let design = json!({"features":[{"id":"base",
+                "definition":{"operation":{"value":{"output":{"body":{"kind":"thin"}}}}}}]});
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert_eq!(
+                saved_round_checked(&feature, &definition["face"], &ctx).err(),
+                Some("extrusion_thin_wall")
+            );
+        }
+        // Reference geometry and suppressed rows make no body between wall and hole.
+        let mut inert = model.clone();
+        let rows = inert["features"].as_array_mut().unwrap();
+        rows.push(json!({"id":"plane", "ordinal":1,
+            "definition":{"kind":"operation", "value":{"kind":"datum_plane", "value":{}}}}));
+        rows.push(json!({"id":"off", "ordinal":1, "suppressed":true,
+            "definition":{"kind":"operation", "value":{"kind":"hole", "value":{}}}}));
+        {
+            let mut ctx = Context::testing(&inert);
+            ctx.sketches.insert("s".into(), sketch());
+            ctx.feature_names.insert("base".into(), "Extrude".into());
+            assert!(saved_round_checked(&feature, &definition["face"], &ctx).is_ok());
         }
         // An unmapped operation cannot be silently skipped when proving chronology.
         model["features"]
