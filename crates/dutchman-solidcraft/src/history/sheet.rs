@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use super::profile::profile;
 use super::sketch::{cross, dot, number, v3, Shape, P2, V3};
 use super::{name, Context};
+use crate::VersionGate;
 
 /// Adapt the typed CADIR sheet-metal operation to the existing, proven mappers.
 /// Native source labels alone never supply construction parameters.
@@ -427,6 +428,17 @@ pub(super) fn edge_flange(
     let position = match definition.get("bend_position").and_then(Value::as_str) {
         Some("inside") => "inside",
         Some("outside") => "outside",
+        Some("material_outside")
+            if VersionGate::SheetMaterialOutside.supported(ctx.target_version) =>
+        {
+            "material_outside"
+        }
+        Some("material_outside") => {
+            return Err(
+                "a flange with its inner face on the edge requires SolidCraft 0.60 or newer"
+                    .to_owned(),
+            )
+        }
         _ => return Err("this flange bend position is not supported yet".to_owned()),
     };
     let height = number(definition.pointer("/height/value"))
@@ -438,20 +450,36 @@ pub(super) fn edge_flange(
     let radius = number(definition.get("bend_radius"))
         .filter(|v| *v > 0.0)
         .ok_or("its flange bend radius is not given")?;
-    let base = base_edges(ctx, preceding, false)?;
+    let onshape = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    // An Onshape wall picks its sketch region, so its base states a selection, not "all".
+    let base = base_edges(ctx, preceding, false, onshape)?;
     if number(definition.get("thickness")).is_some_and(|t| (t - base.thickness).abs() > 1e-6) {
         return Err(
             "its flange rule thickness differs from the base sheet; this is not supported yet"
                 .into(),
         );
     }
-    if definition.get("neutral_factor").is_some() {
+    // The flange bends by the sheet's own rule, so the same K-factor needs no override.
+    let factor = number(definition.get("neutral_factor"));
+    let base_factor = onshape
+        && factor
+            .zip(base.k_factor)
+            .is_some_and(|(flange, base)| (flange - base).abs() < 1e-9);
+    if definition.get("neutral_factor").is_some() && !base_factor {
         return Err("its flange rule k_factor is not supported yet: SolidCraft's edge flange has no K-factor override".into());
     }
-    let picks: Vec<V3> = prove_picks(state, selected, &base)?
-        .into_iter()
-        .map(|pick| pick.point)
-        .collect();
+    let picks = prove_picks(state, selected, &base)?;
+    // Onshape flanges are proven to bend away from the sheet on the face opposite the sketch.
+    if onshape && picks.iter().any(|pick| pick.face == 0) {
+        return Err(
+            "an Onshape flange on an edge of the sheet's sketch face is not supported yet: the side it bends to is not proven"
+                .to_owned(),
+        );
+    }
+    let picks: Vec<V3> = picks.into_iter().map(|pick| pick.point).collect();
     let id = ctx.id();
     Ok(json!({
         "id": id,
@@ -636,6 +664,8 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
 struct Base {
     edges: Vec<(V3, V3)>,
     thickness: f64,
+    /// The K-factor of the base sheet's rule, where it states one.
+    k_factor: Option<f64>,
     /// Unit direction the sheet grows from its sketch face.
     growth: V3,
     /// A point on the sketch face.
@@ -653,7 +683,12 @@ struct Base {
 
 /// Enumerates the pre-feature body edges from the mapped base sketch.
 /// Refuse other histories rather than assume their final edges survived earlier operations.
-fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base, String> {
+fn base_edges(
+    ctx: &Context,
+    preceding: &[Value],
+    attached: bool,
+    picked: bool,
+) -> Result<Base, String> {
     let mut solids = preceding
         .iter()
         .filter(|f| f.get("type").and_then(Value::as_str) != Some("sketch"));
@@ -673,7 +708,8 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     } else {
         "an edge flange on a base sheet that is not one plain rectangle is not supported yet"
     };
-    if !attached && base.pointer("/profiles/type").and_then(Value::as_str) != Some("all") {
+    let all = base.pointer("/profiles/type").and_then(Value::as_str) == Some("all");
+    if !attached && !all && !picked {
         return Err(reason.to_owned());
     }
     let sketch = ctx
@@ -692,15 +728,20 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     let ring = if attached {
         profile_ring(sketch, curves, base.get("profiles").ok_or(reason)?).ok_or(reason)?
     } else {
-        rectangular_ring(sketch, curves, reason)?
+        let ring = rectangular_ring(sketch, curves, reason)?;
+        // A stated selection must take the whole rectangle and nothing else.
+        if !all && profile_ring(sketch, curves, base.get("profiles").ok_or(reason)?).is_none() {
+            return Err(reason.to_owned());
+        }
+        ring
     };
     let rule = base.get("rule").and_then(Value::as_str).ok_or(reason)?;
-    let thickness = ctx
+    let rule = ctx
         .sheet_rules
         .iter()
         .find(|known| known.name == rule)
-        .map(|known| known.thickness)
         .ok_or(reason)?;
+    let (thickness, k_factor) = (rule.thickness, rule.k_factor);
     let sign = if base.get("flip").and_then(Value::as_bool) == Some(true) {
         -1.0
     } else {
@@ -742,6 +783,7 @@ fn base_edges(ctx: &Context, preceding: &[Value], attached: bool) -> Result<Base
     Ok(Base {
         edges,
         thickness,
+        k_factor,
         growth,
         origin: sketch.origin,
         perimeter,
@@ -1059,7 +1101,7 @@ pub(super) fn attached_plate(
     let thickness = number(definition.get("thickness"))
         .filter(|t| *t > 0.0)
         .ok_or("its thickness is not given")?;
-    let base = base_edges(ctx, preceding, true)?;
+    let base = base_edges(ctx, preceding, true, false)?;
     if (thickness - base.thickness).abs() > TOL {
         return Err("its thickness differs from the base sheet's".to_owned());
     }

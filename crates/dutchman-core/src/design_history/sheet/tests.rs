@@ -561,3 +561,27 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+#[test]
+fn an_onshape_flange_keeps_its_stated_face_and_needs_a_height_datum() {
+    let stated = |position: &str| sheet("flange", json!({"position":position}));
+    let projected = |angle: f64, datum: &str| json!({"value":{"angle":angle,"bend_position":"unmapped","height_datum":datum}});
+    for (position, placed) in [
+        ("material_inside", "inside"),
+        ("material_outside", "material_outside"),
+    ] {
+        let mut row = projected(1.5, "outer_faces");
+        onshape_flange(&stated(position), &mut row).unwrap();
+        assert_eq!(row["value"]["bend_position"], placed);
+        assert_eq!(row["value"]["height_datum"], "outer_faces");
+    }
+    for (angle, datum, reason) in [
+        (-1.5, "outer_faces", "opposite way"),
+        (1.5, "inner_faces", "measured to"),
+        (1.5, "", "measured to"),
+    ] {
+        let why =
+            onshape_flange(&stated("material_inside"), &mut projected(angle, datum)).unwrap_err();
+        assert!(why.contains(reason), "{why}");
+    }
+}

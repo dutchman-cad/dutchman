@@ -11567,6 +11567,62 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
     }
 }
 
+/// The same flange as an Onshape design states it: a region-picked wall and a flange under the
+/// wall's sheet rule, or under one of another K-factor. The flange's inner face lies on the edge.
+fn onshape_edge_flange(factor: f64) -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = first_profile();
+    let wire = wire
+        .to_string()
+        .replace("f3d:model:feature#3", "onshape:model:feature#3");
+    model.ir = common::legacy::from_str(&wire).unwrap();
+
+    let mut ir = serde_json::to_value(&model.ir).unwrap();
+    let design = &mut ir["design"];
+    let scope = design["scopes"][0]["definition"].clone();
+    let length = |value: f64| json!({"kind": "literal", "value": value});
+    let rules: Vec<Value> = [(1, 0.4), (2, factor)]
+        .into_iter()
+        .map(|(n, k)| {
+            json!({"id": format!("test:design:sheet-metal-rule#{n}"), "scope": scope,
+                "thickness": length(1.0),
+                "bend": {"radius": length(2.0), "radius_side": "inside"},
+                "allowance": {"kind": "k_factor", "value": length(k)},
+                "native_options": {}, "source_settings": {}})
+        })
+        .collect();
+    design["sheet_metal_rules"] = json!(rules);
+    for feature in design["features"].as_array_mut().unwrap() {
+        let Some(data) = feature.pointer_mut("/definition/operation/value/kind/value") else {
+            continue;
+        };
+        let n = if data.get("edges").is_some() { 2 } else { 1 };
+        data["rule"] = json!(format!("test:design:sheet-metal-rule#{n}"));
+    }
+    model.ir = cadmpeg_ir::CadIr::from_json(&ir.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn onshape_edge_flanges_take_the_walls_region_and_rule() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&onshape_edge_flange(0.4), &writer);
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["position"], "material_outside");
+    let (_, report) = convert(&onshape_edge_flange(0.5), &writer);
+    assert!(
+        history_line(&report).contains("K-factor override"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();

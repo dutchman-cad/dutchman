@@ -793,6 +793,10 @@ pub enum VersionGate {
     /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
     /// 0.51.0; the gate starts at the default target, which is inside the support window.
     CornerJoin,
+    /// An edge flange placed with its inner face on the edge (`position: material_outside`).
+    /// SolidCraft has it since 0.23.0; the gate starts at the default target, which is inside
+    /// the support window.
+    SheetMaterialOutside,
 }
 
 impl VersionGate {
@@ -829,7 +833,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::CornerJoin | Self::SheetMaterialOutside => SolidCraftVersion::V0_60_0,
         }
     }
 

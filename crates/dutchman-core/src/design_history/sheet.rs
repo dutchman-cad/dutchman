@@ -18,7 +18,11 @@ pub(super) fn project(
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
     }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
-        flange(sheet, feature, plan, binder)?
+        let mut row = flange(sheet, feature, plan, binder)?;
+        if feature.starts_with("onshape:") {
+            onshape_flange(sheet, &mut row)?;
+        }
+        row
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
@@ -677,6 +681,37 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     rule(data, &mut row, plan, binder)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
+}
+
+/// Onshape's outside flange keeps its inner face on the picked edge, and its length is measured to
+/// the outer faces' intersection. The reader states that datum only where the length is proven.
+fn onshape_flange(sheet: &Value, row: &mut Value) -> Result<(), String> {
+    let position = match sheet
+        .pointer("/kind/value/position")
+        .and_then(Value::as_str)
+    {
+        Some("material_inside") => "inside",
+        Some("material_outside") => "material_outside",
+        _ => return Err("its flange bend position is not supported yet".into()),
+    };
+    if row
+        .pointer("/value/angle")
+        .and_then(Value::as_f64)
+        .is_some_and(|angle| angle < 0.0)
+    {
+        return Err("an Onshape flange bent the opposite way is not supported yet".into());
+    }
+    if row.pointer("/value/height_datum").and_then(Value::as_str) != Some("outer_faces") {
+        return Err(
+            "an Onshape flange that does not state what its length is measured to is not supported yet"
+                .into(),
+        );
+    }
+    row.get_mut("value")
+        .and_then(Value::as_object_mut)
+        .ok_or("its flange operands are missing")?
+        .insert("bend_position".into(), json!(position));
+    Ok(())
 }
 
 // This variant proves geometry and topology unchanged. The bend is provenance,
