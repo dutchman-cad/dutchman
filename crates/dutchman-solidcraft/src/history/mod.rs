@@ -204,6 +204,7 @@ fn keeps_bodies(feature: &Value) -> bool {
 fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
+        || construction_only(feature)
     {
         return Growth::Inert;
     }
@@ -2193,6 +2194,7 @@ fn map_into(
         .filter(|feature| {
             let kind = kind(feature);
             !(is_sketch(feature)
+                || construction_only(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
                 || is_assembly_feature(feature)
@@ -2217,6 +2219,7 @@ fn map_into(
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
             && !unchanged_geometry(feature)
+            && !construction_only(feature)
             && !(is_sketch(feature)
                 || kind.starts_with("datum")
                 || matches!(kind.as_str(), "tree_node" | "reference_image")
@@ -2340,6 +2343,16 @@ fn map_into(
                 Some(
                     "an unidentified Fusion operation with no stored result was skipped".to_owned(),
                 ),
+            ));
+            continue;
+        }
+        if construction_only(feature) {
+            // The projection already reported the step. Nothing proves that no later step needs
+            // the surface but the finished part, so the history stays hidden until it matches.
+            ctx.topological_replay_required |= blocked.is_none();
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some("makes construction geometry only; changes no solid".to_owned()),
             ));
             continue;
         }
@@ -4641,6 +4654,17 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
             }
         }
     }
+}
+
+/// Whether the projection found that the step makes construction geometry only.
+fn construction_only(feature: &Value) -> bool {
+    let property = |key| {
+        feature
+            .get("source_properties")
+            .and_then(|properties| properties.get(key))
+            .and_then(Value::as_str)
+    };
+    property("projected_from") == Some("design") && property("construction_only") == Some("true")
 }
 
 /// Only body-building features can be omitted for an unchanged stored transition.

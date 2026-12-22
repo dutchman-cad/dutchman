@@ -3,6 +3,20 @@
 A feature whose source records that it changed no geometry is left out of the rebuilt
 history as a no-op and does not stop it.
 
+A step that makes construction geometry only, such as a surface offset from the faces of the
+part, is left out too, and the history goes on after it. The report names the step at Info
+level. Three conditions apply:
+
+- The design states that the step makes a body of its own and changes no other body: a copied
+  offset that is neither combined with a body nor closed into a solid, or a step the reader
+  marks as making a construction body only. A step whose effect isn't stated still stops the
+  history.
+- No later step uses the surface. An extent, a plane, a sketch or a selection that names it is
+  where the history stops, and the reason names the construction step. The steps before it are
+  kept. A construction step made from another one is left out with it.
+- The rebuilt part matches the original. Until that check passes, the history stays hidden
+  beside the original shape.
+
 ## What maps
 
 A part that holds an imported solid becomes a base-body Import feature at its place in the

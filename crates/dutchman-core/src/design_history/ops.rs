@@ -719,6 +719,7 @@ pub(super) fn extrude_op(
     let earlier_body = plan.positions.iter().any(|(id, earlier)| {
         earlier < position
             && plan.owners.get(id) == plan.owners.get(feature)
+            && !plan.constructions.contains(id)
             && !matches!(
                 plan.features
                     .get(id)

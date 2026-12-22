@@ -35,6 +35,7 @@
 mod body;
 mod coil;
 pub(crate) mod configuration;
+mod construction;
 mod datum;
 mod dress_up;
 mod extent;
@@ -190,6 +191,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// The loss code of a step left out because it makes construction geometry only.
+pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -444,6 +447,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         })
         .cloned()
         .collect();
+    let construction::Constructions { steps, refusals } = construction::find(&plan, &outputs_index);
+    plan.constructions = steps;
+    for (id, reason) in refusals {
+        plan.order.refusals.entry(id).or_insert(reason);
+    }
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
         // An explicit tool result names this feature's result independently of the
@@ -684,6 +692,8 @@ struct Plan {
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// Steps that make construction geometry only, left out of the history.
+    constructions: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -789,6 +799,7 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            constructions: BTreeSet::new(),
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -929,6 +940,24 @@ impl Plan {
             bound: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
+        if self.constructions.contains(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("construction_only".into(), json!("true"));
+            }
+            set_operation(&mut row, native_operation("construction geometry"));
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_CONSTRUCTION_STEP,
+                "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+            );
+            out.features.push(row);
+            return;
+        }
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
         if matches!(kind(operation), Some("joint" | "rigid_group")) {
