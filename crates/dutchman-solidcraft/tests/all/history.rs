@@ -10422,6 +10422,158 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+fn base_reader_extrude() -> Value {
+    json!({"op": "new_body", "profile": cube_faces(&["top"]),
+        "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+        "extent": {"kind": "one_sided", "side": {
+            "termination": {"kind": "blind", "length": 3.0}}}})
+}
+
+/// The synthetic cube is unchanged by a consumer making a separate body, even if
+/// the timeline output list also retains the input body. No private geometry is used.
+#[test]
+fn a_base_feature_keeps_its_position_before_a_read_only_consumer() {
+    let _integration_test = crate::parallel_test();
+    let mut model = based_cube_changed_later(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let consumer = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    consumer["definition"] = json!({"kind": "operation", "value": {
+        "kind": "extrude", "value": base_reader_extrude()}});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+}
+
+/// A decoded embedded body may be attributed to its consumer rather than its
+/// producer. The first writer's input is the unchanged base body, with no need
+/// for an evaluation at the base ordinal.
+#[test]
+fn a_base_imports_a_decoded_body_before_its_first_writer_without_an_evaluation() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = based_cube_changed_later_fixture(true);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| {
+            matches!(
+                feature["id"].as_str(),
+                Some("f3d:model:feature#1" | "f3d:model:feature#9")
+            )
+        });
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let nest = &mut wire["model"]["history_bodies"][0];
+    nest.as_object_mut().unwrap().remove("produced_by");
+    nest["state_of"] = body;
+    nest["consumed_by"] = json!("f3d:model:feature#9");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+
+    // Explicit readers and construction helpers preserve the input shape.
+    for (kind, value, suppressed) in [
+        ("extrude", base_reader_extrude(), false),
+        (
+            "datum_point",
+            json!({"position": {"x": 0.0, "y": 0.0, "z": 0.0}}),
+            false,
+        ),
+        (
+            "move_body",
+            body_move([1.0, 0.0, 0.0], None)["value"].clone(),
+            true,
+        ),
+    ] {
+        let mut with_reader = wire.clone();
+        with_reader["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "synthetic:reader", "ordinal": 2, "name": "Reader",
+                "suppressed": suppressed, "definition": {"kind": "operation", "value": {
+                    "kind": kind, "value": value}}, "outputs": [], "dependencies": [],
+                "source_properties": {}, "source_content": []
+            }));
+        model.ir = common::legacy::from_str(&with_reader.to_string()).unwrap();
+        let (_, report) = convert(&model, &writer);
+        let base = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+            .unwrap();
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{kind}: {report:?}"
+        );
+        assert!(!base.final_body && !base.reapplied);
+    }
+
+    // Output omission on an intervening writer cannot prove an unchanged body.
+    let mut intervening = wire.clone();
+    intervening["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "synthetic:intervening", "ordinal": 2, "name": "Earlier move",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "move_body", "value": {"bodies": cube_body(),
+                    "translation": {"x": 1.0, "y": 0.0, "z": 0.0}}}},
+            "outputs": [], "dependencies": [], "source_properties": {}, "source_content": []
+        }));
+    model.ir = common::legacy::from_str(&intervening.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    assert!(report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap()
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+
+    // A different consumer does not establish the state at this base position.
+    wire["model"]["history_bodies"][0]["consumed_by"] = json!("synthetic:other-consumer");
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(base
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+}
+
 /// Changing the final cube's location must not change the imported historical cube.
 #[test]
 fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
