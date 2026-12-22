@@ -11,6 +11,8 @@ pub(crate) mod base;
 mod blend;
 mod blocks;
 mod cap;
+#[cfg(test)]
+mod captured_profile_tests;
 mod chain;
 mod constraints;
 mod corner_join;
@@ -236,11 +238,20 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let ir = &ctx.source?.ir;
     let id = feature.get("id")?.as_str()?;
-    if ir.design.evaluations.len() > 100_000 {
+    if ir.design.evaluations.len() > 100_000 || ir.design.scopes.len() > 100_000 {
         return None;
     }
+    let active_scopes: BTreeSet<_> = ir
+        .design
+        .scopes
+        .iter()
+        .map(|scope| (&scope.definition, &scope.active_configuration))
+        .collect();
+    let owner = feature.get("product_definition").and_then(Value::as_str);
     let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.content.is_some()
+            && active_scopes.contains(&(&evaluation.scope, &evaluation.configuration))
+            && owner.is_none_or(|owner| owner == evaluation.scope.as_str())
             && matches!(&evaluation.of,
             Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
     });
@@ -1287,6 +1298,8 @@ pub(crate) struct Context<'a> {
     sole_builder: bool,
     /// Set by the feature being mapped: its profile region was not proven against the source.
     profile_unverified: bool,
+    profile_exact: bool,
+    cap_results: std::rc::Rc<cap::Results>,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
@@ -1306,6 +1319,7 @@ pub(crate) struct Context<'a> {
 impl<'a> Context<'a> {
     fn set_source(&mut self, source: &'a Model) {
         self.source = Some(source);
+        self.cap_results = Default::default();
         self.source_parameters = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::new(&source.ir),
@@ -1370,6 +1384,8 @@ impl<'a> Context<'a> {
             extra: Vec::new(),
             sole_builder: false,
             profile_unverified: false,
+            profile_exact: false,
+            cap_results: Default::default(),
             profile_mismatch: false,
             curved_end: false,
             reapplied: BTreeSet::new(),

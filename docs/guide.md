@@ -393,6 +393,11 @@ that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polyg
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
 
+For an inferred straight-sided region, a unique match of its complete boundary to its own
+outward end cap can confirm the selection without a SolidCraft replay. This requires a sole
+new-body extrude or a final body that every later operation provably leaves untouched. Holes,
+curved or disconnected edges, transforms, or several matching regions still require replay.
+
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
 candidate matches, the report gives the closest candidate's failure: the one that passed

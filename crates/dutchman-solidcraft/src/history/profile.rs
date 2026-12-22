@@ -1036,7 +1036,7 @@ fn source_loop(
         .map(|chains| chains.into_iter().flatten().collect())
 }
 
-fn source_members<'a>(
+pub(super) fn source_members<'a>(
     ctx: &'a Context,
     sketch: &str,
     index: &Value,
