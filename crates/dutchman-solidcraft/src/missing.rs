@@ -155,7 +155,7 @@ fn specks(geometry: &Topology) -> HashSet<&ShellId> {
         }
         let mut found = Vec::new();
         for id in face.loops.stated() {
-            let ring = loops.get(id)?.boundary.coedges();
+            let ring = loops.get(id)?.coedges();
             if ring.is_empty() {
                 return None;
             }
