@@ -1601,7 +1601,7 @@ Optional fields retain the definitions in `dutchman.convert/1` above.
 | `part_positions.bound_displayed`, `part_positions.derived_holders`, `part_positions.holder_conflicts` | Directly bound displayed poses, inferred holders, and disagreements between holder estimates. |
 | `part_positions.fallbacks`, `part_positions.fallbacks.no_current_pose`, `part_positions.fallbacks.ambiguous`, `part_positions.fallbacks.unsupported`, `part_positions.fallbacks.joints`, `part_positions.fallbacks.bounds`, `part_positions.fallbacks.instances` | Overlapping counts of reasons to retain first placements. |
 | `part_positions.assumed` | Parts with unconfirmed placements, as in `convert`; empty for a standalone cube. |
-| `losses[].level`, `losses[].code`, `losses[].subject`, `losses[].message`, `losses[].stage`, `losses[].upstream`, `losses[].summary`, `losses[].shown_by_default` | Loss severity, stable code or `null`, subject, full message, originating stage, upstream project or `null`, plain summary, and default visibility, as in `convert`. Zero-count placement notes remain in JSON. |
+| `losses[].level`, `losses[].code`, `losses[].subject`, `losses[].message`, `losses[].stage`, `losses[].upstream`, `losses[].summary`, `losses[].shown_by_default` | Loss severity, stable code (`null` when none), subject, full message, originating stage, upstream project (`null` when none), plain summary, and default visibility, as in `convert`. Zero-count placement notes remain in JSON. |
 
 `conversion.possible` is `false` when converting the file would fail, with `reason` saying
 why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
