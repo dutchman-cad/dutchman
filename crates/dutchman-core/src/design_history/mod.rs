@@ -457,8 +457,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
         for feature in features {
             if feature
-                .pointer("/definition/operation/value/link")
-                .is_none()
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("datum")
             {
                 continue;
             }
@@ -1017,7 +1018,9 @@ impl Plan {
                     out.spatial_entities.extend(entities);
                     out.spatial_constraints.extend(constraints);
                 }
-                Err(reason) => out.operation_feature(header, operation, Err(reason), report),
+                Err(reason) => {
+                    out.operation_feature(header, feature, operation, Err(reason), report)
+                }
             }
             return;
         }
@@ -1104,7 +1107,7 @@ impl Plan {
             .then(|| self.references.get(id))
             .flatten()
             .and_then(|value| value.as_ref().ok());
-        out.operation_feature(header, operation, built, report);
+        out.operation_feature(header, feature, operation, built, report);
         if let (Some(reference), Some(properties)) = (
             linked,
             out.features
@@ -1408,6 +1411,7 @@ impl Rows {
     fn operation_feature(
         &mut self,
         header: Header,
+        feature: &Value,
         operation: &Value,
         built: BuiltOperation,
         report: &mut Report,
@@ -1476,6 +1480,15 @@ impl Rows {
                         .and_then(Value::as_object)
                         .filter(|options| !options.is_empty());
                     if label == "datum" {
+                        if datum::stored_member_plane(feature) {
+                            report.push_coded(
+                                Severity::Degraded,
+                                &header.name,
+                                "design-history/datum-members-unread",
+                                "Part of the plane's definition was not read; its stored frame supplies the placement.",
+                            );
+                        }
+
                         if let Some(options) = options {
                             report.push_coded(
                                 Severity::Info,
