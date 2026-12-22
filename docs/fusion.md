@@ -1336,6 +1336,10 @@ interior point, with direction and curve kind checked when supplied. Final-body
 edge identities alone do not establish input geometry; missing or mismatched
 witnesses leave the feature blocked with a reason.
 
+When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
+come from an earlier stored state. Every state in between must record that nothing changed; a
+changed body, name, or placement ends the search, and an ambiguous match is still refused.
+
 Extrude face origins and face limits use resolved face identities only when they
 belong to the feature's stored input topology (the evaluation after its preceding
 feature). Native picks whose identities changed, and witness-only picks, can instead
