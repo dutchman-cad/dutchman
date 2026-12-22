@@ -7,10 +7,73 @@ use serde_json::{json, Value};
 #[path = "fragments.rs"]
 mod fragments;
 
+#[path = "native_regions.rs"]
+mod native_regions;
+
 #[path = "sketch_loci.rs"]
 mod loci;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
+
+/// Decode one percent-encoding layer. Do not strip occurrence paths or native suffixes:
+/// those distinguish geometry that must never be joined merely by its display name.
+pub(super) fn normalized(id: &str) -> String {
+    let mut bytes = id.bytes();
+    let mut out = Vec::with_capacity(id.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let a = bytes.next();
+            let b = bytes.next();
+            let hex = |v: u8| (v as char).to_digit(16).and_then(|n| u8::try_from(n).ok());
+            if let (Some(hi), Some(lo)) = (a.and_then(hex), b.and_then(hex)) {
+                out.push(hi * 16 + lo);
+            } else {
+                out.push(byte);
+                out.extend(a);
+                out.extend(b);
+            }
+        } else {
+            out.push(byte);
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| id.to_owned())
+}
+
+/// The ids of one arena by their decoded and unqualified spellings, so that a lookup that
+/// misses the exact id does not scan the arena. A spelling two ids share names neither.
+struct Spellings<'a> {
+    decoded: BTreeMap<String, Option<&'a str>>,
+    local: BTreeMap<String, Option<&'a str>>,
+}
+
+impl<'a> Spellings<'a> {
+    fn new(ids: impl Iterator<Item = &'a str>) -> Self {
+        let mut decoded = BTreeMap::new();
+        let mut local = BTreeMap::new();
+        for id in ids {
+            let spelled = normalized(id);
+            let unqualified = super::parameters::unqualified(&spelled).into_owned();
+            for (map, key) in [(&mut decoded, spelled), (&mut local, unqualified)] {
+                map.entry(key)
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(id));
+            }
+        }
+        Self { decoded, local }
+    }
+
+    fn find(&self, id: &str) -> Option<&'a str> {
+        let wanted = normalized(id);
+        if let Some(found) = self.decoded.get(&wanted) {
+            return *found;
+        }
+        let local = super::parameters::unqualified(&wanted);
+        let found = (*self.local.get(local.as_ref())?)?;
+        // Two qualified ids that differ name two members' geometry.
+        let qualified = |spelled: &str| super::parameters::unqualified(spelled) != spelled;
+        (!qualified(&wanted) || !qualified(&normalized(found))).then_some(found)
+    }
+}
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
@@ -19,6 +82,8 @@ pub(super) struct Sketches<'a> {
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
     entity_by_id: BTreeMap<&'a str, &'a Value>,
+    sketch_spellings: Spellings<'a>,
+    entity_spellings: Spellings<'a>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -27,9 +92,17 @@ type Built = (Value, Vec<Value>, bool);
 
 impl<'a> Sketches<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
-        let sketches = rows(design, "sketches")
+        let sketches: BTreeMap<&str, &Value> = rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
+        let sketch_spellings = Spellings::new(sketches.keys().copied());
+        let canonical = |sketch: &'a str| {
+            sketches
+                .get_key_value(sketch)
+                .map(|(id, _)| *id)
+                .or_else(|| sketch_spellings.find(sketch))
+                .unwrap_or(sketch)
+        };
         let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         let mut entity_by_id = BTreeMap::new();
         for entity in rows(design, "sketch_entities") {
@@ -37,7 +110,7 @@ impl<'a> Sketches<'a> {
                 entity_by_id.insert(id, entity);
             }
             if let Some(sketch) = text(entity, "sketch") {
-                entities.entry(sketch).or_default().push(entity);
+                entities.entry(canonical(sketch)).or_default().push(entity);
             }
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -51,22 +124,37 @@ impl<'a> Sketches<'a> {
                 .chain(operation.pointer("/kind/value/profile"))
                 .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
             for selection in selections {
+                let neutral = matches!(
+                    super::profile_reference::resolve(selection),
+                    Ok(Some(super::profile_reference::Resolved::Sketch(_)))
+                );
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
-                    if kind(target) == Some("sketch_region") {
-                        if let (Some(sketch), Some(region)) = (
-                            text(payload(target), "sketch"),
-                            payload(target).get("region"),
-                        ) {
-                            let list = regions.entry(sketch).or_default();
-                            if !list.contains(&region) {
-                                list.push(region);
+                    let targets = std::iter::once(target)
+                        .filter(|target| kind(target) != Some("native"))
+                        .chain(
+                            rows(pick, "resolved")
+                                .filter(|_| neutral && kind(target) == Some("native")),
+                        );
+                    // Borrow the original design records, not the temporary normalized
+                    // selection: the catalog lives for the lifetime of the design.
+                    for target in targets {
+                        if kind(target) == Some("sketch_region") {
+                            if let (Some(sketch), Some(region)) = (
+                                text(payload(target), "sketch"),
+                                payload(target).get("region"),
+                            ) {
+                                let list = regions.entry(canonical(sketch)).or_default();
+                                if !list.contains(&region) {
+                                    list.push(region);
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
         let planes = rows(design, "features")
             .filter_map(|feature| {
                 let construction = feature.pointer("/definition/operation/value/element")?;
@@ -83,12 +171,15 @@ impl<'a> Sketches<'a> {
                 ))
             })
             .collect();
+        let entity_spellings = Spellings::new(entity_by_id.keys().copied());
         Self {
             planes,
             sketches,
             entities,
             regions,
             entity_by_id,
+            sketch_spellings,
+            entity_spellings,
         }
     }
 
@@ -124,26 +215,27 @@ impl<'a> Sketches<'a> {
         vector(self.placement(sketch).pointer("/frame/normal")?)
     }
 
+    /// Resolve a member-qualified sketch only when its local identity is unique.
+    pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
+        self.sketches
+            .get_key_value(id)
+            .map(|(id, _)| *id)
+            .or_else(|| self.sketch_spellings.find(id))
+    }
+
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
-        let row = self.entity(entity)?;
-        text(row, "sketch")
+        let sketch = text(self.entity(entity)?, "sketch")?;
+        // An entity can name a sketch the design states no row for; keep its own spelling.
+        Some(self.resolve(sketch).unwrap_or(sketch))
     }
 
     /// Exact identities win; a member qualifier may be omitted only for a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
-        let all = || self.entities.values().flatten().copied();
-        let mut exact = all().filter(|row| text(row, "id") == Some(id));
-        if let Some(row) = exact.next() {
-            return exact.next().is_none().then_some(row);
-        }
-        let wanted = super::parameters::unqualified(id);
-        let mut near = all().filter(|row| {
-            text(row, "id")
-                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
-        });
-        let row = near.next()?;
-        near.next().is_none().then_some(row)
+        self.entity_by_id.get(id).copied().or_else(|| {
+            let id = self.entity_spellings.find(id)?;
+            self.entity_by_id.get(id).copied()
+        })
     }
 
     /// Points bound no region, regardless of their position or endpoint roles.
@@ -306,10 +398,13 @@ impl<'a> Sketches<'a> {
 
     /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
+        let sketch = self
+            .resolve(sketch)
+            .ok_or("reading this sketch reference is not supported yet")?;
         let record = self
             .sketches
             .get(sketch)
-            .ok_or_else(|| format!("the sketch {sketch} is not stated"))?;
+            .ok_or_else(|| "reading an unstated sketch is not supported yet".to_owned())?;
         let mut rows = Vec::new();
         let mut unstated = false;
         for entity in self.entities.get(sketch).into_iter().flatten() {
@@ -406,7 +501,7 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // Text and block instances put more than a curve on the sketch.
             if matches!(kind(form), Some("text" | "block_instance")) {
                 return Err(format!(
-                    "the entity {id} is defined by a {}, which is not projected yet",
+                    "a sketch entity is defined by a {}, which is not supported yet",
                     kind(form).unwrap_or("form")
                 ));
             }
@@ -417,13 +512,15 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // The solved curve is already in the sketch's coordinates.
             curve(body.get("solved").unwrap_or(&Value::Null))
         }
-        _ => return Err(format!("the entity {id} has no definition")),
+        _ => {
+            return Err("reading a sketch entity without a definition is not supported yet".into())
+        }
     };
     let mut row = json!({
         "id": id,
         "sketch": sketch,
         "endpoint_refs": [],
-        "geometry": geometry.map_err(|reason| format!("the entity {id}: {reason}"))?,
+        "geometry": geometry.map_err(|reason| format!("reading a sketch entity is not supported yet: {reason}"))?,
     });
     // The model row cannot leave construction unstated; a design that does not state it
     // states an ordinary entity.
@@ -1406,6 +1503,67 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 
 #[cfg(test)]
 mod curve_tests {
+    #[test]
+    fn encoded_sketch_and_entity_references_keep_native_suffix_identity() {
+        let design = json!({"sketches":[{"id":"f3d:model:sketch#f3d%3ASynthetic/path@7"}],
+            "sketch_entities":[{"id":"f3d:model:sketch-entity#f3d%3ASynthetic/path@8",
+                "sketch":"f3d:model:sketch#f3d:Synthetic/path@7"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#f3d:Synthetic/path@7"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert_eq!(
+            sketches.sketch_of("f3d:model:sketch-entity#f3d:Synthetic/path@8"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert!(sketches
+            .resolve("f3d:model:sketch#f3d:Synthetic/path@9")
+            .is_none());
+        assert_eq!(normalized("x%253Ay"), "x%3Ay");
+        assert_eq!(normalized("x%Q0%"), "x%Q0%");
+    }
+
+    #[test]
+    fn normalized_collisions_are_ambiguous_but_exact_ids_win() {
+        let design = json!({"sketches":[{"id":"x:sketch#A%3aB"}, {"id":"x:sketch#A:B"}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.resolve("x:sketch#A%3AB").is_none());
+        assert_eq!(sketches.resolve("x:sketch#A:B"), Some("x:sketch#A:B"));
+    }
+
+    #[test]
+    fn a_reference_to_one_member_never_reads_another_members_sketch() {
+        let design = json!({"sketches":[{"id":"f3d:other.f3d@model:sketch#1"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(sketches.resolve("f3d:member.f3d@model:sketch#1"), None);
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#1"),
+            Some("f3d:other.f3d@model:sketch#1")
+        );
+    }
+
+    #[test]
+    fn sketch_lookup_requires_a_unique_member_identity() {
+        let mut design = json!({"sketches":[{"id":"f3d:model:sketch#1"}]});
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
+        design["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"f3d:other.f3d@model:sketch#1"}));
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            None
+        );
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
+    }
+
     use super::*;
     #[test]
     fn point_coincidences_use_the_writers_locus_list() {

@@ -424,26 +424,30 @@ pub(super) fn profile<'a>(
     let named = payload(picks).as_array().map_or(&[][..], Vec::as_slice);
     let pick = named.first().ok_or("its profile names no sketch")?;
     let target = pick.get("target").unwrap_or(&Value::Null);
+    if kind(target) == Some("native")
+        && target.pointer("/value/kind").and_then(Value::as_str) == Some("sketch")
+        && target.pointer("/value/value").is_none_or(Value::is_null)
+    {
+        return Err(
+            "its profile names a sketch without saying which one; this is not supported yet".into(),
+        );
+    }
     let sketch = match kind(target) {
-        Some("sketch") => payload(target)
+        Some("sketch") => payload(target).as_str().and_then(|id| sketches.resolve(id)),
+        Some("sketch_region" | "sketch_loop_region") => {
+            text(payload(target), "sketch").and_then(|id| sketches.resolve(id))
+        }
+        Some("sketch_entity") => payload(target)
             .as_str()
-            .ok_or("its whole-sketch profile identity is not stated as text")?,
-        Some("sketch_region" | "sketch_loop_region") => text(payload(target), "sketch")
-            .ok_or("its profile region does not state its sketch identity")?,
-        Some("sketch_entity") => {
-            let id = payload(target)
-                .as_str()
-                .ok_or("its profile entity identity is not stated as text")?;
-            sketches
-                .sketch_of(id)
-                .ok_or("its profile entity does not resolve to one sketch")?
+            .and_then(|id| sketches.sketch_of(id)),
+        Some(other) => {
+            return Err(format!(
+                "its profile target kind {other} is not supported yet as a sketch profile"
+            ))
         }
-        _ => {
-            return Err(
-                "its profile target is not a sketch, sketch region, or sketch entity".into(),
-            )
-        }
-    };
+        None => return Err("its profile target does not state its kind".into()),
+    }
+    .ok_or("reading this profile sketch reference is not supported yet")?;
     let entity_profile = named
         .iter()
         .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -453,9 +457,11 @@ pub(super) fn profile<'a>(
             return Err("mixed curve and region profile picks are not supported yet".into());
         }
         let same = match kind(target) {
-            Some("sketch") => payload(target).as_str() == Some(sketch),
+            Some("sketch") => {
+                payload(target).as_str().and_then(|id| sketches.resolve(id)) == Some(sketch)
+            }
             Some("sketch_region" | "sketch_loop_region") => {
-                text(payload(target), "sketch") == Some(sketch)
+                text(payload(target), "sketch").and_then(|id| sketches.resolve(id)) == Some(sketch)
             }
             Some("sketch_entity") => {
                 payload(target)
@@ -487,7 +493,7 @@ pub(super) fn profile<'a>(
     let (sketch, _) = plan
         .sketch_features
         .get_key_value(sketch)
-        .ok_or("its profile sketch is not part of the history")?;
+        .ok_or("carrying this profile sketch from outside the history is not supported yet")?;
     Ok((sketch.as_str(), carrier))
 }
 
@@ -498,10 +504,9 @@ pub(super) fn carrier<'a>(
     plan: &'a Plan,
     sketches: &Sketches<'_>,
 ) -> Result<&'a str, String> {
-    let carrier = plan
-        .sketch_features
-        .get(sketch)
-        .ok_or_else(|| format!("its profile sketch {sketch} is not part of the history"))?;
+    let carrier = plan.sketch_features.get(sketch).ok_or_else(|| {
+        "carrying this profile sketch from outside the history is not supported yet".to_owned()
+    })?;
     // An input selection can only see a preceding sketch, including a sketch
     // synthesized immediately before its owner. Never turn a forward reference
     // into an apparently editable feature with different evaluation semantics.
@@ -529,7 +534,7 @@ pub(super) fn carrier<'a>(
     }
     sketches
         .build(sketch)
-        .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
+        .map_err(|reason| format!("reading this profile sketch is not supported yet: {reason}"))?;
     Ok(carrier)
 }
 
@@ -879,6 +884,129 @@ fn feature_profile(selection: &Value) -> Option<&str> {
         .flatten()
 }
 
+/// Whether the first pick states only the sketch it lies in, and no pick states a resolution.
+fn states_only_a_sketch(selection: &Value) -> bool {
+    let Some(picks) = selection.pointer("/picks/value").and_then(Value::as_array) else {
+        return false;
+    };
+    picks.first().is_some_and(|p| {
+        p.pointer("/target/value/within/kind")
+            .and_then(Value::as_str)
+            == Some("sketch")
+            && p.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+    }) && picks
+        .iter()
+        .all(|p| p.get("resolved").is_none_or(Value::is_null))
+}
+
+/// A surface is swept from curves, which a pick of the sketch alone does not name.
+fn refuse_surface_of_unnamed_curves(
+    selection: Option<&Value>,
+    output: &Value,
+) -> Result<(), String> {
+    if matches!(solid(output), Ok(Some(false))) && selection.is_some_and(states_only_a_sketch) {
+        return Err(
+            "its surface profile does not state which sketch curves it uses; this is not supported yet"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+// A native token is opaque. Only an explicit within-sketch identity can use
+// complete sketch geometry, and the normal carrier proof still applies.
+fn native_sketch_profile(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Option<Value>, String> {
+    // Existing whole-sketch picks can carry trailing native annotations, and stated
+    // resolutions and stored historical faces have their own proofs.
+    if !states_only_a_sketch(selection)
+        || native_profile(selection).is_some_and(|v| kind(&v) == Some("historical_faces"))
+    {
+        return Ok(None);
+    }
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .ok_or("its profile is not a named pick")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("its profile is read in a state other than its input".into());
+    }
+    let refusal = "its native sketch profile has an unsupported selection context";
+    if picks.len() > 256
+        || selection != &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+    {
+        return Err(refusal.into());
+    }
+    let mut normalized = Vec::new();
+    for pick in picks {
+        if pick.as_object().is_none_or(|p| {
+            p.keys()
+                .any(|k| !["target", "native", "witness"].contains(&k.as_str()))
+        }) {
+            return Err(refusal.into());
+        }
+        let target = pick.get("target").ok_or(refusal)?;
+        if target.as_object().is_none_or(|t| t.len() != 2) {
+            return Err(refusal.into());
+        }
+        if kind(target) != Some("native") {
+            return Err(refusal.into());
+        }
+        let value = payload(target);
+        if value
+            .as_object()
+            .is_none_or(|v| v.len() != 1 || !v.contains_key("within"))
+        {
+            return Err(refusal.into());
+        }
+        let within = value.get("within").ok_or(refusal)?;
+        if kind(within) != Some("sketch") || within.as_object().is_none_or(|w| w.len() != 2) {
+            return Err(refusal.into());
+        }
+        let sketch = payload(within)
+            .as_str()
+            .and_then(|id| sketches.resolve(id))
+            .ok_or("reading this profile sketch reference is not supported yet")?;
+        carrier(sketch, feature, plan, sketches)?;
+        let region = sketches.native_region(sketch, pick.get("witness"))?;
+        let row =
+            json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}});
+        // Several source names can lie in one region; state it once.
+        if !normalized.contains(&row) {
+            normalized.push(row);
+        }
+    }
+    Ok(Some(
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":normalized}}),
+    ))
+}
+
+/// An indirectly named sketch profile restated as ordinary sketch picks.
+fn restated_profile(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Option<Value>, String> {
+    if let Some(restated) = native_sketch_profile(selection, feature, plan, sketches)? {
+        return Ok(Some(restated));
+    }
+    let resolves_to_a_sketch =
+        super::json::rows(selection.get("picks").unwrap_or(&Value::Null), "value").any(|p| {
+            super::json::rows(p, "resolved")
+                .any(|r| matches!(kind(r), Some("sketch" | "sketch_region" | "sketch_entity")))
+        });
+    if !resolves_to_a_sketch {
+        return Ok(None);
+    }
+    Ok(super::profile_reference::resolve(selection)?
+        .map(|super::profile_reference::Resolved::Sketch(restated)| restated))
+}
+
 pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
@@ -893,6 +1021,13 @@ pub(super) fn swept_profile(
             json!({"kind":"feature","value":producer}),
             vec![producer.to_owned()],
         ));
+    }
+    if let Some(restated) = selection
+        .map(|s| restated_profile(s, feature, plan, sketches))
+        .transpose()?
+        .flatten()
+    {
+        return swept_profile(Some(&restated), feature, plan, sketches);
     }
     if let Some(native) = selection.and_then(native_profile) {
         return Ok((native, Vec::new()));
@@ -1118,6 +1253,8 @@ fn extrude(
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
+    let output = operation.get("output").unwrap_or(&Value::Null);
+    refuse_surface_of_unnamed_curves(operation.get("profile"), output)?;
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
     // absent from its design.
@@ -1129,7 +1266,6 @@ fn extrude(
         }
         profile => swept_profile(profile, feature, plan, sketches)?,
     };
-    let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
     if let Some(outside) = operation.get("outside") {
         row.insert("outside".to_owned(), outside.clone());
@@ -1164,7 +1300,12 @@ fn extrude(
         }
         Some(direction) if kind(direction) == Some("along") => {
             // Resolve by sketch identity using the same frame as the profile mapper.
-            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let stated = operation.get("profile");
+            let restated = stated
+                .map(|s| restated_profile(s, feature, plan, sketches))
+                .transpose()?
+                .flatten();
+            let (sketch, _) = profile(restated.as_ref().or(stated), feature, plan, sketches)?;
             let normal = sketches
                 .normal(sketch)
                 .ok_or("its profile normal is not resolved")?;
@@ -1296,6 +1437,10 @@ fn revolve(
         operation,
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
+    )?;
+    refuse_surface_of_unnamed_curves(
+        operation.get("profile"),
+        operation.get("output").unwrap_or(&Value::Null),
     )?;
     let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
@@ -3690,5 +3835,329 @@ mod base_mesh_tests {
             value["origin"] = json!({"kind":origin});
             assert!(stored(value).unwrap_err().contains("stored tessellations"));
         }
+    }
+}
+
+#[cfg(test)]
+mod unsupported_profile_target_tests {
+    use super::*;
+
+    #[test]
+    fn an_unnamed_native_sketch_explains_the_missing_identity() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{"kind":"sketch"}}}]}});
+        assert_eq!(
+            profile(Some(&selection), "consumer", &plan, &Sketches::new(&design)).unwrap_err(),
+            "its profile names a sketch without saying which one; this is not supported yet"
+        );
+    }
+
+    #[test]
+    fn refusal_names_the_target_kind_without_inferring_a_sketch() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        for target_kind in ["entity", "feature_result", "native", "datum", "future_kind"] {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":target_kind,"value":"synthetic-target"}}]}});
+            let reason = profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err();
+            assert_eq!(
+                reason,
+                format!(
+                "its profile target kind {target_kind} is not supported yet as a sketch profile")
+            );
+        }
+        let selection =
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{}}]}});
+        assert_eq!(
+            profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err(),
+            "its profile target does not state its kind"
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod native_sketch_profile_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    fn design() -> Value {
+        let (sketch, entities) = square_sketch(1, 1);
+        json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities})
+    }
+    fn selection(point: Option<[f64; 3]>) -> Value {
+        let mut pick = json!({"target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch_id(1)}}},
+            "native":{"codec":"test","value":{"kind":"text","value":"opaque; never interpret this"}}});
+        if let Some([x, y, z]) = point {
+            pick["witness"] = json!({"point":{"x":x,"y":y,"z":z}});
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+    }
+    fn run(d: &Value, s: &Value) -> Result<(Value, Vec<String>), String> {
+        swept_profile(
+            Some(s),
+            &feature_id(2),
+            &Plan::new(d).unwrap(),
+            &Sketches::new(d),
+        )
+    }
+    fn circle(id: &str, u: f64) -> Value {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,
+            "definition":{"kind":"free","value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":2.0}}}})
+    }
+    #[test]
+    fn existing_whole_sketch_with_native_annotation_keeps_its_path() {
+        let mut s = super::super::tests::whole_sketch(1);
+        let annotation = selection(None)["picks"]["value"][0].clone();
+        s["picks"]["value"].as_array_mut().unwrap().push(annotation);
+        let d = design();
+        assert!(native_sketch_profile(
+            &s,
+            &feature_id(2),
+            &Plan::new(&d).unwrap(),
+            &Sketches::new(&d)
+        )
+        .unwrap()
+        .is_none());
+        assert_eq!(run(&d, &s).unwrap().0["kind"], "sketch_selection");
+    }
+
+    #[test]
+    fn native_polygon_uses_complete_boundary_and_normal_input_carrier() {
+        for witness in [None, Some([5.0, 5.0, 0.0])] {
+            let (row, dependencies) = run(&design(), &selection(witness)).unwrap();
+            assert_eq!(dependencies, vec![feature_id(1)]);
+            assert_eq!(row["kind"], "sketch_regions");
+            assert_eq!(row["value"]["regions"][0]["kind"], "trimmed");
+            assert_eq!(
+                row["value"]["regions"][0]["outer_boundary"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                4
+            );
+        }
+        let mut d = design();
+        d["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        assert!(run(&d, &selection(None))
+            .unwrap_err()
+            .contains("not available before"));
+        let mut pick = selection(None);
+        pick["at"] = json!({"kind":"current"});
+        assert!(run(&design(), &pick).is_err());
+    }
+    #[test]
+    fn native_point_must_be_strictly_inside_and_in_the_sketch_plane() {
+        for point in [[20.0, 5.0, 0.0], [0.0, 5.0, 0.0], [5.0, 5.0, 1.0]] {
+            assert!(run(&design(), &selection(Some(point))).is_err());
+        }
+        let mut d = design();
+        d["sketches"][0]["plane"]["resolved"]["origin"]["z"] = json!(3.0);
+        assert!(run(&d, &selection(Some([5.0, 5.0, 3.0]))).is_ok());
+        assert!(run(&d, &selection(Some([5.0, 5.0, 0.0]))).is_err());
+    }
+    #[test]
+    fn a_witness_of_the_sketch_plane_alone_leaves_the_only_region() {
+        let plane = |z: f64, normal: [f64; 3]| {
+            let [x, y, w] = normal;
+            let mut s = selection(None);
+            s["picks"]["value"][0]["witness"] = json!({"curves":[],"surface":{"kind":"plane",
+                "origin":{"x":40.0,"y":-3.0,"z":z},"normal":{"x":x,"y":y,"z":w}}});
+            s
+        };
+        let whole = run(&design(), &selection(None)).unwrap();
+        for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            assert_eq!(run(&design(), &plane(0.0, normal)).unwrap(), whole);
+        }
+        for (z, normal) in [(1.0, [0.0, 0.0, 1.0]), (0.0, [1.0, 0.0, 0.0])] {
+            assert!(run(&design(), &plane(z, normal)).is_err());
+        }
+        // The plane does not say which of two regions is meant.
+        let mut d = design();
+        d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 8.0)]);
+        assert!(run(&d, &plane(0.0, [0.0, 0.0, 1.0])).is_err());
+        let mut both = plane(0.0, [0.0, 0.0, 1.0]);
+        both["picks"]["value"][0]["witness"]["point"] = json!({"x":5.0,"y":5.0,"z":0.0});
+        assert!(run(&design(), &both).is_err());
+    }
+    #[test]
+    fn native_circle_witness_selects_one_disjoint_region_and_requires_uniqueness_without_it() {
+        let mut d = design();
+        d["sketch_entities"] = json!([circle("circle-a", 0.0)]);
+        assert!(run(&d, &selection(None)).is_ok());
+        d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 8.0)]);
+        assert!(run(&d, &selection(None)).is_err());
+        let (row, _) = run(&d, &selection(Some([8.0, 0.0, 0.0]))).unwrap();
+        assert_eq!(
+            row["value"]["regions"][0]["outer_boundary"][0]["entity"],
+            "circle-b"
+        );
+        assert!(run(&d, &selection(Some([4.0, 0.0, 0.0]))).is_err());
+        d["sketch_entities"] = json!([circle("circle-a", 0.0), circle("circle-b", 1.0)]);
+        assert!(run(&d, &selection(Some([0.5, 0.0, 0.0]))).is_err());
+    }
+    #[test]
+    fn native_region_rejects_self_crossings_nested_circles_and_unstated_curves() {
+        let mut d = design();
+        let a = json!({"u":0.0,"v":0.0});
+        let b = json!({"u":10.0,"v":10.0});
+        let c = json!({"u":0.0,"v":10.0});
+        let e = json!({"u":10.0,"v":0.0});
+        for (index, (start, end)) in [
+            (a.clone(), b.clone()),
+            (b, c.clone()),
+            (c, e.clone()),
+            (e, a),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            d["sketch_entities"][index]["definition"]["value"]["value"] =
+                json!({"start":start,"end":end});
+        }
+        assert!(run(&d, &selection(None)).is_err());
+        assert!(run(&d, &selection(Some([5.0, 5.0, 0.0]))).is_err());
+        d["sketch_entities"] = json!([circle("outer", 0.0), circle("inner", 0.0)]);
+        d["sketch_entities"][1]["definition"]["value"]["value"]["radius"] = json!(1.0);
+        assert!(run(&d, &selection(Some([0.0, 0.0, 0.0]))).is_err());
+        let mut d = design();
+        d["sketch_entities"][0]["definition"] =
+            json!({"kind":"defined","value":{"form":{"kind":"line"}}});
+        assert!(run(&d, &selection(None)).is_err());
+    }
+
+    fn extrude_of(d: &Value, operation: &Value) -> Projection {
+        extrude(
+            operation,
+            &feature_id(2),
+            &Plan::new(d).unwrap(),
+            &Sketches::new(d),
+            &Binder::new(d),
+        )
+    }
+    fn blind(profile: &Value, body: &str, direction: &Value) -> Value {
+        json!({"profile":profile,"direction":direction,
+            "span":{"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":2.0}}},
+            "output":{"body":{"kind":body},"boolean":{"kind":"new_body"}}})
+    }
+
+    #[test]
+    fn a_surface_of_a_pick_that_states_only_its_sketch_is_refused() {
+        let normal = json!({"kind":"profile_normal"});
+        let operation = blind(&selection(None), "sheet", &normal);
+        assert!(extrude_of(&design(), &operation)
+            .unwrap_err()
+            .contains("which sketch curves"));
+    }
+
+    #[test]
+    fn an_extrusion_along_a_stated_vector_reads_the_same_indirect_pick() {
+        let along = json!({"kind":"along","direction":{"resolved":{"x":0.0,"y":0.0,"z":1.0}}});
+        let (row, dependencies) =
+            extrude_of(&design(), &blind(&selection(None), "solid", &along)).unwrap();
+        assert_eq!(row["value"]["direction"]["kind"], "profile_normal");
+        assert_eq!(dependencies, vec![feature_id(1)]);
+    }
+
+    #[test]
+    fn a_stated_resolution_beside_the_sketch_is_read_as_one() {
+        let mut s = selection(None);
+        s["picks"]["value"][0]["resolved"] = json!([{"kind":"sketch","value":sketch_id(1)}]);
+        assert_eq!(run(&design(), &s).unwrap().1, vec![feature_id(1)]);
+    }
+
+    #[test]
+    fn a_pick_read_outside_the_input_state_says_so() {
+        let mut s = selection(None);
+        s["at"] = json!({"kind":"current"});
+        assert_eq!(
+            run(&design(), &s).unwrap_err(),
+            "its profile is read in a state other than its input"
+        );
+    }
+
+    #[test]
+    fn several_names_of_one_region_state_it_once_through_an_encoded_sketch_id() {
+        let mut s = selection(None);
+        s["picks"]["value"][0]["target"]["value"]["within"]["value"] =
+            json!(sketch_id(1).replace(':', "%3A"));
+        let mut second = s["picks"]["value"][0].clone();
+        second["native"]["value"]["value"] = json!("another name");
+        s["picks"]["value"].as_array_mut().unwrap().push(second);
+        let (row, _) = run(&design(), &s).unwrap();
+        assert_eq!(row["value"]["sketch"], sketch_id(1));
+        assert_eq!(row["value"]["regions"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_witness_that_states_nothing_is_no_witness() {
+        let mut s = selection(None);
+        s["picks"]["value"][0]["witness"] = json!({"curves":[]});
+        assert_eq!(
+            run(&design(), &s).unwrap(),
+            run(&design(), &selection(None)).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_pick_of_a_sketch_outside_the_history_carries_it() {
+        let mut d = design();
+        d["containers"][0]["value"]["members"] = json!([{"kind":"feature","value":feature_id(2)}]);
+        d["features"].as_array_mut().unwrap().remove(0);
+        d["features"][0]["definition"]["operation"]["value"]["profile"] = selection(None);
+        let plan = Plan::new(&d).unwrap();
+        let (row, dependencies) = swept_profile(
+            Some(&selection(None)),
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+        )
+        .unwrap();
+        assert_eq!(row["kind"], "sketch_regions");
+        assert_eq!(dependencies.len(), 1);
+        assert!(plan.borrowed.contains(&sketch_id(1)));
+    }
+
+    #[test]
+    fn native_profile_refuses_open_unknown_and_contextual_geometry() {
+        let mut d = design();
+        d["sketch_entities"].as_array_mut().unwrap().pop();
+        assert!(run(&d, &selection(None)).is_err());
+        let mut s = selection(None);
+        s["picks"]["value"][0]["instance"] = json!({"path":[]});
+        assert!(run(&design(), &s).is_err());
+        // A pick that states no sketch stays the source's opaque operand, which the
+        // mapper refuses.
+        let mut s = selection(None);
+        s["picks"]["value"][0]["target"] = json!({"kind":"native"});
+        let (row, dependencies) = run(&design(), &s).unwrap();
+        assert_eq!(
+            row,
+            json!({"kind":"native","value":"opaque; never interpret this"})
+        );
+        assert!(dependencies.is_empty());
+        let mut s = selection(Some([5.0, 5.0, 0.0]));
+        s["picks"]["value"][0]["witness"]["surface"] = json!({"kind":"plane"});
+        assert!(run(&design(), &s).is_err());
+        let mut d = design();
+        d["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle("unused-closed", 20.0));
+        assert!(run(&d, &selection(None)).is_err());
     }
 }

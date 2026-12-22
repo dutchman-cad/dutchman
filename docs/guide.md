@@ -2193,3 +2193,10 @@ recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folde
 use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app shows it with **Show activity** in **Settings** and includes these lines in its
 saved full text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
+
+Profile sketch references prefer exact identities, then a unique match after decoding one
+percent-encoding layer or removing a member qualifier. Two different member qualifiers never
+match each other. A complete reference sketch outside the timeline is carried once, before the
+first feature that names it as its profile or loft section. Sweep sections, helix sections and
+sheet-metal profiles do not carry one yet. Forward timeline references remain unsupported.
+Unsupported profile targets name their target kind without exposing identities.
