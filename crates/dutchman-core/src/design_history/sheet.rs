@@ -13,6 +13,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let checked_sheet = checked_attachment_options(sheet)?;
+    let sheet = &checked_sheet;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
@@ -49,6 +51,73 @@ pub(super) fn project(
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
+}
+
+// These codec options duplicate typed operands. Compare the complete representation,
+// including selection order, provenance and witnesses; resolving to the same geometry
+// is not evidence that a different recipe means the same thing.
+fn checked_attachment_options(sheet: &Value) -> Result<Value, String> {
+    let mut checked = sheet.clone();
+    let operation = sheet.pointer("/kind/kind").and_then(Value::as_str);
+    if !matches!(operation, Some("attached_plate" | "attached_bend")) {
+        return Ok(checked);
+    }
+    let Some(options) = sheet.get("native_options").and_then(Value::as_object) else {
+        return Ok(checked);
+    };
+    for (name, option) in options {
+        let expected = match name.as_str() {
+            "inventor:attachment_edges" => sheet
+                .pointer("/kind/value/attachment")
+                .filter(|v| !v.is_null())
+                .map(|v| json!({"kind":"ordered_selection","value":v})),
+            "inventor:attachment" if operation == Some("attached_bend") => sheet
+                .pointer("/kind/value/attachment/native")
+                .and_then(Value::as_array)
+                .filter(|v| v.len() == 1)
+                .and_then(|v| v.first())
+                .and_then(Value::as_str)
+                .map(|v| json!({"kind":"text","value":{"kind":"literal","value":v}})),
+            "inventor:paired_plate" if operation == Some("attached_bend") => sheet
+                .pointer("/kind/value/plate")
+                .and_then(Value::as_str)
+                .map(|v| json!({"kind":"text","value":{"kind":"literal","value":v}})),
+            _ if operation == Some("attached_bend") => {
+                let path = match name.as_str() {
+                    "inventor:minimum_remnant" => "/kind/value/relief/minimum_remnant",
+                    "inventor:relief_depth" => "/kind/value/relief/depth",
+                    "inventor:relief_width" => "/kind/value/relief/width",
+                    "inventor:seam_gap" => "/kind/value/relief/seam_gap",
+                    "inventor:transition_radius" => "/kind/value/transition_radius",
+                    _ => "",
+                };
+                if path.is_empty() {
+                    None
+                } else {
+                    sheet
+                        .pointer(path)
+                        .filter(|v| !v.is_null())
+                        .map(|v| json!({"kind":"length","value":v}))
+                }
+            }
+            _ => None,
+        };
+        let expected = expected.ok_or_else(|| format!(
+            "sheet-metal native option {name} is not supported yet; it has no matching typed operand"
+        ))?;
+        if *option != expected {
+            return Err(format!(
+                "sheet-metal native option {name} is not supported yet; it differs from its typed operand"
+            ));
+        }
+    }
+    if let Some(options) = checked
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.clear();
+    }
+    Ok(checked)
 }
 
 // Only constructions whose rebuilt geometry can be checked may defer option maps.
