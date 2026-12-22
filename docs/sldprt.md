@@ -466,3 +466,10 @@ Twist, guide curves, tapered paths and unresolved operands keep named refusals.
 A radius mismatch still refuses: the exact radius must come from the helix's
 defining sketch circle, pending cadmpeg's defining-sketch support and its pin.
 Wrap remains unsupported because the writer has no surface-wrap command.
+
+Native Imported solids can use a captured historical body, or an unchanged final
+body whose identity and later independent outputs prove it survives. Historical
+imports require the complete new-body inventory: a mixed result containing a
+historical body and an unchanged final body is not supported yet, rather than
+silently importing only one of them. Missing or ambiguous evidence keeps the
+original geometry and a named reason.
