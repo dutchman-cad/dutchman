@@ -87,6 +87,10 @@ fn combination_targets(
     if !matches!(boolean.get("op").and_then(kind), Some("join" | "cut")) {
         return Err("named loft targets for this combination are not supported yet".into());
     }
+    // A sheet loft is written as a new surface body, which would drop the combination.
+    if operation.pointer("/output/body").and_then(kind) == Some("sheet") {
+        return Err("named loft targets for sheet output are not supported yet".into());
+    }
     if kind(targets) != Some("selected")
         || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
     {

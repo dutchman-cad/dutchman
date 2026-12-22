@@ -8015,7 +8015,7 @@ fn body_patterns_resolve_generated_and_input_state_seeds() {
             }
         } else {
             assert!(
-                history_line(&report).contains("when that state holds several bodies"),
+                history_line(&report).contains("its history slot is not stated"),
                 "{}",
                 history_line(&report)
             );
@@ -33311,52 +33311,136 @@ fn native_sketch_loft_sections_match_stated_regions_and_verify() {
     );
 }
 
-/// Two coincident synthetic cubes stay separate when the loft joins only one.
-#[test]
-fn scoped_loft_join_replays_without_combining_the_other_body() {
-    let _integration_test = crate::parallel_test();
-    let (bytes, _) = written_with(
-        &loft_history(10.0, |_| {}),
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap();
-        let path = entry.name().unwrap().into_owned();
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        if path == "document.json" {
-            let mut document: Value = serde_json::from_slice(&data).unwrap();
-            let features = document["features"].as_array_mut().unwrap();
-            let loft = features
-                .iter()
-                .find(|f| f["type"] == "loft")
-                .unwrap()
-                .clone();
-            let mut other = loft.clone();
-            other["id"] = json!(1001);
-            other["name"] = json!("Other cube");
-            other["body_names"] = json!(["Other cube"]);
-            features.push(other);
-            let mut join = loft;
-            join["id"] = json!(1002);
-            join["name"] = json!("Scoped join");
-            join["operation"] = json!("join");
-            join.as_object_mut().unwrap().remove("body_names");
-            join["targets"] = json!(["unit cube"]);
-            features.push(join);
-            data = serde_json::to_vec(&document).unwrap();
+/// Two coincident synthetic cubes in history slots 1 and 2, then a frustum loft that joins
+/// the first and one that cuts the second; `change` edits the join's design output.
+fn named_target_lofts(change: impl FnOnce(&mut Value)) -> Model {
+    let cube = cube_wire_with_history(10.0, first_profile(), None);
+    let mut wire = loft_wire_with_history(4.0, |_| {});
+    let second: Value = serde_json::from_str(
+        &wire["geometry"]
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:other:"),
+    )
+    .unwrap();
+    for (arena, rows) in wire["geometry"].as_object_mut().unwrap() {
+        if let (Some(rows), Some(more)) = (rows.as_array_mut(), second[arena].as_array()) {
+            rows.extend(more.iter().cloned());
         }
-        out.start_file(path, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::Write::write_all(&mut out, &data).unwrap();
     }
-    let bytes = out.finish().unwrap().into_inner();
+    wire["geometry"]["bodies"][1]["name"] = json!("other cube");
+
+    let features = wire["model"]["features"].as_array().unwrap().clone();
+    let block = |number: u32, ordinal: u32, name: &str, body: &str, slot: &str| {
+        let mut row = cube["model"]["features"][1].clone();
+        row["id"] = json!(format!("f3d:model:feature#{number}"));
+        row["ordinal"] = json!(ordinal);
+        row["name"] = json!(name);
+        row["outputs"] = json!([body]);
+        row["source_properties"] = json!({"affected_bodies": slot});
+        row
+    };
+    let combine = |number: u32, ordinal: u32, name: &str, op: &str| {
+        let mut row = features[2].clone();
+        row["id"] = json!(format!("f3d:model:feature#{number}"));
+        row["ordinal"] = json!(ordinal);
+        row["name"] = json!(name);
+        row["outputs"] = json!([]);
+        row["definition"]["value"]["value"]["op"] = json!(op);
+        row
+    };
+    wire["model"]["features"] = json!([
+        features[0].clone(),
+        features[1].clone(),
+        block(2, 2, "Block", "synthetic:cube:body#0", "1"),
+        block(4, 3, "Other block", "synthetic:other:body#0", "2"),
+        combine(5, 4, "Join loft", "join"),
+        combine(6, 5, "Cut loft", "cut"),
+    ]);
+    let state = |number: u32| {
+        json!({"id": format!("test:history-input:state#{number}"),
+            "input_of": format!("f3d:model:feature#{number}"),
+            "bodies": ["test:history-body:1", "test:history-body:2"], "faces": [], "edges": [],
+            "vertices": [], "edge_geometry": [], "face_owners": [], "face_geometry": [],
+            "body_writers": []})
+    };
+    wire["model"]["feature_input_topologies"] = json!([state(5), state(6)]);
+
+    // The model-row view states no Boolean targets; add them to the design.
+    let mut model = cube_model(&wire);
+    let mut design = serde_json::to_value(&model.ir.design).unwrap();
+    let mut change = Some(change);
+    for feature in design["features"].as_array_mut().unwrap() {
+        let slot = match feature["id"].as_str() {
+            Some("f3d:model:feature#5") => 1,
+            Some("f3d:model:feature#6") => 2,
+            _ => continue,
+        };
+        let output = &mut feature["definition"]["operation"]["value"]["output"];
+        output["boolean"]["targets"] = json!({"kind": "selected", "at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "test", "value": {"kind": "integer", "value": slot}},
+                "resolved": [{"kind": "body", "value": format!("test:history-body:{slot}")}]}]}});
+        if slot == 1 {
+            if let Some(change) = change.take() {
+                change(output);
+            }
+        }
+    }
+    model.ir.design = serde_json::from_value(design).unwrap();
+    model
+}
+
+#[test]
+fn named_loft_join_and_cut_write_scoped_targets_from_the_source() {
+    let _integration_test = crate::parallel_test();
+    let model = named_target_lofts(|_| {});
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.44.0".parse().unwrap()));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let named = |name: &str| {
+        features
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {}", history_line(&report)))
+    };
+    let (first, second) = (named("Block"), named("Other block"));
+    assert_ne!(first["body_names"], second["body_names"]);
+    for (name, operation, creator) in [("Join loft", "join", first), ("Cut loft", "cut", second)] {
+        let loft = named(name);
+        assert_eq!(loft["type"], "loft", "{loft}");
+        assert_eq!(loft["operation"], operation, "{loft}");
+        assert_eq!(loft["targets"], creator["body_names"], "{loft}");
+    }
+
     let Some(cli) = solidcraft() else { return };
-    let volumes = volumes(&cli, &bytes);
+    // The join adds nothing inside its cube; the cut takes the 520 mm^3 frustum from the other.
+    let mut volumes = volumes(&cli, &written_with(&model, &writer).0);
+    volumes.sort_by(f64::total_cmp);
     assert_eq!(volumes.len(), 2);
-    for volume in volumes {
-        assert!((volume - 1000.0).abs() < 1e-6);
-    }
+    assert!((volumes[0] - 480.0).abs() < 1e-3, "{volumes:?}");
+    assert!((volumes[1] - 1000.0).abs() < 1e-3, "{volumes:?}");
+}
+
+#[test]
+fn a_sheet_loft_with_named_targets_is_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    let model = named_target_lofts(|output| output["body"] = json!({"kind": "sheet"}));
+    let (document, report) = projected(model);
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("named loft targets for sheet output are not supported yet")),
+        "{report:?}"
+    );
+    assert!(
+        document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["type"] != "surface_loft" && f["type"] != "loft"),
+        "{document}"
+    );
 }

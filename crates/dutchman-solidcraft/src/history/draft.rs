@@ -151,7 +151,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             let slot = json!({"value":{"bodies":targets}});
             super::modify::slot_bodies(feature, held, &slot, ctx)
                 .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
-                .ok_or_else(|| reason.to_owned())
+                .map_err(|_| reason.to_owned())
         })?
     };
     let [body] = names.as_slice() else {
@@ -253,6 +253,7 @@ fn check_face_owners(
         let slot = json!({"value": {"bodies": [owner]}});
         let names = names.or_else(|| {
             super::modify::slot_bodies(feature, held, &slot, ctx)
+                .ok()
                 .map(|rows| rows.into_iter().map(|(_, name)| name).collect())
         });
         if names.as_deref() != Some(&[target.to_owned()]) {

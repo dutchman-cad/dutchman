@@ -984,5 +984,7 @@ A loft join or cut can name exactly one resolved body in its own input state.
 The same input-body resolver used by other body operations checks the selection;
 missing, unread, multiple, or unknown resolved bodies retain a named refusal.
 With several input bodies, the loft writes a scoped target on SolidCraft 0.44
-or newer. Older targets retain the original geometry with a version reason.
+or newer when the selected body's history slot identifies one named body; otherwise the
+refusal says the slot or the name is not proven. A loft with sheet output that names
+targets is refused. Older targets retain the original geometry with a version reason.
 A selection of the only input body keeps the existing unscoped output.

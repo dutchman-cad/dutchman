@@ -1207,6 +1207,9 @@ impl FromIterator<String> for BodyNames {
 
 type RowIndex<'a> = OnceCell<HashMap<&'a str, &'a Value>>;
 type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
+/// By history slot, the bodies whose earliest creating feature affected only that slot, each
+/// with that feature's ordinal.
+type SlotCreators<'a> = HashMap<u64, Vec<(&'a str, u64)>>;
 
 /// The model and what has been mapped so far.
 #[derive(Clone)]
@@ -1228,6 +1231,7 @@ pub(crate) struct Context<'a> {
     /// otherwise scan whole arenas for every edge, vertex and point they visit.
     rows: BTreeMap<&'a str, RowIndex<'a>>,
     children: BTreeMap<&'static str, ChildIndex<'a>>,
+    slot_creators: OnceCell<SlotCreators<'a>>,
     target_version: crate::SolidCraftVersion,
     next_id: u64,
     /// SolidCraft parameter names by CADIR parameter id.
@@ -1340,6 +1344,7 @@ impl<'a> Context<'a> {
                 .filter(|(_, rows)| rows.is_array())
                 .map(|(name, _)| (name.as_str(), OnceCell::new()))
                 .collect(),
+            slot_creators: OnceCell::new(),
             target_version: crate::SolidCraftVersion::default(),
             next_id: 1,
             params: BTreeMap::new(),
@@ -1428,6 +1433,35 @@ impl<'a> Context<'a> {
             rows
         });
         rows.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The slot index, built on the first lookup: the feature rows do not change while mapping.
+    fn slot_creators(&self) -> &SlotCreators<'a> {
+        self.slot_creators.get_or_init(|| {
+            let mut first: HashMap<&'a str, (u64, &'a Value)> = HashMap::new();
+            for row in self.arena("features") {
+                let Some(ordinal) = row.get("ordinal").and_then(Value::as_u64) else {
+                    continue;
+                };
+                let outputs = row.get("outputs").and_then(Value::as_array);
+                for body in outputs.into_iter().flatten().filter_map(Value::as_str) {
+                    let earliest = first.entry(body).or_insert((ordinal, row));
+                    if ordinal < earliest.0 {
+                        *earliest = (ordinal, row);
+                    }
+                }
+            }
+            let mut slots = SlotCreators::new();
+            for (body, (ordinal, row)) in first {
+                let affected = row
+                    .pointer("/source_properties/affected_bodies")
+                    .and_then(Value::as_str);
+                if let Some(slot) = affected.and_then(|slot| slot.trim().parse().ok()) {
+                    slots.entry(slot).or_default().push((body, ordinal));
+                }
+            }
+            slots
+        })
     }
 
     /// Whether a body name other than `id`'s own names another body: ids that only alias
@@ -5850,8 +5884,8 @@ mod tests {
                 &mut ctx
             )
             .unwrap_err(),
-            "a body from an earlier history state is not supported yet when that state holds \
-             several bodies"
+            "a body from an earlier history state is not supported yet: its history slot does \
+             not identify one named body"
         );
         assert_eq!(
             run(

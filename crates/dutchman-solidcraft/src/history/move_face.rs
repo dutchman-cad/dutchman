@@ -213,9 +213,9 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Optio
     }
     let owner = owner.ok_or("its face selection is empty")?;
     let chosen = json!({"value": {"bodies": [owner]}});
-    let names = super::modify::slot_bodies(feature, held, &chosen, ctx).ok_or(
-        "its faces' owner body is not one body an earlier feature named; this is not supported yet",
-    )?;
+    let names = super::modify::slot_bodies(feature, held, &chosen, ctx).map_err(|_| {
+        "its faces' owner body is not one body an earlier feature named; this is not supported yet"
+    })?;
     match names.as_slice() {
         [(_, name)] => Ok(Some(name.clone())),
         _ => Err("its faces' owner body is not one body an earlier feature named; this is not supported yet".to_owned()),
