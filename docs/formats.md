@@ -59,6 +59,9 @@ unresolved datum geometry is not supported yet.
 
 - Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also
   keep feature history where it maps (see [Feature history](history.md)).
+- An extrude of a whole Creo sketch is rebuilt when the sketch's solved lines and arcs form a
+  closed outline. Helper entities, such as the ends of reference axes, don't count as part of
+  the outline. An outline with unsolved curves, or a sketch with text, stops that feature.
 - Creo and NX share `.prt` and are told apart by their contents; numbered saves (`.prt.N`)
   are recognized too. A folder conversion keeps only the highest `.prt.N` of each part and
   reports the older ones as skipped; `bracket.prt.7` writes `bracket.sc`, and an existing
