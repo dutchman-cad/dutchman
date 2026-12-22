@@ -331,6 +331,46 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    // A source diagnostic can refuse a particular feature without discarding the
+    // recipe before it. Unscoped diagnostics establish no feature boundary.
+    for loss in report.losses() {
+        if !matches!(
+            loss.code.as_deref(),
+            Some("onshape/history.evaluation-boundary-partial" | "onshape/history.not-supported")
+        ) {
+            continue;
+        }
+        let Some((_, subject)) = loss.detail.rsplit_once("; subject: ") else {
+            continue;
+        };
+        if subject.is_empty() {
+            continue;
+        }
+        let identities: Vec<_> = plan
+            .features
+            .iter()
+            .filter(|(id, feature)| {
+                id.as_str() == subject || text(feature, "native_ref") == Some(subject)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !identities.is_empty() {
+            for id in identities {
+                plan.order.refusals.insert(id, loss.detail.clone());
+            }
+            continue;
+        }
+        let mut names = plan
+            .features
+            .iter()
+            .filter(|(_, feature)| text(feature, "name") == Some(subject));
+        if let Some((id, _)) = names.next() {
+            if names.next().is_none() {
+                plan.order.refusals.insert(id.clone(), loss.detail.clone());
+            }
+        }
+    }
+
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order

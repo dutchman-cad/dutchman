@@ -4117,3 +4117,87 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn named_source_boundary_refuses_only_the_middle_feature() {
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Middle", extrude(2, Some(blind(3.0)), new_body())),
+            feature(3, "Last", extrude(3, Some(blind(4.0)), new_body())),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "no proven input state; subject: Middle",
+    );
+    let (model, _) = super::project(&ir, &mut report).unwrap();
+    let features = model["features"].as_array().unwrap();
+    let operation = |id: String| {
+        features
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .pointer("/definition/value/kind")
+            .unwrap()
+            .as_str()
+            .unwrap()
+    };
+    assert_eq!(operation(feature_id(1)), "extrude");
+    assert_eq!(operation(feature_id(2)), "native");
+}
+
+#[test]
+fn unscoped_source_boundary_keeps_editable_history() {
+    let ir = block(Some(blind(2.0)));
+    let mut report = Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "onshape/history.evaluation-boundary-partial",
+        "some historical states have no rollback evidence",
+    );
+    let (_, projected) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0);
+    assert!(projected.features > 0);
+}
+
+#[test]
+fn source_boundary_prefers_identity_and_declines_ambiguous_display_names() {
+    let ir = design_only(
+        vec![
+            feature(1, "Shared", extrude(1, Some(blind(2.0)), new_body())),
+            feature(2, "Shared", extrude(2, Some(blind(3.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    for (subject, refused) in [(feature_id(2), true), ("Shared".to_owned(), false)] {
+        let mut report = Report::default();
+        report.push_coded(
+            crate::Severity::Degraded,
+            "history",
+            "onshape/history.evaluation-boundary-partial",
+            format!("no proven input state; subject: {subject}"),
+        );
+        let (model, projected) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(projected.unprojected, usize::from(refused));
+        let features = model["features"].as_array().unwrap();
+        for (id, expected) in [
+            (feature_id(1), "extrude"),
+            (feature_id(2), if refused { "native" } else { "extrude" }),
+        ] {
+            let row = features.iter().find(|row| row["id"] == id).unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], expected);
+        }
+    }
+}

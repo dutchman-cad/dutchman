@@ -3,10 +3,10 @@
 Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
 design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
 legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-The fallback also applies when the codec reports incomplete rollback boundaries or an
-unsupported history operand: those histories need the established reader’s producer and
-required-control checks. The codec’s typed source history remains available for diagnosis
-and inspection while the fallback history drives conversion. Malformed containers and resource limits do not trigger that fallback.
+Incomplete rollback evidence and unsupported history operands keep the codec's history.
+A feature with a named missing-evidence diagnostic stops editable replay at that feature;
+earlier features remain editable. An unscoped diagnostic alone does not stop history.
+Malformed containers and resource limits do not trigger the legacy reader.
 Unsupported individual features remain named native operations.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
