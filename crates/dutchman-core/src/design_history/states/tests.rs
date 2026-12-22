@@ -946,3 +946,47 @@ fn non_join_history_does_not_resolve_large_states_for_join_proofs() {
     let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
     assert!(super::bodies(&index, place.scope, &place.before).is_some());
 }
+
+#[test]
+fn empty_outputs_do_not_read_the_predecessor() {
+    let ir = history(|records, nothing| vec![state(1, 1, records), state(2, 2, nothing)]);
+    for final_only in [false, true] {
+        let index = super::StateIndex::new(&ir);
+        let place = index.outputs.places.get(feature_id(2).as_str()).unwrap();
+        let outputs = if final_only {
+            super::final_outputs_at(&index, Some(place))
+        } else {
+            super::made_by_in(&index, &feature_id(2))
+                .into_iter()
+                .map(|b| b.id)
+                .collect()
+        };
+        assert!(outputs.is_empty());
+        assert_eq!(index.resolve_calls.get(), 1);
+        assert_eq!(index.resolver.borrow().stats().applied_deltas, 1);
+    }
+}
+
+#[test]
+fn wire_report_projects_long_history_once_and_preserves_rows_and_diagnostics() {
+    let ir = design_only(
+        (1..=64)
+            .map(|n| feature(n, "Step", extrude(n, Some(blind(2.0)), new_body())))
+            .collect(),
+        (1..=64).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut expected_report = crate::Report::default();
+    let mut expected = crate::ir_wire::to_value(&ir).unwrap();
+    let (rows, _) = crate::design_history::project(&ir, &mut expected_report).unwrap();
+    expected["model"]
+        .as_object_mut()
+        .unwrap()
+        .extend(rows.as_object().unwrap().clone());
+    crate::design_history::PROJECTION_CALLS.with(|calls| calls.set(0));
+    let mut report = crate::Report::default();
+    let actual = crate::ir_wire::to_value_with_report(&ir, &mut report).unwrap();
+    crate::design_history::PROJECTION_CALLS.with(|calls| assert_eq!(calls.get(), 1));
+    assert_eq!(actual, expected);
+    assert_eq!(format!("{report:?}"), format!("{expected_report:?}"));
+}

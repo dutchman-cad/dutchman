@@ -294,6 +294,11 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PROJECTION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
 /// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
 /// no such rows: the design layer is its only history.
@@ -301,6 +306,8 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    #[cfg(test)]
+    PROJECTION_CALLS.with(|calls| calls.set(calls.get() + 1));
     let design = serde_json::to_value(&ir.design).ok()?;
     project_design(ir, &design, report)
 }
