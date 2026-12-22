@@ -335,3 +335,11 @@ rule results do not prove which bodies a replay should select. A target body mus
 have a unique name from an earlier mapped feature. Surface targets remain unsupported;
 explicit solid targets still require SolidCraft 0.44 or newer. Replay and verification
 checks continue to apply.
+
+A tapered extrusion with one explicitly selected whole sketch loop can map when
+the source leaves its inner-loop taper policy unstated: that selection has no
+inner loops. Multiple loops and native or unresolved profiles still need a stated
+policy. The neutral plane and travel span must remain supported. A resolved
+Inventor face-surface end plane keeps its construction method when the input face
+is proven and the method has no additional options. Other construction methods
+remain unsupported. Replay and geometry verification still apply.

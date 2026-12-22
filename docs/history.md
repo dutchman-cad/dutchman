@@ -971,3 +971,11 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+A tapered extrusion with one explicitly selected whole sketch loop can map when
+the source leaves its inner-loop taper policy unstated: that selection has no
+inner loops. Multiple loops and native or unresolved profiles still need a stated
+policy. The neutral plane and travel span must remain supported. A resolved
+Inventor face-surface end plane keeps its construction method when the input face
+is proven and the method has no additional options. Other construction methods
+remain unsupported. Replay and geometry verification still apply.
