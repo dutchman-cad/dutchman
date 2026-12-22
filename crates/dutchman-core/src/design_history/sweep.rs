@@ -37,7 +37,16 @@ pub(super) fn project(
     };
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
-    let mut normalized = operation.clone();
+    // Preserve explicit target lists already supported by the sweep writer.
+    // Only widen a refused form when the shared complete-input proof succeeds.
+    let mut normalized = if operation
+        .pointer("/output/boolean/targets")
+        .is_some_and(|selection| targets(selection).is_err())
+    {
+        super::ops::unscoped_operation(operation, feature, plan)?
+    } else {
+        operation.clone()
+    };
     let section = if operation.get("section").and_then(kind) == Some("profile")
         && operation
             .pointer("/section/picks/kind")
