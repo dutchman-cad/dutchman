@@ -127,3 +127,8 @@ same check, with an Info note that counts unread keys without exposing values.
 Typed thickness, bend radius, neutral factor, relief, and side operands still must
 be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.
+
+A blend whose input topology is not stored can use its two finite, distinct
+edge endpoints and parallel direction. Dutchman proves exactly one straight edge
+with those endpoints on the replayed input body before keeping the blend. A
+longer collinear edge or an ambiguous match is refused; verification still applies.
