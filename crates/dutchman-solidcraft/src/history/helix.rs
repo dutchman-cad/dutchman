@@ -430,7 +430,7 @@ fn spiral(
         return Err("a growing spiral that passes the axis is not supported yet".into());
     }
     if width + 1e-12 * width.max(pitch) >= pitch {
-        return Err("neighbouring spiral turns touch or overlap: the radial section width must be less than pitch".into());
+        return Err("neighboring spiral turns touch or overlap: the radial section width must be less than pitch".into());
     }
     let lead = (pitch / (std::f64::consts::TAU * (radius - width / 2.0))).atan();
     let error = width * (1.0 / lead.cos() - 1.0);
@@ -572,7 +572,7 @@ fn section_bounds(
             }
             _ => {
                 return Err(
-                    "this spiral section curve is not supported yet; use lines, arcs or circles"
+                    "this spiral section curve is not supported yet; use lines, arcs, or circles"
                         .into(),
                 )
             }

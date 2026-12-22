@@ -405,7 +405,7 @@ the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
 A Fusion base body stored only at the end can retain its timeline position when
-later operations only read it: new-body extrudes, revolves, sweeps and lofts,
+later operations only read it: new-body extrudes, revolves, sweeps, and lofts,
 or resolved moves that copy it or select another body. A decoded input retained
 at the first later writer can supply the earlier shape when only explicit readers
 or construction helpers intervene. Unknown operations, ambiguous captures and

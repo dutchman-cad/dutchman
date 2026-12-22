@@ -24,7 +24,7 @@ pub(crate) fn map(
         .get("targets")
         .filter(|selection| !selection.is_null())
         .map(|selection| {
-            if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
                 return Err(
                     "scoped hole targets are not supported yet by this SolidCraft version"
                         .to_owned(),
@@ -743,7 +743,7 @@ fn placement(
                 // so it takes the side control as soon as the target has it.
                 let inferred = definition.get("infer_target_face").and_then(Value::as_bool)
                     == Some(true)
-                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
+                    && ctx.target_version >= crate::SolidCraftVersion::V0_60_0;
                 if inferred
                     || (datum_start
                         && crate::VersionGate::DirectedThroughHoleSide
@@ -2675,8 +2675,8 @@ mod tests {
     }
 
     #[test]
-    fn an_outward_inferred_hole_takes_the_side_control_from_0_54() {
-        for (version, outward) in [("0.53.0", false), ("0.54.0", true), ("0.60.0", true)] {
+    fn an_outward_inferred_hole_takes_the_side_control_from_0_60() {
+        for (version, outward) in [("0.59.0", false), ("0.60.0", true)] {
             let model = json!({"features": [
                 {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
                     "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],

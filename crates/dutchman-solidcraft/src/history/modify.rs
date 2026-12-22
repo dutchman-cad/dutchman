@@ -1183,8 +1183,8 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
         None => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("all") => None,
         Some(kept) if kept.get("kind").and_then(Value::as_str) == Some("side") => {
-            if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
-                return Err("keeping one split side needs SolidCraft 0.40 or newer".into());
+            if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+                return Err("keeping one split side needs SolidCraft 0.60 or newer".into());
             }
             let flag = kept
                 .pointer("/value/side/value")

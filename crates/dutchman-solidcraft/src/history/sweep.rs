@@ -463,6 +463,12 @@ fn whole(extent: Option<&Value>, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Common saved form for a whole-profile sweep.
+pub(super) fn plain(id: u64, name: &str, sketch: u64, profiles: Value, operation: &str) -> Value {
+    json!({"id":id,"name":name,"type":"sweep","suppressed":false,
+        "sketch":sketch,"profiles":profiles,"operation":operation})
+}
+
 #[cfg(test)]
 mod construction_tests {
     #![allow(clippy::unwrap_used)]
@@ -503,10 +509,4 @@ mod construction_tests {
             assert_eq!(result.unwrap().1, vec!["w1"]);
         }
     }
-}
-
-/// Common saved form for a whole-profile sweep.
-pub(super) fn plain(id: u64, name: &str, sketch: u64, profiles: Value, operation: &str) -> Value {
-    json!({"id":id,"name":name,"type":"sweep","suppressed":false,
-        "sketch":sketch,"profiles":profiles,"operation":operation})
 }

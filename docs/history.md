@@ -1042,7 +1042,7 @@ angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
 SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
-section must lie in a plane through the axis and be drawn with lines, arcs and circles.
+section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
 0.01 mm. The point count is fixed when the file is written, so a large later increase of
@@ -1060,7 +1060,7 @@ geometry verification still apply.
 An unread hole target in a multibody input can map when the hole's own stored input
 and output states prove exactly one changed body and preserve every body identity.
 The hole names only that earlier body on targets supporting scoped bodies (SolidCraft
-0.44 or newer). Missing, duplicated or non-current states, unchanged bodies, several changed bodies, and bodies
+0.44 or newer). Missing, duplicated, or non-current states, unchanged bodies, several changed bodies, and bodies
 appearing or vanishing retain the original geometry with a named reason. Stored
 evaluation bases are storage dependencies, not the hole's input state.
 
@@ -1087,7 +1087,7 @@ Inventor splits by one earlier coincident datum plane retain stated kept pieces.
 All keeps both pieces; a literal side flag keeps the normal side when false and
 its opposite when true (CADIR's oriented-side convention). The known Inventor
 Boolean must complement a stated side; either Boolean is accepted for all pieces.
-Contradicting controls, unread tools and unproven body targets stop history.
+Contradicting controls, unread tools, and unproven body targets stop history.
 Replay and geometry verification still decide whether the rebuilt history stays.
 A stated all-pieces form must request separate bodies; grouped regions and face
 forms remain not supported yet.

@@ -385,7 +385,7 @@ angles and growth taper remain unsupported.
 
 Flat spirals that state pitch and turns map to an editable equation-curve sweep on
 SolidCraft 0.60 and newer. Pitch and turns retain their feature parameter bindings. The
-section must lie in a plane through the axis and be drawn with lines, arcs and circles.
+section must lie in a plane through the axis and be drawn with lines, arcs, and circles.
 Refused: touching turns, sections that reach the axis, a spiral that shrinks toward its
 axis, and one that needs more than the 500 points a SolidCraft spline takes to stay within
 0.01 mm. The point count is fixed when the file is written, so a large later increase of
