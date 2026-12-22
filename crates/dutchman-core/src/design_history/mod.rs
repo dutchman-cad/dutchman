@@ -177,6 +177,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// A step whose body the source does not settle, tried on the only body there is.
+pub const CODE_ONLY_BODY: &str = "design-history/target-body-inferred";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -331,6 +333,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    plan.split_out = ir.fragment;
+    plan.final_solids = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+        .count();
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -681,6 +690,10 @@ struct Plan {
     proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// The number of solid bodies the finished design or part holds.
+    final_solids: usize,
+    /// The design is a part cut out of a larger one, whose other components it does not hold.
+    split_out: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -786,6 +799,8 @@ impl Plan {
             proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            final_solids: 0,
+            split_out: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1099,12 +1114,31 @@ impl Plan {
                 );
             }
         }
+        let only_body = (built.is_ok() && matches!(kind(operation), Some("extrude" | "revolve")))
+            .then(|| ops::only_body(operation.pointer("/value/output")?, id, self))
+            .flatten();
+        if let Some(only) = only_body {
+            let what = match only {
+                ops::OnlyBody::Target => "it names a target body that can't be identified; Dutchman takes the only body there is at this point, and keeps the step only if the finished shape matches the original",
+                ops::OnlyBody::First => "it doesn't state which body it joins; Dutchman starts a new body with it, and keeps the step only if the finished shape matches the original",
+            };
+            report.push_coded(Severity::Info, &header.name, CODE_ONLY_BODY, what);
+        }
         let linked = built
             .is_ok()
             .then(|| self.references.get(id))
             .flatten()
             .and_then(|value| value.as_ref().ok());
         out.operation_feature(header, operation, built, report);
+        if let (Some(only), Some(properties)) = (
+            only_body,
+            out.features
+                .last_mut()
+                .and_then(|row| row.get_mut("source_properties"))
+                .and_then(Value::as_object_mut),
+        ) {
+            properties.insert("only_body".into(), json!(only.property()));
+        }
         if let (Some(reference), Some(properties)) = (
             linked,
             out.features

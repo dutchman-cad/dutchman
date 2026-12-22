@@ -1248,7 +1248,7 @@ impl SolidCraftWriter {
                 if let Some(Some((source, reason))) = stop {
                     history::shorten(mapping, source, reason);
                     checkpoint_verified = true;
-                } else {
+                } else if !only_body_stop(mapping) {
                     Self::stop_geometry_difference(mapping, why);
                 }
             } else if !identified && !unconfirmed_stop(mapping) {
@@ -2089,6 +2089,16 @@ fn unconfirmed_stop(mapping: &mut history::Mapping) -> bool {
     };
     history::shorten(mapping, source, why);
     true
+}
+
+/// Stops the history before the first step that needs confirmation, where a step took the only
+/// body of its part. The steps before it are those the history would hold without that step.
+fn only_body_stop(mapping: &mut history::Mapping) -> bool {
+    mapping
+        .result
+        .as_ref()
+        .is_ok_and(|history| !history.only_bodies.is_empty())
+        && unconfirmed_stop(mapping)
 }
 
 fn partial_summary(history: &history::History) -> String {
