@@ -36,6 +36,10 @@
 //!   be a plane square to its circle's axis and a coaxial cylinder of its radius. An edge proven
 //!   from its faces also needs every edge SolidCraft's tangent chain carries the chamfer on to
 //!   proven the same way ([`chain_square`]).
+//! - A chamfer measured by offsetting the faces by `d` sets each back `d × cot(θ/2)` where the
+//!   faces meet at `θ`, while SolidCraft's distances are measured along the faces. The two cut
+//!   the same only where the faces meet square, so such a chamfer needs the same proof. Its two
+//!   distances then trade faces, which the order proof below settles from the source's body.
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
 //! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
@@ -97,6 +101,9 @@ const RING_SIDES: &str = "the faces of its circular input edge are not proven to
 const SQUARE: &str =
     "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
 const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
+const OFFSET_SQUARE: &str = "its chamfer distances offset the faces, and SolidCraft's run along the faces: the two cut the same only where the faces meet at a right angle, which is not proven here; other faces are not supported yet";
+const OFFSET_BESIDE_CURVE: &str = "offset-face chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
+const OFFSET_ANGLE: &str = "its chamfer offsets the faces and states an angle other than 45 degrees, which is not supported yet: what that angle gives along the faces is not settled";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
@@ -137,6 +144,9 @@ pub(crate) struct Pending {
     pub(super) carriers: Vec<Carrier>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
+    /// A chamfer whose distances offset the faces, written with them as distances along the
+    /// faces.
+    pub(super) offset_chamfer: bool,
     pub(super) curvature: bool,
     /// Its edges may be proven square from SolidCraft's replayed faces
     /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
@@ -173,10 +183,10 @@ impl Pending {
     pub(super) fn needs_faces(&self) -> bool {
         !self.named_edges.is_empty()
             || self.curvature
-            || (self.angle_chamfer
+            || (self.square_only()
                 && self.square_faces
                 && self.edges.iter().any(|input| !input.straight))
-            || ((self.angle_chamfer || self.unequal.is_some())
+            || ((self.square_only() || self.unequal.is_some())
                 && self.edges.iter().any(|input| input.circle.is_some()))
     }
 
@@ -185,7 +195,21 @@ impl Pending {
     /// a target that proves it from faces. A replay that cannot give them is retried without,
     /// so a chamfer its edges prove keeps its history ([`super::replay_for`]).
     pub(super) fn may_use_faces(&self) -> bool {
-        self.angle_chamfer && self.square_faces
+        self.square_only() && self.square_faces
+    }
+
+    /// Whether it maps only where its edges' faces meet square.
+    fn square_only(&self) -> bool {
+        self.angle_chamfer || self.offset_chamfer
+    }
+
+    /// Why it is refused where its faces are not proven to meet square.
+    fn not_square(&self) -> &'static str {
+        if self.offset_chamfer {
+            OFFSET_SQUARE
+        } else {
+            SQUARE
+        }
     }
 }
 
@@ -454,7 +478,9 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
             return Err("its edge group is malformed".to_owned());
         };
         for (key, value) in fields {
+            let offset = kind == "chamfer" && key == "measure" && value == "offset_faces";
             if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+                && !offset
                 && stated(value)
             {
                 return Err(what(key));
@@ -626,6 +652,7 @@ fn smooth_continuation(
             group.get("radius"),
             group.get("spec"),
             group.get("tangency_weight"),
+            group.get("measure"),
             group.get("dutchman_curvature"),
             group.get(LISTED)
         ])
@@ -736,6 +763,7 @@ fn without_taken(
         group.get("radius"),
         group.get("spec"),
         group.get("tangency_weight"),
+        group.get("measure"),
         group.get("dutchman_curvature")
     ]);
     let selection = group.get("edges");
@@ -819,6 +847,7 @@ fn group(
         // SolidCraft's chamfer takes no weight; leaving it out could change the chamfer.
         Some(_) => return Err("chamfers with a tangency weight are not supported yet".to_owned()),
     };
+    let offset_chamfer = group.get("measure").and_then(Value::as_str) == Some("offset_faces");
     let mut setbacks = None;
     if kind == "fillet" {
         let law = group.get("radius").ok_or("its radius is not given")?;
@@ -890,6 +919,7 @@ fn group(
                 second_setback = Some(Second::Distance(second));
                 spec.get("first")
             }
+            Some("distance_angle") if offset_chamfer => return Err(OFFSET_ANGLE.to_owned()),
             Some("distance_angle") => {
                 let angle = number(spec.get("angle"))
                     .filter(|a| *a > 0.0 && *a < std::f64::consts::FRAC_PI_2)
@@ -930,7 +960,7 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let named_edges = if selection.get("kind").and_then(Value::as_str) == Some("faces_edge") {
-        if curvature || angle_chamfer || setbacks.is_some() {
+        if curvature || angle_chamfer || offset_chamfer || setbacks.is_some() {
             return Err(
                 "generated-face edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -941,7 +971,7 @@ fn group(
         Vec::new()
     };
     let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
-        if curvature || angle_chamfer || setbacks.is_some() {
+        if curvature || angle_chamfer || offset_chamfer || setbacks.is_some() {
             return Err(
                 "witness-carrier edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -995,14 +1025,19 @@ fn group(
         return Err(G2_GEOMETRY.to_owned());
     }
     let square_faces = crate::VersionGate::SquareFaceChamfer.supported(ctx.target_version);
-    if angle_chamfer
+    if (angle_chamfer || offset_chamfer)
         && !square_faces
         && inputs
             .iter()
             .any(|input| !input.straight && input.circle.is_none())
     {
+        let chamfers = if offset_chamfer {
+            "offset-face chamfers"
+        } else {
+            "45-degree distance-and-angle chamfers"
+        };
         return Err(format!(
-            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
+            "{chamfers} on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
             ctx.target_version.minor()
         ));
     }
@@ -1053,6 +1088,7 @@ fn group(
         named_edges,
         carriers,
         angle_chamfer,
+        offset_chamfer,
         curvature,
         square_faces,
         unequal,
@@ -1978,7 +2014,7 @@ pub(crate) fn prove(
                 if chosen.contains(&(b, e)) {
                     return Err("its input edge selection repeats a rebuilt edge".to_owned());
                 }
-                if pending.angle_chamfer || pending.unequal.is_some() {
+                if pending.square_only() || pending.unequal.is_some() {
                     let edge = bodies
                         .get(b)
                         .and_then(|(_, edges)| edges.get(e))
@@ -1994,7 +2030,7 @@ pub(crate) fn prove(
                         return Err(if pending.unequal.is_some() {
                             RING_SIDES.to_owned()
                         } else {
-                            SQUARE.to_owned()
+                            pending.not_square().to_owned()
                         });
                     }
                 }
@@ -2014,7 +2050,7 @@ pub(crate) fn prove(
                                 .to_owned(),
                         );
                     }
-                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                    if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
                         return Err(unsquare(pending, input, edge, edges));
                     }
                     let hits = bodies
@@ -2099,8 +2135,9 @@ pub(crate) fn prove(
         if input.straight && !parallel(sub(edge.end, edge.start), input.tangent) {
             return Err(INPUT_TANGENT.to_owned());
         }
-        // A 45-degree chamfer has equal setbacks only where its faces meet square.
-        if pending.angle_chamfer && !square(input, edge, edges, square_faces(*b)) {
+        // A 45-degree chamfer has equal setbacks only where its faces meet square, and an
+        // offset-face chamfer has its distances along the faces only there.
+        if pending.square_only() && !square(input, edge, edges, square_faces(*b)) {
             return Err(unsquare(pending, input, edge, edges));
         }
         if chosen.contains(&(*b, *e)) {
@@ -2497,9 +2534,13 @@ fn unsquare(
                 .any(|vertex| near(vertex, other.start) || near(vertex, other.end))
     });
     if input.straight && !pending.square_faces && beside_curve {
-        BESIDE_CURVE.to_owned()
+        if pending.offset_chamfer {
+            OFFSET_BESIDE_CURVE.to_owned()
+        } else {
+            BESIDE_CURVE.to_owned()
+        }
     } else {
-        SQUARE.to_owned()
+        pending.not_square().to_owned()
     }
 }
 
@@ -3177,7 +3218,7 @@ pub(crate) fn candidates(
             .iter()
             .enumerate()
             .all(|(i, a)| picked.iter().skip(i + 1).all(|b| (a.0, a.1) != (b.0, b.1)));
-        let square = !pending.angle_chamfer
+        let square = !pending.square_only()
             || picked.iter().all(|&(b, e, _)| {
                 bodies.get(b).is_some_and(|(_, edges)| {
                     edges.get(e).is_some_and(|edge| right_angle(edge, edges))
@@ -3459,6 +3500,7 @@ mod tests {
             named_edges: Vec::new(),
             carriers: Vec::new(),
             angle_chamfer: false,
+            offset_chamfer: false,
             curvature: false,
             square_faces: false,
             unequal: None,
@@ -4653,6 +4695,48 @@ mod tests {
             assert_eq!(proven.len(), 1);
             assert_eq!(proven[0].points, expected);
         }
+    }
+
+    #[test]
+    fn an_offset_face_chamfer_is_refused_where_its_faces_are_not_proven_square() {
+        let mut pending = proof(vec![hole_top()]);
+        pending.offset_chamfer = true;
+        let bodies = vec![holed("A")];
+        let error = super::prove(&pending, &bodies, &[]).unwrap_err();
+        assert_eq!(error, super::OFFSET_SQUARE);
+        assert!(super::prove(&pending, &bodies, &[hole_faces()]).is_ok());
+
+        let mut straight = proof(vec![front_input()]);
+        straight.offset_chamfer = true;
+        let bare = vec![("unit cube".to_owned(), vec![front_edge()])];
+        let error = super::prove(&straight, &bare, &[]).unwrap_err();
+        assert_eq!(error, super::OFFSET_SQUARE);
+    }
+
+    #[test]
+    fn only_offset_face_distances_and_45_degrees_are_read_from_a_chamfer_measure() {
+        let groups = |measure: &str| {
+            [json!({"edges": picks(&["e"]), "measure": measure,
+                "spec": {"kind": "distance", "distance": 1.0}})]
+        };
+        let definition = json!({});
+        assert!(super::refuse_unmodeled(&definition, "chamfer", &groups("offset_faces")).is_ok());
+        assert!(super::refuse_unmodeled(&definition, "chamfer", &groups("chord")).is_err());
+        assert!(super::refuse_unmodeled(&definition, "fillet", &groups("offset_faces")).is_err());
+
+        let group = json!({"edges": picks(&["e"]), "measure": "offset_faces",
+            "spec": {"kind": "distance_angle", "distance": 1.0, "angle": 0.5}});
+        let model = json!({});
+        let error = super::group(
+            &json!({"id": "f"}),
+            "chamfer",
+            &group,
+            &mut Context::testing(&model),
+            &mut dutchman_core::Report::default(),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error, super::OFFSET_ANGLE);
     }
 
     fn picks(edges: &[&str]) -> Value {
