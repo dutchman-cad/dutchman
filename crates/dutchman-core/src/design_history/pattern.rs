@@ -175,7 +175,7 @@ pub(super) fn generated_seeds(
     let mut bodies = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
         if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
             || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
                 && pick

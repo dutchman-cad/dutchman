@@ -306,6 +306,26 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    // The source record of a pick is provenance. Its resolved face or its unique surface
+    // witness, both at the input state, identify the operand.
+    let recorded = |pick: &Value| {
+        pick.get("target").and_then(kind) == Some("native")
+            || ["witness", "native"]
+                .iter()
+                .any(|key| pick.get(*key).is_some_and(super::ops::stated))
+    };
+    if let Some(selection) = selection.filter(|selection| {
+        selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .is_some_and(|picks| picks.iter().any(recorded))
+    }) {
+        return super::extent::input_faces(selection, feature, std::slice::from_ref(state))
+            .map_err(|_| {
+                "one of its face picks has neither a resolved input face nor a surface that only one input face has"
+                    .to_owned()
+            });
+    }
     let faces = named_with_resolved_native(
         selection,
         "face",
