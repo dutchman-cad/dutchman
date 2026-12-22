@@ -1,2 +1,2 @@
 ### History
-- Rebuild touching straight-sided sketch profiles as joined extrusions sharing their length expression and result body name.
+- Rebuild an extrusion of straight-sided sketch profiles that share edges as joined extrusions with the same length and result body (SolidCraft 0.59 or newer).

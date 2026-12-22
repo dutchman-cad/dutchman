@@ -1244,6 +1244,8 @@ pub(crate) struct Context<'a> {
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
     feature_ids: BTreeMap<String, u64>,
+    /// CADIR ids of features that another feature's operation names.
+    named_features: BTreeSet<&'a str>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -1331,9 +1333,13 @@ impl<'a> Context<'a> {
             geometry: &Value::Null,
             design: &Value::Null,
             reading_only: None,
-            children: [("regions", OnceCell::new()), ("faces", OnceCell::new())]
-                .into_iter()
-                .collect(),
+            children: [
+                ("regions", OnceCell::new()),
+                ("faces", OnceCell::new()),
+                ("sketch_entities", OnceCell::new()),
+            ]
+            .into_iter()
+            .collect(),
             rows: model
                 .as_object()
                 .into_iter()
@@ -1350,6 +1356,7 @@ impl<'a> Context<'a> {
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
             feature_ids: BTreeMap::new(),
+            named_features: BTreeSet::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -2171,6 +2178,7 @@ fn map_into(
         })
         .count()
         == 1;
+    ctx.named_features = touching::named_features(&features);
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;

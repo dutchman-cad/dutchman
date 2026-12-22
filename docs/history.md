@@ -972,10 +972,20 @@ SolidCraft 0.69.0 folds its design format and still opens earlier designs, inclu
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
 
-New-body extrusions of several resolved straight-sided sketch profiles group regions
-that overlap or share a boundary of positive length. Point contact leaves separate
-bodies. Each group starts a body and joins its remaining regions with the same
-length expression; later selections retain the group's result body name. The report
-states when one source extrusion becomes several target extrusions. Conflicting
-result body counts or unavailable result names stop this mapping. Curved, trimmed,
-unresolved, or nested region boundaries retain the existing representation.
+## Touching sketch regions
+
+A new-body extrusion of several straight-sided sketch profiles that share a boundary of
+positive length becomes one extrusion per region. Regions that touch form a group: the
+first starts a body and the others join it with the same extent. Point contact leaves
+separate bodies. The report states when one source extrusion becomes several.
+
+The extrusion stays one feature, and the report says why, when:
+
+- the target is older than SolidCraft 0.59;
+- a region is curved or trimmed, or not fully resolved;
+- one region lies inside another, or two regions overlap;
+- the extrusion has a draft, or its end is checked against the source result;
+- a later feature names it, such as a pattern or mirror seed;
+- the source does not give each group its own named result body.
+
+Each side of a two-sided sweep written as two extrusions is also one feature.

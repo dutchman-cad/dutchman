@@ -33264,20 +33264,19 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
     );
 }
 
-/// Two independently named synthetic rectangles covering the example cube's base.
-fn touching_rectangle_history() -> Model {
+/// The example cube's history over synthetic rectangles `[low u, high u]`, each 10 mm
+/// deep and drawn with its own four lines.
+fn rectangle_history(spans: &[[f64; 2]]) -> Value {
+    let picked: Vec<usize> = (0..spans.len()).collect();
     let mut wire = cube_wire_with_history(
         10.0,
-        json!({"kind":"sketch_profiles","value":{"sketch":SKETCH,"profiles":[0,1]}}),
+        json!({"kind":"sketch_profiles","value":{"sketch":SKETCH,"profiles":picked}}),
         None,
     );
-    let rectangles = [
-        [[0., 0.], [5., 0.], [5., 10.], [0., 10.]],
-        [[5., 0.], [10., 0.], [10., 10.], [5., 10.]],
-    ];
     let mut entities = Vec::new();
     let mut profiles = Vec::new();
-    for (region, points) in rectangles.iter().enumerate() {
+    for (region, &[low, high]) in spans.iter().enumerate() {
+        let points = [[low, 0.], [high, 0.], [high, 10.], [low, 10.]];
         let mut members = Vec::new();
         for (edge, (a, b)) in points
             .iter()
@@ -33295,22 +33294,33 @@ fn touching_rectangle_history() -> Model {
     wire["model"]["sketch_entities"] = json!(entities);
     wire["model"]["sketches"][0]["profiles"] = json!(profiles);
     wire["model"]["sketch_constraints"] = json!([]);
-    cube_model(&wire)
+    wire
+}
+
+/// Two rectangles sharing an edge, covering the example cube's base.
+fn touching_rectangle_history() -> Value {
+    rectangle_history(&[[0., 5.], [5., 10.]])
+}
+
+fn extrusions(wire: &Value) -> (Vec<Value>, Report) {
+    let (document, report) = convert(
+        &cube_model(wire),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let extrusions = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .cloned()
+        .collect();
+    (extrusions, report)
 }
 
 #[test]
 fn touching_regions_keep_the_same_length_expression() {
     let _integration_test = crate::parallel_test();
-    let (document, report) = convert(
-        &touching_rectangle_history(),
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
-    let extrusions: Vec<_> = document["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["type"] == "extrude")
-        .collect();
+    let (extrusions, report) = extrusions(&touching_rectangle_history());
     assert_eq!(extrusions.len(), 2, "{report:?}");
     assert_eq!(extrusions[0]["operation"], "new_body");
     assert_eq!(extrusions[1]["operation"], "join");
@@ -33319,11 +33329,85 @@ fn touching_regions_keep_the_same_length_expression() {
 }
 
 #[test]
+fn touching_regions_stay_one_extrusion_without_a_body_name_per_group() {
+    let _integration_test = crate::parallel_test();
+    // Two groups and one stated result body.
+    let wire = rectangle_history(&[[0., 5.], [5., 10.], [20., 25.]]);
+    let (extrusions, report) = extrusions(&wire);
+    assert_eq!(extrusions.len(), 1, "{report:?}");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("needs its own named result body")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn touching_regions_stay_one_extrusion_for_an_older_target() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &cube_model(&touching_rectangle_history()),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.58.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    let extrusions = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "extrude")
+        .count();
+    assert_eq!(extrusions, 1, "{report:?}");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("0.59 or newer")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn drafted_touching_regions_stay_one_extrusion() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = touching_rectangle_history();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["side"]["draft"] =
+        json!(0.1);
+    let (extrusions, report) = extrusions(&wire);
+    assert_eq!(extrusions.len(), 1, "{report:?}");
+}
+
+#[test]
+fn touching_regions_a_pattern_repeats_stay_one_extrusion() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = touching_rectangle_history();
+    wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}], "pattern": {"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    let (extrusions, report) = extrusions(&wire);
+    assert_eq!(extrusions.len(), 1, "{report:?}");
+}
+
+#[test]
+fn each_side_of_a_two_sided_extrude_of_touching_regions_stays_one_feature() {
+    let _integration_test = crate::parallel_test();
+    let mut wire = touching_rectangle_history();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"] = json!({
+        "kind": "two_sided",
+        "first": {"termination": {"kind": "blind", "length": 10.0}},
+        "second": {"termination": {"kind": "through_all"}},
+    });
+    let (extrusions, report) = extrusions(&wire);
+    assert_eq!(extrusions.len(), 2, "{report:?}");
+    assert_eq!(extrusions[1]["operation"], "join");
+}
+
+#[test]
 fn solidcraft_verifies_touching_regions_as_one_body() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     let (_, report) = convert(
-        &touching_rectangle_history(),
+        &cube_model(&touching_rectangle_history()),
         &SolidCraftWriter::new().verification(Verification::With(cli)),
     );
     assert!(

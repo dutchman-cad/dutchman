@@ -34,6 +34,17 @@ pub(crate) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    map_with(feature, definition, ctx, preceding, true)
+}
+
+/// `split_regions` is off for one side of a two-sided sweep, which must stay one feature.
+fn map_with(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+    split_regions: bool,
+) -> Result<Value, String> {
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -521,10 +532,7 @@ pub(crate) fn map(
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
-            ("new_body", Some(end))
-                if ctx.sole_builder
-                    && !super::touching::has_contact(reference, &sketch_id, ctx) =>
-            {
+            ("new_body", Some(end)) if ctx.sole_builder => {
                 match super::cap::check(reference, ctx, &end) {
                     Ok(proven) => proven,
                     Err(reason) => {
@@ -644,13 +652,14 @@ pub(crate) fn map(
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
-    if operation == "new_body"
+    if split_regions
+        && operation == "new_body"
         && !surface
         && !face_profile
         && !spatial_profile
         && out.get("thin").is_none()
     {
-        super::touching::split(feature, reference, &sketch_id, &mut out, ctx)?;
+        super::touching::split(feature, reference, &sketch_id, &mut out, ctx);
     }
     Ok(out)
 }
@@ -727,7 +736,7 @@ fn map_split(
     }
     // SplitTwoSidedExtrude targets all have scoped body selection.
     let earlier_bodies = ctx.builds;
-    let mut a = map(feature, &first, ctx, preceding)?;
+    let mut a = map_with(feature, &first, ctx, preceding, false)?;
     if op == "new_body" && earlier_bodies && a.get("body_names").is_none() {
         return Err("a two-sided non-blind new-body extrude cannot resolve its first side's body for the second side to join".to_owned());
     }
@@ -737,7 +746,7 @@ fn map_split(
             .ok_or("its extrude definition is malformed")?
             .insert("op".to_owned(), json!("join"));
     }
-    let mut b = map(feature, &second, ctx, preceding)?;
+    let mut b = map_with(feature, &second, ctx, preceding, false)?;
     if let Some(fields) = b.as_object_mut() {
         for key in ["sketch", "profiles"] {
             if let Some(value) = a.get(key) {
