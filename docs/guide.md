@@ -2203,3 +2203,6 @@ Profile sketch references prefer exact identities, then a unique match after dec
 percent-encoding layer or removing a member qualifier. Complete reference sketches outside
 the timeline are carried once before their first consumer; forward timeline references remain
 unsupported. Unsupported profile targets name their target kind without exposing identities.
+
+Fusion dimension parameter lookup retains member identity when matching encoded stream
+keys or retained native records. Missing or ambiguous bindings stop with a named reason.

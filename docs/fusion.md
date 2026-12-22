@@ -1303,3 +1303,7 @@ be exactly one region; a point must lie strictly inside one region and in the sk
 A pick that states only the sketch's own plane counts as one without a point.
 Ambiguous boundaries, overlapping circles, and unsupported selection contexts retain the
 original geometry. Witnessed explicit resolutions still require a supported proof.
+
+Dimension parameter bindings resolve scope- and owner-qualified names and member-qualified
+stream identities, including encoded prefixes and retained native parameter records. Exact
+identities take precedence; missing or ambiguous references retain a named refusal.
