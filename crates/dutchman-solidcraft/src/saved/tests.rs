@@ -458,10 +458,7 @@ fn a_sketch_two_components_use_is_listed_once_in_timeline_order() {
 /// The values `solidcraft-cli` gives, which the Fusion script is held to as well.
 #[test]
 fn the_shared_table_of_expressions_holds() {
-    let table: Value = serde_json::from_str(include_str!(
-        "../../../dutchman-fusion/tests/expressions.json"
-    ))
-    .unwrap();
+    let table: Value = serde_json::from_str(include_str!("../../tests/expressions.json")).unwrap();
     let source = |name: &str, row: &Value| expr::Source {
         name: name.to_owned(),
         expression: row["expression"].as_str().unwrap().to_owned(),
