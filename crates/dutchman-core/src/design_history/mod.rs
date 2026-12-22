@@ -1092,6 +1092,14 @@ impl Plan {
                     "the zero helix taper is kept as its resolved angle; later changes to its parameter do not carry over",
                 );
             }
+            if kind(operation) == Some("pattern")
+                && operation
+                    .pointer("/value/layout/value/stitch_tolerance")
+                    .is_some_and(|v| !v.is_null())
+            {
+                report.push(Severity::Degraded, &header.name,
+                    "The mirror stitch tolerance was dropped; SolidCraft uses its own stitching tolerance.");
+            }
             header.bound = bound;
             for option in ignored {
                 report.push_coded(

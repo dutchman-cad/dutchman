@@ -33314,3 +33314,40 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
         history_line(&report)
     );
 }
+
+#[test]
+fn historical_body_mirror_reaches_the_written_design_and_replay() {
+    let _integration_test = crate::parallel_test();
+    let mut definition = body_mirror_definition();
+    definition["value"]["seeds"][0]["value"] = json!({"kind":"historical","value":{
+        "state":"synthetic:mirror:input#0","bodies":["synthetic:mirror:input-body#0"]}});
+    let mut model = modifying(definition);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([{
+        "id":"synthetic:mirror:input#0","input_of":"f3d:model:feature#3",
+        "bodies":["synthetic:mirror:input-body#0"],"faces":[],"edges":[],"vertices":[],
+        "face_geometry":[],"edge_geometry":[],"face_owners":[],"body_writers":[]}]);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        document["features"][2]["type"],
+        "mirror",
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(
+        document["features"][2]["bodies"],
+        document["features"][1]["body_names"]
+    );
+    if let Some(cli) = solidcraft() {
+        let measured = volumes(&cli, &written(&model).0);
+        assert_eq!(measured.len(), 2);
+        assert!(
+            measured.iter().all(|v| (v - 1000.0).abs() < 1e-6),
+            "{measured:?}"
+        );
+    }
+}

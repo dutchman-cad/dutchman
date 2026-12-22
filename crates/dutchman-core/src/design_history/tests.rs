@@ -4161,3 +4161,62 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+#[test]
+fn a_body_mirror_named_by_input_picks_projects_from_the_stored_input_state() {
+    let pick = |within: u32, resolved: Value| {
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {"within": {"kind": "feature", "value": feature_id(within)}}},
+            "native": {"codec": "synthetic", "value": {"kind": "integers", "value": [17]}},
+            "resolved": [resolved]}]}})
+    };
+    let project_mirror = |member: bool| {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let geometry = serde_json::to_value(&cube.geometry).unwrap();
+        let body = if member {
+            geometry["bodies"][0]["id"].clone()
+        } else {
+            json!("test:model:body#99")
+        };
+        let mirror = json!({"kind": "pattern", "value": {
+            "seeds": {"kind": "bodies",
+                "bodies": pick(1, json!({"kind": "body", "value": body}))},
+            "layout": {"kind": "mirror", "value": {
+                "plane": {"inputs": [{
+                    "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+                    "reference": {"kind": "picks", "value":
+                        pick(1, json!({"kind": "face", "value": geometry["faces"][0]["id"]}))}}],
+                    "after": [], "resolved_in": {}},
+                "stitch_tolerance": lit(json!(0.01))}},
+            "instances": {"kind": "implicit", "value": []},
+            "native_options": {}, "source_settings": {}}});
+        let mut ir = with_final_cube(design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(1.0)), new_body())),
+                feature(2, "Mirror", mirror),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        ));
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let row = rows(&ir).pop().unwrap();
+        let dropped = report
+            .losses()
+            .iter()
+            .any(|loss| format!("{loss:?}").contains("stitch tolerance was dropped"));
+        (operation(&row).clone(), dropped, body)
+    };
+    let (row, dropped, body) = project_mirror(true);
+    assert_eq!(row["kind"], "pattern", "{row}");
+    assert_eq!(row["value"]["pattern"]["kind"], "mirror");
+    assert_eq!(
+        row["value"]["seeds"][0]["value"]["value"]["bodies"],
+        json!([body])
+    );
+    assert!(dropped);
+    // A body the input state does not hold keeps the refusal, and nothing was dropped.
+    let (row, dropped, _) = project_mirror(false);
+    assert_eq!(row["kind"], "native", "{row}");
+    assert!(!dropped);
+}
