@@ -2626,13 +2626,13 @@ pub(crate) fn outside_bodies_match(
 /// many bodies inside out as the design has sheets are taken for them, and only the rest are
 /// reported.
 fn volume_problems(volumes: &[f64], bodies: Expected) -> Vec<String> {
-    let solids = bodies.solids;
+    let solids = bodies.solids.saturating_sub(bodies.surfaced);
     let mut problems = Vec::new();
     let inside_out = volumes
         .iter()
         .filter(|v| **v < -NO_VOLUME)
         .count()
-        .saturating_sub(bodies.sheets);
+        .saturating_sub(bodies.sheets.saturating_add(bodies.surfaced));
     if inside_out > 0 {
         problems.push(format!(
             "SolidCraft reads {inside_out} bod{} inside out, with a negative volume",
@@ -2672,6 +2672,9 @@ pub(crate) struct Expected {
     pub sheets: usize,
     /// Connected regions when the entire source is one solid body; zero otherwise.
     pub single_body_regions: usize,
+    /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
+    /// the report already says so, and they are still counted in `solids`.
+    pub surfaced: usize,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -2726,6 +2729,8 @@ pub(crate) struct Opened {
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
+    /// The bodies SolidCraft may show nothing of: no bounding box, and no faces or no measure.
+    pub empty: u64,
 }
 
 impl Opened {
@@ -2741,6 +2746,9 @@ impl Opened {
         };
         for body in &eval.bodies {
             opened.bodies = opened.bodies.saturating_add(1);
+            if crate::empty_bodies::is_suspect(body.faces, body.bounds.is_some(), body.unmeasured) {
+                opened.empty = opened.empty.saturating_add(1);
+            }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
@@ -2776,7 +2784,7 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
-    let mut sheets = expected.sheets;
+    let mut sheets = expected.sheets.saturating_add(expected.surfaced);
     problems.extend(
         eval.warnings
             .iter()
@@ -5915,6 +5923,7 @@ mod cli_tests {
                 faces: Some(15),
                 volume: 1000.0,
                 omitted: true,
+                empty: 0,
             }
         );
         // An older SolidCraft that doesn't count faces leaves the count open.
