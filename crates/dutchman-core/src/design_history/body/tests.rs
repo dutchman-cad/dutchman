@@ -73,7 +73,10 @@ fn resolved_face_profiles_require_input_membership() {
 #[test]
 fn unresolved_native_body_picks_keep_the_named_refusal() {
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
-    assert!(moved_bodies(Some(&selection))
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&design).unwrap();
+    assert!(moved_bodies(Some(&selection), "move", &plan)
         .unwrap_err()
         .contains("native body reference"));
     assert!(named(Some(&selection), "body")
@@ -475,4 +478,72 @@ fn a_body_selection_may_state_the_record_that_lists_its_named_bodies() {
     let unread = json!({"at":{"kind":"input"},"native":["record"],"picks":{"kind":"unread"}});
     let refused = input_bodies(&unread, "consumer", &plan).unwrap_err();
     assert!(refused.contains("only a source record"), "{refused}");
+}
+
+#[test]
+fn delete_face_missing_input_topology_keeps_heal_and_native_operand() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&d).unwrap();
+    let sketches = Sketches::new(&d);
+    let binder = Binder::new(&d);
+    let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+    let operation = json!({"kind":"delete_faces","value":{"faces":faces,"heal":{"kind":"extend"}}});
+    let (row, _) = project(&operation, "f", &plan, &sketches, &binder).unwrap();
+    assert_eq!(row["kind"], "delete_face");
+    assert_eq!(row["value"]["heal"], true);
+    assert_eq!(row["value"]["faces"]["kind"], "unresolved");
+    assert_eq!(row["value"]["faces"]["value"]["source"], faces);
+}
+
+#[test]
+fn a_move_projects_a_native_resolved_body_only_from_its_own_input() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+        "mode":{"kind":"move"},"transformation":{"steps":[{"kind":"point_to_point","value":{
+            "from":{"resolved":{"x":0.0,"y":0.0,"z":0.0}},
+            "to":{"resolved":{"x":3.0,"y":0.0,"z":0.0}}}}]}}});
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"move","bodies":["test:model:body#1"]})];
+    let (mapped, _) =
+        super::super::ops::project(&operation, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(mapped["kind"], "move_body");
+    assert_eq!(
+        mapped["value"]["bodies"]["value"]["bodies"],
+        json!(["test:model:body#1"])
+    );
+    let mut alias = operation.clone();
+    alias["value"]["bodies"]["picks"]["value"][0]["resolution"] = json!({"kind":"alias"});
+    let (mapped, _) =
+        super::super::ops::project(&alias, "move", &plan, &sketches, &binder).unwrap();
+    assert_eq!(mapped["kind"], "move_body");
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#2"]);
+    assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
+    plan.input_topologies[0]["bodies"] = json!(["test:model:body#1"]);
+    plan.input_topologies[0]["input_of"] = json!("other");
+    assert!(super::super::ops::project(&operation, "move", &plan, &sketches, &binder).is_err());
+}
+
+#[test]
+fn a_face_two_bodies_claim_names_neither() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"face","value":"f"}]}]}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"mirror","bodies":["a","b"],
+        "faces":["f"],"face_owners":[{"face":"f","body":"a"}]})];
+    assert_eq!(
+        input_bodies(&selection, "mirror", &plan).unwrap(),
+        vec!["a".to_owned()]
+    );
+    plan.input_topologies[0]["face_owners"] =
+        json!([{"face":"f","body":"a"},{"face":"f","body":"b"}]);
+    assert!(input_bodies(&selection, "mirror", &plan).is_err());
 }

@@ -27,6 +27,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    let normalized = super::native_picks::normalize(operation, feature, &plan.input_topologies);
+    let operation = &normalized;
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
@@ -808,6 +810,13 @@ pub(super) fn refuse_stated(
     let Some(fields) = operation.as_object() else {
         return Err("its operation is malformed".to_owned());
     };
+    if operation
+        .pointer("/resolution/reason")
+        .and_then(Value::as_str)
+        == Some("conflicting_identities")
+    {
+        return Err(super::native_picks::DISAGREEMENT.to_owned());
+    }
     for (key, what) in named {
         if fields.get(*key).is_some_and(stated) {
             return Err(format!("it states {what}, which is not projected yet"));
@@ -1886,7 +1895,11 @@ fn blend(
             .transpose()?;
         let edges = match carried {
             Some(edges) => edges,
-            None => blend_edges(edges, feature, topologies)?,
+            None => super::unresolved_topology(
+                blend_edges(edges, feature, topologies),
+                Some(edges),
+                "edges",
+            )?,
         };
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
@@ -2060,10 +2073,22 @@ fn blend_picks(selection: &Value) -> Result<Vec<&Value>, String> {
             None => picks.push(pick),
             Some("alias") => {}
             Some("unresolved") => {
-                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned())
+                if pick.pointer("/resolution/reason").and_then(Value::as_str)
+                    == Some("different_evaluation")
+                {
+                    return Err("its resolved historical input topology is missing".to_owned());
+                }
+                if pick.pointer("/resolution/reason").and_then(Value::as_str)
+                    == Some("conflicting_identities")
+                {
+                    return Err(super::native_picks::DISAGREEMENT.to_owned());
+                }
+                return Err("one of its edge picks did not resolve to a single edge in its input state, which is not supported yet".to_owned());
             }
             Some(_) => {
-                return Err("one of its edge picks has a resolution that is not supported yet".to_owned())
+                return Err(
+                    "one of its edge picks has a resolution that is not supported yet".to_owned(),
+                )
             }
         }
     }
@@ -2156,6 +2181,11 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let picks = blend_picks(selection)?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) == Some("input") {
+        if let Some(edges) = super::native_picks::generated_edges(&picks) {
+            return Ok(json!({"kind":"generated","value":{"edges":edges}}));
+        }
+    }
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -2215,13 +2245,25 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Err("its input topology exceeds the blend resolution limit".into());
         }
     }
-    let edges: Result<Vec<_>, _> = picks
-        .iter()
-        .map(|pick| resolve_blend_edge(pick, state, members))
-        .collect();
-    let mut edges = edges?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        if let Some(resolved) =
+            super::native_picks::resolve_members(pick, state, Some("edge"), true)
+        {
+            for identity in resolved {
+                edges.push(
+                    payload(&identity)
+                        .as_str()
+                        .ok_or("its input edge name is missing")?
+                        .to_owned(),
+                );
+            }
+        } else {
+            edges.push(resolve_blend_edge(pick, state, members)?.to_owned());
+        }
+    }
     let mut seen = std::collections::HashSet::new();
-    edges.retain(|id| seen.insert(*id));
+    edges.retain(|id| seen.insert(id.clone()));
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
@@ -2463,6 +2505,21 @@ pub(super) fn resolve_blend_edge<'a>(
     }
 }
 
+/// Whether an edge witness describes the sampled edge, or `None` when either side lacks the
+/// geometry to compare.
+pub(super) fn blend_witness_compares(witness: &Value, sample: &Value) -> Option<bool> {
+    let stated = |row: &Value, key: &str| row.get(key).is_some_and(|v| !v.is_null());
+    let ends = witness.get("endpoints").and_then(Value::as_array);
+    let curves = witness.get("curves").and_then(Value::as_array);
+    (ends.is_some_and(|ends| ends.len() == 2)
+        && stated(witness, "point")
+        && curves.is_none_or(|curves| curves.len() <= 1)
+        && ["start", "end", "interior"]
+            .iter()
+            .all(|key| stated(sample, key)))
+    .then(|| blend_witness_matches(witness, sample))
+}
+
 fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
     let close = |a: &Value, b: &Value| {
         ["x", "y", "z"].iter().all(|axis| {
@@ -2590,6 +2647,50 @@ pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'stat
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn a_proven_native_edge_list_retains_every_input_member() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},"native":{"codec":"synthetic","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"edge","value":"a"},{"kind":"edge","value":"b"}]}]}});
+        let state = json!({"id":"input","input_of":"blend","edges":["a","b"]});
+        assert_eq!(
+            blend_edges(&selection, "blend", &[state]).unwrap()["value"]["edges"],
+            json!(["a", "b"])
+        );
+    }
+
+    #[test]
+    fn inventor_scoped_generated_names_keep_the_released_edge_proof() {
+        let pick = json!({"target":{"kind":"native","value":{"within":{"kind":"feature","value":"producer"}}},
+            "native":{"codec":"inventor","value":{"kind":"text","value":
+                "inventor:nmx:synthetic:sketch-entity:point:role:18"}}});
+        let selection =
+            |pick: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        let mapped = blend_edges(&selection(pick.clone()), "blend", &[]).unwrap();
+        assert_eq!(mapped["kind"], "generated");
+        assert_eq!(mapped["value"]["edges"][0]["feature"], "producer");
+        for (pointer, value) in [
+            ("/native/codec", json!("other")),
+            ("/target/value/within/kind", json!("sketch")),
+            ("/native/value/value", json!("opaque")),
+            (
+                "/native/value/value",
+                json!("inventor:nmx:synthetic:sketch-entity:point:role:99"),
+            ),
+        ] {
+            let mut bad = pick.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(blend_edges(&selection(bad), "blend", &[]).is_err());
+        }
+        for field in ["context", "domain", "witness", "resolved"] {
+            let mut bad = pick.clone();
+            bad[field] = json!({});
+            assert!(blend_edges(&selection(bad), "blend", &[]).is_err());
+        }
+        let mixed = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick,{"target":{"kind":"native"}}]}});
+        assert!(blend_edges(&mixed, "blend", &[]).is_err());
+    }
 
     #[test]
     fn unknown_or_bound_tangent_propagation_is_not_a_complete_list() {
@@ -3516,7 +3617,13 @@ mod face_extent_tests {
         assert!(dependencies.is_empty());
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
-        assert!(run(&operation, &plan).unwrap_err().contains("topology"));
+        let (unresolved, _) = run(&operation, &plan).unwrap();
+        assert_eq!(unresolved["kind"], "extrude");
+        assert_eq!(unresolved["value"]["start"]["face"]["kind"], "unresolved");
+        assert_eq!(
+            unresolved["value"]["extent"]["side"]["termination"]["face"]["kind"],
+            "unresolved"
+        );
     }
 }
 

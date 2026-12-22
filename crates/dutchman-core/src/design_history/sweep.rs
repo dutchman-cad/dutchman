@@ -147,11 +147,75 @@ const MAX_EDGES: usize = 256;
 const MAX_STATES: usize = 10_000;
 
 impl Selections<'_> {
+    fn targets(&self, value: &Value) -> Result<Option<Value>, String> {
+        let picks = value.pointer("/picks/value").and_then(Value::as_array);
+        if value.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+            && picks.is_some_and(|picks| {
+                picks.iter().any(|pick| {
+                    matches!(pick.get("target").and_then(kind), Some("native" | "entity"))
+                })
+            })
+        {
+            let mut states = self
+                .topologies
+                .iter()
+                .filter(|state| text(state, "input_of") == Some(self.consumer));
+            let Some(state) = states.next() else {
+                return targets(value);
+            };
+            if states.next().is_some() {
+                return targets(value);
+            }
+            let mut bodies = Vec::new();
+            for pick in picks.ok_or("its sweep targets are not resolved")? {
+                let Some(resolved) =
+                    super::native_picks::resolve_members(pick, state, Some("body"), true)
+                else {
+                    return targets(value);
+                };
+                for entity in resolved {
+                    let id = payload(&entity)
+                        .as_str()
+                        .ok_or("its sweep target body identity is not readable")?
+                        .to_owned();
+                    if !bodies.contains(&id) {
+                        bodies.push(id);
+                    }
+                }
+            }
+            return Ok(Some(json!({"kind":"bodies","value":bodies})));
+        }
+        targets(value)
+    }
+
     /// A path of whole named edges of the sweep's own input state, as the history row states
     /// it: the state and the edges, resolved against nothing else.
     fn input_edges(&self, picks: &[Value]) -> Result<Value, String> {
         if picks.len() > MAX_EDGES {
             return Err("its path names more input edges than are projected".to_owned());
+        }
+        let mut inputs = self
+            .topologies
+            .iter()
+            .filter(|state| text(state, "input_of") == Some(self.consumer));
+        let state = inputs.next();
+        if let Some(state) = state.filter(|_| inputs.next().is_none()) {
+            let resolved: Option<Vec<_>> = picks
+                .iter()
+                .map(|pick| super::native_picks::resolve_members(pick, state, Some("edge"), true))
+                .collect();
+            if let Some(resolved) = resolved {
+                let edges: Vec<_> = resolved
+                    .into_iter()
+                    .flatten()
+                    .map(|entity| payload(&entity).clone())
+                    .collect();
+                if edges.len() <= MAX_EDGES {
+                    return Ok(json!({"kind":"historical_edges","value":{
+                        "state":state.get("id").ok_or("its input topology has no id")?,"edges":edges,"native":"design input edges"}}));
+                }
+                return Err("its path names more input edges than are projected".into());
+            }
         }
         let mut edges = Vec::new();
         for pick in picks {
@@ -235,8 +299,7 @@ impl Selections<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
         if picks.iter().any(|pick| {
-            (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
-                && pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge"))
+            pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge")
                 || pick.get("target").and_then(kind) == Some("edge")
                 || pick
                     .pointer("/target/value/value/kind")
@@ -456,7 +519,10 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
-    let targets = boolean.get("targets").map(targets).transpose()?;
+    let targets = boolean
+        .get("targets")
+        .map(|value| selections.targets(value))
+        .transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
         Some("apply") => match boolean.get("op").and_then(kind) {

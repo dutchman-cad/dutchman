@@ -1052,3 +1052,21 @@ The hole names only that earlier body on targets supporting scoped bodies (Solid
 0.44 or newer). Missing, duplicated or non-current states, unchanged bodies, several changed bodies, and bodies
 appearing or vanishing retain the original geometry with a named reason. Stored
 evaluation bases are storage dependencies, not the hole's input state.
+
+Inventor feature-scoped sketch-generated blend picks use the same producer,
+sketch-entity, and role proof as the released generated-edge representation.
+Projection retains that representation for replay; a native name alone without
+that resolved form does not establish an edge.
+
+Native picks from any design reader first pass through the shared input-state
+resolver. Every resolved edge, face, or body must belong to the consuming
+feature's own input state. Witnesses must match unique input geometry; a body
+witness also needs a unique recorded owner. When a pick states both, the witness
+must describe the resolved member: an edge by its ends, interior point, and curve,
+a plane by its position and direction from any origin and side. A resolved name
+from another state counts for nothing, and the witness alone must then match one
+input member. The pick is refused as a conflict only when both were compared and
+differ. If the input state lacks the geometry to compare them, or the pick names
+something else, such as a sketch point, it stays as it was for its reader. Unresolved resolutions, qualified
+picks, missing members, and ambiguous matches retain their refusal. Missing input
+topology retains operation types and dimensions for the history mapper to report.
