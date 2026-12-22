@@ -1033,7 +1033,14 @@ impl History {
     /// stopped history, those whose feature is part of the imported shape, and the ones kept
     /// for reference only.
     pub(crate) fn folded_sketches(&self) -> Vec<u64> {
-        let used = self.used_sketches();
+        let mut used = self.used_sketches();
+        // A hole drills at the points of its sketch, so that sketch must stay before it.
+        used.extend(
+            self.features
+                .iter()
+                .filter_map(|feature| feature.pointer("/points/sketch"))
+                .filter_map(Value::as_u64),
+        );
         self.features
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"))
